@@ -5,7 +5,7 @@ Common test fixtures for unit tests using real implementations.
 import inspect
 import sys
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional, Union
+from typing import Any, Awaitable, Callable, Iterator, Optional, Union
 from unittest.mock import AsyncMock
 
 import pytest
@@ -148,7 +148,7 @@ def test_context():
 
 
 @pytest.fixture(autouse=True)
-def model_off_default_config() -> Any:
+def model_off_default_config() -> Iterator[Any]:
     """Run every unit test on a built-in config with the model off.
 
     The config is installed process-wide, so ``get_config()`` returns it
@@ -157,10 +157,12 @@ def model_off_default_config() -> Any:
     ``get_config()`` read the developer's file on their machine, and in CI
     silently got an invalid default config that an earlier test had cached.
 
-    It is the built-in defaults with only the model turned off, which is
-    what those tests saw in CI less the cached validation failure. A test
-    that needs other settings installs its own with
-    ``tests.utils.base.installed_config`` or patches ``_config``.
+    It is the built-in defaults with the model turned off. In CI those
+    tests used to get the built-in defaults with the model on and no key,
+    which worked only because an earlier test's failed ``get_config()``
+    had left that invalid config cached. A test that needs other settings
+    installs its own with ``tests.utils.base.installed_config`` or patches
+    ``_config``.
 
     Yields
     ------
