@@ -41,11 +41,12 @@ These were decided by Lawrence Gray and are not open for re-decision by a sessio
 | 2026-11-22 | `marcus-software` is public. |
 | 2026-11-21 | Nothing is done on the numerical verifier's framing or its Condition D run; that decision item is parked. The B3 move stays in the order. |
 | 2026-11-21 | The Minecraft item on citing a decision as grounds (Agent Invariant 2) is Blocked, waiting with the deliberation layer. |
+| 2026-11-29 | #1014 is inserted as step 2, after the contract (#939) and before the contract tests (#940) and the first release (#942), so no extension pins a contract version in which `create_tasks` writes to the server's active project. The steps after it move down by one; the order is 72 steps. |
 
 ## The order
 
-The program is one sequence of 71 steps, done one at a time.
-Each step's position is the Program board's `Order` field, a number from 1 to 71.
+The program is one sequence of 72 steps, done one at a time.
+Each step's position is the Program board's `Order` field, a number from 1 to 72.
 Only the lowest-numbered step that is not Done is at Resume now; every later step is Blocked until the one before it is Done.
 Each step's issue says which step comes before it.
 
@@ -82,6 +83,7 @@ Track A comes first because every project moved in Track B has to pin a kernel r
 | Issue | Step | Days |
 | --- | --- | --- |
 | [#939](https://github.com/painted-porch/marcus/issues/939) | A1: write the contract as a versioned spec | 2 to 3 |
+| [#1014](https://github.com/painted-porch/marcus/issues/1014) | `create_tasks` and `get_project_status` act on the caller's project, contract 2.0.0 (inserted 2026-11-29) | 1 to 2 |
 | [#940](https://github.com/painted-porch/marcus/issues/940) | A2: a contract test suite, and CI that notices drift | 2 to 3 |
 | [#941](https://github.com/painted-porch/marcus/issues/941) | A3: remove the kernel's built-in task-type names | 1 |
 | [#942](https://github.com/painted-porch/marcus/issues/942) | A4: cut a release; every project pins releases, not commits | 1 to 2 |
