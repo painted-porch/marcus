@@ -11,6 +11,8 @@ import pytest
 
 from src.config.marcus_config import KanbanSettings, MarcusConfig
 
+pytestmark = pytest.mark.unit
+
 
 class TestDiscoverPlankaProjects:
     """Test suite for discover_planka_projects tool"""

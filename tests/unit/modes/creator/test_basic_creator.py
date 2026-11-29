@@ -23,6 +23,8 @@ from src.modes.creator.template_library import (
     WebAppTemplate,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class MockTask:
     """

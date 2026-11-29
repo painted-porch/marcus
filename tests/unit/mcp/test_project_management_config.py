@@ -12,6 +12,8 @@ import pytest
 
 from src.config.marcus_config import KanbanSettings, MarcusConfig
 
+pytestmark = pytest.mark.unit
+
 
 class TestProjectManagementWithMarcusConfig:
     """Test suite for project_management tools with MarcusConfig dataclass."""

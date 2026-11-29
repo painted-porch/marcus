@@ -15,6 +15,8 @@ from src.core.context import Context
 from src.core.project_context_manager import ProjectContextManager
 from src.core.project_registry import ProjectConfig, ProjectRegistry
 
+pytestmark = pytest.mark.unit
+
 
 class TestServerProjectProperties:
     """Test MarcusServer properties for project context exposure."""

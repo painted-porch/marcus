@@ -9,6 +9,8 @@ import pytest
 
 from src.marcus_mcp.tools.system import ping
 
+pytestmark = pytest.mark.unit
+
 
 class TestPingLeaseStatistics:
     """Test suite for ping tool lease statistics in health response."""

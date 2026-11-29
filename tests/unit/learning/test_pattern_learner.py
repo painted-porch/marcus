@@ -25,6 +25,8 @@ from src.learning.pattern_learner import (
     ProjectLearnings,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestPatternLearner:
     """

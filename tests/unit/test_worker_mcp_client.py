@@ -11,6 +11,8 @@ import pytest
 
 from src.worker.inspector import Inspector
 
+pytestmark = pytest.mark.unit
+
 
 class MockClientSession:
     """Mock ClientSession for testing"""

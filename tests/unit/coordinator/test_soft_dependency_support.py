@@ -17,6 +17,8 @@ from src.marcus_mcp.coordinator.subtask_assignment import (
     _are_dependencies_satisfied,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestSoftDependencySupport:
     """Test suite for soft vs hard dependency behavior."""

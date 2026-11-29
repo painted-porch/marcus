@@ -19,12 +19,15 @@ from src.core.resilience import (
     with_retry,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestRetryConfigSecurity:
     """Test security improvements in retry logic"""
 
+    @patch("src.core.resilience.time.sleep")  # no real backoff wait (#1017)
     @patch("src.core.resilience.secrets.SystemRandom")
-    def test_retry_uses_secure_random_for_jitter(self, mock_system_random):
+    def test_retry_uses_secure_random_for_jitter(self, mock_system_random, mock_sleep):
         """Test that retry logic uses cryptographically secure random for jitter"""
         mock_random_instance = Mock()
         mock_random_instance.random.return_value = 0.5
@@ -72,7 +75,8 @@ class TestRetryConfigSecurity:
         # For first retry: 2.0 * 1 * (0.5 + 0.7) = 2.4
         mock_sleep.assert_called_with(2.4)
 
-    def test_retry_without_jitter_no_random_call(self):
+    @patch("src.core.resilience.time.sleep")  # no real backoff wait (#1017)
+    def test_retry_without_jitter_no_random_call(self, mock_sleep):
         """Test that retry logic without jitter doesn't use random"""
         config = RetryConfig(max_attempts=2, base_delay=1.0, jitter=False)
 

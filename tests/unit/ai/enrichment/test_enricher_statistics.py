@@ -22,6 +22,8 @@ from src.ai.enrichment.intelligent_enricher import (
 )
 from src.core.models import Priority, Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestIntelligentTaskEnricherStatistics:
     """Test suite for enrichment statistics functionality"""

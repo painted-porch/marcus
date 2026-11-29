@@ -14,6 +14,8 @@ from src.integrations.ai_analysis_engine import AIAnalysisEngine
 from src.marcus_mcp.coordinator.subtask_assignment import convert_subtask_to_task
 from src.marcus_mcp.coordinator.subtask_manager import Subtask
 
+pytestmark = pytest.mark.unit
+
 
 class TestSubtaskInstructionType:
     """Test suite for subtask instruction type inheritance."""

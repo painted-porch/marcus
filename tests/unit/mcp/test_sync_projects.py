@@ -12,6 +12,8 @@ import pytest
 
 from src.core.project_registry import ProjectConfig
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.mark.skip(reason="Project sync logic needs refactoring - skipping temporarily")
 class TestSyncProjects:

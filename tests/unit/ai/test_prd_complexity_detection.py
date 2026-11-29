@@ -18,6 +18,8 @@ from src.ai.advanced.prd.advanced_parser import (
     ProjectConstraints,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestComplexityClassification:
     """Test feature complexity classification."""

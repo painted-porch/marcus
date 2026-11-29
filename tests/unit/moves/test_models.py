@@ -9,6 +9,8 @@ import pytest
 
 from src.ttt2.moves.models import MoveInput
 
+pytestmark = pytest.mark.unit
+
 
 class TestMoveInput:
     """Test suite for MoveInput dataclass."""

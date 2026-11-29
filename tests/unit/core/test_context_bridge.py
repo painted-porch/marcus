@@ -10,6 +10,8 @@ import pytest
 from src.core.context import Context, DependentTask, TaskContext
 from src.core.models import Priority, Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestContextBridge:
     """Test suite for Context Bridge functionality"""

@@ -892,8 +892,11 @@ def get_config() -> MarcusConfig:
         # resolve_config_candidates puts MARCUS_CONFIG first when set
         # (issue #891), same as every other config-loading path.
         config_path = str(resolve_config_candidates("config_marcus.json")[0])
-        _config = MarcusConfig.from_file(config_path)
-        _config.validate()
+        loaded = MarcusConfig.from_file(config_path)
+        # Validate before caching: a config that fails validation must make
+        # every call raise, not only the first one (#1017).
+        loaded.validate()
+        _config = loaded
     return _config
 
 
@@ -909,14 +912,22 @@ def reload_config() -> MarcusConfig:
     MarcusConfig
         The reloaded configuration
 
+    Raises
+    ------
+    ValueError
+        If the reloaded configuration fails validation. The previously
+        loaded configuration stays in place.
+
     Examples
     --------
     >>> config = reload_config()  # Force fresh load from disk
     """
     global _config
     config_path = str(resolve_config_candidates("config_marcus.json")[0])
-    _config = MarcusConfig.from_file(config_path)
-    _config.validate()
+    loaded = MarcusConfig.from_file(config_path)
+    # A reload that fails validation keeps the last good config (#1017).
+    loaded.validate()
+    _config = loaded
     return _config
 
 

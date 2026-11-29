@@ -22,6 +22,9 @@ from src.visualization.board_renderer import BoardRenderer
 # ============================================================
 
 
+pytestmark = pytest.mark.unit
+
+
 def _make_task(
     name: str = "Test Task",
     status: TaskStatus = TaskStatus.TODO,

@@ -14,6 +14,8 @@ from src.core.models import Priority, Task, TaskStatus
 from src.integrations.nlp_tools import NaturalLanguageProjectCreator
 from src.marcus_mcp.coordinator.subtask_manager import Subtask
 
+pytestmark = pytest.mark.unit
+
 
 class TestAboutTaskCreation:
     """Test suite for About task creation with hierarchical formatting."""

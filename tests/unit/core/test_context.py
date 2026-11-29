@@ -12,6 +12,8 @@ from src.core.context import Context, Decision, DependentTask, TaskContext
 from src.core.events import Events, EventTypes
 from src.core.models import Priority, Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestTaskContext:
     """Test suite for TaskContext dataclass"""

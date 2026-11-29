@@ -27,6 +27,9 @@ from src.integrations.nlp_tools import _build_decomposer_warning
 # ---------------------------------------------------------------------------
 
 
+pytestmark = pytest.mark.unit
+
+
 class TestBuildDecomposerWarning:
     """Test suite for ``_build_decomposer_warning``."""
 

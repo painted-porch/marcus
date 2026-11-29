@@ -24,6 +24,8 @@ from src.detection.context_detector import MarcusMode, ModeRecommendation
 from src.modes.creator.template_library import ProjectSize
 from src.orchestration.hybrid_tools import HybridMarcusTools
 
+pytestmark = pytest.mark.unit
+
 
 class TestHybridMarcusTools:
     """

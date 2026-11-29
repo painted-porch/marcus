@@ -28,6 +28,8 @@ from src.core.models import (
 from src.marcus_mcp.handlers import get_tool_definitions, handle_tool_call
 from src.marcus_mcp.server import MarcusServer
 
+pytestmark = pytest.mark.unit
+
 
 def get_text_content(
     content: types.TextContent | types.ImageContent | types.EmbeddedResource,

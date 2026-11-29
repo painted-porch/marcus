@@ -9,6 +9,8 @@ import pytest
 
 from src.ttt2.input.parser import parse_player_input
 
+pytestmark = pytest.mark.unit
+
 
 class TestParsePlayerInput:
     """Test suite for parse_player_input function."""

@@ -15,6 +15,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from src.core.workspace import WorkspaceConfig, WorkspaceManager, WorkspaceSecurityError
 
+pytestmark = pytest.mark.unit
+
 
 class TestWorkspaceManager:
     """Test suite for WorkspaceManager"""

@@ -21,6 +21,8 @@ from src.analysis.aggregator import (
 from src.analysis.query_api import ProjectHistoryQuery
 from src.core.project_history import ArtifactMetadata, Decision, ProjectSnapshot
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def mock_aggregator() -> Mock:

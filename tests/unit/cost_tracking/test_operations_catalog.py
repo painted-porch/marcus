@@ -13,7 +13,11 @@ Verifies:
 
 from __future__ import annotations
 
+import pytest
+
 from src.cost_tracking.operations import OPERATIONS, all_operations, get_operation
+
+pytestmark = pytest.mark.unit
 
 
 class TestCatalogShape:

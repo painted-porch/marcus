@@ -23,6 +23,8 @@ from src.ai.core.ai_engine import MarcusAIEngine, RuleBasedEngine
 from src.ai.types import AIInsights, AnalysisContext, HybridAnalysis, RuleBasedResult
 from src.core.models import Priority, Task, TaskStatus, WorkerStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestRuleBasedEngine:
     """Test suite for the RuleBasedEngine component"""

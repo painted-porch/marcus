@@ -15,6 +15,8 @@ import pytest
 from src.integrations.kanban_client import KanbanClient
 from src.integrations.kanban_client_with_create import KanbanClientWithCreate
 
+pytestmark = pytest.mark.unit
+
 
 def selective_path_exists_for_config(return_value=False):
     """

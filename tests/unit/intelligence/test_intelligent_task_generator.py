@@ -33,8 +33,10 @@ from src.intelligence.prd_parser import (
     TechStack,
 )
 
-
 # Global fixtures for all test classes
+pytestmark = pytest.mark.unit
+
+
 @pytest.fixture
 def task_generator() -> IntelligentTaskGenerator:
     """

@@ -234,7 +234,11 @@ class ProgressReporter:
     ```
     """
 
-    def __init__(self, callback: Optional[ProgressCallback] = None):
+    def __init__(
+        self,
+        callback: Optional[ProgressCallback] = None,
+        update_delay: float = 0.5,
+    ):
         """
         Initialize progress reporter.
 
@@ -242,8 +246,20 @@ class ProgressReporter:
         ----------
         callback : Optional[ProgressCallback]
             Function to call with progress events
+        update_delay : float
+            Seconds to pause after each reported update, so progress shown
+            in a terminal is readable instead of a blur. Zero disables the
+            pause. Default 0.5.
+
+        Raises
+        ------
+        ValueError
+            If ``update_delay`` is negative.
         """
+        if update_delay < 0:
+            raise ValueError(f"update_delay must be >= 0, got {update_delay}")
         self.callback = callback
+        self.update_delay = update_delay
 
     async def report_progress(
         self,
@@ -290,9 +306,10 @@ class ProgressReporter:
 
         await self.callback(event)
 
-        # Add small delay to make messages readable (prevent scrolling too fast)
-        # This ensures users can see task progression instead of blur
-        await asyncio.sleep(0.5)  # 500ms delay between progress updates
+        # Pause so messages are readable (prevent scrolling too fast).
+        # This ensures users can see task progression instead of blur.
+        if self.update_delay > 0:
+            await asyncio.sleep(self.update_delay)
 
     @asynccontextmanager
     async def operation(

@@ -14,6 +14,8 @@ import pytest
 
 from src.integrations.kanban_client_with_create import KanbanClientWithCreate
 
+pytestmark = pytest.mark.unit
+
 
 class TestTaskIdInDescription:
     """Test suite for Task ID metadata in card descriptions."""

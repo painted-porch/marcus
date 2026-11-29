@@ -14,6 +14,8 @@ from src.utils.json_parser import (
     validate_json_structure,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestExtractJsonFromResponse:
     """Test JSON extraction from various response formats"""

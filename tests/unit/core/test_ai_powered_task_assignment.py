@@ -25,6 +25,8 @@ from src.core.ai_powered_task_assignment import (
 from src.core.models import Priority, Task, TaskStatus
 from src.intelligence.dependency_inferer import DependencyGraph
 
+pytestmark = pytest.mark.unit
+
 
 def create_task(
     task_id: str,

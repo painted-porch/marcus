@@ -30,6 +30,8 @@ from src.utils.structured_llm import (
     safe_structured_call,
 )
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture(autouse=True)
 def _decouple_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -337,7 +339,13 @@ class TestRetryEndToEndThroughAIAnalysisEngine:
             lambda: _MockLLM(),
         )
 
-        engine = AIAnalysisEngine()
+        # The model is on for this test; the LLM is the mock above, so no
+        # key is needed and nothing reaches a provider (#1017).
+        from src.config.marcus_config import AISettings, MarcusConfig
+        from tests.utils.base import installed_config
+
+        with installed_config(MarcusConfig(ai=AISettings(enabled=True))):
+            engine = AIAnalysisEngine()
         result = await engine.generate_structured_response(
             prompt="Decompose this PRD into contract-owned tasks.",
             operation="generate_contracts",

@@ -11,6 +11,8 @@ import pytest
 
 from src.core.models import Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestSlugDependencyResolution:
     """Test suite for slug dependency resolution in task assignment"""

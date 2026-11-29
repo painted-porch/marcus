@@ -17,6 +17,8 @@ from src.marcus_mcp.tools.task import (
     build_tiered_instructions,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def create_test_task(
     task_id: str = "task-123",

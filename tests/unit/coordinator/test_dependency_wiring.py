@@ -24,6 +24,8 @@ from src.marcus_mcp.coordinator.dependency_wiring import (
     would_create_cycle,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestFilterCandidatesByEmbeddings:
     """Test suite for embedding-based candidate filtering."""

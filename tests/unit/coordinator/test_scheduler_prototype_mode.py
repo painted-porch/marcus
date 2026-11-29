@@ -14,6 +14,8 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.marcus_mcp.coordinator.scheduler import calculate_optimal_agents
 
+pytestmark = pytest.mark.unit
+
 
 def create_task(**kwargs):
     """

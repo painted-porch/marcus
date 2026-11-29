@@ -17,18 +17,20 @@ Workflow tested:
 """
 
 import json
+import os
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, cast
+from typing import Any, Dict, Iterator, List, cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from src.config.marcus_config import FeaturesSettings
 from src.core.models import Priority, TaskStatus
 from src.marcus_mcp.handlers import handle_tool_call
 from src.marcus_mcp.server import MarcusServer
 from tests.fixtures.factories import TaskFactory, reset_all_counters
-from tests.utils.base import BaseTestCase
+from tests.utils.base import BaseTestCase, installed_config
 
 
 @pytest.mark.integration
@@ -54,6 +56,27 @@ class TestCompleteAgentLifecycle(BaseTestCase):
 
         if hasattr(self, "temp_dir") and Path(self.temp_dir).exists():
             shutil.rmtree(self.temp_dir)
+
+    @pytest.fixture(autouse=True)
+    def model_off_config(self) -> Iterator[None]:
+        """Run the whole test on a model-off config, never a local file.
+
+        The config is installed process-wide, so every ``get_config()``
+        caller sees it, including ``ProjectContextManager``. Patching
+        ``get_config`` in ``server.py`` alone left that one reading the
+        developer's ``config_marcus.json``, so the test passed on a machine
+        with a key and failed in CI, which has neither (#1017).
+
+        Yields
+        ------
+        None
+        """
+        config = self.create_mock_config()
+        # The context system is on so log_decision and log_artifact work.
+        config.features = FeaturesSettings(events=False, context=True, memory=False)
+        with patch.dict(os.environ, {"KANBAN_PROVIDER": "planka"}):
+            with installed_config(config):
+                yield
 
     @pytest.mark.anyio
     @pytest.mark.parametrize("anyio_backend", ["asyncio"])
@@ -425,24 +448,11 @@ class TestCompleteAgentLifecycle(BaseTestCase):
         # Done! All critical features tested successfully
 
     async def _create_test_server(self) -> MarcusServer:
-        """Create a test server with mocked dependencies."""
-        import os
+        """Create a test server with mocked dependencies.
 
-        os.environ["KANBAN_PROVIDER"] = "planka"
-
-        with patch("src.marcus_mcp.server.get_config") as mock_config:
-            # Create config with context system enabled for decision/artifact logging
-            config = self.create_mock_config()
-            from src.config.marcus_config import FeaturesSettings
-
-            config.features = FeaturesSettings(
-                events=False,
-                context=True,  # Enable context for log_decision and log_artifact
-                memory=False,
-            )
-            mock_config.return_value = config
-
-            server = MarcusServer()
+        The config comes from the ``model_off_config`` fixture.
+        """
+        server = MarcusServer()
 
         server.kanban_client = self.create_mock_kanban_client()
         server.kanban_client.board_id = "ecommerce-board-123"

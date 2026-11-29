@@ -6,15 +6,18 @@ and monitoring of analysis operations.
 """
 
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
 
+import src.analysis.helpers.progress as progress_module
 from src.analysis.helpers.progress import (
     ProgressCallback,
     ProgressEvent,
     ProgressReporter,
 )
+
+pytestmark = pytest.mark.unit
 
 
 class TestProgressEvent:
@@ -84,7 +87,7 @@ class TestProgressReporter:
     @pytest.fixture
     def reporter(self, mock_callback):
         """Create progress reporter with mock callback."""
-        return ProgressReporter(callback=mock_callback)
+        return ProgressReporter(callback=mock_callback, update_delay=0)
 
     @pytest.mark.asyncio
     async def test_report_progress_calls_callback(self, reporter, mock_callback):
@@ -131,7 +134,7 @@ class TestProgressReporter:
     async def test_reporter_without_callback(self):
         """Test reporter works without callback (no-op)."""
         # Arrange
-        reporter = ProgressReporter()  # No callback
+        reporter = ProgressReporter(update_delay=0)  # No callback
 
         # Act & Assert - should not raise
         await reporter.report_progress(
@@ -145,7 +148,7 @@ class TestProgressReporter:
     async def test_context_manager_reports_start_and_end(self, mock_callback):
         """Test context manager reports start and completion."""
         # Arrange
-        reporter = ProgressReporter(callback=mock_callback)
+        reporter = ProgressReporter(callback=mock_callback, update_delay=0)
 
         # Act
         async with reporter.operation("test_operation", total=100) as progress:
@@ -174,7 +177,7 @@ class TestProgressReporter:
     async def test_context_manager_reports_completion_on_exception(self, mock_callback):
         """Test context manager reports completion even if exception occurs."""
         # Arrange
-        reporter = ProgressReporter(callback=mock_callback)
+        reporter = ProgressReporter(callback=mock_callback, update_delay=0)
 
         # Act
         with pytest.raises(ValueError):
@@ -192,7 +195,7 @@ class TestProgressReporter:
     async def test_auto_increment_progress(self, mock_callback):
         """Test auto-incrementing progress counter."""
         # Arrange
-        reporter = ProgressReporter(callback=mock_callback)
+        reporter = ProgressReporter(callback=mock_callback, update_delay=0)
 
         # Act
         async with reporter.operation("auto_increment", total=5) as progress:
@@ -212,7 +215,7 @@ class TestProgressReporter:
     async def test_nested_operations(self, mock_callback):
         """Test nested progress operations."""
         # Arrange
-        reporter = ProgressReporter(callback=mock_callback)
+        reporter = ProgressReporter(callback=mock_callback, update_delay=0)
 
         # Act
         async with reporter.operation("outer", total=2) as outer:
@@ -239,7 +242,7 @@ class TestProgressReporter:
     async def test_progress_with_no_total(self, mock_callback):
         """Test progress reporting for indeterminate operations."""
         # Arrange
-        reporter = ProgressReporter(callback=mock_callback)
+        reporter = ProgressReporter(callback=mock_callback, update_delay=0)
 
         # Act
         async with reporter.operation("indeterminate", total=None) as progress:
@@ -266,7 +269,7 @@ class TestProgressCallbackIntegration:
         async def print_callback(event: ProgressEvent):
             print(f"{event.operation}: {event.message}")
 
-        reporter = ProgressReporter(callback=print_callback)
+        reporter = ProgressReporter(callback=print_callback, update_delay=0)
 
         # Act
         await reporter.report_progress(
@@ -287,7 +290,7 @@ class TestProgressCallbackIntegration:
             percentage = (event.current / event.total * 100) if event.total else 0
             mock_logger.info(f"{event.operation}: {percentage:.1f}% - {event.message}")
 
-        reporter = ProgressReporter(callback=log_callback)
+        reporter = ProgressReporter(callback=log_callback, update_delay=0)
 
         # Act
         await reporter.report_progress(
@@ -312,7 +315,7 @@ class TestProgressCallbackIntegration:
         async def state_callback(event: ProgressEvent):
             state["events"].append(event)
 
-        reporter = ProgressReporter(callback=state_callback)
+        reporter = ProgressReporter(callback=state_callback, update_delay=0)
 
         # Act
         async with reporter.operation("stateful", total=3) as progress:
@@ -327,3 +330,44 @@ class TestProgressCallbackIntegration:
         final_event = state["events"][-1]
         assert final_event.current == 3
         assert final_event.total == 3
+
+
+class TestProgressReporterUpdateDelay:
+    """Test suite for the pause after each progress update.
+
+    The pause keeps terminal output readable. Tests set it to zero, so a
+    test that reports several updates no longer waits half a second on a
+    real clock for each one (#1017).
+    """
+
+    @pytest.mark.asyncio
+    async def test_report_progress_waits_half_a_second_by_default(self):
+        """Without an update_delay, each update is followed by a 0.5 s pause."""
+        # Arrange
+        reporter = ProgressReporter(callback=AsyncMock())
+
+        # Act
+        with patch.object(progress_module.asyncio, "sleep", new=AsyncMock()) as sleep:
+            await reporter.report_progress("op", current=1, total=2)
+
+        # Assert
+        sleep.assert_awaited_once_with(0.5)
+
+    @pytest.mark.asyncio
+    async def test_report_progress_skips_pause_when_update_delay_zero(self):
+        """An update_delay of zero reports without pausing."""
+        # Arrange
+        reporter = ProgressReporter(callback=AsyncMock(), update_delay=0)
+
+        # Act
+        with patch.object(progress_module.asyncio, "sleep", new=AsyncMock()) as sleep:
+            await reporter.report_progress("op", current=1, total=2)
+
+        # Assert
+        sleep.assert_not_awaited()
+
+    def test_negative_update_delay_rejected(self):
+        """A negative update_delay is a programming error."""
+        # Act / Assert
+        with pytest.raises(ValueError, match="update_delay"):
+            ProgressReporter(callback=AsyncMock(), update_delay=-1)

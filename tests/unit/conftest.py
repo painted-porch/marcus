@@ -5,7 +5,7 @@ Common test fixtures for unit tests using real implementations.
 import inspect
 import sys
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional, Union
+from typing import Any, Awaitable, Callable, Iterator, Optional, Union
 from unittest.mock import AsyncMock
 
 import pytest
@@ -145,3 +145,65 @@ def test_context():
     context.test_mode = True
     context.project_name = "Unit Test Project"
     return context
+
+
+@pytest.fixture(autouse=True)
+def model_off_default_config() -> Iterator[Any]:
+    """Run every unit test on a built-in config with the model off.
+
+    The config is installed process-wide, so ``get_config()`` returns it
+    from any module and never reads a local ``config_marcus.json`` or the
+    environment's AI keys. Before #1017 a unit test that reached
+    ``get_config()`` read the developer's file on their machine, and in CI
+    silently got an invalid default config that an earlier test had cached.
+
+    It is the built-in defaults with the model turned off. In CI those
+    tests used to get the built-in defaults with the model on and no key,
+    which worked only because an earlier test's failed ``get_config()``
+    had left that invalid config cached. A test that needs other settings
+    installs its own with ``tests.utils.base.installed_config`` or patches
+    ``_config``.
+
+    Yields
+    ------
+    MarcusConfig
+        The installed config.
+    """
+    from src.config.marcus_config import AISettings, MarcusConfig
+    from tests.utils.base import installed_config
+
+    with installed_config(MarcusConfig(ai=AISettings(enabled=False))) as config:
+        yield config
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config: Any, items: Any) -> None:
+    """Refuse a collection that holds an unmarked test under ``tests/unit/``.
+
+    The pull-request unit job runs ``pytest -m unit``, so an unmarked unit
+    test never runs on a pull request. This runs before ``-m`` deselects
+    anything, so the job that would have skipped the test fails instead and
+    names the file (#1017).
+
+    Parameters
+    ----------
+    config : pytest.Config
+        The pytest config (unused).
+    items : list[pytest.Item]
+        Every collected item in the session.
+
+    Raises
+    ------
+    pytest.UsageError
+        If any collected test under ``tests/unit/`` lacks the ``unit`` marker.
+    """
+    from tests.utils.markers import unmarked_unit_test_files
+
+    unmarked = unmarked_unit_test_files(items, Path(__file__).parent)
+    if unmarked:
+        listing = "\n".join(f"  tests/unit/{f}" for f in unmarked)
+        raise pytest.UsageError(
+            "Every test under tests/unit/ needs the unit marker, or the "
+            "pull-request job (pytest -m unit) never runs it. Add "
+            "`pytestmark = pytest.mark.unit` to:\n" + listing
+        )

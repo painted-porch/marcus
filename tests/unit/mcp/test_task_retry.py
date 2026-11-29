@@ -14,6 +14,8 @@ from src.marcus_mcp.tools.task import (
     calculate_retry_after_seconds,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def _in_retry_band(seconds: int) -> bool:
     """True when ``seconds`` is the jittered retry cadence (epic #706).

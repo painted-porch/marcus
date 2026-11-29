@@ -26,6 +26,8 @@ from src.cost_tracking.cost_recorder import (
 )
 from src.cost_tracking.cost_store import CostStore
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def store(tmp_path: Path) -> CostStore:

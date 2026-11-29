@@ -7,7 +7,7 @@ and error aggregation strategies.
 
 import asyncio
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
@@ -36,6 +36,8 @@ from src.core.error_strategies import (
     with_fallback,
     with_retry,
 )
+
+pytestmark = pytest.mark.unit
 
 
 class TestRetryConfig:
@@ -248,12 +250,19 @@ class TestCircuitBreaker:
 
         assert self.circuit_breaker.state.state == CircuitBreakerState.OPEN
 
-        # Wait for timeout
-        await asyncio.sleep(1.1)  # Timeout is 1.0 seconds
+        # Move the breaker's clock past the 1.0 s timeout instead of
+        # sleeping through it on a real clock (#1017).
+        later = datetime.now(timezone.utc) + timedelta(seconds=1.1)
+
+        class _ClockPastTimeout(datetime):
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[override]
+                return later
 
         # Force state update
-        async with self.circuit_breaker.lock:
-            await self.circuit_breaker._update_state()
+        with patch("src.core.error_strategies.datetime", _ClockPastTimeout):
+            async with self.circuit_breaker.lock:
+                await self.circuit_breaker._update_state()
 
         assert self.circuit_breaker.state.state == CircuitBreakerState.HALF_OPEN
 

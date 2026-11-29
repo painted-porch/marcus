@@ -28,6 +28,8 @@ from src.integrations.enhanced_task_classifier import (
 )
 from src.integrations.nlp_task_utils import TaskType
 
+pytestmark = pytest.mark.unit
+
 
 class TestTaskExecutionOrderComprehensive:
     """Comprehensive test suite for task execution order enforcement."""

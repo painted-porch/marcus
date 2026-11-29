@@ -23,6 +23,8 @@ from src.ai.enrichment.intelligent_enricher import (
 from src.ai.providers.base_provider import EffortEstimate, SemanticAnalysis
 from src.core.models import Priority, Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestIntelligentTaskEnricherTaskEnrichment:
     """Test suite for single task enrichment functionality"""

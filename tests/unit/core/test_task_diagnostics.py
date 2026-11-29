@@ -18,6 +18,8 @@ from src.core.task_diagnostics import (
     run_automatic_diagnostics,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def create_task(
     task_id: str,

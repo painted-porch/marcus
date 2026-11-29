@@ -21,6 +21,8 @@ from src.marcus_mcp.coordinator.decomposer import (
     should_decompose,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestShouldDecompose:
     """Test suite for should_decompose decision logic."""

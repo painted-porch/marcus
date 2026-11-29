@@ -12,6 +12,8 @@ import pytest
 from src.ai.providers.protocols import LLMAnalyzeClient
 from tests.unit.conftest import make_analyze_mock
 
+pytestmark = pytest.mark.unit
+
 
 class TestMakeAnalyzeMock:
     """Verifies the helper's contract.

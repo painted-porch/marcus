@@ -12,6 +12,8 @@ import pytest
 
 from src.core.models import Priority, Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 def create_task(**kwargs):
     """Helper to create Task with required fields."""

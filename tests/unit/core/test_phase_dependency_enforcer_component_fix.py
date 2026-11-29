@@ -12,6 +12,8 @@ import pytest
 from src.core.models import Task, TaskStatus
 from src.core.phase_dependency_enforcer import PhaseDependencyEnforcer
 
+pytestmark = pytest.mark.unit
+
 
 class TestPhaseDependencyEnforcerComponentFix:
     """Test phase dependency enforcer with component: prefixed labels."""

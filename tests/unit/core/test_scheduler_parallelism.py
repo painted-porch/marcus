@@ -8,6 +8,8 @@ import pytest
 
 from src.marcus_mcp.coordinator.scheduler import _calculate_max_parallelism
 
+pytestmark = pytest.mark.unit
+
 
 class TestCalculateMaxParallelism:
     """Test suite for _calculate_max_parallelism function."""
