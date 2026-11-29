@@ -116,6 +116,12 @@ Over HTTP, `get_usage_report` advertised `start_date`, `end_date` and `group_by`
 `switch_project` by name failed on both transports, because both schemas said `project_name` and the implementation read `name`.
 Over stdio, `log_decision` dropped its `subject`, `get_task_context` advertised a `project_root` nothing read, and `create_project` and `get_optimal_agent_count` were each defined twice.
 `register_agent` now advertises `project_id` as required on HTTP too, and `add_project` advertises `config` as required on stdio too, matching what each implementation enforces.
+- CI runs what we think it runs (#1017).
+The nightly end-to-end job had failed every night, because its one always-red must-pass test read the developer's local `config_marcus.json`; end-to-end and unit tests now run on an explicit model-off config and never read a local file.
+`get_config()` and `reload_config()` validate before caching, so a config that fails validation makes every call raise, not only the first.
+`develop` carries `main`'s `.github/workflows/tests.yml`.
+All 2,173 unit tests that lacked the `unit` marker, and so never ran on a pull request, carry it; 18 empty placeholder tests are deleted; and a collection that holds an unmarked test under `tests/unit/` now fails and names the file.
+`ProgressReporter` takes an `update_delay` (default 0.5 seconds, unchanged).
 
 ### Changed
 - The rescue sweep lands one task's work, not a whole session branch (#796, ADR-0012 D2).
