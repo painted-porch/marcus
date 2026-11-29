@@ -372,7 +372,7 @@ async def held_task_ids(state: Any, scoped_ids: Set[str]) -> Set[str]:
 
 
 async def find_stranded_assignments(
-    state: Any, project_id: Optional[str]
+    state: Any, project_id: Optional[str], tasks: Optional[List[Task]] = None
 ) -> List[Task]:
     """
     Return the stranded cards of a project, in board order (issue #900).
@@ -392,13 +392,18 @@ async def find_stranded_assignments(
         Scope to this project (legacy cards without a project are shared,
         as the verdict scopes them); ``None`` means the whole board, which
         is what the status tool has when no project is active.
+    tasks : Optional[List[Task]]
+        The cards to look at. ``None`` (the default) reads the active
+        project's in-memory ``state.project_tasks``; ``get_project_status``
+        passes another project's own board read (issue #1014).
 
     Returns
     -------
     List[Task]
         The stranded cards.
     """
-    tasks = list(getattr(state, "project_tasks", None) or [])
-    scoped = _scope(tasks, project_id) if project_id else tasks
+    if tasks is None:
+        tasks = list(getattr(state, "project_tasks", None) or [])
+    scoped = _scope(tasks, project_id) if project_id else list(tasks)
     held = await held_task_ids(state, {t.id for t in scoped})
     return [t for t in scoped if is_stranded_assignment(t, held)]

@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from src.core.models import Task, TaskStatus
 from src.logging.conversation_logger import conversation_logger
+from src.marcus_mcp.coordinator.caller_project import resolve_caller_project
 from src.marcus_mcp.coordinator.drain import find_stranded_assignments
 from src.marcus_mcp.utils import serialize_for_mcp
 
@@ -120,26 +121,169 @@ async def list_unfinished_tasks(
     ]
 
 
-async def get_project_status(state: Any) -> Any:
+def _worker_counts(state: Any, project_id: Optional[str]) -> Dict[str, int]:
+    """Count the agents registered to a project, and how many are working.
+
+    Issue #1014: the server rehydrates every persisted registration after a
+    restart, so counting every agent it knows reported agents from earlier
+    projects as this project's workers. ``None`` (no project known, or a
+    server with no registration map) counts every agent, as before.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state; ``agent_status`` and ``agent_project_map``.
+    project_id : Optional[str]
+        The project whose workers to count.
+
+    Returns
+    -------
+    Dict[str, int]
+        ``total``, ``active`` (holding at least one task) and ``available``.
     """
-    Get current project status and metrics.
+    agents = dict(getattr(state, "agent_status", None) or {})
+    mapping = getattr(state, "agent_project_map", None)
+    if project_id is not None and isinstance(mapping, dict):
+        agents = {a: w for a, w in agents.items() if mapping.get(a) == project_id}
+    active = len([w for w in agents.values() if len(w.current_tasks) > 0])
+    return {"total": len(agents), "active": active, "available": len(agents) - active}
+
+
+async def _status_of_another_project(state: Any, project: Any) -> Dict[str, Any]:
+    """Describe a project that is not the server's active one, from its own board.
+
+    The server's in-memory task list and project state belong to the active
+    project, so another project is read straight from its own board and the
+    active project is left as it is (issue #1014).
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    project : Any
+        The registry's ``ProjectConfig`` for the project to describe.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The same reply shape as the active-project status.
+    """
+    board = await state.project_manager.get_project_board(project.id)
+    if board is None:
+        return {
+            "success": False,
+            "error": (
+                f"get_project_status: the board of project {project.id!r} "
+                "could not be opened"
+            ),
+            "error_code": "board_unavailable",
+        }
+    kanban_client = board[0]
+    tasks: List[Task] = list(await kanban_client.get_all_tasks() or [])
+
+    metrics = None
+    if hasattr(kanban_client, "get_project_metrics"):
+        try:
+            metrics = await kanban_client.get_project_metrics()
+        except Exception as e:  # noqa: BLE001 - fall back to counting cards
+            logger.warning(f"Failed to get kanban metrics for {project.id}: {e}")
+    required = {"total_tasks", "completed_tasks", "in_progress_tasks", "blocked_tasks"}
+    if isinstance(metrics, dict) and required.issubset(metrics):
+        total = metrics["total_tasks"]
+        completed = metrics["completed_tasks"]
+        in_progress = metrics["in_progress_tasks"]
+        blocked = metrics["blocked_tasks"]
+    else:
+        total = len(tasks)
+        completed = len([t for t in tasks if t.status == TaskStatus.DONE])
+        in_progress = len([t for t in tasks if t.status == TaskStatus.IN_PROGRESS])
+        blocked = len([t for t in tasks if t.status == TaskStatus.BLOCKED])
+
+    from src.marcus_mcp.tools.task import count_epoch_collisions
+
+    epoch_collisions = await count_epoch_collisions(state, {t.id for t in tasks})
+    stranded_payload: Optional[Dict[str, Any]] = None
+    try:
+        stranded = await find_stranded_assignments(state, project.id, tasks=tasks)
+        stranded_payload = {
+            "count": len(stranded),
+            "task_ids": [t.id for t in stranded],
+        }
+    except Exception as e:  # noqa: BLE001 - observational, never blocking
+        logger.warning(f"[#900] Stranded-assignment count failed: {e}")
+    unfinished = await list_unfinished_tasks(kanban_client, int(total or 0))
+
+    response: Dict[str, Any] = {
+        "success": True,
+        "project": {
+            "id": project.id,
+            "name": project.name,
+            "provider": project.provider,
+            "total_tasks": total,
+            "completed": completed,
+            "in_progress": in_progress,
+            "blocked": blocked,
+            "completion_percentage": (completed / total * 100) if total > 0 else 0,
+            "epoch_collisions": epoch_collisions,
+        },
+        "workers": _worker_counts(state, project.id),
+    }
+    if unfinished is not None:
+        response["project"]["unfinished_tasks"] = unfinished
+    if stranded_payload is not None:
+        response["project"]["stranded_assignments"] = stranded_payload
+    return dict(serialize_for_mcp(response))
+
+
+async def get_project_status(
+    state: Any, project_id: Optional[str] = None, agent_id: Optional[str] = None
+) -> Any:
+    """
+    Get a project's status and metrics.
 
     Provides comprehensive project overview including:
     - Task completion statistics
     - Worker availability metrics
     - Kanban provider information
-    - Active project context (for agents)
+
+    Issue #1014: the caller may name the project with ``project_id`` or
+    ``agent_id``; it used to be the server's active project whatever was
+    asked. With neither, the active project is described, as before, and the
+    reply's ``project.id`` says which project that is. The server's active
+    project is never changed.
 
     Parameters
     ----------
     state : Any
         Marcus server state instance
+    project_id : Optional[str]
+        The registry id of the project to describe.
+    agent_id : Optional[str]
+        A registered agent; its project is described.
 
     Returns
     -------
     Dict[str, Any]
         Dict with project metrics and status
     """
+    if project_id or agent_id:
+        found = await resolve_caller_project(
+            state,
+            tool="get_project_status",
+            require=False,
+            project_id=project_id,
+            agent_id=agent_id,
+        )
+        if found.error is not None:
+            return found.error
+        active = await state.project_registry.get_active_project()
+        if found.project is not None and (
+            active is None or active.id != found.project.id
+        ):
+            try:
+                return await _status_of_another_project(state, found.project)
+            except Exception as e:
+                return {"success": False, "error": str(e)}
     try:
         # Get active project context
         active_project = None
@@ -234,16 +378,6 @@ async def get_project_status(state: Any) -> Any:
                     [t for t in state.project_tasks if t.status == TaskStatus.BLOCKED]
                 )
 
-            # Worker metrics - create snapshot to avoid dictionary
-            # mutation during iteration
-            active_workers = len(
-                [
-                    w
-                    for w in list(state.agent_status.values())
-                    if len(w.current_tasks) > 0
-                ]
-            )
-
             # D11 record-only collision counting (ADR-0012): how often a
             # completion arrived under a superseded epoch during this
             # project. With D3's liveness dials this should be rare, and the
@@ -301,11 +435,9 @@ async def get_project_status(state: Any) -> Any:
                     ),
                     "epoch_collisions": epoch_collisions,
                 },
-                "workers": {
-                    "total": len(state.agent_status),
-                    "active": active_workers,
-                    "available": len(state.agent_status) - active_workers,
-                },
+                "workers": _worker_counts(
+                    state, active_project.id if active_project else None
+                ),
             }
             if unfinished is not None:
                 response["project"]["unfinished_tasks"] = unfinished

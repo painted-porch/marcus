@@ -489,8 +489,25 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
         # Project Monitoring Tools
         types.Tool(
             name="get_project_status",
-            description="Get current project status and metrics",
-            inputSchema={"type": "object", "properties": {}, "required": []},
+            description=(
+                "Get a project's status and metrics. Name the project with "
+                "project_id or agent_id; with neither, the server's active "
+                "project is described and the reply's project.id says which."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {
+                        "type": "string",
+                        "description": "Registry id of the project to describe",
+                    },
+                    "agent_id": {
+                        "type": "string",
+                        "description": "A registered agent; its project is described",
+                    },
+                },
+                "required": [],
+            },
         ),
         # System Health Tools
         types.Tool(
@@ -1532,7 +1549,11 @@ async def handle_tool_call(
 
         # Project monitoring tools
         elif name == "get_project_status":
-            result = await get_project_status(state=state)
+            result = await get_project_status(
+                state=state,
+                project_id=arguments.get("project_id"),
+                agent_id=arguments.get("agent_id"),
+            )
 
         # System health tools
         elif name == "ping":

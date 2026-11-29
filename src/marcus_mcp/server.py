@@ -2098,11 +2098,28 @@ class MarcusServer:
         if "get_project_status" in allowed_tools:
 
             @app.tool()  # type: ignore[misc]
-            async def get_project_status() -> Dict[str, Any]:
-                """Get current project status and metrics."""
+            async def get_project_status(
+                project_id: Optional[str] = None,
+                agent_id: Optional[str] = None,
+            ) -> Dict[str, Any]:
+                """
+                Get a project's status and metrics.
+
+                Parameters
+                ----------
+                project_id : Optional[str]
+                    The registry id of the project to describe.
+                agent_id : Optional[str]
+                    A registered agent; its project is described.
+
+                With neither, the server's active project is described; the
+                reply's project.id says which one that is (issue #1014).
+                """
                 from .tools.project import get_project_status as impl
 
-                return await impl(state=server)  # type: ignore[no-any-return]
+                return await impl(  # type: ignore[no-any-return]
+                    state=server, project_id=project_id, agent_id=agent_id
+                )
 
         if "create_project" in allowed_tools:
 
@@ -2171,23 +2188,32 @@ class MarcusServer:
                 board_name: Optional[str] = None,
                 project_name: Optional[str] = None,
                 options: Optional[Dict[str, Any]] = None,
+                project_id: Optional[str] = None,
+                agent_id: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """
                 Create tasks on an existing project and board using natural language.
 
                 This tool is similar to create_project but works on existing
-                projects. It can either use an existing board or create a new
-                board within the project.
+                projects. Name the project with project_id, agent_id or
+                project_name (every one given must agree); a call that names
+                none is refused rather than sent to the server's active
+                project (issue #1014, ADR-0013 K6).
 
                 Parameters
                 ----------
                 task_description : str
                     Natural language description of the tasks to create
                 board_name : Optional[str]
-                    Board name to use. If not provided, uses the active project's board.
-                    If the board doesn't exist, it will be created.
+                    Board name to use. If not provided, uses the project's own
+                    board. If the board doesn't exist, it will be created.
                 project_name : Optional[str]
-                    Project name to use. If not provided, uses the active project.
+                    The name create_project replied with, or the registered
+                    name list_projects shows. A shared name is refused.
+                project_id : Optional[str]
+                    The registry id create_project replied with.
+                agent_id : Optional[str]
+                    A registered agent; the cards go to its project.
                 options : Optional[Dict[str, Any]]
                     Optional configuration:
                     - complexity: "prototype", "standard" (default), "enterprise"
@@ -2208,6 +2234,8 @@ class MarcusServer:
                     project_name=project_name,
                     options=options,
                     state=server,
+                    project_id=project_id,
+                    agent_id=agent_id,
                 )
 
         if "diagnose_project" in allowed_tools:

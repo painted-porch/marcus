@@ -260,6 +260,12 @@ class TestCreateTasksDefaultsToFeatureBased:
         mock_state.project_manager.get_kanban_client = AsyncMock(
             return_value=mock_kanban
         )
+        # Issue #1014: create_tasks names its project and opens its own board.
+        mock_project.id = "proj-1"
+        mock_state.project_registry.get_project = AsyncMock(return_value=mock_project)
+        mock_state.project_manager.get_project_board = AsyncMock(
+            return_value=(await mock_state.project_manager.get_kanban_client(), "B")
+        )
         mock_state.ai_engine = MagicMock()
         mock_state.subtask_manager = None
 
@@ -277,6 +283,7 @@ class TestCreateTasksDefaultsToFeatureBased:
             from src.marcus_mcp.tools.nlp import create_tasks
 
             result = await create_tasks(
+                project_id="proj-1",
                 task_description="Add user authentication",
                 state=mock_state,
             )
@@ -316,6 +323,12 @@ class TestCreateTasksDefaultsToFeatureBased:
         mock_state.project_manager.get_kanban_client = AsyncMock(
             return_value=MagicMock()
         )
+        # Issue #1014: create_tasks names its project and opens its own board.
+        mock_project.id = "proj-1"
+        mock_state.project_registry.get_project = AsyncMock(return_value=mock_project)
+        mock_state.project_manager.get_project_board = AsyncMock(
+            return_value=(await mock_state.project_manager.get_kanban_client(), "B")
+        )
         mock_state.ai_engine = MagicMock()
         mock_state.subtask_manager = None
 
@@ -331,6 +344,7 @@ class TestCreateTasksDefaultsToFeatureBased:
             from src.marcus_mcp.tools.nlp import create_tasks
 
             await create_tasks(
+                project_id="proj-1",
                 task_description="Add payments",
                 options={
                     "decomposer": "contract_first",
