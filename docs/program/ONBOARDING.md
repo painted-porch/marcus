@@ -122,6 +122,7 @@ Assume you will be stopped without warning and someone with no memory of you pic
 - **When your step is Done, set the next step by `Order` to Resume now.** That is how the next session finds it.
 - **If your step turns out bigger than three days,** split it into sub-issues before going on, give them `Order` numbers, and move the numbers after them down.
 - **Log decisions and blockers** with the `simon` command (see `CLAUDE.md`, section SIMON_DECISION_LOGGING).
+- **After a merge, close the issue by hand.** A pull request merged into `develop` does not close the issues it names, because `main` is the repository's default branch. Close it with a comment that names the merge commit.
 - **After a merge, delete the branch by hand.** `gh pr merge --delete-branch` silently skips the deletion when run from a worktree. Check with `git ls-remote --heads origin <branch>`.
 
 ## 8. Live checks
@@ -147,6 +148,8 @@ Existing live checks to copy: `~/marcus-experiments/citation-extension-live-chec
 | `pgrep -f` matches its own shell | kill the Python process, not its wrapper |
 | A pull request in a merge conflict gets no CI runs | "no checks reported" is not green |
 | The shared root `~/dev/marcus` may be behind `develop` | read code from your worktree at `origin/develop` |
+| A test passes on your machine and fails in CI | your machine has an untracked `config_marcus.json` and AI keys that CI does not. Prove a test the way CI runs it: from a fresh worktree, with no `config_marcus.json` and every AI key unset, and quote pytest's pass/fail summary line (#1017) |
+| A push to `develop` is green, but the nightly Test Suite is red | the end-to-end job runs only on the nightly schedule, not on a push or a pull request. Check the latest scheduled run with `gh run list --workflow "Test Suite" --event schedule --limit 3` |
 
 ## 10. Glossary
 
