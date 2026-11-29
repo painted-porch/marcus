@@ -18,6 +18,8 @@ from src.intelligence.dependency_inferer_hybrid import (
     HybridDependencyInferer,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestHybridDependencyInferer:
     """Test suite for hybrid dependency inference"""

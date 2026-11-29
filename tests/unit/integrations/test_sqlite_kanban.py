@@ -24,6 +24,9 @@ from src.integrations.providers.sqlite_kanban import SQLiteKanban
 # ============================================================
 
 
+pytestmark = pytest.mark.unit
+
+
 @pytest.fixture
 def db_path(tmp_path: Path) -> str:
     """Provide a temporary database path."""

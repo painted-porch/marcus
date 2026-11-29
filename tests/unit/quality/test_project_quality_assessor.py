@@ -27,6 +27,8 @@ from src.quality.project_quality_assessor import (
     ProjectQualityAssessor,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestProjectQualityAssessor:
     """Test suite for ProjectQualityAssessor"""

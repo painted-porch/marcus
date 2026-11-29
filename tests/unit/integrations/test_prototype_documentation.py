@@ -17,6 +17,8 @@ from src.integrations.adaptive_documentation import (
 )
 from src.integrations.documentation_tasks import DocumentationTaskGenerator
 
+pytestmark = pytest.mark.unit
+
 
 class TestPrototypeDocumentation:
     """Test suite for prototype project documentation."""

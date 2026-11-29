@@ -22,6 +22,8 @@ sys.path.insert(
 from src.core.models import Priority, Task, TaskStatus
 from src.integrations.kanban_client import KanbanClient
 
+pytestmark = pytest.mark.unit
+
 
 class TestKanbanClient:
     """Test suite for KanbanClient"""

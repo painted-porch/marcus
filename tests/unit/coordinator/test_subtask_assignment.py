@@ -18,6 +18,8 @@ from src.marcus_mcp.coordinator.subtask_assignment import (
 )
 from src.marcus_mcp.coordinator.subtask_manager import Subtask, SubtaskManager
 
+pytestmark = pytest.mark.unit
+
 
 class TestSubtaskAssignment:
     """Test suite for subtask assignment logic."""

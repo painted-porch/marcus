@@ -10,6 +10,8 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.integrations.nlp_task_utils import SafetyChecker, TaskClassifier, TaskType
 
+pytestmark = pytest.mark.unit
+
 
 class TestSafetyCheckerDependencies:
     """Test suite for SafetyChecker dependency management"""

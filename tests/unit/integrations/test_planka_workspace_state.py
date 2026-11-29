@@ -6,6 +6,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+pytestmark = pytest.mark.unit
+
 
 class TestPlankaWorkspaceState:
     """Test suite for Planka workspace state delegation."""

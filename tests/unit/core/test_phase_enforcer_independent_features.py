@@ -12,6 +12,8 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.core.phase_dependency_enforcer import PhaseDependencyEnforcer
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def enforcer():

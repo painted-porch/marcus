@@ -12,6 +12,8 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.core.task_graph_validator import TaskGraphValidator
 
+pytestmark = pytest.mark.unit
+
 
 class TestTaskGraphAutoFix:
     """Test suite for auto-fix functionality"""

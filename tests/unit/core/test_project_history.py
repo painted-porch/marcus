@@ -21,6 +21,8 @@ from src.core.project_history import (
     ProjectSnapshot,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestDecision:
     """Test suite for Decision dataclass."""

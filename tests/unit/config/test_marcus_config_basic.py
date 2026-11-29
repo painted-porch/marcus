@@ -18,6 +18,8 @@ from src.config.marcus_config import (
     reload_config,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestMarcusConfigBasic:
     """Test suite for basic MarcusConfig operations."""

@@ -18,6 +18,8 @@ from src.analysis.helpers.pagination import (
 )
 from src.core.project_history import ArtifactMetadata, Decision
 
+pytestmark = pytest.mark.unit
+
 
 class TestIterAllDecisions:
     """Test suite for iter_all_decisions async generator."""

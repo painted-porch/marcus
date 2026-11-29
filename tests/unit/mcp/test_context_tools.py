@@ -13,6 +13,8 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.marcus_mcp.tools.context import get_task_context, log_decision
 
+pytestmark = pytest.mark.unit
+
 
 class MockContextResult:
     """Mock context result object."""

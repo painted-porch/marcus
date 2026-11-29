@@ -10,6 +10,8 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.marcus_mcp.tools.scheduling import get_optimal_agent_count
 
+pytestmark = pytest.mark.unit
+
 
 class TestGetOptimalAgentCount:
     """Test suite for optimal agent count calculation."""

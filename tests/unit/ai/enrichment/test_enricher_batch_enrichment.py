@@ -23,6 +23,8 @@ from src.ai.enrichment.intelligent_enricher import (
 )
 from src.core.models import Priority, Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestIntelligentTaskEnricherBatchEnrichment:
     """Test suite for batch task enrichment functionality"""

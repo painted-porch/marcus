@@ -9,6 +9,8 @@ import pytest
 
 from src.ttt2.validation.results import ERROR_OUT_OF_RANGE, ValidationResult
 
+pytestmark = pytest.mark.unit
+
 
 class TestValidationResult:
     """Test suite for ValidationResult dataclass."""

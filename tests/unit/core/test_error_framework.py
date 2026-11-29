@@ -50,6 +50,8 @@ from src.core.error_framework import (  # Transient errors; Configuration errors
 )
 from tests.unit.test_helpers import create_test_context, create_test_remediation
 
+pytestmark = pytest.mark.unit
+
 
 class TestErrorContext:
     """Test suite for ErrorContext"""

@@ -13,11 +13,15 @@ mocking of external services.
 
 from datetime import datetime, timezone
 
+import pytest
+
 from src.ai.enrichment.intelligent_enricher import (
     EnhancementResult,
     ProjectContext,
 )
 from src.core.models import Priority, Task, TaskStatus
+
+pytestmark = pytest.mark.unit
 
 
 class TestEnhancementResultDataClass:

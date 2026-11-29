@@ -18,6 +18,8 @@ from src.marcus_mcp.coordinator.scheduler import (
     topological_sort,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestTopologicalSort:
     """Test suite for topological sort algorithm."""

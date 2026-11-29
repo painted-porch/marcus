@@ -28,6 +28,8 @@ from src.ai.learning.contextual_learner import (
 )
 from src.core.models import Priority, Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestContextualLearningSystem:
     """

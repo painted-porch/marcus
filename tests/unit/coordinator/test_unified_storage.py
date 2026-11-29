@@ -21,6 +21,8 @@ from src.marcus_mcp.coordinator.subtask_manager import (
     SubtaskMetadata,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestUnifiedSubtaskStorage:
     """Test suite for unified subtask storage."""

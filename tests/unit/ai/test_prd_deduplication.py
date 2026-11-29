@@ -11,6 +11,8 @@ import pytest
 
 from src.ai.advanced.prd.advanced_parser import AdvancedPRDParser
 
+pytestmark = pytest.mark.unit
+
 
 class TestPRDDeduplication:
     """Test suite for PRD functional requirement deduplication."""

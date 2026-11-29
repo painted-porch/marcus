@@ -11,6 +11,8 @@ import pytest
 
 from src.config.marcus_config import MarcusConfig, TransportSettings
 
+pytestmark = pytest.mark.unit
+
 
 class TestMarcusConfigSecurity:
     """Test suite for MarcusConfig security settings."""

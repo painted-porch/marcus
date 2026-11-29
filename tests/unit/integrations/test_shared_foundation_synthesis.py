@@ -34,6 +34,9 @@ from src.core.models import Priority, Task, TaskStatus
 # ---------------------------------------------------------------------------
 
 
+pytestmark = pytest.mark.unit
+
+
 def _make_creator() -> Any:
     """Build a ``NaturalLanguageProjectCreator`` with all dependencies mocked.
 

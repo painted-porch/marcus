@@ -10,6 +10,8 @@ import pytest
 
 from src.config.marcus_config import MarcusConfig
 
+pytestmark = pytest.mark.unit
+
 
 class TestMarcusConfigEnvOverrides:
     """Test suite for environment variable overrides."""

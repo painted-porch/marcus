@@ -23,6 +23,8 @@ from src.integrations.nlp_tools import (
     _run_design_phase,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def _make_task(
     name: str,

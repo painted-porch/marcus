@@ -18,6 +18,8 @@ from src.core.project_history import (
     ProjectHistoryPersistence,
 )
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def temp_db(tmp_path: Path) -> Path:

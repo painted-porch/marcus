@@ -16,6 +16,9 @@ from src.analysis.ai_engine import (
     AnalysisResponse,
     AnalysisType,
 )
+from src.analysis.helpers.progress import ProgressReporter
+
+pytestmark = pytest.mark.unit
 
 
 class TestAnalysisRequest:
@@ -163,8 +166,14 @@ class TestAnalysisAIEngine:
             prompt_template="Analyze {instruction}",
         )
 
+        # The engine builds its own ProgressReporter; build it without the
+        # half-second display pause per update (#1017).
+        def reporter_without_pause(callback):
+            return ProgressReporter(callback=callback, update_delay=0)
+
         # Act
-        await engine.analyze(request, progress_callback=progress_callback)
+        with patch("src.analysis.ai_engine.ProgressReporter", reporter_without_pause):
+            await engine.analyze(request, progress_callback=progress_callback)
 
         # Assert
         # Should have at least start and end progress events

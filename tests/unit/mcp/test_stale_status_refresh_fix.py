@@ -13,6 +13,8 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.marcus_mcp.server import MarcusServer
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def mock_kanban_client():

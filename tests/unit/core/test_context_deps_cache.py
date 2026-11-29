@@ -33,6 +33,8 @@ from src.core.context import (
 )
 from src.core.models import Priority, Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 def _make_task(
     task_id: str,

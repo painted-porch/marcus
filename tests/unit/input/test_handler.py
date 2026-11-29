@@ -11,6 +11,8 @@ import pytest
 
 from src.ttt2.input.handler import get_raw_input
 
+pytestmark = pytest.mark.unit
+
 
 class TestGetRawInput:
     """Test suite for get_raw_input function."""

@@ -16,6 +16,8 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.marcus_mcp.server import MarcusServer
 
+pytestmark = pytest.mark.unit
+
 
 def create_task(**kwargs):
     """Helper to create Task with required fields."""

@@ -11,7 +11,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from src.marcus_mcp.handlers import _resolve_project_for_cost
+
+pytestmark = pytest.mark.unit
 
 
 class _State:

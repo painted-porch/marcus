@@ -19,6 +19,8 @@ from src.marcus_mcp.coordinator.subtask_manager import (
     SubtaskMetadata,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestSubtaskManager:
     """Test suite for SubtaskManager."""

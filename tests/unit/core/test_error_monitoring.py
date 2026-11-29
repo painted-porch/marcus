@@ -35,6 +35,8 @@ from src.core.error_monitoring import (
     setup_error_monitoring,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestErrorMetrics:
     """Test suite for ErrorMetrics"""

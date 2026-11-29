@@ -31,6 +31,8 @@ from src.core.models import (
 )
 from src.integrations.ai_analysis_engine import AIAnalysisEngine
 
+pytestmark = pytest.mark.unit
+
 
 class TestAIAnalysisEngine:
     """
