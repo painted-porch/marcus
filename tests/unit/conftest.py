@@ -145,3 +145,30 @@ def test_context():
     context.test_mode = True
     context.project_name = "Unit Test Project"
     return context
+
+
+@pytest.fixture(autouse=True)
+def model_off_default_config() -> Any:
+    """Run every unit test on a built-in config with the model off.
+
+    The config is installed process-wide, so ``get_config()`` returns it
+    from any module and never reads a local ``config_marcus.json`` or the
+    environment's AI keys. Before #1017 a unit test that reached
+    ``get_config()`` read the developer's file on their machine, and in CI
+    silently got an invalid default config that an earlier test had cached.
+
+    It is the built-in defaults with only the model turned off, which is
+    what those tests saw in CI less the cached validation failure. A test
+    that needs other settings installs its own with
+    ``tests.utils.base.installed_config`` or patches ``_config``.
+
+    Yields
+    ------
+    MarcusConfig
+        The installed config.
+    """
+    from src.config.marcus_config import AISettings, MarcusConfig
+    from tests.utils.base import installed_config
+
+    with installed_config(MarcusConfig(ai=AISettings(enabled=False))) as config:
+        yield config
