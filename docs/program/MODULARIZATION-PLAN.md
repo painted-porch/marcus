@@ -42,11 +42,13 @@ These were decided by Lawrence Gray and are not open for re-decision by a sessio
 | 2026-11-21 | Nothing is done on the numerical verifier's framing or its Condition D run; that decision item is parked. The B3 move stays in the order. |
 | 2026-11-21 | The Minecraft item on citing a decision as grounds (Agent Invariant 2) is Blocked, waiting with the deliberation layer. |
 | 2026-11-29 | #1014 is inserted as step 2, after the contract (#939) and before the contract tests (#940) and the first release (#942), so no extension pins a contract version in which `create_tasks` writes to the server's active project. The steps after it move down by one; the order is 72 steps. |
+| 2026-11-29 | #942's scope is amended: every kernel release passes a release checklist (contract and unit suites, the nightly Test Suite green on `main` and `develop`, every extension's zero-spend rehearsal, and one real software-building run against a baseline recorded before Track C), and a release is cut at the end of every Track C step. |
+| 2026-11-29 | #1017 is inserted as step 3, before the contract tests (#940): the nightly end-to-end must-pass test stops depending on a local `config_marcus.json` and an AI key, and `develop` gets `main`'s `tests.yml`. The nightly Test Suite has failed every night, so the contract suite must land on a run that is already green. The order is 73 steps. |
 
 ## The order
 
-The program is one sequence of 72 steps, done one at a time.
-Each step's position is the Program board's `Order` field, a number from 1 to 72.
+The program is one sequence of 73 steps, done one at a time.
+Each step's position is the Program board's `Order` field, a number from 1 to 73.
 Only the lowest-numbered step that is not Done is at Resume now; every later step is Blocked until the one before it is Done.
 Each step's issue says which step comes before it.
 
@@ -84,9 +86,10 @@ Track A comes first because every project moved in Track B has to pin a kernel r
 | --- | --- | --- |
 | [#939](https://github.com/painted-porch/marcus/issues/939) | A1: write the contract as a versioned spec | 2 to 3 |
 | [#1014](https://github.com/painted-porch/marcus/issues/1014) | `create_tasks` and `get_project_status` act on the caller's project, contract 2.0.0 (inserted 2026-11-29) | 1 to 2 |
+| [#1017](https://github.com/painted-porch/marcus/issues/1017) | the nightly end-to-end must-pass test runs without a local config file or AI key; `develop` gets `main`'s `tests.yml` (inserted 2026-11-29) | half to 1 |
 | [#940](https://github.com/painted-porch/marcus/issues/940) | A2: a contract test suite, and CI that notices drift | 2 to 3 |
 | [#941](https://github.com/painted-porch/marcus/issues/941) | A3: remove the kernel's built-in task-type names | 1 |
-| [#942](https://github.com/painted-porch/marcus/issues/942) | A4: cut a release; every project pins releases, not commits | 1 to 2 |
+| [#942](https://github.com/painted-porch/marcus/issues/942) | A4: cut a release that passes the release checklist; every project pins releases, not commits (scope amended 2026-11-29; split into sub-issues before it starts) | 3 to 4 |
 
 ### Track B: move every project out of the kernel repository
 
