@@ -180,13 +180,17 @@ class TestProjectStatusOfTheCallersProject:
         assert (reply["success"], reply["error_code"]) == (False, "project_not_found")
 
     @pytest.mark.asyncio
-    async def test_naming_the_active_project_uses_the_active_path(
-        self, state: Any
+    async def test_naming_the_active_project_still_reads_its_own_board(
+        self, state: Any, alpha_client: MagicMock
     ) -> None:
-        """beta is active, so its status is the existing in-memory one, read
-        through the active project's client (stubbed here to say so)."""
-        state.project_manager.get_kanban_client = AsyncMock(
-            side_effect=RuntimeError("active path taken")
+        """Codex P2 on PR #1015: a named read never goes through the server's
+        shared active-project state, even when the named project is the active
+        one, because a concurrent switch_project could swap that state mid-read
+        and the reply would pair one project's id with another's counts. (The
+        fixture's get_kanban_client and refresh_project_state raise.)"""
+        state.project_registry.get_active_project = AsyncMock(
+            return_value=await state.project_registry.get_project("alpha-id")
         )
-        reply = await _status(state, project_id="beta-id")
-        assert "active path taken" in reply.get("error", "")
+        reply = await _status(state, project_id="alpha-id")
+        assert (reply["success"], reply["project"]["id"]) == (True, "alpha-id")
+        state.project_manager.get_project_board.assert_awaited_once_with("alpha-id")

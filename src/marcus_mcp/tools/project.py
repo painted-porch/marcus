@@ -149,12 +149,13 @@ def _worker_counts(state: Any, project_id: Optional[str]) -> Dict[str, int]:
     return {"total": len(agents), "active": active, "available": len(agents) - active}
 
 
-async def _status_of_another_project(state: Any, project: Any) -> Dict[str, Any]:
-    """Describe a project that is not the server's active one, from its own board.
+async def _status_from_own_board(state: Any, project: Any) -> Dict[str, Any]:
+    """Describe a named project, read straight from its own board.
 
-    The server's in-memory task list and project state belong to the active
-    project, so another project is read straight from its own board and the
-    active project is left as it is (issue #1014).
+    The server's in-memory task list and project state belong to whichever
+    project is active and change when it is switched, so a project the caller
+    names is read from its own board, active or not, and the active project is
+    left as it is (issue #1014).
 
     Parameters
     ----------
@@ -276,14 +277,16 @@ async def get_project_status(
         )
         if found.error is not None:
             return found.error
-        active = await state.project_registry.get_active_project()
-        if found.project is not None and (
-            active is None or active.id != found.project.id
-        ):
-            try:
-                return await _status_of_another_project(state, found.project)
-            except Exception as e:
-                return {"success": False, "error": str(e)}
+        # A named read always comes from that project's own board, even when
+        # it is the active project: the active-project path below reads the
+        # server's shared state, which a concurrent switch_project can swap
+        # mid-read, pairing one project's id with another's counts (Codex P2
+        # on PR #1015).
+        assert found.project is not None  # a named project resolved
+        try:
+            return await _status_from_own_board(state, found.project)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
     try:
         # Get active project context
         active_project = None
