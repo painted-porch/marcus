@@ -136,13 +136,15 @@ class TestCreateTasksRefusesATakenId:
         project.id = "proj-registry-1"
         project.provider_config = {"project_id": "kp-1", "board_id": "kb-1"}
         state.project_registry.get_active_project = AsyncMock(return_value=project)
-        state.project_manager.get_kanban_client = AsyncMock(
-            return_value=_fake_client({"taken-id"})
+        state.project_registry.get_project = AsyncMock(return_value=project)
+        state.project_manager.get_project_board = AsyncMock(
+            return_value=(_fake_client({"taken-id"}), "Camp")
         )
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as creator_cls:
             result = await nlp_module.create_tasks(
+                project_id="proj-registry-1",
                 task_description="seeded",
                 options={"tasks": [{"name": "A", "id": "taken-id"}]},
                 state=state,

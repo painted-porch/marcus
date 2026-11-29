@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 1.0.0**
+**Contract version: 2.0.0**
 
 ## What this is, briefly
 
@@ -13,6 +13,7 @@ It names the tools, their arguments, their replies, the shape of a seeded card, 
 Anything not written here is not part of the door, even when a server happens to serve it today.
 
 It was written for issue #939 (Track A1 of the modularization program, `docs/program/MODULARIZATION-PLAN.md`).
+Version 2.0.0 (issue #1014) makes `create_tasks` and `get_project_status` act on the project the caller names; section 1 lists what changed.
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -62,6 +63,13 @@ Three rules sit on top of the table.
 1. A pull request that changes anything in this document changes the version in the same pull request, here and in `kernel_contract.py`.
 2. A kernel release states, in its release notes, the contract version it implements.
 3. A proposal that adds to the door, such as views as first-class board entries (the Minecraft deliberation item on the Program board), is written as a change to this document and goes through the usual review; it is not added to the server first and documented later.
+
+### Version history
+
+| Version | Issue | What changed |
+| --- | --- | --- |
+| 1.0.0 | #939 | The door written down. |
+| 2.0.0 | #1014 | MAJOR. `create_tasks` refuses a call that names no project (`error_code: "project_required"`) instead of writing to the server's active project. It gains `project_id` and `agent_id`, accepts the name `create_project` replied with, refuses a name two projects share, and never switches the active project. `get_project_status` gains `project_id` and `agent_id`, and its `workers` counts only the agents registered to the reported project. |
 
 What is outside the door can change in any release without a version bump: the operator tools and the tools leaving with Track C (section 3.2 and 3.3), any reply field not listed here, and every internal module.
 An extension that depends on something outside the door is depending on an accident.
@@ -251,12 +259,20 @@ It does not carry the card's `inputs`; those arrive on `request_next_task`.
 
 ##### `get_project_status`
 
-No arguments.
+| Argument | Type | Required | Default |
+| --- | --- | --- | --- |
+| `project_id` | string | no | `null` |
+| `agent_id` | string | no | `null` |
 
 **Reply:** `success`, `project` (`id`, `name`, `provider`, `total_tasks`, `completed`, `in_progress`, `blocked`, `unfinished_tasks`, `completion_percentage`, `stranded_assignments`, `epoch_collisions`) and `workers` (`total`, `active`, `available`).
 
 **Rules.**
-It reports the server's active project, not the caller's (see section 9).
+It describes the project the caller names: the one `project_id` identifies, or the one `agent_id` is registered to; if both are given they must agree.
+An extension names its project.
+With neither, it describes the server's active project, and `project.id` says which project that is.
+The counts are read from that project's own board, and `workers` counts only the agents registered to it.
+It never changes the server's active project.
+A refusal carries `error_code`: `project_not_found`, `agent_not_registered` or `project_conflict` (see `create_tasks`).
 
 ##### `log_decision`
 
@@ -340,6 +356,10 @@ The whole call is validated before anything is written; a refusal names every pr
 | `board_name` | string | no | `null` |
 | `project_name` | string | no | `null` |
 | `options` | object | no | `null` |
+| `project_id` | string | no | `null` |
+| `agent_id` | string | no | `null` |
+
+One of `project_id`, `agent_id` and `project_name` is required in practice: a call that names no project is refused.
 
 **Reply:** `success`, `tasks_created`, `tasks` (`id` and `name` of each new card), `board` (`project_id`, `board_id`, `board_name`) and `seeded`.
 
@@ -347,7 +367,24 @@ The whole call is validated before anything is written; a refusal names every pr
 With `options.tasks` it adds seed specs to a running board, with no model call.
 A `depends_on` may name an existing card on the board, by name or id, scoped to the project; an ambiguous name is refused naming every candidate (ADR-0013 K10).
 It never rewires an existing card, leased or not.
-The project it writes to is the one `project_name` names, or the server's active project when `project_name` is omitted (see section 9).
+The project it writes to is the one the caller names, in any of three ways, and every one given must agree:
+
+1. `project_id`, the registry id `create_project` replied with.
+2. `agent_id`, a registered agent; the cards go to the project it registered to (ADR-0013 K6).
+3. `project_name`, either the name `create_project` replied with or the registered name `list_projects` shows. A SQLite project registers as `<name> - Main Board`, and both names find it.
+
+A call that names no project is refused, never sent to the server's active project.
+It never changes the server's active project.
+A refusal carries `success: false`, an `error` naming the tool, a `hint` and an `error_code`:
+
+| `error_code` | When |
+| --- | --- |
+| `project_required` | no project is named |
+| `project_not_found` | the `project_id` or `project_name` names no project; for a name, `similar` lists up to five close names, but no guess is ever used as the target |
+| `project_ambiguous` | the name is carried by more than one project; `matches` lists each `id` and `name`, and the caller passes `project_id` |
+| `agent_not_registered` | `agent_id` is not registered to any project |
+| `project_conflict` | the selectors given name different projects |
+| `board_unavailable` | the project is known but its board could not be opened |
 
 ##### `add_project`
 
@@ -622,32 +659,33 @@ A reader opens these files read-only and never writes them.
 Every other file under the data directory (`assignments/`, `audit_logs/`, `backups/`, `cache/`, `server.pid`) is kernel-internal and outside the door.
 Column and key names inside these files are part of the door only where this table names them; adding a column is a MINOR change and removing one is a MAJOR change.
 
-## 9. Known gaps in version 1.0.0
+## 9. Known gaps in version 2.0.0
 
 Writing this contract against a live server found the following.
 Each is a real limit of the door today, and each has a follow-up.
+Version 1.0.0 listed two more, both closed by 2.0.0 (#1014): `create_tasks` and `get_project_status` acted on the server's active project, and the name `create_project` replied with did not find the project.
 
-1. **`create_tasks` and `get_project_status` act on the server's active project, not the caller's.**
-   Neither takes an `agent_id` or a `project_id`, so on a server holding several projects, a card added without `project_name` lands on whichever project was created or switched to last.
-   This is the one place the door still breaks ADR-0013 K6.
-2. **The name `create_project` replies with does not find the project.**
-   A project created as `contract-chain` is registered as `contract-chain - Main Board`, and `create_tasks(project_name="contract-chain")` answers "did you mean" instead of adding the card.
-   Use the registered name, or omit it on a single-project server.
-3. **`create_project` requires `options.project_root` even for a board with no code.**
+1. **A server offers work only from its active project.**
+   `request_next_task` offers an agent the cards of its own project, but only while that project is the server's active one; an agent registered to any other project is told there is no work, even with cards waiting on its board.
+   Found by the live check for #1014 on 2026-11-29. Serving several projects' agents from one server at once is issues #65, #79 and #442.
+   Until then, run one project per server, which is what every extension does today: each runs its own server with its own port and data directory.
+   A card `create_tasks` adds to another project waits on that project's board and is offered once it is active.
+2. **`create_project` requires `options.project_root` even for a board with no code.**
    It is a software-building requirement and leaves with Track C (step 8a); until then, pass any absolute directory.
-4. **`request_next_task`'s `instructions` carry software-building text** (a test-driven workflow, a commit duty).
+3. **`request_next_task`'s `instructions` carry software-building text** (a test-driven workflow, a commit duty).
    It leaves with Track C (steps 8b.2 and 8b.3).
-5. **The built-in task-type fallback** (section 5) is removed by Track A3, #941.
+4. **The built-in task-type fallback** (section 5) is removed by Track A3, #941.
 
 ## 10. How to verify this document
 
 1. `pytest tests/unit/marcus_mcp/test_kernel_contract_surface.py -q`: every served tool is in one tier, stdio and HTTP agree on every shared tool, and this document's version and tool headings match `src/marcus_mcp/kernel_contract.py`.
 2. `python ~/marcus-experiments/kernel-contract-live-check/live_check.py <checkout> <out-dir>`: a real server with the model off calls every contract tool across four small projects, reads the cost ledger while the run is open, and compares stdio with HTTP; it must print `verdict: PASS` and record zero model-provider calls.
-3. Track A2 (#940) adds the contract test suite that fails when anything here changes without a version bump.
+3. `python ~/marcus-experiments/caller-project-live-check/live_check.py <checkout> <out-dir>`: two projects on one server, and every way of naming a project on `create_tasks` and `get_project_status`; each card's project is read straight from the board file. It must print `PASS` and record zero model-provider calls.
+4. Track A2 (#940) adds the contract test suite that fails when anything here changes without a version bump.
 
 ## Related
 
-- Issue #939 (this document), epic #938, Track A2 #940, Track A3 #941, Track A4 #942.
+- Issue #939 (this document, 1.0.0), issue #1014 (2.0.0), epic #938, Track A2 #940, Track A3 #941, Track A4 #942.
 - Issue #742 (cost on task completion), Cato issues #52 and #54 (readers of a data directory), #889 (schema drift guard), PR #919 (the MCP-only write path), PR #867 (the usage-ingestion API).
 - `docs/architecture/extension-contract.md`, `docs/architecture/building-an-extension.md`, `docs/architecture/adr/0013-kernel-and-extensions.md`.
 - `src/marcus_mcp/kernel_contract.py`, `tests/unit/marcus_mcp/test_kernel_contract_surface.py`.

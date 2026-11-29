@@ -42,6 +42,18 @@ def _state() -> MagicMock:
     kanban_client = MagicMock()
     kanban_client.get_all_tasks = AsyncMock(return_value=[])
     state.project_manager.get_kanban_client = AsyncMock(return_value=kanban_client)
+
+    # Issue #1014: create_tasks names its project and opens that project's
+    # own board; here that is the one project these tests use.
+    async def _get_project(pid: str) -> Any:
+        current = await state.project_registry.get_active_project()
+        return current if current.id == pid else None
+
+    async def _board(pid: str) -> Any:
+        return await state.project_manager.get_kanban_client(), "Camp"
+
+    state.project_registry.get_project = AsyncMock(side_effect=_get_project)
+    state.project_manager.get_project_board = AsyncMock(side_effect=_board)
     state.subtask_manager = None
     state.ai_engine = MagicMock()
     state.refresh_project_state = AsyncMock()
@@ -58,6 +70,7 @@ class TestCreateTasksSeeded:
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as creator_cls:
             result = await nlp_module.create_tasks(
+                project_id="proj-registry-1",
                 task_description="curated",
                 options={"tasks": [{"name": "A"}, {"name": "A"}]},
                 state=state,
@@ -90,7 +103,10 @@ class TestCreateTasksSeeded:
             return_value=creator,
         ):
             result = await nlp_module.create_tasks(
-                task_description="curated", options={"tasks": SEED}, state=state
+                project_id="proj-registry-1",
+                task_description="curated",
+                options={"tasks": SEED},
+                state=state,
             )
 
         assert result["success"] is True
@@ -136,6 +152,7 @@ class TestCreateTasksSeeded:
             return_value=creator,
         ):
             result = await nlp_module.create_tasks(
+                project_id="proj-registry-1",
                 task_description="curated",
                 options={
                     "tasks": [
@@ -193,6 +210,7 @@ class TestCreateTasksSeeded:
             return_value=creator,
         ):
             result = await nlp_module.create_tasks(
+                project_id="uuid-registry-1",
                 task_description="curated",
                 options={
                     "tasks": [
@@ -234,6 +252,7 @@ class TestCreateTasksSeeded:
             return_value=creator,
         ):
             result = await nlp_module.create_tasks(
+                project_id="proj-registry-1",
                 task_description="curated",
                 options={
                     "tasks": [
@@ -270,7 +289,10 @@ class TestCreateTasksSeeded:
             return_value=creator,
         ):
             result = await nlp_module.create_tasks(
-                task_description="curated", options={"tasks": SEED}, state=state
+                project_id="proj-registry-1",
+                task_description="curated",
+                options={"tasks": SEED},
+                state=state,
             )
 
         assert result["success"] is True

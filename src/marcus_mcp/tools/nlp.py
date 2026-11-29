@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from src.core.event_loop_utils import EventLoopLockManager
 from src.core.paths import marcus_db_path
 from src.integrations.nlp_tools import add_feature_natural_language
+from src.marcus_mcp.coordinator.caller_project import resolve_caller_project
 
 logger = logging.getLogger(__name__)
 
@@ -1873,6 +1874,8 @@ async def create_tasks(
     project_name: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,
     state: Any = None,
+    project_id: Optional[str] = None,
+    agent_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Create tasks on an existing project and board using natural language.
@@ -1880,15 +1883,22 @@ async def create_tasks(
     This tool is similar to create_project but works on existing projects.
     It can either use an existing board or create a new board within the project.
 
+    The caller names the project (issue #1014, ADR-0013 K6) with any of
+    ``project_id``, ``agent_id`` or ``project_name``; every one given must
+    agree, and a call that names none is refused rather than sent to the
+    server's active project. The server's active project is never changed.
+
     Parameters
     ----------
     task_description : str
         Natural language description of the tasks to create
     board_name : Optional[str]
-        Board name to use. If not provided, uses the active project's board.
+        Board name to use. If not provided, uses the project's own board.
         If the board doesn't exist, it will be created.
     project_name : Optional[str]
-        Project name to use. If not provided, uses the active project.
+        The name ``create_project`` replied with, or the registered name
+        ``list_projects`` shows. A name more than one project carries is
+        refused; pass ``project_id``.
     options : Optional[Dict[str, Any]]
         Optional configuration:
         - complexity: "prototype", "standard" (default), "enterprise"
@@ -1896,6 +1906,10 @@ async def create_tasks(
         - create_board: bool - Force create new board (default: False)
     state : Any
         Marcus server state instance
+    project_id : Optional[str]
+        The registry id ``create_project`` replied with.
+    agent_id : Optional[str]
+        A registered agent; the cards go to the project it registered to.
 
     Returns
     -------
@@ -1919,9 +1933,10 @@ async def create_tasks(
 
     Examples
     --------
-    Create tasks on active project's active board:
+    Create tasks on the project an agent is registered to:
         >>> create_tasks(
-        ...     task_description="Add user authentication with OAuth2"
+        ...     task_description="Add user authentication with OAuth2",
+        ...     agent_id="planner-1",
         ... )
 
     Create tasks on specific project and board:
@@ -1953,41 +1968,40 @@ async def create_tasks(
     if "decomposer" not in options and "project_root" not in options:
         options = {**options, "decomposer": "feature_based"}
 
-    # Get or validate project
-    if project_name:
-        # Select the specified project
-        from .project_management import select_project
+    # Issue #1014, ADR-0013 K6: the project is the one the caller names.
+    # It used to be the server's active project (whichever was created or
+    # switched to last), and a call by name *switched* the active project
+    # for every caller; on a server holding several projects a card meant
+    # for one landed on another with a success reply.
+    found = await resolve_caller_project(
+        state,
+        tool="create_tasks",
+        require=True,
+        project_id=project_id,
+        agent_id=agent_id,
+        project_name=project_name,
+    )
+    if found.error is not None:
+        return found.error
+    current_project = found.project
+    assert current_project is not None  # resolved, since require=True
 
-        select_result = await select_project(
-            state, {"name": project_name, "board_name": board_name}
-        )
-        if not select_result.get("success"):
-            return select_result
-    else:
-        # Use active project
-        active_project = await state.project_registry.get_active_project()
-        if not active_project:
-            return {
-                "success": False,
-                "error": "No active project. Please select a project first.",
-                "hint": "Use select_project or provide name parameter",
-            }
-
-    # Get current project info
-    current_project = await state.project_registry.get_active_project()
-    if not current_project:
+    # The project's own board, opened without switching to it.
+    board = await state.project_manager.get_project_board(current_project.id)
+    if board is None:
         return {
             "success": False,
-            "error": "Failed to get current project",
+            "error": (
+                f"create_tasks: the board of project {current_project.id!r} "
+                "could not be opened"
+            ),
+            "error_code": "board_unavailable",
         }
-
-    # Handle board selection/creation
-    kanban_client = await state.project_manager.get_kanban_client()
-    if not kanban_client:
-        return {
-            "success": False,
-            "error": "No kanban client available",
-        }
+    kanban_client = board[0]
+    active_project = await state.project_registry.get_active_project()
+    target_is_active = (
+        active_project is not None and active_project.id == current_project.id
+    )
 
     # A seeded list (the runner-side curator's one task per corroborated
     # subject) must reach the board as written or be refused whole, the
@@ -2015,19 +2029,19 @@ async def create_tasks(
             if getattr(t, "project_id", None) == current_project.id
         ]
     _tasks_rejection = _validate_tasks_option(
-        options, project_name or "active project", existing_tasks=existing_tasks
+        options, current_project.name, existing_tasks=existing_tasks
     )
     if _tasks_rejection is not None:
         return _tasks_rejection
     # Codex P2 on PR #919: the board is shared across projects, so a
     # supplied id is also checked against cards outside this project.
     _collision = await _reject_seed_ids_already_on_the_board(
-        kanban_client, options, project_name or "active project"
+        kanban_client, options, current_project.name
     )
     if _collision is not None:
         return _collision
 
-    project_id = current_project.provider_config.get("project_id")
+    provider_project_id = current_project.provider_config.get("project_id")
     board_id = current_project.provider_config.get("board_id")
     current_board_name = current_project.provider_config.get("board_name")
 
@@ -2038,7 +2052,7 @@ async def create_tasks(
             # Create new board
             try:
                 new_board = await kanban_client.create_board(
-                    project_id=project_id, name=board_name
+                    project_id=provider_project_id, name=board_name
                 )
                 board_id = new_board.get("id")
             except Exception as e:
@@ -2049,7 +2063,7 @@ async def create_tasks(
         else:
             # Try to find existing board by name
             try:
-                boards = await kanban_client.list_boards(project_id=project_id)
+                boards = await kanban_client.list_boards(project_id=provider_project_id)
                 matching_board = next(
                     (b for b in boards if b.get("name") == board_name), None
                 )
@@ -2119,7 +2133,11 @@ async def create_tasks(
             # registered to, the same id create_project backfills.
             creator.active_project_id = current_project.id
             created = await creator.create_tasks_on_board(seeded)
-            if hasattr(state, "refresh_project_state"):
+            # The server's in-memory state belongs to the active project;
+            # a card on another project is read from that project's own
+            # board when it is asked about, so only the active one is
+            # refreshed here.
+            if target_is_active and hasattr(state, "refresh_project_state"):
                 try:
                     await state.refresh_project_state()
                 # The tasks are on the board either way; a failed refresh is
@@ -2132,7 +2150,7 @@ async def create_tasks(
                 "success": True,
                 "tasks_created": len(created),
                 "board": {
-                    "project_id": project_id,
+                    "project_id": provider_project_id,
                     "board_id": board_id,
                     "board_name": board_name or current_board_name,
                 },
@@ -2167,7 +2185,7 @@ async def create_tasks(
             "success": True,
             "tasks_created": result.get("tasks_created", 0),
             "board": {
-                "project_id": project_id,
+                "project_id": provider_project_id,
                 "board_id": board_id,
                 "board_name": board_name or current_board_name,
             },
