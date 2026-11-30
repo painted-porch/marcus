@@ -142,17 +142,21 @@ class ProcessGuard:
         self._attempts.append(described)
         raise ProcessStartedInUnitTest(refusal_message(self._test_id, [described]))
 
-    def wrap(self, start: Callable[..., Any]) -> Callable[..., Any]:
+    def wrap(
+        self, start: Callable[..., Any], keyword: str = "command"
+    ) -> Callable[..., Any]:
         """Return ``start`` guarded: checked before it runs.
 
-        The command is taken from the first positional argument after
-        ``self`` for ``Popen.__init__`` and the first for ``os.system``;
-        :meth:`wrap_method` handles the ``self`` case.
+        Every argument is passed through unchanged. The command is read
+        from the first positional argument, or from ``keyword`` when it is
+        passed by name, as in ``os.system(command=...)``.
 
         Parameters
         ----------
         start : Callable[..., Any]
-            A function whose first argument is the command.
+            A function whose first parameter is the command.
+        keyword : str
+            That parameter's name.
 
         Returns
         -------
@@ -161,20 +165,29 @@ class ProcessGuard:
         """
 
         @functools.wraps(start)
-        def guarded(command: Any, *args: Any, **kwargs: Any) -> Any:
-            self.check(command)
-            return start(command, *args, **kwargs)
+        def guarded(*args: Any, **kwargs: Any) -> Any:
+            self.check(args[0] if args else kwargs.get(keyword))
+            return start(*args, **kwargs)
 
         return guarded
 
-    def wrap_method(self, start: Callable[..., Any]) -> Callable[..., Any]:
+    def wrap_method(
+        self, start: Callable[..., Any], keyword: str = "args"
+    ) -> Callable[..., Any]:
         """Return the method ``start`` guarded: checked before it runs.
+
+        Every argument is passed through unchanged, so ``Popen(args=[...])``
+        works as it does without the guard (Codex P2 on PR #1021). The
+        command is read from the first argument after ``self``, or from
+        ``keyword`` when it is passed by name.
 
         Parameters
         ----------
         start : Callable[..., Any]
-            A method whose first argument after ``self`` is the command,
+            A method whose first parameter after ``self`` is the command,
             such as ``subprocess.Popen.__init__``.
+        keyword : str
+            That parameter's name; ``args`` for ``Popen``.
 
         Returns
         -------
@@ -183,8 +196,8 @@ class ProcessGuard:
         """
 
         @functools.wraps(start)
-        def guarded(instance: Any, command: Any, *args: Any, **kwargs: Any) -> Any:
-            self.check(command)
-            return start(instance, command, *args, **kwargs)
+        def guarded(*args: Any, **kwargs: Any) -> Any:
+            self.check(args[1] if len(args) > 1 else kwargs.get(keyword))
+            return start(*args, **kwargs)
 
         return guarded

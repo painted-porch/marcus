@@ -152,6 +152,58 @@ class TestProcessGuard:
         # Assert
         assert (seen, guard.take_unreported()) == ([], ["git log"])
 
+    def test_wrap_method_passes_a_keyword_command_through_when_disarmed(
+        self,
+    ) -> None:
+        """``Popen(args=[...])`` is valid; the disarmed wrapper must accept it."""
+        # Arrange
+        seen: List[Any] = []
+
+        def init(instance: Any, args: Any, **kwargs: Any) -> None:
+            seen.append(args)
+
+        guarded = ProcessGuard().wrap_method(init, keyword="args")
+
+        # Act
+        guarded("popen-self", args=["git", "log"], cwd="/work")
+
+        # Assert
+        assert seen == [["git", "log"]]
+
+    def test_wrap_method_refuses_and_records_a_keyword_command(self) -> None:
+        """An armed guard sees ``Popen(args=[...])`` too, so it cannot slip past."""
+        # Arrange
+        seen: List[Any] = []
+
+        def init(instance: Any, args: Any, **kwargs: Any) -> None:
+            seen.append(args)
+
+        guard = ProcessGuard()
+        guarded = guard.wrap_method(init, keyword="args")
+        guard.arm("tests/unit/test_x.py::test_y")
+
+        # Act
+        with pytest.raises(ProcessStartedInUnitTest):
+            guarded("popen-self", args=["git", "log"])
+
+        # Assert
+        assert (seen, guard.take_unreported()) == ([], ["git log"])
+
+    def test_wrap_refuses_and_records_a_keyword_command(self) -> None:
+        """``os.system(command=...)`` is seen as well as the positional form."""
+        # Arrange
+        fake = _FakeStart()
+        guard = ProcessGuard()
+        start = guard.wrap(fake, keyword="command")
+        guard.arm("tests/unit/test_x.py::test_y")
+
+        # Act
+        with pytest.raises(ProcessStartedInUnitTest):
+            start(command="echo hi")
+
+        # Assert
+        assert (fake.started, guard.take_unreported()) == ([], ["echo hi"])
+
     def test_long_commands_are_shortened_in_the_message(self) -> None:
         """A huge command line is cut so the failure stays readable."""
         # Arrange

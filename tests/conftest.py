@@ -162,9 +162,9 @@ def _block_external_network(
 # while a unit test runs, so integration tests start processes freely (#1020).
 _PROCESS_GUARD = ProcessGuard()
 subprocess.Popen.__init__ = _PROCESS_GUARD.wrap_method(  # type: ignore[method-assign]
-    subprocess.Popen.__init__
+    subprocess.Popen.__init__, keyword="args"
 )
-os.system = _PROCESS_GUARD.wrap(os.system)
+os.system = _PROCESS_GUARD.wrap(os.system, keyword="command")
 
 
 def _is_unit_test(item: pytest.Item) -> bool:
