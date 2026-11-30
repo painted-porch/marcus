@@ -1998,6 +1998,10 @@ class TestWorktreeResolutionOnRecovery:
     def _make_state(self, project_root: str) -> Mock:
         state = Mock()
         state.task_artifacts = {}
+        # No assignment, so no baseline commit: evidence comes from a scan
+        # of the worktree, not ``git diff`` (a Mock baseline ran real git,
+        # #1020).
+        state.agent_tasks = {}
         state.kanban_client = Mock()
         state.kanban_client._load_workspace_state.return_value = {
             "project_root": project_root

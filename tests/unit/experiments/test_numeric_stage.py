@@ -324,6 +324,22 @@ def raw_nass(tmp_path):
     pathlib.Path
         Path to the parquet file.
     """
+    return _write_raw_nass(tmp_path)
+
+
+def _write_raw_nass(directory):
+    """Write the small USDA-shaped extract into ``directory``.
+
+    Parameters
+    ----------
+    directory : pathlib.Path
+        Folder to write ``src.parquet`` into.
+
+    Returns
+    -------
+    pathlib.Path
+        Path to the parquet file.
+    """
     rng = np.random.default_rng(11)
     rows = []
     counties = [
@@ -361,7 +377,7 @@ def raw_nass(tmp_path):
             "unit": "BU / ACRE",
         }
     )
-    path = tmp_path / "src.parquet"
+    path = directory / "src.parquet"
     pd.DataFrame(rows).to_parquet(path)
     return path
 
@@ -424,33 +440,40 @@ class TestFeatureBuilding:
             assert group["year"].min() > src["year"].min()
 
 
+@pytest.mark.allows_subprocess(
+    reason="scikit-learn counts physical CPU cores once per process with sysctl or lscpu"
+)
 class TestEvaluation:
     """Prediction is held out by year, never by random split."""
 
+    @pytest.fixture(scope="class")
+    def predictions(self, tmp_path_factory):
+        """Fit the model once for the class; each fit takes about a second.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Held-out predictions for 2018 to 2020.
+        """
+        from runners.numeric_stage import (
+            build_features,
+            fit_and_predict,
+            load_source,
+        )
+
+        raw = _write_raw_nass(tmp_path_factory.mktemp("nass"))
+        return fit_and_predict(build_features(load_source(raw)), (2018, 2020), 1)
+
     @pytest.mark.unit
-    def test_only_held_out_years_are_returned(self, raw_nass):
+    def test_only_held_out_years_are_returned(self, predictions):
         """Rows outside the test window do not appear in the result."""
-        from runners.numeric_stage import (
-            build_features,
-            fit_and_predict,
-            load_source,
-        )
-
-        got = fit_and_predict(build_features(load_source(raw_nass)), (2018, 2020), 1)
-        assert got["year"].between(2018, 2020).all()
+        assert predictions["year"].between(2018, 2020).all()
 
     @pytest.mark.unit
-    def test_errors_are_computed_as_percentages(self, raw_nass):
+    def test_errors_are_computed_as_percentages(self, predictions):
         """Every held-out row carries a non-negative percentage error."""
-        from runners.numeric_stage import (
-            build_features,
-            fit_and_predict,
-            load_source,
-        )
-
-        got = fit_and_predict(build_features(load_source(raw_nass)), (2018, 2020), 1)
-        assert (got["ape"] >= 0).all()
-        assert "predicted" in got.columns
+        assert (predictions["ape"] >= 0).all()
+        assert "predicted" in predictions.columns
 
 
 class TestStagingEntryPoint:

@@ -2,11 +2,13 @@
 
 Verifies that marcus_mcp is importable as a top-level module
 and that the CLI entry point is correctly configured.
+
+The tests in this module that start real processes live in
+``tests/integration/local_processes/marcus_mcp/test_package_discovery.py``
+(#1020).
 """
 
 import importlib
-import subprocess
-import sys
 
 import pytest
 
@@ -38,16 +40,3 @@ class TestPackageDiscovery:
         assert (
             spec is not None
         ), "src.marcus_mcp should still be importable for backward compatibility."
-
-    @pytest.mark.unit
-    def test_cli_entry_point_resolves(self) -> None:
-        """Test that the marcus CLI entry point module is importable."""
-        result = subprocess.run(
-            [sys.executable, "-c", "from src.marcus_mcp.server import main"],
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode == 0, (
-            f"CLI entry point src.marcus_mcp.server:main should be importable. "
-            f"stderr: {result.stderr}"
-        )

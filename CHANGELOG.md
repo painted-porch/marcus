@@ -122,6 +122,13 @@ The nightly end-to-end job had failed every night, because its one always-red mu
 `develop` carries `main`'s `.github/workflows/tests.yml`.
 All 2,173 unit tests that lacked the `unit` marker, and so never ran on a pull request, carry it; 18 empty placeholder tests are deleted; and a collection that holds an unmarked test under `tests/unit/` now fails and names the file.
 `ProgressReporter` takes an `update_delay` (default 0.5 seconds, unchanged).
+- Unit tests start no processes (#1020).
+The 73 unit tests that ran real `git`, `bash` or a shell moved to `tests/integration/local_processes/`, which the pull-request job `Internal Integration Tests` runs; 7 more that started `git` only by accident now mock it, and 1 is marked as allowing the process scikit-learn starts on its own.
+A unit test that starts a process now fails and names the command, even when the code under test catches the error.
+The unit suite went from 132 to 28 seconds.
+No test sends telemetry any more: the integration tests had posted real events to the product's PostHog project on every run.
+No unit test loads the optional `sentence-transformers` model, so a developer machine takes CI's path.
+`build_session_script` takes `reap_grace_seconds` and `chore_gap_seconds` (defaults 1 and 2 seconds, unchanged).
 
 ### Changed
 - The rescue sweep lands one task's work, not a whole session branch (#796, ADR-0012 D2).

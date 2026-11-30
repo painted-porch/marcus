@@ -6,7 +6,7 @@ import os
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional, Union, cast
+from typing import Any, Dict, Iterator, List, Optional, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 from src.core.models import Priority, Task, TaskStatus, WorkerStatus

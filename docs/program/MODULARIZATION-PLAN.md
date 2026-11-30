@@ -45,11 +45,12 @@ These were decided by Lawrence Gray and are not open for re-decision by a sessio
 | 2026-11-29 | #942's scope is amended: every kernel release passes a release checklist (contract and unit suites, the nightly Test Suite green on `main` and `develop`, every extension's zero-spend rehearsal, and one real software-building run against a baseline recorded before Track C), and a release is cut at the end of every Track C step. |
 | 2026-11-29 | #1017 is inserted as step 3, before the contract tests (#940): the nightly end-to-end must-pass test stops depending on a local `config_marcus.json` and an AI key, and `develop` gets `main`'s `tests.yml`. The nightly Test Suite has failed every night, so the contract suite must land on a run that is already green. The order is 73 steps. |
 | 2026-11-29 | The 2,173 unit tests with no `unit` marker, which ran only nightly and never on a pull request, are folded into #1017, with a guard test that keeps new files marked. |
+| 2026-11-30 | #1020 is inserted as step 4, before the contract tests (#940): the 81 unit tests that start a real process (`git`, `bash`, a shell) move to `tests/integration/`, which the pull-request job still runs, and a guard makes any process started from a unit test fail. 30 of them took 71 of the unit suite's 132 seconds. The order is 74 steps. |
 
 ## The order
 
-The program is one sequence of 73 steps, done one at a time.
-Each step's position is the Program board's `Order` field, a number from 1 to 73.
+The program is one sequence of 74 steps, done one at a time.
+Each step's position is the Program board's `Order` field, a number from 1 to 74.
 Only the lowest-numbered step that is not Done is at Resume now; every later step is Blocked until the one before it is Done.
 Each step's issue says which step comes before it.
 
@@ -88,6 +89,7 @@ Track A comes first because every project moved in Track B has to pin a kernel r
 | [#939](https://github.com/painted-porch/marcus/issues/939) | A1: write the contract as a versioned spec | 2 to 3 |
 | [#1014](https://github.com/painted-porch/marcus/issues/1014) | `create_tasks` and `get_project_status` act on the caller's project, contract 2.0.0 (inserted 2026-11-29) | 1 to 2 |
 | [#1017](https://github.com/painted-porch/marcus/issues/1017) | CI runs what we think it runs: the nightly end-to-end must-pass test runs without a local config file or AI key, `develop` gets `main`'s `tests.yml`, and every unit test carries the `unit` marker (inserted 2026-11-29) | 1 to 2 |
+| [#1020](https://github.com/painted-porch/marcus/issues/1020) | Unit tests start no processes: the tests that run real `git`, `bash` or a shell move to the integration suite, and a guard keeps them out (inserted 2026-11-30) | 1 to 2 |
 | [#940](https://github.com/painted-porch/marcus/issues/940) | A2: a contract test suite, and CI that notices drift | 2 to 3 |
 | [#941](https://github.com/painted-porch/marcus/issues/941) | A3: remove the kernel's built-in task-type names | 1 |
 | [#942](https://github.com/painted-porch/marcus/issues/942) | A4: cut a release that passes the release checklist; every project pins releases, not commits (scope amended 2026-11-29) | 2 to 3 |
