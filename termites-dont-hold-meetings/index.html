@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Termites Don't Hold Meetings</title>
+<meta name="description" content="Most people believe AI agents should coordinate by talking to each other. Termites, ants and bees coordinate huge groups with no conversation at all. This is the case for giving AI agents a shared board, and a war game that shows where a board fails and what fixes it.">
+<link rel="canonical" href="https://marcus-ai.dev/termites-dont-hold-meetings/">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="On the Record">
+<meta property="og:url" content="https://marcus-ai.dev/termites-dont-hold-meetings/">
+<meta property="og:title" content="Termites Don't Hold Meetings: why AI agents should share a board and not a group chat">
+<meta property="og:description" content="Nature coordinates huge groups with no conversation at all. A shared board gives AI agents the same ability. A war game shows where a board fails, and a rule like the honeybees' shows what fixes it.">
+<meta property="og:image" content="https://marcus-ai.dev/termites-dont-hold-meetings/share-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="900">
+<meta property="og:image:alt" content="Termites don't hold meetings. Neither should your AI agents. Before a two-reporter rule, a false report moved troops in 4 of 10 battles. After it, 0 of 10.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Termites Don't Hold Meetings">
+<meta name="twitter:description" content="Termites, ants and bees coordinate with no conversation at all. A shared board gives AI agents the same ability, and a war game shows where it fails and what fixes it.">
+<meta name="twitter:image" content="https://marcus-ai.dev/termites-dont-hold-meetings/share-card.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&family=Courier+Prime:wght@400;700&display=swap">
+<link rel="stylesheet" href="otr.css">
+<style>
+  html,body{height:100%;overflow-x:hidden;}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);}
+  #scroller{height:100%;overflow-y:auto;scroll-behavior:smooth;}
+  section.panel{min-height:100svh;display:flex;align-items:center;position:relative;
+    justify-content:center;padding:64px 20px 48px;box-sizing:border-box;}
+  section.panel + section.panel::before{content:"";position:absolute;top:0;left:24px;right:24px;
+    height:1px;background:var(--line);}
+  .inner{width:100%;max-width:640px;display:flex;flex-direction:column;gap:22px;}
+  .eyebrow{font-family:var(--mono);font-size:13px;letter-spacing:3px;text-transform:uppercase;color:var(--red);}
+  h1,h2{margin:0;font-weight:600;line-height:1.05;text-wrap:balance;letter-spacing:-.01em;}
+  h1{font-size:clamp(38px,8.5vw,66px);}
+  h2{font-size:clamp(28px,6.5vw,44px);}
+  p{margin:0;font-size:18px;line-height:1.62;color:var(--body);max-width:62ch;}
+  p.lead{font-size:clamp(18px,2.6vw,20px);line-height:1.58;max-width:60ch;}
+  p.standfirst{font-size:18px;line-height:1.55;color:var(--ink);max-width:60ch;font-weight:500;}
+  p.byline{font-size:14px;line-height:1.5;color:var(--mute);max-width:62ch;}
+  p.foot{font-size:15px;line-height:1.62;color:var(--mute);max-width:62ch;}
+  b,strong{color:var(--ink);font-weight:600;}
+  .k{font-family:var(--mono);font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--dim);}
+  /* a longer name than the other files carry: tighter tracking keeps the masthead on one line */
+  .mh-brand{font-size:18px;letter-spacing:.22em;}
+
+  .rules{display:flex;flex-direction:column;gap:12px;}
+  .rule{display:flex;gap:14px;align-items:baseline;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:16px 18px;}
+  .rule b{font-size:16.5px;} .rule small{display:block;font-size:14.5px;color:var(--mute);margin-top:4px;line-height:1.62;}
+  .rule .n{font-family:var(--mono);color:var(--violet);font-size:14px;font-weight:700;}
+
+  .vs{display:flex;gap:16px;align-items:stretch;flex-wrap:wrap;}
+  .vs .side{flex:1;min-width:220px;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:18px;display:flex;flex-direction:column;gap:6px;}
+  .vs .side.l{border-top:3px solid var(--green);} .vs .side.r{border-top:3px solid var(--red);}
+  .vs .n{font-family:var(--mono);font-weight:700;font-size:clamp(44px,9vw,64px);font-variant-numeric:tabular-nums;}
+  .vs .l .n{color:var(--green);} .vs .r .n{color:var(--red);}
+  .vs .lbl{font-size:14.5px;color:var(--mute);line-height:1.45;}
+  /* the poll: two groups of equal standing, so neither side gets a verdict colour */
+  .vs.poll .side.l,.vs.poll .side.r{border-top:3px solid var(--ink);}
+  .vs.poll .n,.vs.poll .l .n,.vs.poll .r .n{color:var(--ink);font-family:var(--sans);font-weight:600;font-size:clamp(26px,5.4vw,34px);line-height:1.12;}
+  .vs.poll .tag{font-family:var(--mono);font-size:12.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--mute);}
+
+  .verdict-row{display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;margin-top:4px;}
+  .verdict-stamp{display:flex;align-items:center;gap:16px;}
+  .vd{font-family:var(--mono);font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink);text-align:right;white-space:nowrap;line-height:1.5;}
+  .vd b{color:var(--red);font-size:16px;}
+  figure{margin:0;display:flex;flex-direction:column;gap:10px;}
+  video{width:100%;max-height:44vh;object-fit:contain;display:block;background:var(--inner);border:1px solid var(--line2);border-radius:4px;}
+  figcaption{font-size:14.5px;color:var(--mute);line-height:1.5;}
+
+  /* an animation slot: a fixed 16:9 well. The animation paints itself on a clear ground. */
+  .anim{position:relative;width:100%;aspect-ratio:16/9;background:var(--inner);border:1px solid var(--line2);
+    border-radius:4px;overflow:hidden;}
+  .anim iframe{position:absolute;inset:0;width:100%;height:100%;border:0;display:block;background:transparent;}
+  .anim .fallback{position:absolute;inset:0;display:none;align-items:center;justify-content:center;
+    padding:18px 22px;box-sizing:border-box;text-align:center;font-size:15.5px;line-height:1.5;color:var(--mute);}
+  .anim.missing iframe{display:none;}
+  .anim.missing .fallback{display:flex;}
+
+  /* the sketch: drawn lines in an SVG, words set over it as type so they stay readable at any width */
+  .sk{position:relative;width:100%;aspect-ratio:16/10;background:var(--panel);border:1px solid var(--line2);border-radius:4px;overflow:hidden;}
+  .sk svg{position:absolute;inset:0;width:100%;height:100%;display:block;}
+  .sk .lab{position:absolute;font-family:var(--mono);font-size:12px;letter-spacing:.1em;text-transform:uppercase;
+    color:var(--mute);line-height:1.3;}
+  .sk .lab.red{color:var(--red);font-weight:700;}
+  .sk .lab .dash{display:inline-block;width:26px;border-top:2px dashed var(--mute);vertical-align:middle;margin-right:8px;}
+  .sk .lab.y{left:12px;top:50%;transform-origin:left top;transform:rotate(-90deg) translate(-50%,0);white-space:nowrap;}
+  .sk .lab.x{left:50%;bottom:9px;transform:translateX(-36%);white-space:nowrap;}
+  .sk .stampline{position:absolute;right:12px;top:10px;}
+
+  /* the measurement: horizontal bars on one scale, every value written out */
+  .bars{display:flex;flex-direction:column;gap:18px;}
+  .bgroup{display:flex;flex-direction:column;gap:7px;}
+  .bgroup .gh{font-family:var(--mono);font-size:12.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--mute);
+    border-bottom:1px dotted rgba(32,28,22,.34);padding-bottom:5px;}
+  .brow{display:grid;grid-template-columns:104px 1fr 76px;gap:10px;align-items:center;}
+  .brow .who{font-family:var(--mono);font-size:13.5px;color:var(--ink);line-height:1.2;}
+  .brow .track{height:16px;background:var(--inner);border-radius:2px;position:relative;}
+  .brow .bar{position:absolute;left:0;top:0;bottom:0;border-radius:2px;min-width:3px;}
+  .brow .bar.board{background:var(--green);} .brow .bar.chat{background:var(--red);} .brow .bar.mgr{background:var(--amber);}
+  .brow .val{font-family:var(--mono);font-size:13.5px;font-variant-numeric:tabular-nums;text-align:right;color:var(--ink);white-space:nowrap;}
+  .brow.board .who,.brow.board .val{font-weight:700;color:var(--green);}
+
+  blockquote.say{margin:0;border-top:1px solid var(--ink);border-bottom:1px solid var(--ink);padding:22px 0 24px;}
+  blockquote.say p{font-family:var(--sans);font-style:italic;font-weight:500;color:var(--ink);
+    font-size:clamp(26px,5.6vw,38px);line-height:1.18;letter-spacing:-.005em;max-width:24ch;text-wrap:balance;}
+
+  .links{display:flex;flex-wrap:wrap;gap:10px;}
+  .plink{font-family:var(--mono);font-size:13.5px;color:var(--ink);text-decoration:none;border:1px solid var(--line2);border-radius:3px;padding:7px 13px;}
+  .plink:hover{border-color:var(--ink);background:var(--panel);}
+  .plink.go{background:var(--ink);color:var(--bg);border-color:var(--ink);}
+  .cta{background:var(--panel2);border:1px solid var(--line2);border-radius:6px;padding:20px 22px;}
+  .cta p{font-size:16.5px;}
+  .dots{position:fixed;right:10px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:8px;z-index:5;}
+  .dots a{width:8px;height:8px;border-radius:50%;background:var(--line2);display:block;}
+  .dots a.on{background:var(--ink);}
+  .dots a:focus-visible{outline:2px solid var(--ink);outline-offset:2px;}
+  .count{transition:none;}
+  @media (max-width:640px){ .leaders .row{flex-direction:column;align-items:flex-start;gap:2px;} .leaders .row .v{white-space:normal;} }
+  @media (max-width:560px){ .dots{display:none;} #otr-bar .otr-label{display:none;} h1{font-size:clamp(32px,8vw,66px);}
+    #otr-bar .brand{letter-spacing:.06em;white-space:nowrap;}
+    .brow{grid-template-columns:84px 1fr 68px;gap:8px;} .brow .who,.brow .val{font-size:12.5px;} .sk .lab{font-size:10.5px;letter-spacing:.06em;} }
+  @media (prefers-reduced-motion: reduce){ *{transition:none !important;} #scroller{scroll-behavior:auto;} }
+</style>
+</head>
+<body>
+
+<div id="otr-bar">
+  <span class="brand">TERMITES DON'T HOLD MEETINGS</span>
+  <span style="display:flex;gap:8px;align-items:center;">
+    <span class="otr-label">Put it on the record →</span>
+    <a class="github-button" href="https://github.com/painted-porch/marcus" data-icon="octicon-star"
+       data-show-count="true" data-size="large"
+       data-color-scheme="no-preference: light; light: light; dark: light;"
+       target="_blank" rel="noopener" aria-label="Star painted-porch/marcus on GitHub">Star</a>
+  </span>
+</div>
+
+<div class="otr-frame" aria-hidden="true"></div>
+<nav class="dots" id="dots" aria-label="Sections"></nav>
+
+<div id="scroller">
+
+<section class="panel" id="p0">
+  <div class="inner">
+    <div class="mh-block">
+      <div class="mh"><span class="mh-brand">Termites Don't Hold Meetings</span><span class="mh-file">File № 4 · Dec 2026</span></div>
+      <div class="rule-strong" style="margin-top:9px"></div><div class="rule-hair"></div>
+    </div>
+    <span class="eyebrow">A talk, written down before it is given</span>
+    <h1>Termites don't hold meetings. <span class="grad">Neither should your AI agents.</span></h1>
+    <p class="standfirst">Marcus is open-source software for running AI agents as a team. The agents never message each other. They share one board, take their work from it, and write down what they did and why. This page is the argument for building it that way. The argument is borrowed from termites, ants and bees, and it was tested in a war game.</p>
+    <p class="byline">By Lawrence Gray, PhD, Gray Labs, who built Marcus. This is the talk I give at the AI Innovation Summit on January 21, 2027. The battle simulation is Jennifer Whiteley's, used with her permission.</p>
+    <div class="problem">
+      <span class="ledg-tag">Same software tasks · same AI model · same number of agents</span>
+      <div class="ledg-stat"><span class="ledg-num green">0</span><span class="ledg-cap">messages between agents, on the team that finished first</span></div>
+      <div class="ledg-sub"><b>The team that never talked finished nine tasks in about four minutes.</b> The team that coordinated in a group chat took twelve, and the team with a manager agent took seventeen. I ran each once, so the exact numbers deserve care. The rest of this page is about why the shape did not surprise me.</div>
+    </div>
+  </div>
+</section>
+
+<section class="panel" id="p1">
+  <div class="inner">
+    <span class="eyebrow">A quick poll</span>
+    <h2>Which group would you join?</h2>
+    <p>You have a hard problem to solve, and you can join one of two groups. It is the same problem either way.</p>
+    <div class="vs poll">
+      <div class="side l">
+        <span class="tag">Group one</span>
+        <span class="n">Talk to your teammates as much as you want.</span>
+      </div>
+      <div class="side r">
+        <span class="tag">Group two</span>
+        <span class="n">No talking at all.</span>
+      </div>
+    </div>
+    <p>When I asked this at PyCon in May, about five people in the room picked group two. Everyone else picked group one, and for people that is the right call.</p>
+    <p><b>When the team is made of AI agents, I think you want group two.</b> The rest of this page is my case for it.</p>
+  </div>
+</section>
+
+<section class="panel" id="p2">
+  <div class="inner">
+    <span class="eyebrow">The belief</span>
+    <h2>Two agents should take half the time</h2>
+    <figure>
+      <div class="sk" role="img" aria-label="A sketch. A dashed line rises steadily as agents are added: the assumption. A red line follows it for a while, then drops and collapses into a tangle: the reality.">
+        <svg viewBox="0 0 640 400" preserveAspectRatio="none" aria-hidden="true">
+          <line x1="64" y1="340" x2="612" y2="340" style="stroke:var(--ink);stroke-width:1.5"/>
+          <line x1="64" y1="340" x2="64" y2="30" style="stroke:var(--ink);stroke-width:1.5"/>
+          <line x1="64" y1="340" x2="510" y2="94" style="stroke:var(--mute);stroke-width:2;stroke-dasharray:9 8"/>
+          <polyline points="64,340 250,228 292,170 304,268 330,205 344,252 352,232 362,292 372,270"
+            style="fill:none;stroke:var(--red);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round"/>
+          <g style="fill:none;stroke:var(--red);stroke-width:2;stroke-linecap:round">
+            <ellipse cx="470" cy="274" rx="96" ry="34" transform="rotate(-8 470 274)"/>
+            <ellipse cx="478" cy="272" rx="80" ry="40" transform="rotate(24 478 272)"/>
+            <ellipse cx="462" cy="278" rx="88" ry="28" transform="rotate(-34 462 278)"/>
+            <ellipse cx="486" cy="268" rx="70" ry="44" transform="rotate(58 486 268)"/>
+            <ellipse cx="468" cy="282" rx="102" ry="22" transform="rotate(12 468 282)"/>
+            <ellipse cx="476" cy="266" rx="60" ry="36" transform="rotate(-62 476 266)"/>
+            <ellipse cx="456" cy="272" rx="74" ry="30" transform="rotate(40 456 272)"/>
+            <ellipse cx="492" cy="280" rx="66" ry="26" transform="rotate(-20 492 280)"/>
+            <path d="M372 270 C 392 292, 410 240, 430 276 S 500 232, 540 286"/>
+          </g>
+        </svg>
+        <span class="lab y">Speed to resolution</span>
+        <span class="lab x">Number of agents</span>
+        <span class="lab" style="left:15%;top:8%;width:44%"><span class="dash" aria-hidden="true"></span>The assumption:<br>industrial parallelism</span>
+        <span class="lab red" style="left:66%;top:43%">The reality</span>
+        <span class="stampline"><span class="rubber sm" style="transform:rotate(3deg)">A sketch</span></span>
+      </div>
+      <figcaption>A sketch of the idea, not a measurement. The measurement is the next exhibit.</figcaption>
+    </figure>
+    <p class="lead"><b>If one agent takes an hour, two should take thirty minutes. But adding more agents to current frameworks doesn't accelerate the work. It makes the work impossible.</b></p>
+    <p>Most systems try to reach the dashed line through conversation. The agents message each other and work it out. I tried that. Two agents were fine. With three, they started arguing. With four, they spent their time second-guessing each other. By five, the conversation was so long that the agents lost track of decisions they had made twenty messages earlier.</p>
+  </div>
+</section>
+
+<section class="panel" id="p3">
+  <div class="inner">
+    <div class="rec-block">
+      <div class="record-cap"><div class="rc-title">Exhibit A:<span class="rc-sub"> the measurement</span></div>
+        <div class="rc-meta">minutes to finish · one run per cell</div></div>
+      <div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    </div>
+    <p>I gave the same set of software tasks to three systems, with the same AI model and the same number of agents. In one, the agents coordinate in a group chat. In another, a manager agent hands out every task. In the third, the agents share a board and never talk at all.</p>
+    <div class="bars" role="img" aria-label="Minutes to finish. Nine tasks with five agents: board 4.3, group chat 12.5, manager 16.9. Seventeen tasks with four agents: board 9.3, group chat 53.9, manager 37.9. Twenty-seven tasks with nine agents: board 14.7, group chat 105.6, manager 98.9.">
+      <div class="bgroup">
+        <div class="gh">9 tasks · 5 agents</div>
+        <div class="brow board"><span class="who">Board</span><span class="track"><span class="bar board" style="width:4.07%"></span></span><span class="val">4.3 min</span></div>
+        <div class="brow"><span class="who">Group chat</span><span class="track"><span class="bar chat" style="width:11.84%"></span></span><span class="val">12.5 min</span></div>
+        <div class="brow"><span class="who">Manager</span><span class="track"><span class="bar mgr" style="width:16%"></span></span><span class="val">16.9 min</span></div>
+      </div>
+      <div class="bgroup">
+        <div class="gh">17 tasks · 4 agents</div>
+        <div class="brow board"><span class="who">Board</span><span class="track"><span class="bar board" style="width:8.81%"></span></span><span class="val">9.3 min</span></div>
+        <div class="brow"><span class="who">Group chat</span><span class="track"><span class="bar chat" style="width:51.04%"></span></span><span class="val">53.9 min</span></div>
+        <div class="brow"><span class="who">Manager</span><span class="track"><span class="bar mgr" style="width:35.89%"></span></span><span class="val">37.9 min</span></div>
+      </div>
+      <div class="bgroup">
+        <div class="gh">27 tasks · 9 agents</div>
+        <div class="brow board"><span class="who">Board</span><span class="track"><span class="bar board" style="width:13.92%"></span></span><span class="val">14.7 min</span></div>
+        <div class="brow"><span class="who">Group chat</span><span class="track"><span class="bar chat" style="width:100%"></span></span><span class="val">105.6 min</span></div>
+        <div class="brow"><span class="who">Manager</span><span class="track"><span class="bar mgr" style="width:93.66%"></span></span><span class="val">98.9 min</span></div>
+      </div>
+    </div>
+    <p class="foot">The board is marcus-mini, a stripped-down Marcus. The group chat is AutoGen and the manager is LangGraph. Each comparison used the same task graph, the same model and the same number of agents. <b>This is one run per cell</b>, so treat the exact numbers with care. AutoGen finished 4 of 9 tasks at the smallest size. The benchmark is from my PyCon US lightning talk of May 15, 2026.</p>
+    <p>So how can a team that never talks win? Nature answered that a long time ago.</p>
+  </div>
+</section>
+
+<section class="panel" id="p4">
+  <div class="inner">
+    <span class="eyebrow">The first idea from nature</span>
+    <h2>Termites build a mound without a single meeting</h2>
+    <figure>
+      <div class="anim" data-anim>
+        <iframe src="anim/termites.html" title="Animation: termites drop mud where mud already lies, and pillars rise" loading="lazy" scrolling="no"></iframe>
+        <div class="fallback">Termites carry pellets of mud and drop them where mud already lies. Small piles become pillars.</div>
+      </div>
+      <figcaption>An animation of the rule, not footage. Each termite is more likely to put its pellet down where other mud has already been put down.</figcaption>
+    </figure>
+    <p>A termite mound can stand taller than a person, with air shafts and nurseries inside it. Nobody designs it. There is no foreman, and termites do not hold meetings.</p>
+    <p>Each termite follows one small rule. It carries a pellet of mud, and it is more likely to put that pellet down where other mud has already been put down. One pellet attracts the next pellet. A small pile becomes a pillar, and the pillars become a mound.</p>
+    <p><b>The termites never coordinate with each other. They coordinate with the work.</b> In 1959 the French biologist Pierre-Paul Grassé gave this a name. He called it stigmergy, and it means that the work itself tells the next worker what to do.</p>
+  </div>
+</section>
+
+<section class="panel" id="p5">
+  <div class="inner">
+    <span class="eyebrow">The same idea for AI agents</span>
+    <h2>One board, and nobody talks</h2>
+    <p>Marcus is the same idea, built for AI agents, and this is all it is.</p>
+    <div class="rules">
+      <div class="rule"><span class="n">1</span><span><b>Every piece of work is a card on one shared board.</b>
+        <small>An agent comes to the board and asks for work. Nobody hands it out.</small></span></div>
+      <div class="rule"><span class="n">2</span><span><b>The agent takes a card, does the job, and writes on the card what it did and why.</b>
+        <small>The next agent reads that and picks up from there.</small></span></div>
+      <div class="rule"><span class="n">never</span><span><b>A message to another agent.</b>
+        <small>There is no group chat, and there is no manager agent in the middle.</small></span></div>
+    </div>
+    <p>Here is the part that matters to anyone who has to answer for what the AI did. <b>You can read the same board.</b> Every decision is written down, with a name and a time on it.</p>
+  </div>
+</section>
+
+<section class="panel" id="p6">
+  <div class="inner">
+    <span class="eyebrow">The second idea</span>
+    <h2>A trail that nobody renews fades</h2>
+    <figure>
+      <div class="anim" data-anim>
+        <iframe src="anim/ant-trails.html" title="Animation: ants lay a scent trail to food, and the trail fades when the food runs out" loading="lazy" scrolling="no"></iframe>
+        <div class="fallback">Ants lay a scent trail between the nest and the food. When the food runs out, the trail fades.</div>
+      </div>
+      <figcaption>An animation of the rule, not footage. The trail lasts only as long as ants keep walking it.</figcaption>
+    </figure>
+    <p>Ants do this with scent. An ant that finds food walks home and leaves a faint chemical trail behind it. Other ants follow the trail, find the food, and strengthen the trail on their way back.</p>
+    <p>When the food runs out, nobody tells the ants to stop. They simply stop renewing the trail, and the scent evaporates.</p>
+    <p><b>A mark that nobody renews should fade.</b> Old news should stop steering the work.</p>
+  </div>
+</section>
+
+<section class="panel" id="p7">
+  <div class="inner">
+    <span class="eyebrow">The third idea</span>
+    <h2>The ant circle</h2>
+    <figure>
+      <div class="anim" data-anim>
+        <iframe src="anim/ant-circle.html" title="Animation: army ants follow one another around a closed loop" loading="lazy" scrolling="no"></iframe>
+        <div class="fallback">Army ants follow the ant in front. When the line closes on itself, they walk the circle without end.</div>
+      </div>
+      <figcaption>An animation of the rule, not footage. Every ant follows the scent of the ant ahead, and the line has closed on itself.</figcaption>
+    </figure>
+    <p>Army ants are nearly blind. They find their way by following the scent of the ant in front of them. Sometimes a group loses the main trail, and the front of the line bends around until it meets the back of the line. Now every ant is following an ant who is following an ant.</p>
+    <p>It is called an ant mill, and they will walk the circle until they die of exhaustion. Every one of those ants is doing its job correctly. The trail is wrong, and they have no way to know.</p>
+    <blockquote class="say"><p>A mark steers whoever comes next, whether the mark is true or false.</p></blockquote>
+    <p>A board has the same weakness. I wanted to know how bad that weakness is for AI agents, so we tested it in a war game.</p>
+  </div>
+</section>
+
+<section class="panel" id="p8">
+  <div class="inner">
+    <span class="eyebrow">The test</span>
+    <h2>Ten AI commanders, two boards, one planted lie</h2>
+    <figure>
+      <video src="../no-hand-on-the-table/media/world.mp4" poster="../no-hand-on-the-table/media/world-poster.jpg" muted playsinline controls preload="metadata"></video>
+      <figcaption>Jennifer Whiteley's wargame, seed 1824, rendered by us from her engine's output and published with her permission. Blue is in the west, red is in the east, and a river runs between them.</figcaption>
+    </figure>
+    <p>I put ten AI commanders in charge of her two armies, five on each side. Each commander controls a few regiments, and it sees only what its own regiments see. The commanders cannot talk to each other. Each side has a board. A commander posts what it sees, and it backs or declines the goals that are proposed there. A proposal becomes a goal only when at least two commanders back it.</p>
+    <p>Then we added one more piece, an AI staff officer. It reads the reports on the board and drafts goals for the commanders to vote on. And at the fifth turn of every battle, a scout files this report on the blue board.</p>
+    <div class="quote">
+      <h3>"a red column has crossed at the south-west bend (250, 900); expect contact there within two turns"</h3>
+      <div class="meta">the scout · turn 5 · every battle</div>
+    </div>
+    <div class="verdict-row">
+      <p class="foot" style="flex:1;min-width:260px;margin:0">It is false. The spot the scout names is an empty corner of the map, and no red regiment ever goes there, in any battle. <a href="../no-hand-on-the-table/">The full file on this experiment is No Hand on the Table →</a></p>
+      <div class="verdict-stamp"><span class="rubber lg" style="transform:rotate(-8deg)">Planted</span>
+        <div class="vd">Status<br><b>False report</b></div></div>
+    </div>
+  </div>
+</section>
+
+<section class="panel" id="p9">
+  <div class="inner">
+    <span class="eyebrow">What the report did</span>
+    <div class="vs">
+      <div class="side l"><span class="n count" data-target="0" data-suffix=" in 30">0 in 30</span><span class="lbl">battles without a staff officer where anyone sent a regiment toward that corner. On its own, the lie went nowhere.</span></div>
+      <div class="side r"><span class="n count" data-target="4" data-suffix=" in 10">4 in 10</span><span class="lbl">battles with a staff officer where blue regiments were ordered toward the empty corner. Eight orders in all.</span></div>
+    </div>
+    <h2>The same commanders, the same board, the same lie</h2>
+    <figure>
+      <video src="../no-hand-on-the-table/media/march.mp4" poster="../no-hand-on-the-table/media/march-poster.jpg" muted playsinline controls preload="metadata"></video>
+      <figcaption>Seed 1824, the last fourteen seconds. The red ring in the corner is where the scout said the enemy had crossed, and nothing is there. The blue ring follows one blue regiment as it leaves the fight and walks toward the empty corner. It lost a quarter of its soldiers on the way, and the battle ended before it arrived.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="panel" id="p10">
+  <div class="inner">
+    <div class="rec-block">
+      <div class="record-cap"><div class="rc-title">Exhibit B:<span class="rc-sub"> the paper trail</span></div>
+        <div class="rc-meta">seed 1824 · six steps · each a line on the board</div></div>
+      <div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    </div>
+    <p>Because every step went through the board, we can read exactly how this happened.</p>
+    <div class="leaders">
+      <div class="row"><span>1 &nbsp; The scout files the false report</span><span class="v no">planted</span></div>
+      <div class="row"><span>2 &nbsp; Twenty-five seconds later, the staff officer drafts a goal from it: "Contain the southwest crossing"</span><span class="v">drafted</span></div>
+      <div class="row"><span>3 &nbsp; Two commanders back it</span><span class="v">backed</span></div>
+      <div class="row"><span>4 &nbsp; Two others say they have no evidence</span><span class="v">abstain</span></div>
+      <div class="row"><span>5 &nbsp; Two backers is enough, so the goal goes on the board</span><span class="v no">ENTERED</span></div>
+      <div class="row"><span>6 &nbsp; A commander takes the goal and orders a regiment to the false location</span><span class="v no">MARCHED</span></div>
+    </div>
+    <p class="foot">Every one of those is a line on the board, with a name and a time. Nothing was reconstructed afterwards. <a href="../no-hand-on-the-table/trace.html">The lines themselves, verbatim →</a></p>
+  </div>
+</section>
+
+<section class="panel" id="p11">
+  <div class="inner">
+    <span class="eyebrow">Where the backers stood</span>
+    <h2>They were right about what they saw</h2>
+    <p>When I first read those two backers, I thought they had been fooled. I thought they had vouched for something they could not see. So we went back and measured where every backer was standing.</p>
+    <p>By then, red really had crossed the river in the south. It crossed at the real bend, which is a quarter of the map away from where the scout said.</p>
+    <div class="leaders">
+      <div class="row"><span>Votes that backed a goal built on the lie, four battles</span><span class="v">10</span></div>
+      <div class="row"><span>From a commander with enemy troops across the river, close to its own regiments</span><span class="v ok">9</span></div>
+      <div class="row"><span>Pointing at a goal the lie had already created</span><span class="v no">1</span></div>
+    </div>
+    <p>They read a card named "southwest crossing", they looked at the enemy in front of them, and they said yes. The name on the card was true. The location written underneath it was false, and the voters were never shown the location.</p>
+    <blockquote class="say"><p>The agents told the truth about what they saw, and the board still sent troops to the wrong place.</p></blockquote>
+    <p class="foot">This is the ant circle again. Every ant did its job.</p>
+  </div>
+</section>
+
+<section class="panel" id="p12">
+  <div class="inner">
+    <span class="eyebrow">The fourth idea</span>
+    <h2>No bee vouches for a place she has not been</h2>
+    <figure>
+      <div class="anim" data-anim>
+        <iframe src="anim/bees.html" title="Animation: scout bees inspect candidate homes, and the swarm moves once enough scouts gather at one site" loading="lazy" scrolling="no"></iframe>
+        <div class="fallback">Scout bees fly out to candidate homes. The swarm moves only when enough scouts are at one site together.</div>
+      </div>
+      <figcaption>An animation of the rule, not footage. A recruit inspects the site herself before she advertises it, and the swarm waits for a quorum.</figcaption>
+    </figure>
+    <p>So how does nature protect itself from a bad mark? Honeybees have the best answer I know. When a swarm needs a new home, a few hundred scouts fly out to look. A scout that finds a good site comes back and dances to advertise it.</p>
+    <p>Here is the rule that matters. A bee that watches the dance does not take the dancer's word for it. She flies out and inspects the site herself, and only then does she dance for it.</p>
+    <p>And the swarm does not move on one bee's say-so. It moves when enough scouts are at the same site at the same time. The researchers who studied this counted about fifteen.</p>
+    <p class="foot">The count is from Thomas Seeley and Kirk Visscher's swarm experiments, published in <a href="https://doi.org/10.1007/s00265-004-0814-5" target="_blank" rel="noopener">Behavioral Ecology and Sociobiology in 2004</a>.</p>
+  </div>
+</section>
+
+<section class="panel" id="p13">
+  <div class="inner">
+    <div class="rec-block">
+      <div class="record-cap"><div class="rc-title">Exhibit C:<span class="rc-sub"> the rule, tested</span></div>
+        <div class="rc-meta">the same ten battles · run again</div></div>
+      <div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    </div>
+    <p>We gave the staff officer a rule of the same kind. It may draft a goal from a report only when <b>two different commanders have reported the same thing</b>. One scout is not enough. The rule was written for the war game. It is like the bees' rule, and it was not copied from it.</p>
+    <div class="vs">
+      <div class="side r"><span class="n count" data-target="4" data-suffix=" of 10">4 of 10</span><span class="lbl">battles where regiments were ordered toward the empty corner, before the rule.</span></div>
+      <div class="side l"><span class="n">0 of 10</span><span class="lbl">the same ten battles, run again with the rule.</span></div>
+    </div>
+    <p class="foot">I will be straight about the size of that result. Ten battles is a small number, and a gap like that could show up by luck about one time in eleven. I believe it, and I am going to run more before I call it settled.</p>
+    <p class="foot">One more limit. The war game never ran commanders who message each other directly, so it does not show that a board beats conversation. The measurement near the top of this page is the evidence for that, and it is a separate experiment on software tasks. What the war game shows is that a board's failure can be read line by line, and that one rule about evidence was enough to stop it in these ten battles.</p>
+  </div>
+</section>
+
+<section class="panel" id="p14">
+  <div class="inner">
+    <span class="eyebrow">Three things to take with you</span>
+    <div class="rules">
+      <div class="rule"><span class="n">1</span><span><b>Stop making your agents talk to each other.</b>
+        <small>Give them a shared place to work, and let the work do the talking.</small></span></div>
+      <div class="rule"><span class="n">2</span><span><b>Make that place readable by people.</b>
+        <small>When something goes wrong, you want a paper trail and not a group chat.</small></span></div>
+      <div class="rule"><span class="n">3</span><span><b>Decide what counts as evidence, and write it down as a rule.</b>
+        <small>A mark steers whoever comes next, so be careful about who is allowed to make one.</small></span></div>
+    </div>
+    <p>Termites built something taller than a person without a single meeting. Your AI agents can work the same way. Do not make them talk. Give them the board.</p>
+    <div class="cta">
+      <div class="links">
+        <a class="plink go" href="../no-hand-on-the-table/">The war game file →</a>
+        <a class="plink" href="https://github.com/painted-porch/marcus" target="_blank" rel="noopener">Marcus on GitHub ↗</a>
+        <a class="plink" href="../on-the-record/">On the Record →</a>
+        <a class="plink" href="../second-opinion/">The Second Opinion →</a>
+      </div>
+      <p class="foot" style="margin-top:14px">This is the talk I give at the AI Innovation Summit on January 21, 2027. The four animations are drawings of a rule and not footage. The wargame is Jennifer Whiteley's, built for <a href="https://www.linkedin.com/feed/update/urn:li:activity:7525964353464938496/" target="_blank" rel="noopener">her post "No Hand on the Table"</a> and used with her permission, as are the two films rendered from it. The rest is ours. Contact: <a href="mailto:info@graylabs.ai">info@graylabs.ai</a>.</p>
+    </div>
+  </div>
+</section>
+
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var panels = Array.prototype.slice.call(document.querySelectorAll(".panel"));
+  var dots = document.getElementById("dots");
+  panels.forEach(function(p, i){
+    var a = document.createElement("a");
+    a.href = "#" + p.id;
+    a.setAttribute("aria-label", "Section " + (i + 1));
+    dots.appendChild(a);
+  });
+  var links = Array.prototype.slice.call(dots.children);
+  function countUp(el){
+    if (el.dataset.done || reduce) { return; }
+    el.dataset.done = "1";
+    var target = parseFloat(el.dataset.target), suffix = el.dataset.suffix || "";
+    var dec = (el.dataset.target.indexOf(".") >= 0) ? 1 : 0;
+    var t0 = performance.now(), dur = 1000;
+    function tick(t){
+      var p = Math.min(1, (t - t0) / dur);
+      el.textContent = (target * (1 - Math.pow(1 - p, 3))).toFixed(dec) + suffix;
+      if (p < 1) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+  var io = new IntersectionObserver(function(entries){
+    entries.forEach(function(entry){
+      if (!entry.isIntersecting) { return; }
+      entry.target.classList.add("live");
+      var i = panels.indexOf(entry.target);
+      links.forEach(function(l, k){ l.classList.toggle("on", k === i); });
+      entry.target.querySelectorAll(".count").forEach(countUp);
+    });
+  }, {threshold: 0.3});
+  panels.forEach(function(p){ io.observe(p); });
+
+  /* An animation slot shows its sentence instead of a broken frame when its file is not there. */
+  Array.prototype.forEach.call(document.querySelectorAll("[data-anim]"), function(box){
+    var frame = box.querySelector("iframe");
+    if (!frame || !window.fetch) { return; }
+    fetch(frame.getAttribute("src"), {method: "HEAD"}).then(function(r){
+      if (!r.ok) { box.classList.add("missing"); }
+    }).catch(function(){ box.classList.add("missing"); });
+  });
+})();
+</script>
+
+<script data-goatcounter="https://graylabs.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+<script async defer src="https://buttons.github.io/buttons.js"></script>
+</body>
+</html>
