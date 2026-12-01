@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Ant trails that fade</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}canvas{display:block;width:100%;height:100%}</style>
+<canvas id="c" role="img" aria-label="Ants leave a nest and wander. One finds food and lays a scent trail on the way home. Others follow and strengthen it. When the food runs out, nobody renews the trail and it fades."></canvas>
+<script>
+/* Ant trails: a mark that steers the next ant, and fades unless renewed.
+   Searching ants turn toward scent. Ants carrying food walk home and lay scent.
+   The scent evaporates every frame. Deterministic (seeded). */
+var BG=null;      /* set to a colour to paint an opaque ground */
+var SHOW=11;      /* second shown when motion is reduced, or with #t=N */
+(function(){
+var c=document.getElementById('c'),x=c.getContext('2d'),W=1600,H=900,s=1,ox=0,oy=0,dpr=1,seed=1;
+function fit(){dpr=Math.min(window.devicePixelRatio||1,2);var w=innerWidth||W,h=innerHeight||H;c.width=w*dpr;c.height=h*dpr;s=Math.min(w/W,h/H);ox=(w-W*s)/2;oy=(h-H*s)/2;}
+addEventListener('resize',fit);fit();
+function R(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;}
+var GW=160,GH=90,CS=10,g,A,food,FOOD=46,t,gone,NX=250,NY=560,FX=1230,FY=300,pile=[];
+var INK='#201c16',MUTE='#584d39';
+function ph(px,py){px=px/CS|0;py=py/CS|0;return(px<0||py<0||px>=GW||py>=GH)?0:g[py*GW+px];}
+function init(){seed=41;g=new Float32Array(GW*GH);A=[];pile=[];
+  for(var i=0;i<64;i++)A.push({x:NX,y:NY,a:-1.5+R()*2.4,st:0,del:i*4});
+  for(i=0;i<FOOD;i++){var r=Math.sqrt(R())*44,q=R()*6.2832;pile.push([FX+Math.cos(q)*r,FY+Math.sin(q)*r]);}
+  food=FOOD;t=0;gone=0;}
+function step(){
+  var i,a,k;t+=1/60;
+  if(gone>0){gone+=1/60;if(gone>10.5)init();}
+  for(i=0;i<g.length;i++)g[i]*=.9925;
+  for(k=0;k<A.length;k++){a=A[k];
+    if(a.del>0){a.del--;continue;}
+    var dn=Math.hypot(a.x-NX,a.y-NY);
+    if(a.st==0){
+      var L=ph(a.x+Math.cos(a.a-.55)*36,a.y+Math.sin(a.a-.55)*36),
+          C=ph(a.x+Math.cos(a.a)*36,a.y+Math.sin(a.a)*36),
+          Q=ph(a.x+Math.cos(a.a+.55)*36,a.y+Math.sin(a.a+.55)*36);
+      if(Math.max(L,C,Q)>.1){if(L>C&&L>Q)a.a-=.2;else if(Q>C&&Q>L)a.a+=.2;a.a+=(R()-.5)*.1;}
+      else a.a+=(R()-.5)*.42;
+      /* an ant that follows the trail back to the nest turns round and follows it out again */
+      if(dn<34&&t>2){var best=0,ba=a.a;for(i=0;i<16;i++){var q=i*.3927,v=ph(NX+Math.cos(q)*70,NY+Math.sin(q)*70);if(v>best){best=v;ba=q;}}
+        if(best>.1)a.a=ba+(R()-.5)*.2;}
+      a.x+=Math.cos(a.a)*4.4;a.y+=Math.sin(a.a)*4.4;
+      if(a.x<16||a.x>W-16||a.y<16||a.y>H-16){a.a+=3.1416+(R()-.5);a.x=Math.max(16,Math.min(W-16,a.x));a.y=Math.max(16,Math.min(H-16,a.y));}
+      if(food>0&&Math.hypot(a.x-FX,a.y-FY)<52){a.st=1;food--;if(food==0)gone=.001;}
+    }else{
+      var ang=Math.atan2(NY-a.y,NX-a.x);a.a=ang+(R()-.5)*.3;
+      a.x+=Math.cos(a.a)*4.4;a.y+=Math.sin(a.a)*4.4;
+      i=(a.y/CS|0)*GW+(a.x/CS|0);if(i>=0&&i<g.length)g[i]=Math.min(3,g[i]+.85);
+      if(dn<26){a.st=0;a.a=ang+3.1416+(R()-.5)*.25;}
+    }
+  }
+}
+function label(str,px,py,col){x.font='600 '+Math.max(36,13/s)+'px Georgia,"Times New Roman",serif';x.fillStyle=col||INK;x.textAlign='center';x.fillText(str,px,py);}
+function draw(){
+  var i,a,k,v,al=gone>9.5?Math.max(0,10.5-gone):1;
+  x.globalAlpha=al;
+  /* scent */
+  for(i=0;i<g.length;i++){v=g[i];if(v>.03){x.fillStyle='rgba(156,43,37,'+Math.min(.62,v*.3).toFixed(3)+')';
+    x.beginPath();x.arc((i%GW)*CS+5,(i/GW|0)*CS+5,8,0,6.2832);x.fill();}}
+  /* nest */
+  x.strokeStyle=INK;x.lineWidth=4;x.beginPath();x.arc(NX,NY,30,0,6.2832);x.stroke();
+  x.fillStyle=INK;x.beginPath();x.arc(NX,NY,11,0,6.2832);x.fill();
+  label('nest',NX,NY+78);
+  /* food */
+  x.fillStyle='#8a5a16';for(i=0;i<food;i++){x.beginPath();x.arc(pile[i][0],pile[i][1],6,0,6.2832);x.fill();}
+  if(food==0){x.setLineDash([8,8]);x.strokeStyle=MUTE;x.lineWidth=3;x.beginPath();x.arc(FX,FY,48,0,6.2832);x.stroke();x.setLineDash([]);}
+  label(food>0?'food':'food gone',FX,FY-70,food>0?INK:'#9c2b25');
+  /* ants */
+  for(k=0;k<A.length;k++){a=A[k];if(a.del>0)continue;
+    x.save();x.translate(a.x,a.y);x.rotate(a.a);x.fillStyle=INK;
+    x.beginPath();x.ellipse(-4,0,6,3.4,0,0,6.2832);x.fill();x.beginPath();x.arc(4,0,3,0,6.2832);x.fill();
+    if(a.st==1){x.fillStyle='#96671f';x.beginPath();x.arc(9,0,3.6,0,6.2832);x.fill();}
+    x.restore();}
+  x.globalAlpha=1;
+}
+function paint(){x.setTransform(1,0,0,1,0,0);x.clearRect(0,0,c.width,c.height);
+  if(BG){x.fillStyle=BG;x.fillRect(0,0,c.width,c.height);}
+  x.setTransform(dpr*s,0,0,dpr*s,dpr*ox,dpr*oy);draw();}
+init();
+var m=/t=([\d.]+)/.exec(location.hash),still=m?+m[1]:(matchMedia('(prefers-reduced-motion: reduce)').matches?SHOW:0);
+if(still){for(var n=0;n<still*60;n++)step();paint();addEventListener('resize',paint);}
+else{var last=0,acc=0;(function loop(now){var dt=last?Math.min(.1,(now-last)/1000):1/60;last=now;acc+=dt;
+  while(acc>=1/60){step();acc-=1/60;}paint();requestAnimationFrame(loop);})(0);}
+})();
+</script>

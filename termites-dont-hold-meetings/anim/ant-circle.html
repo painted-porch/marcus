@@ -1,0 +1,73 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The ant circle</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}canvas{display:block;width:100%;height:100%}</style>
+<canvas id="c" role="img" aria-label="A column of ants follows the scent trail of the ant in front. The trail bends round and meets itself, and the whole column walks the circle, lap after lap."></canvas>
+<script>
+/* The ant circle (ant mill): a trail that loops back on itself.
+   The lead ant lays a trail. Every other ant follows the trail. When the trail
+   meets itself the loop closes, and nothing in the rule lets an ant leave it.
+   Deterministic (seeded). */
+var BG=null;      /* set to a colour to paint an opaque ground */
+var SHOW=13;      /* second shown when motion is reduced, or with #t=N */
+(function(){
+var c=document.getElementById('c'),x=c.getContext('2d'),W=1600,H=900,s=1,ox=0,oy=0,dpr=1,seed=1;
+function fit(){dpr=Math.min(window.devicePixelRatio||1,2);var w=innerWidth||W,h=innerHeight||H;c.width=w*dpr;c.height=h*dpr;s=Math.min(w/W,h/H);ox=(w-W*s)/2;oy=(h-H*s)/2;}
+addEventListener('resize',fit);fit();
+function R(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;}
+var SP=4.5,P,L,A,closed,s0,t,laps,endT;
+var INK='#201c16';
+function init(){seed=17;P=[];L={x:-30,y:742,a:0};A=[];closed=0;s0=0;t=0;laps=0;endT=0;
+  for(var i=0;i<190;i++)A.push({d:i*10+R()*5,off:(R()-.5)*26,w:R()*6.28});}
+function step(){
+  var i,n;t+=1/60;
+  if(!closed){
+    /* the lead ant walks in, then drifts into a wide turn */
+    if(L.x>1010||L.a)L.a-=.0152+(R()-.5)*.004;
+    L.x+=Math.cos(L.a)*SP;L.y+=Math.sin(L.a)*SP;P.push([L.x,L.y]);
+    n=P.length;
+    if(n>330)for(i=0;i<n-260;i++)if(Math.hypot(P[i][0]-L.x,P[i][1]-L.y)<SP){closed=1;s0=i;break;}
+  }else{
+    if(!endT)endT=t+17;
+    if(t>endT)init();
+  }
+}
+/* position of the ant that is d steps of trail behind the lead */
+function at(k){
+  var n=P.length,loop=n-s0,i=Math.round(t*60)-Math.round(A[k].d/SP);
+  if(i<0)return null;
+  if(i>=n)i=closed?s0+((i-s0)%loop):n-1;
+  return i;
+}
+function draw(){
+  var i,k,a,n=P.length,al=endT&&t>endT-1?Math.max(0,endT-t):1;
+  x.globalAlpha=al;
+  /* the scent trail */
+  if(n>1){x.strokeStyle='rgba(156,43,37,.32)';x.lineWidth=30;x.lineCap='round';x.lineJoin='round';
+    x.beginPath();x.moveTo(P[0][0],P[0][1]);for(i=1;i<n;i+=3)x.lineTo(P[i][0],P[i][1]);
+    if(closed)x.lineTo(P[s0][0],P[s0][1]);x.stroke();}
+  /* ants */
+  x.fillStyle=INK;
+  for(k=0;k<A.length;k++){a=A[k];i=at(k);if(i==null)continue;
+    var p=P[i],q=P[i+1<n?i+1:s0+1]||p,ang=Math.atan2(q[1]-p[1],q[0]-p[0]),
+        o=a.off+Math.sin(t*3+a.w)*3,px=p[0]-Math.sin(ang)*o,py=p[1]+Math.cos(ang)*o;
+    x.save();x.translate(px,py);x.rotate(ang);
+    x.beginPath();x.ellipse(-4,0,6,3.4,0,0,6.2832);x.fill();x.beginPath();x.arc(4,0,3,0,6.2832);x.fill();
+    x.restore();}
+  /* lap counter, once the loop has closed */
+  if(closed){laps=Math.floor((Math.round(t*60)-s0)/(n-s0));
+    var fs=Math.max(38,12/s);x.font='600 '+fs+'px Georgia,"Times New Roman",serif';x.fillStyle='#9c2b25';x.textAlign='left';
+    x.fillText('The trail has met itself.',60,40+fs);
+    x.fillStyle=INK;x.fillText('Lap '+Math.max(1,laps)+'. No ant can leave.',60,40+fs*2.35);}
+  x.globalAlpha=1;
+}
+function paint(){x.setTransform(1,0,0,1,0,0);x.clearRect(0,0,c.width,c.height);
+  if(BG){x.fillStyle=BG;x.fillRect(0,0,c.width,c.height);}
+  x.setTransform(dpr*s,0,0,dpr*s,dpr*ox,dpr*oy);draw();}
+init();
+var m=/t=([\d.]+)/.exec(location.hash),still=m?+m[1]:(matchMedia('(prefers-reduced-motion: reduce)').matches?SHOW:0);
+if(still){for(var n=0;n<still*60;n++)step();paint();addEventListener('resize',paint);}
+else{var last=0,acc=0;(function loop(now){var dt=last?Math.min(.1,(now-last)/1000):1/60;last=now;acc+=dt;
+  while(acc>=1/60){step();acc-=1/60;}paint();requestAnimationFrame(loop);})(0);}
+})();
+</script>

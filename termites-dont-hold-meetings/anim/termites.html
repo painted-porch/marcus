@@ -1,0 +1,74 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Termites building</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}canvas{display:block;width:100%;height:100%}</style>
+<canvas id="c" role="img" aria-label="Termites walk along the ground carrying pellets of mud. Each one is more likely to drop its pellet where mud already lies, so pillars rise with nobody in charge."></canvas>
+<script>
+/* Termites building: stigmergy in one rule.
+   Each termite carries a pellet and is more likely to drop it where the scent
+   of fresh mud is strong. Nothing else is coordinated. Deterministic (seeded). */
+var BG=null;      /* set to a colour to paint an opaque ground */
+var SHOW=14;      /* second shown when motion is reduced, or with #t=N */
+(function(){
+var c=document.getElementById('c'),x=c.getContext('2d'),W=1600,H=900,s=1,ox=0,oy=0,dpr=1,seed=1;
+function fit(){dpr=Math.min(window.devicePixelRatio||1,2);var w=innerWidth||W,h=innerHeight||H;c.width=w*dpr;c.height=h*dpr;s=Math.min(w/W,h/H);ox=(w-W*s)/2;oy=(h-H*s)/2;}
+addEventListener('resize',fit);fit();
+function R(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;}
+var N=80,CW=20,GY=830,PH=14,MAXH=42,h,p,T,t,hold,placed;
+var INK='#201c16',MUD=['#8a5a16','#7a4f18','#96671f','#6b4f2a'];
+function init(){seed=29;h=new Int16Array(N);p=new Float32Array(N);T=[];
+  for(var i=0;i<150;i++)T.push({x:R()*W,y:GY,d:R()<.5?-1:1,c:R()<.7?1:0,w:R()*60,sp:1.4+R()*1.5});
+  t=0;hold=0;placed=0;}
+function step(){
+  t+=1/60;
+  if(hold>0){hold+=1/60;if(hold>5)init();return;}
+  var q=new Float32Array(N),i,a,top=0;
+  for(i=0;i<N;i++)q[i]=(p[i]*.98+(p[i-1]||0)*.01+(p[i+1]||0)*.01)*.998;
+  p=q;
+  for(var k=0;k<T.length;k++){a=T[k];
+    a.x+=a.d*a.sp;if(R()<.012)a.d=-a.d;
+    /* a termite is drawn toward the scent of fresh mud */
+    i=Math.min(N-1,a.x/CW|0);if(R()<.05){var pl=p[i-4]||0,pq=p[i+4]||0;if(pl>pq+.3)a.d=-1;else if(pq>pl+.3)a.d=1;}
+    if(a.x<8){a.x=8;a.d=1}if(a.x>W-8){a.x=W-8;a.d=-1}
+    i=Math.min(N-1,a.x/CW|0);
+    if(a.c){var sc=p[i],pr=.00003+.06*sc*sc*sc/(6+sc*sc*sc);
+      if(R()<pr){
+        /* a pellet needs support: on a steep face it rolls to the lower side */
+        var l=i>0?h[i-1]:h[i],r=i<N-1?h[i+1]:h[i],j=i;
+        if(h[i]-Math.min(l,r)>4)j=l<r?i-1:i+1;
+        if(h[j]<MAXH){h[j]++;p[j]+=1.3;placed++;a.c=0;a.w=30+R()*50;}
+      }
+    }else if(--a.w<=0)a.c=1;
+    a.y+=((GY-h[i]*PH)-a.y)*.22;
+  }
+  for(i=0;i<N;i++)if(h[i]>top)top=h[i];
+  if(top>=MAXH)hold=.001;
+}
+function draw(){
+  var i,j,a,k,al=hold>4?Math.max(0,5-hold):1;
+  x.globalAlpha=al;
+  /* mud */
+  for(i=0;i<N;i++)for(j=0;j<h[i];j++){
+    x.fillStyle=MUD[(i*7+j*13+((i*j)%5))%4];
+    x.fillRect(i*CW+1,GY-(j+1)*PH+1,CW-2,PH-2);
+  }
+  /* ground: the site's double rule */
+  x.fillStyle=INK;x.fillRect(0,GY,W,4);x.fillRect(0,GY+8,W,1.5);
+  /* termites */
+  for(k=0;k<T.length;k++){a=T[k];
+    x.fillStyle=INK;x.beginPath();x.ellipse(a.x,a.y-6,7,4,0,0,6.2832);x.fill();
+    x.beginPath();x.arc(a.x+a.d*7,a.y-6,3,0,6.2832);x.fill();
+    if(a.c){x.fillStyle='#96671f';x.fillRect(a.x+a.d*9-3,a.y-13,7,5);}
+  }
+  x.globalAlpha=1;
+}
+function paint(){x.setTransform(1,0,0,1,0,0);x.clearRect(0,0,c.width,c.height);
+  if(BG){x.fillStyle=BG;x.fillRect(0,0,c.width,c.height);}
+  x.setTransform(dpr*s,0,0,dpr*s,dpr*ox,dpr*oy);draw();}
+init();
+var m=/t=([\d.]+)/.exec(location.hash),still=m?+m[1]:(matchMedia('(prefers-reduced-motion: reduce)').matches?SHOW:0);
+if(still){for(var n=0;n<still*60;n++)step();paint();addEventListener('resize',paint);}
+else{var last=0,acc=0;(function loop(now){var dt=last?Math.min(.1,(now-last)/1000):1/60;last=now;acc+=dt;
+  while(acc>=1/60){step();acc-=1/60;}paint();requestAnimationFrame(loop);})(0);}
+})();
+</script>
