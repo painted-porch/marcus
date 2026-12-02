@@ -30,6 +30,12 @@ EXPECTED_REASONS: Dict[str, Pattern[str]] = {
 }
 
 
+#: The header of a configuration failure, which lists every cause it found.
+_AGGREGATED = "Configuration validation failed"
+#: One numbered cause of an aggregated failure, as pytest prints it.
+_NUMBERED_CAUSE = re.compile(r"^(?:E\s+)?\s*(\d+\.\s+\S.*?)\"?$", re.MULTILINE)
+
+
 class Outcome(NamedTuple):
     """One test's result in a JUnit report.
 
@@ -103,11 +109,35 @@ def unexpected(
     for outcome in outcomes:
         if outcome.kind not in ("failed", "error"):
             continue
-        if any(pattern.search(outcome.text) for pattern in reasons.values()):
-            continue
-        first = next((line for line in outcome.text.splitlines() if line.strip()), "")
-        found.append((outcome.test_id, first.strip()))
+        for cause in causes(outcome.text):
+            if not any(pattern.search(cause) for pattern in reasons.values()):
+                first = next((line for line in cause.splitlines() if line.strip()), "")
+                found.append((outcome.test_id, first.strip()))
+                break
     return found
+
+
+def causes(text: str) -> List[str]:
+    """Split a failure into the causes it reports.
+
+    Parameters
+    ----------
+    text : str
+        A failure's message and body.
+
+    Returns
+    -------
+    List[str]
+        For a configuration failure, each numbered cause it lists, once:
+        ``MarcusConfig.validate`` reports every problem it finds in one
+        exception, so an expected cause can sit beside a new one, and each
+        must be judged alone. For any other failure, the whole text.
+    """
+    if _AGGREGATED in text:
+        listed = list(dict.fromkeys(m.strip() for m in _NUMBERED_CAUSE.findall(text)))
+        if listed:
+            return listed
+    return [text]
 
 
 def _summary(outcomes: Sequence[Outcome], problems: Sequence[Tuple[str, str]]) -> str:

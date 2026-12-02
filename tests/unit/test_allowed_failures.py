@@ -79,6 +79,31 @@ class TestUnexpected:
             ("t::a", "AssertionError: expected 3 tasks")
         ]
 
+    def test_a_new_cause_beside_the_missing_key_is_reported(self) -> None:
+        """Config validation lists every cause; each must be expected (Codex P2)."""
+        text = (
+            "ValueError: Configuration validation failed:\n\n"
+            "1. AI provider is 'anthropic' but anthropic_api_key is not set.\n"
+            "2. Invalid HTTP port: 99999\n"
+        )
+
+        assert unexpected([Outcome("t::a", "error", text)], EXPECTED_REASONS) == [
+            ("t::a", "2. Invalid HTTP port: 99999")
+        ]
+
+    def test_the_missing_key_alone_in_a_real_traceback_is_expected(self) -> None:
+        """pytest repeats the cause in the message and the ``E`` lines."""
+        text = (
+            'failed on setup with "ValueError: Configuration validation failed:\n\n'
+            "1. AI provider is 'anthropic' but anthropic_api_key is not set.\"\n"
+            '            error_message = "Configuration validation failed:\\n\\n"\n'
+            "E           ValueError: Configuration validation failed:\n"
+            "E           \n"
+            "E           1. AI provider is 'anthropic' but anthropic_api_key is not set.\n"
+        )
+
+        assert unexpected([Outcome("t::a", "error", text)], EXPECTED_REASONS) == []
+
     def test_passes_and_skips_are_never_unexpected(self) -> None:
         """A test that passes or skips needs no reason."""
         outcomes = [
