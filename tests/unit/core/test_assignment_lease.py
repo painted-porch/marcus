@@ -1,5 +1,8 @@
 """
 Unit tests for the assignment lease system.
+
+The tests in this module that start real processes live in
+``tests/integration/local_processes/core/test_assignment_lease.py`` (#1020).
 """
 
 import asyncio
@@ -778,12 +781,16 @@ class TestLeaseMonitor:
 
         # Mock smart recovery check to allow recovery
         mock_lease_manager.should_recover_expired_lease = AsyncMock(return_value=True)
+        # The loop checks before it sleeps, so the first cycle recovers at
+        # once; wait for that call, not for the clock (#1020).
+        recovered = asyncio.Event()
+        mock_lease_manager.recover_expired_lease = AsyncMock(
+            side_effect=lambda lease: recovered.set() or True
+        )
 
         # Start monitor
         await lease_monitor.start()
-
-        # Wait for at least one check cycle
-        await asyncio.sleep(1.5)
+        await asyncio.wait_for(recovered.wait(), timeout=5)
 
         # Stop monitor
         await lease_monitor.stop()
@@ -1908,84 +1915,6 @@ class TestMergeConflictExtension:
         # Don't create the worktree dir
         result = lease_manager._resolve_worktree_path(lease)
         assert result is None
-
-    @pytest.mark.asyncio
-    async def test_has_unresolved_conflicts_real_git_clean_worktree(
-        self, lease_manager, tmp_path
-    ):
-        """Real git invocation on a clean worktree returns False."""
-        worktree = tmp_path / "clean"
-        worktree.mkdir()
-        # Initialize a real git repo
-        proc = await asyncio.create_subprocess_exec(
-            "git",
-            "init",
-            "-q",
-            "-b",
-            "main",
-            str(worktree),
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        await proc.communicate()
-
-        result = await lease_manager._has_unresolved_conflicts(worktree)
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_has_unresolved_conflicts_real_git_with_conflict(
-        self, lease_manager, tmp_path
-    ):
-        """
-        Real git invocation on a worktree with an unmerged path returns True.
-
-        Sets up a minimal git repo with an actual merge conflict by
-        creating two divergent branches that touch the same line and
-        then attempting (and failing) the merge. The resulting
-        porcelain status has a UU line that the helper must detect.
-        """
-        worktree = tmp_path / "conflicted"
-        worktree.mkdir()
-
-        async def run(*args):
-            proc = await asyncio.create_subprocess_exec(
-                "git",
-                "-C",
-                str(worktree),
-                *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await proc.communicate()
-            return proc.returncode
-
-        await run("init", "-q", "-b", "main")
-        await run("config", "user.email", "test@test")
-        await run("config", "user.name", "Test")
-        (worktree / "f.txt").write_text("base\n")
-        await run("add", "f.txt")
-        await run("commit", "-q", "-m", "base")
-        await run("checkout", "-q", "-b", "branch-a")
-        (worktree / "f.txt").write_text("a\n")
-        await run("commit", "-aq", "-m", "a")
-        await run("checkout", "-q", "main")
-        (worktree / "f.txt").write_text("b\n")
-        await run("commit", "-aq", "-m", "b")
-        # This merge will fail with a conflict, leaving UU in status
-        await run("merge", "branch-a", "--no-edit")
-
-        result = await lease_manager._has_unresolved_conflicts(worktree)
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_has_unresolved_conflicts_returns_false_on_non_git_dir(
-        self, lease_manager, tmp_path
-    ):
-        """Non-git directory → defensive False, no exception."""
-        worktree = tmp_path / "not_git"
-        worktree.mkdir()
-        result = await lease_manager._has_unresolved_conflicts(worktree)
-        assert result is False
 
     @pytest.mark.asyncio
     async def test_extension_persists_lease_for_restart_safety(

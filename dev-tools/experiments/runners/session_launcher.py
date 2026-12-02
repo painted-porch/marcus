@@ -66,6 +66,10 @@ DEFAULT_SESSION_SKILLS = [
     "documentation",
 ]
 DEFAULT_MAX_CHORES = 200
+# Seconds a finished chore's leftover children get after SIGTERM before SIGKILL.
+REAP_GRACE_SECONDS = 1
+# Seconds between one chore ending and the next starting.
+CHORE_GAP_SECONDS = 2
 CREATE_PROJECT_TIMEOUT_SECONDS = 900.0
 RUNNER_LOG_NAME = "runner.log"
 # The one worker contract. The session header (templates/session_prompt.md)
@@ -197,6 +201,8 @@ def build_session_script(
     register_snippet: str,
     chore_command: str,
     max_chores: int = DEFAULT_MAX_CHORES,
+    reap_grace_seconds: int = REAP_GRACE_SECONDS,
+    chore_gap_seconds: int = CHORE_GAP_SECONDS,
 ) -> str:
     """Return the bash script that runs one session until it goes home.
 
@@ -252,12 +258,28 @@ def build_session_script(
         The single-shot harness command for one chore.
     max_chores : int
         Upper bound on iterations.
+    reap_grace_seconds : int
+        Seconds a chore's leftover processes get after SIGTERM before
+        SIGKILL. Tests that run the real script pass 0 (#1020).
+    chore_gap_seconds : int
+        Seconds between one chore ending and the next starting.
 
     Returns
     -------
     str
         The script text.
+
+    Raises
+    ------
+    ValueError
+        If either wait is negative.
     """
+    for name, value in (
+        ("reap_grace_seconds", reap_grace_seconds),
+        ("chore_gap_seconds", chore_gap_seconds),
+    ):
+        if value < 0:
+            raise ValueError(f"{name} must be 0 or more, got {value}")
     marker = workspace / SESSION_DONE_MARKER
     chore_marker = workspace / CHORE_DONE_MARKER
     retry_marker = workspace / RETRY_MARKER
@@ -304,7 +326,7 @@ reap_chore() {{
     [ -n "$CHORE_PID" ] || return 0
     kill -TERM -- "-$CHORE_PID" >/dev/null 2>&1 \
         || kill -TERM "$CHORE_PID" >/dev/null 2>&1 || true
-    sleep 1
+    sleep {reap_grace_seconds}
     kill -KILL -- "-$CHORE_PID" >/dev/null 2>&1 || true
     wait "$CHORE_PID" 2>/dev/null
     CHORE_PID=""
@@ -419,7 +441,7 @@ while true; do
         pause "$wait_s"
         continue
     fi
-    pause 2
+    pause {chore_gap_seconds}
 done
 echo "=========================================="
 echo "{agent["name"]} - session over"

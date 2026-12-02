@@ -150,6 +150,7 @@ Existing live checks to copy: `~/marcus-experiments/citation-extension-live-chec
 | The shared root `~/dev/marcus` may be behind `develop` | read code from your worktree at `origin/develop` |
 | A test passes on your machine and fails in CI | your machine has an untracked `config_marcus.json` and AI keys that CI does not. Prove a test the way CI runs it: from a fresh worktree, with no `config_marcus.json` and every AI key unset, and quote pytest's pass/fail summary line (#1017) |
 | A push to `develop` is green, but the nightly Test Suite is red | the end-to-end job runs only on the nightly schedule, not on a push or a pull request. Check the latest scheduled run with `gh run list --workflow "Test Suite" --event schedule --limit 3` |
+| A test you write in `tests/unit/` fails with "started a real process" | unit tests mock `git`, shells and every other program. Mock the call, or put the test in `tests/integration/local_processes/` at the same relative path, marked `integration` and `internal`; the pull-request job still runs it (#1020) |
 
 ## 10. Glossary
 
