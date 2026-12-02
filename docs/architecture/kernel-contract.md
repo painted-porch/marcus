@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.0.0**
+**Contract version: 2.0.1**
 
 ## What this is, briefly
 
@@ -14,6 +14,7 @@ Anything not written here is not part of the door, even when a server happens to
 
 It was written for issue #939 (Track A1 of the modularization program, `docs/program/MODULARIZATION-PLAN.md`).
 Version 2.0.0 (issue #1014) makes `create_tasks` and `get_project_status` act on the project the caller names; section 1 lists what changed.
+Version 2.0.1 (issue #940) corrects this document where the contract test suite found it did not match the kernel, and lists the defects the suite found as known gaps (section 9).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -63,12 +64,18 @@ Three rules sit on top of the table.
 1. A pull request that changes anything in this document changes the version in the same pull request, here and in `kernel_contract.py`.
 2. A kernel release states, in its release notes, the contract version it implements.
 3. A proposal that adds to the door, such as views as first-class board entries (the Minecraft deliberation item on the Program board), is written as a change to this document and goes through the usual review; it is not added to the server first and documented later.
+4. The contract test suite, `tests/contract/`, enforces rule 1 (issue #940).
+   It runs a real server with the model off and holds it to this document: every argument table, every reply, and the rules of sections 4 to 8.
+   The reply shapes are also written as data, in `tests/contract/reply_shapes.py`, and the suite holds that file and this document to each other.
+   For each version it records a fingerprint of both in `tests/contract/fingerprints.json`; a change to either without a new version fails the suite, which prints the line to record.
+   A recorded fingerprint is never rewritten, and CI compares the record with the base branch to make sure of it.
 
 ### Version history
 
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.0.1 | #940 | PATCH. Corrected to match the kernel, as found by the contract test suite: `query_project_history`'s reply for each `query_type` (section 3) and the cost receipt written as named fields (section 7). Known gaps 5 to 7 added (section 9). |
 | 2.0.0 | #1014 | MAJOR. `create_tasks` refuses a call that names no project (`error_code: "project_required"`) instead of writing to the server's active project. It gains `project_id` and `agent_id`, accepts the name `create_project` replied with, refuses a name two projects share, and never switches the active project. `get_project_status` gains `project_id` and `agent_id`, and its `workers` counts only the agents registered to the reported project. |
 
 What is outside the door can change in any release without a version bump: the operator tools and the tools leaving with Track C (section 3.2 and 3.3), any reply field not listed here, and every internal module.
@@ -441,7 +448,11 @@ The bundle keeps each card's `raw` evidence field, which is never handed to anot
 | `limit` | integer | no | `null` |
 | `offset` | integer | no | `null` |
 
-**Reply:** `success`, `data` (a list), `count` and `pagination` (`limit`, `offset`); the `opinions` query adds `total_subjects`.
+**Reply:** `success` and `data`; what `data` holds depends on the `query_type`.
+For `decisions`, `opinions` and `artifacts`, `data` is a list and the reply adds `count` and `pagination` (`limit`, `offset`); the `opinions` query also adds `total_subjects`.
+For `tasks`, `blocked_tasks`, `task_dependencies`, `timeline` and `conversations`, `data` is a list and the reply adds `count`.
+For `summary` and `agent_metrics`, `data` is one object.
+`agent_history` has no reply shape in this version, because on a seeded project it refuses every registered agent (section 9, gap 7).
 
 **Rules.**
 `query_type` is one of `summary`, `tasks`, `blocked_tasks`, `task_dependencies`, `decisions`, `opinions`, `artifacts`, `agent_history`, `agent_metrics`, `timeline` or `conversations`.
@@ -617,12 +628,12 @@ The agent is the caller, the card is the report's `task_id`, the project is the 
 A record that tries to set any of these is refused.
 
 **The receipt.**
-The reply's `cost` key is `{"recorded": true, "run_id", "batch_id", "accepted", "already_present", "rejected"}`, where each `rejected` entry is `{"index", "reason"}` and `index` is the record's position in the list you sent.
+The reply's `cost` key carries `recorded: true`, `run_id`, `batch_id`, `accepted`, `already_present` and `rejected`; each `rejected` entry carries `index` and `reason`, and `index` is the record's position in the list you sent.
 A record with a bad field is refused by itself, and the rest still land.
 An entry that is not an object at all, or a `cost` that is not a list, fails the whole call at the transport, as any argument of the wrong type does, and nothing in the report is applied.
 
 **When nothing is recorded.**
-The receipt is `{"recorded": false, "reason"}` when the board refused the report, when the agent is not registered to a project, or when the server has no cost store.
+The receipt carries `recorded: false` and a `reason` when the board refused the report, when the agent is not registered to a project, or when the server has no cost store.
 A refused report records nothing, the same rule the opinion marker follows.
 Send the same records again with your next report: records are deduplicated on run, agent and `seq`, so a resend is never counted twice and appears as `already_present`.
 
@@ -659,7 +670,7 @@ A reader opens these files read-only and never writes them.
 Every other file under the data directory (`assignments/`, `audit_logs/`, `backups/`, `cache/`, `server.pid`) is kernel-internal and outside the door.
 Column and key names inside these files are part of the door only where this table names them; adding a column is a MINOR change and removing one is a MAJOR change.
 
-## 9. Known gaps in version 2.0.0
+## 9. Known gaps in version 2.0.1
 
 Writing this contract against a live server found the following.
 Each is a real limit of the door today, and each has a follow-up.
@@ -675,17 +686,31 @@ Version 1.0.0 listed two more, both closed by 2.0.0 (#1014): `create_tasks` and 
 3. **`request_next_task`'s `instructions` carry software-building text** (a test-driven workflow, a commit duty).
    It leaves with Track C (steps 8b.2 and 8b.3).
 4. **The built-in task-type fallback** (section 5) is removed by Track A3, #941.
+5. **A fresh server holds no leases** (issue #1022).
+   A server that starts with no project and is seeded with `create_project`, which is how every extension runs, never builds its lease manager.
+   Every claim carries `lease_epoch: 0`, no report is fenced, and a dead agent's card is never recovered, so the lease and fencing rules of section 6 do not hold.
+   A server restarted on the same data directory does build one.
+   Found by the contract test suite on 2026-12-02.
+6. **`add_project` drops a SQLite board's `name` and `tags`** (issue #1023).
+   The project is registered as `<config.project_id> - Main Board` with the tags `auto-created`, `sqlite` and `tow-experiment`, whatever the call sent, and the reply reports the tags without `tow-experiment`.
+7. **Three history queries disagree with the board on a seeded project** (issue #1024).
+   `summary` counts one task, `tasks` with a `status` finds none of the done cards, and `agent_history` refuses an agent registered to the project.
+   `decisions`, `opinions` and `artifacts` are correct.
+
+The contract test suite marks the tests for gaps 5 and 6 as strict expected failures, each naming its issue; the fix makes them pass, which fails the suite until the marker and the gap's entry here are removed together.
 
 ## 10. How to verify this document
 
 1. `pytest tests/unit/marcus_mcp/test_kernel_contract_surface.py -q`: every served tool is in one tier, stdio and HTTP agree on every shared tool, and this document's version and tool headings match `src/marcus_mcp/kernel_contract.py`.
 2. `python ~/marcus-experiments/kernel-contract-live-check/live_check.py <checkout> <out-dir>`: a real server with the model off calls every contract tool across four small projects, reads the cost ledger while the run is open, and compares stdio with HTTP; it must print `verdict: PASS` and record zero model-provider calls.
 3. `python ~/marcus-experiments/caller-project-live-check/live_check.py <checkout> <out-dir>`: two projects on one server, and every way of naming a project on `create_tasks` and `get_project_status`; each card's project is read straight from the board file. It must print `PASS` and record zero model-provider calls.
-4. Track A2 (#940) adds the contract test suite that fails when anything here changes without a version bump.
+4. `pytest tests/contract -m contract`: the contract test suite (#940), about 140 tests against one real server with the model off, in about ten seconds.
+   It fails when anything here changes without a version bump, and it runs on every pull request as the must-pass `Kernel Contract` job.
 
 ## Related
 
-- Issue #939 (this document, 1.0.0), issue #1014 (2.0.0), epic #938, Track A2 #940, Track A3 #941, Track A4 #942.
+- Issue #939 (this document, 1.0.0), issue #1014 (2.0.0), issue #940 (2.0.1 and the contract test suite), epic #938, Track A3 #941, Track A4 #942.
+- Issues #1022, #1023 and #1024: the gaps the contract test suite found.
 - Issue #742 (cost on task completion), Cato issues #52 and #54 (readers of a data directory), #889 (schema drift guard), PR #919 (the MCP-only write path), PR #867 (the usage-ingestion API).
 - `docs/architecture/extension-contract.md`, `docs/architecture/building-an-extension.md`, `docs/architecture/adr/0013-kernel-and-extensions.md`.
 - `src/marcus_mcp/kernel_contract.py`, `tests/unit/marcus_mcp/test_kernel_contract_surface.py`.
