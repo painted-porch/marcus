@@ -65,6 +65,13 @@ Nothing in it is a clinical tool, and no patient data is involved; the cases liv
 - Cost on task completion (#742): `report_task_progress(cost=[...])` carries the model calls a worker made, one object per call, and the kernel records them in `token_events` at once through `ingest_usage_records`, so the cost dashboard shows spend during a run instead of after a batch import.
 The kernel stamps the agent, task, project, run and `attribution: held`; a refused report records nothing, and records are deduplicated on run, agent and `seq`, so resending is safe.
 The reply carries a receipt naming what was accepted, what was already present and which records were refused and why, and the audit bundle's `costs` now carry each row's `basis`, `reported_by` and `reported_usd`.
+- The kernel contract test suite (#940, Track A2): `tests/contract/` starts one real server with the model off and holds it to `docs/architecture/kernel-contract.md`, in 132 tests and about ten seconds.
+It checks every contract tool's arguments against the document's table, every reply case against its documented shape, the rules of sections 4 to 8 (seed validation, the evidence gate, handoff, eligibility, fencing, the redo budget, cost receipts, the data directory), and that no model provider was called.
+A change to the document or to `tests/contract/reply_shapes.py` without a new contract version fails, and prints the fingerprint to record in `tests/contract/fingerprints.json`; CI checks that a recorded fingerprint is never rewritten.
+It runs on every push and pull request as the must-pass `Kernel Contract` job.
+Its first run found three kernel defects, filed as #1022 (a fresh server holds no leases, so nothing is fenced or recovered), #1023 (`add_project` drops a SQLite board's name and tags) and #1024 (three history queries disagree with the board); the tests for the first two are strict expected failures naming their issues.
+The contract is now version 2.0.1: `query_project_history`'s reply is specified per `query_type`, the cost receipt is written as named fields, and section 9 lists the three gaps.
+- The nightly allowed-to-fail end-to-end tests may fail only for a named reason (#892): `tests/utils/allowed_failures.py` reads their JUnit report, and a failure for any reason outside `EXPECTED_REASONS` fails the job and names the test.
 
 ### Fixed
 - A Marcus server start never calls the model provider (#905).

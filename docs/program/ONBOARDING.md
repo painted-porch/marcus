@@ -151,6 +151,7 @@ Existing live checks to copy: `~/marcus-experiments/citation-extension-live-chec
 | A test passes on your machine and fails in CI | your machine has an untracked `config_marcus.json` and AI keys that CI does not. Prove a test the way CI runs it: from a fresh worktree, with no `config_marcus.json` and every AI key unset, and quote pytest's pass/fail summary line (#1017) |
 | A push to `develop` is green, but the nightly Test Suite is red | the end-to-end job runs only on the nightly schedule, not on a push or a pull request. Check the latest scheduled run with `gh run list --workflow "Test Suite" --event schedule --limit 3` |
 | A test you write in `tests/unit/` fails with "started a real process" | unit tests mock `git`, shells and every other program. Mock the call, or put the test in `tests/integration/local_processes/` at the same relative path, marked `integration` and `internal`; the pull-request job still runs it (#1020) |
+| The `Kernel Contract` job fails after you changed a contract tool, `kernel-contract.md` or `reply_shapes.py` | the contract changed. Update the document and the shapes together, bump the version in `kernel-contract.md` and `src/marcus_mcp/kernel_contract.py` (section 1 says which part), add a history row, and record the fingerprint the failure prints. Never edit an existing line of `tests/contract/fingerprints.json` (#940) |
 
 ## 10. Glossary
 
