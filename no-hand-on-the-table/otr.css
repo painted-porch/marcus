@@ -179,3 +179,66 @@ a{ color:var(--blue); }
 #otr-bar::after{ content:""; position:absolute; left:0; right:0; bottom:-5px; height:1px; background:var(--ink); }
 #otr-bar .brand{ color:var(--red); letter-spacing:.14em; font-size:12px; }
 #otr-bar .otr-label{ color:var(--mute); font-size:12.5px; }
+
+/* ============================================================
+   Corrections — a struck-through record of what a passage used
+   to say, kept on the page rather than only in the git history.
+   Closed by default, open in print, and legible without JS.
+   ============================================================ */
+details.corr{
+  border:1px solid var(--edge-soft);
+  border-left:3px solid var(--amber);
+  background:var(--inner);
+  padding:10px 14px;
+  margin:4px 0 0;
+}
+details.corr > summary{
+  font-family:var(--mono);
+  font-size:12.5px;
+  letter-spacing:.06em;
+  text-transform:uppercase;
+  color:var(--amber);
+  cursor:pointer;
+  list-style:none;
+}
+details.corr > summary::-webkit-details-marker{ display:none; }
+details.corr > summary::before{ content:"\25B8\00a0\00a0"; }
+details.corr[open] > summary::before{ content:"\25BE\00a0\00a0"; }
+details.corr > summary:focus-visible{ outline:2px solid var(--ink); outline-offset:3px; }
+details.corr p.was{
+  font-family:var(--mono);
+  font-size:14px;
+  line-height:1.68;
+  color:var(--mute);
+  margin:10px 0 0;
+}
+details.corr p.why{
+  font-size:14.5px;
+  color:var(--dim);
+  margin:10px 0 2px;
+}
+@media print{ details.corr{ display:block; } details.corr > summary{ list-style:none; } details.corr p.was, details.corr p.why{ display:block; } }
+
+/* The corrections page itself: one entry per change. */
+.corr-entry{
+  border:1px solid var(--edge-soft);
+  background:var(--panel);
+  padding:18px 20px;
+  margin:0 0 22px;
+}
+.corr-entry h3{ margin:0 0 4px; font-size:21px; line-height:1.3; }
+.corr-entry .where{
+  font-family:var(--mono); font-size:12.5px; letter-spacing:.06em;
+  text-transform:uppercase; color:var(--red); margin:0 0 12px;
+}
+.corr-entry .lbl{
+  font-family:var(--mono); font-size:12px; letter-spacing:.08em;
+  text-transform:uppercase; color:var(--dim); margin:14px 0 4px;
+}
+.corr-entry blockquote{
+  margin:0; padding:10px 14px;
+  border-left:3px solid var(--line2);
+  background:var(--inner);
+  font-family:var(--mono); font-size:14px; line-height:1.68; color:var(--mute);
+}
+.corr-entry blockquote.now{ border-left-color:var(--green); color:var(--body); }
