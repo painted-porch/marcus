@@ -452,7 +452,7 @@ The bundle keeps each card's `raw` evidence field, which is never handed to anot
 For `decisions`, `opinions` and `artifacts`, `data` is a list and the reply adds `count` and `pagination` (`limit`, `offset`); the `opinions` query also adds `total_subjects`.
 For `tasks`, `blocked_tasks`, `task_dependencies`, `timeline` and `conversations`, `data` is a list and the reply adds `count`.
 For `summary` and `agent_metrics`, `data` is one object.
-`agent_history` has no reply shape in this version, because on a seeded project it refuses every registered agent (section 9, gap 7).
+`agent_history` has no reply shape in this version, because on a seeded project it refuses an agent registered to the project (section 9, gap 7).
 
 **Rules.**
 `query_type` is one of `summary`, `tasks`, `blocked_tasks`, `task_dependencies`, `decisions`, `opinions`, `artifacts`, `agent_history`, `agent_metrics`, `timeline` or `conversations`.

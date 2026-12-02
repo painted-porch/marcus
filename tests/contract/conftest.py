@@ -18,7 +18,7 @@ from tests.contract.server import KernelServer, McpCaller
 def pytest_collection_modifyitems(items: List[pytest.Item]) -> None:
     """Mark every test under ``tests/contract/`` with ``contract``."""
     for item in items:
-        if "/tests/contract/" in str(item.fspath):
+        if "/tests/contract/" in str(item.path):
             item.add_marker(pytest.mark.contract)
 
 
