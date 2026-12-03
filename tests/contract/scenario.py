@@ -1,0 +1,559 @@
+"""
+One pass over the whole door, the way an extension uses it (issue #940).
+
+:func:`run_scenario` calls every contract tool against a real server and
+records each reply under its tool and case, plus the facts the rule tests in
+sections 4 to 8 of ``docs/architecture/kernel-contract.md`` read. It runs once
+per test session; the tests only read the record, so their order never
+matters and the server is started once.
+
+The projects run one after another, because a server offers work only from
+its active project (known gap 1 in section 9), and ``create_project`` makes
+the new project active.
+
+Every text here is invented. Nothing is a real case or a real source.
+"""
+
+import sqlite3
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from tests.contract.server import McpCaller
+
+#: The task-type declaration every scenario project sends (section 5).
+REGISTRATIONS: Dict[str, Any] = {
+    "find": {"evidence_schema": {"type": "object", "required": ["answer"]}},
+    "verify": {
+        "evidence_schema": {"type": "object", "required": ["verdict", "checks"]},
+        "verifies_task_type": "find",
+    },
+}
+#: Every ``query_type`` section 3 names for ``query_project_history``.
+HISTORY_QUERY_TYPES = (
+    "summary",
+    "tasks",
+    "blocked_tasks",
+    "task_dependencies",
+    "decisions",
+    "opinions",
+    "artifacts",
+    "agent_history",
+    "agent_metrics",
+    "timeline",
+    "conversations",
+)
+#: The filter a query type needs to be a complete call.
+_HISTORY_FILTERS: Dict[str, Dict[str, Any]] = {
+    "tasks": {"status": "done"},
+    "task_dependencies": {"task_id": "chain-verify"},
+    "agent_history": {"agent_id": "finder"},
+    "agent_metrics": {"agent_id": "finder"},
+}
+_CALL = {
+    "at": "2026-11-23T10:00:00Z",
+    "provider": "anthropic",
+    "model": "claude-haiku-4-5",
+}
+#: The finder's first model call, reported twice: once in progress, once at close.
+FIRST_COST = {
+    **_CALL,
+    "seq": 1,
+    "input_tokens": 3012,
+    "output_tokens": 410,
+    "usd": 0.0382,
+}
+SECOND_COST = {**_CALL, "seq": 2, "input_tokens": 100, "output_tokens": 20}
+#: A record that tries to set what the kernel stamps; refused by itself.
+STAMPED_COST = {
+    **_CALL,
+    "seq": 3,
+    "input_tokens": 50,
+    "output_tokens": 10,
+    "task_id": "x",
+}
+
+
+@dataclass
+class Record:
+    """Everything the scenario saw.
+
+    Attributes
+    ----------
+    replies : Dict[Tuple[str, str], Any]
+        ``(tool, case)`` to the reply, for every case in ``REPLY_SHAPES``.
+    facts : Dict[str, Any]
+        Named observations the rule tests assert on.
+    calls : List[Tuple[str, Dict[str, Any], Any]]
+        Every call in order, for a failure message.
+    """
+
+    replies: Dict[Tuple[str, str], Any] = field(default_factory=dict)
+    facts: Dict[str, Any] = field(default_factory=dict)
+    calls: List[Tuple[str, Dict[str, Any], Any]] = field(default_factory=list)
+
+
+class _Driver:
+    """Calls tools and files each reply."""
+
+    def __init__(self, caller: McpCaller, record: Record) -> None:
+        self.caller = caller
+        self.record = record
+
+    def call(
+        self, tool: str, arguments: Dict[str, Any], case: Optional[str] = None
+    ) -> Any:
+        reply = self.caller.call(tool, arguments)
+        self.record.calls.append((tool, arguments, reply))
+        if case is not None:
+            self.record.replies[(tool, case)] = reply
+        return reply
+
+    def seed(
+        self,
+        name: str,
+        root: Path,
+        tasks: List[Dict[str, Any]],
+        case: Optional[str] = None,
+    ) -> Any:
+        return self.call(
+            "create_project",
+            {
+                "project_name": f"contract-{name}",
+                "description": f"Contract suite, {name} scenario.",
+                "options": {
+                    "mode": "new_project",
+                    "provider": "sqlite",
+                    "project_root": str(root / name),
+                    "tasks": tasks,
+                    "task_type_registrations": REGISTRATIONS,
+                },
+            },
+            case,
+        )
+
+    def register(self, agent: str, project: str, vendor: str) -> Any:
+        return self.call(
+            "register_agent",
+            {
+                "agent_id": agent,
+                "name": agent,
+                "role": "worker",
+                "project_id": project,
+                "vendor": vendor,
+            },
+            "default",
+        )
+
+    def pull(self, agent: str, case: Optional[str] = None) -> Any:
+        return self.call("request_next_task", {"agent_id": agent}, case)
+
+    def report(
+        self,
+        agent: str,
+        task: str,
+        status: str,
+        case: Optional[str] = None,
+        **extra: Any,
+    ) -> Any:
+        arguments = {
+            "agent_id": agent,
+            "task_id": task,
+            "status": status,
+            "progress": 100 if status == "completed" else 50,
+            "message": status,
+        }
+        arguments.update(extra)
+        return self.call("report_task_progress", arguments, case)
+
+
+def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
+    """Call every contract tool once or more and record what came back.
+
+    Parameters
+    ----------
+    caller : McpCaller
+        A connected client.
+    workdir : Path
+        Where the projects' roots go.
+    data_dir : Path
+        The server's data directory, read for the cost ledger.
+
+    Returns
+    -------
+    Record
+        The replies and facts.
+    """
+    record = Record()
+    driver = _Driver(caller, record)
+    roots = workdir / "roots"
+    _refusals_before_anything_is_written(driver, roots, record)
+    _chain(driver, roots, data_dir, record)
+    _redo(driver, roots, record)
+    _decline(driver, roots)
+    _blocker(driver, roots)
+    _fence(driver, roots, record)
+    _around_the_board(driver, data_dir)
+    return record
+
+
+def _refusals_before_anything_is_written(
+    driver: _Driver, roots: Path, record: Record
+) -> None:
+    """Sections 4 and 5: a bad seed spec or declaration is refused whole."""
+    record.facts["unknown_key"] = driver.seed(
+        "bad-key", roots, [{"name": "A card", "colour": "blue"}]
+    )
+    record.facts["cycle"] = driver.seed(
+        "cycle",
+        roots,
+        [
+            {"id": "c-a", "name": "A", "depends_on": ["c-b"]},
+            {"id": "c-b", "name": "B", "depends_on": ["c-a"]},
+        ],
+    )
+    record.facts["bad_declaration"] = driver.call(
+        "create_project",
+        {
+            "project_name": "contract-bad-declaration",
+            "description": "Contract suite, a declaration that injects checks it may not.",
+            "options": {
+                "mode": "new_project",
+                "provider": "sqlite",
+                "project_root": str(roots / "bad-declaration"),
+                "tasks": [{"name": "A card", "task_type": "find"}],
+                "task_type_registrations": {
+                    "find": {
+                        "evidence_schema": {"type": "object", "required": ["answer"]},
+                        "injected_checks": [{"name": "c", "description": "d"}],
+                    }
+                },
+            },
+        },
+    )
+
+
+def _chain(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None:
+    """A find, the verify that checks it, a card added at run time, the record."""
+    created = driver.seed(
+        "chain",
+        roots,
+        [
+            {
+                "id": "chain-find",
+                "name": "Find the source",
+                "task_type": "find",
+                "inputs": {"query": "an invented excerpt"},
+                "labels": ["case:c1"],
+            },
+            {
+                "id": "chain-verify",
+                "name": "Verify the source",
+                "task_type": "verify",
+                "depends_on": ["chain-find"],
+                "inputs": {"seeded": "kept"},
+                "labels": ["case:c1"],
+            },
+        ],
+        case="default",
+    )
+    project = str(created["project_id"])
+    record.facts["chain_project"] = project
+    record.facts["chain_created"] = created
+    driver.register("finder", project, "vendor-a")
+    driver.register("checker", project, "vendor-b")
+    driver.register("same-vendor", project, "vendor-a")
+    driver.call("get_agent_status", {"agent_id": "finder"}, "default")
+    driver.call("get_desired_agent_count", {}, "default")
+
+    offered = driver.pull("finder", "offered")
+    record.facts["finder_offer"] = offered
+    epoch = offered["lease_epoch"]
+    # The find is claimed and the verify depends on it: nothing to offer.
+    record.facts["verify_before_find_done"] = driver.pull("checker")
+    driver.call("get_task_context", {"task_id": "chain-find"}, "default")
+    driver.call(
+        "log_decision",
+        {
+            "agent_id": "finder",
+            "task_id": "chain-find",
+            "decision": "I chose the archive because it is primary. This affects the verify.",
+            "subject": "Source / Archive",
+        },
+        "default",
+    )
+    driver.call(
+        "give_opinion",
+        {
+            "agent_id": "finder",
+            "subject": "Source / Archive",
+            "what": "The archive is the primary source.",
+            "task_id": "chain-find",
+        },
+        "default",
+    )
+    driver.call(
+        "log_artifact",
+        {
+            "task_id": "chain-find",
+            "filename": "notes.md",
+            "content": "invented notes",
+            "artifact_type": "documentation",
+            "project_root": str(roots / "chain"),
+        },
+        "default",
+    )
+    driver.report(
+        "finder",
+        "chain-find",
+        "in_progress",
+        "accepted_with_subject",
+        subject="source.archive",
+        observation="It is in the archive.",
+    )
+    record.facts["in_progress_cost"] = driver.report(
+        "finder",
+        "chain-find",
+        "in_progress",
+        "accepted_with_cost",
+        cost=[FIRST_COST],
+        lease_epoch=epoch,
+    )
+    record.facts["ledger_after_in_progress"] = _ledger_rows(data_dir, project)
+    driver.report(
+        "finder",
+        "chain-find",
+        "completed",
+        "refused_without_evidence",
+        cost=[SECOND_COST],
+        lease_epoch=epoch,
+    )
+    record.facts["ledger_after_refusal"] = _ledger_rows(data_dir, project)
+    record.facts["completion"] = driver.report(
+        "finder",
+        "chain-find",
+        "completed",
+        evidence={
+            "answer": "Invented Gazette, 2026-01-11",
+            "raw": "the page as fetched",
+        },
+        cost=[FIRST_COST, SECOND_COST, STAMPED_COST],
+        lease_epoch=epoch,
+    )
+    record.facts["ledger_after_completion"] = _ledger_rows(data_dir, project)
+
+    record.facts["producer_pulls_its_verify"] = driver.pull("finder", "nothing_offered")
+    record.facts["same_vendor_pulls_the_verify"] = driver.pull("same-vendor")
+    record.facts["checker_offer"] = driver.pull("checker")
+    driver.report(
+        "checker",
+        "chain-verify",
+        "completed",
+        "accepted",
+        evidence={"verdict": "supported", "checks": ["date matches"]},
+    )
+
+    driver.call(
+        "create_tasks",
+        {"task_description": "One card with no project named."},
+        "refused",
+    )
+    added = driver.call(
+        "create_tasks",
+        {
+            "task_description": "One follow-up card.",
+            "project_id": project,
+            "options": {
+                "tasks": [
+                    {
+                        "id": "chain-followup",
+                        "name": "Write the answer",
+                        "depends_on": ["chain-verify"],
+                    }
+                ]
+            },
+        },
+        "default",
+    )
+    record.facts["created_followup"] = added
+    driver.call("get_project_status", {"project_id": project}, "default")
+    record.facts["history"] = {
+        kind: driver.call(
+            "query_project_history",
+            {
+                "project_id": project,
+                "query_type": kind,
+                **_HISTORY_FILTERS.get(kind, {}),
+            },
+        )
+        for kind in HISTORY_QUERY_TYPES
+    }
+    for kind, reply in record.facts["history"].items():
+        if kind != "agent_history":
+            record.replies[("query_project_history", kind)] = reply
+    driver.call("export_case", {"case_id": "c1"}, "default")
+    driver.call("get_cost_summary", {"project_id": project}, "project")
+    run_id = (record.facts["completion"].get("cost") or {}).get("run_id")
+    driver.call("get_cost_summary", {"run_id": run_id}, "run")
+
+    driver.pull("finder")
+    driver.report("finder", "chain-followup", "completed")
+    driver.pull("finder", "drained")
+
+
+def _redo(driver: _Driver, roots: Path, record: Record) -> None:
+    """The verifier sends the finished find back, until the fourth time is refused."""
+    project = str(
+        driver.seed(
+            "redo",
+            roots,
+            [
+                {"id": "redo-find", "name": "Find", "task_type": "find"},
+                {
+                    "id": "redo-verify",
+                    "name": "Verify",
+                    "task_type": "verify",
+                    "depends_on": ["redo-find"],
+                },
+            ],
+        )["project_id"]
+    )
+    driver.register("redo-finder", project, "vendor-a")
+    driver.register("redo-checker", project, "vendor-b")
+    driver.pull("redo-finder")
+    driver.report("redo-finder", "redo-find", "completed", evidence={"answer": "wrong"})
+    driver.pull("redo-checker")
+    redos: List[Any] = []
+    for attempt in range(4):
+        case = (
+            "default"
+            if attempt == 0
+            else ("refused_after_three" if attempt == 3 else None)
+        )
+        redos.append(
+            driver.call(
+                "request_task_redo",
+                {
+                    "agent_id": "redo-checker",
+                    "task_id": "redo-find",
+                    "reason": "the date is wrong",
+                    "defect_type": "implementation_gap",
+                },
+                case,
+            )
+        )
+        if attempt < 3:
+            driver.pull("redo-finder")
+            driver.report(
+                "redo-finder",
+                "redo-find",
+                "completed",
+                evidence={"answer": f"try {attempt + 2}"},
+            )
+    record.facts["redos"] = redos
+
+
+def _decline(driver: _Driver, roots: Path) -> None:
+    """The holder declines its card."""
+    project = str(
+        driver.seed(
+            "decline",
+            roots,
+            [{"id": "decline-find", "name": "Find", "task_type": "find"}],
+        )["project_id"]
+    )
+    driver.register("decliner", project, "vendor-a")
+    driver.pull("decliner")
+    driver.call(
+        "request_task_decline",
+        {
+            "agent_id": "decliner",
+            "task_id": "decline-find",
+            "reason": "the excerpt cannot be found anywhere",
+        },
+        "default",
+    )
+
+
+def _blocker(driver: _Driver, roots: Path) -> None:
+    """The holder reports an advisory blocker."""
+    project = str(
+        driver.seed(
+            "blocker",
+            roots,
+            [{"id": "blocker-find", "name": "Find", "task_type": "find"}],
+        )["project_id"]
+    )
+    driver.register("blocked", project, "vendor-a")
+    driver.pull("blocked")
+    driver.call(
+        "report_blocker",
+        {
+            "agent_id": "blocked",
+            "task_id": "blocker-find",
+            "blocker_description": "the archive is offline",
+        },
+        "default",
+    )
+
+
+def _fence(driver: _Driver, roots: Path, record: Record) -> None:
+    """A report from a superseded claim is refused (ADR-0012 D11).
+
+    The card is claimed, released with the operator tool ``unassign_task``
+    (outside the door, used here only to make a second claim), and claimed
+    again. The first claim's epoch is then stale.
+    """
+    project = str(
+        driver.seed(
+            "fence", roots, [{"id": "fence-find", "name": "Find", "task_type": "find"}]
+        )["project_id"]
+    )
+    driver.register("fencer", project, "vendor-a")
+    first = driver.pull("fencer")
+    driver.call("unassign_task", {"task_id": "fence-find", "agent_id": "fencer"})
+    second = driver.pull("fencer")
+    record.facts["fence_epochs"] = (first.get("lease_epoch"), second.get("lease_epoch"))
+    record.facts["fence_stale"] = driver.report(
+        "fencer",
+        "fence-find",
+        "completed",
+        evidence={"answer": "late"},
+        lease_epoch=first.get("lease_epoch"),
+    )
+    record.facts["fence_current"] = driver.report(
+        "fencer",
+        "fence-find",
+        "completed",
+        evidence={"answer": "current"},
+        lease_epoch=second.get("lease_epoch"),
+    )
+
+
+def _around_the_board(driver: _Driver, data_dir: Path) -> None:
+    """Connectivity, registering an existing board, and a refused status read."""
+    driver.call("ping", {"echo": "contract"}, "default")
+    driver.call(
+        "add_project",
+        {
+            "name": "contract-existing",
+            "provider": "sqlite",
+            "config": {
+                "project_id": "contract-existing-board",
+                "db_path": str(data_dir / "existing.db"),
+            },
+            "make_active": False,
+        },
+        "default",
+    )
+    driver.call("get_project_status", {"project_id": "no-such-project"}, "refused")
+
+
+def _ledger_rows(data_dir: Path, project: str) -> int:
+    """Count a project's cost rows, read straight from the ledger file."""
+    with sqlite3.connect(data_dir / "costs.db") as conn:
+        return int(
+            conn.execute(
+                "SELECT COUNT(*) FROM token_events WHERE project_id = ?", (project,)
+            ).fetchone()[0]
+        )

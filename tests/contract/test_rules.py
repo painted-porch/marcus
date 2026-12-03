@@ -1,0 +1,256 @@
+"""
+Contract tests: the rules of sections 4 to 7 of the kernel contract.
+
+``docs/architecture/kernel-contract.md`` promises extensions more than reply
+shapes: a seed spec is validated whole (section 4), a task-type declaration
+is validated before anything is written (section 5), the kernel enforces the
+evidence gate, the handoff, offer-time eligibility, dependencies, fencing and
+the redo budget on cards (sections 3 and 6), and cost reported on a progress
+report lands in the ledger with a receipt (section 7). Each test checks one
+of those promises against what the scenario's real server did.
+"""
+
+import re
+from typing import Any, Dict
+
+import pytest
+
+from tests.contract.scenario import FIRST_COST, Record
+
+
+def _no_task(reply: Dict[str, Any]) -> bool:
+    """Whether a ``request_next_task`` reply offered nothing."""
+    return reply.get("success") is False and not reply.get("task")
+
+
+class TestSeedSpec:
+    """Section 4: the kernel puts a card on the board exactly as written."""
+
+    def test_an_unknown_key_is_refused_by_name(self, record: Record) -> None:
+        """Any key the seed spec does not define is refused, and named."""
+        reply = record.facts["unknown_key"]
+
+        assert reply["success"] is False and "colour" in reply["error"]
+
+    def test_a_cycle_is_refused_naming_its_path(self, record: Record) -> None:
+        """A dependency cycle is refused, naming the path."""
+        reply = record.facts["cycle"]
+
+        assert reply["success"] is False and "A -> B -> A" in reply["error"]
+
+    def test_every_seeded_card_is_created_plus_the_about_card(
+        self, record: Record
+    ) -> None:
+        """``tasks_created`` is the number of seed specs plus one."""
+        created = record.facts["chain_created"]
+
+        assert created["tasks_created"] == 3 and {"chain-find", "chain-verify"} <= set(
+            created["task_ids"]
+        )
+
+
+class TestTaskTypeDeclaration:
+    """Section 5: a declaration is validated before anything is written."""
+
+    def test_injected_checks_without_checks_injectable_are_refused(
+        self, record: Record
+    ) -> None:
+        """``injected_checks`` are allowed only when ``checks_injectable`` is true."""
+        reply = record.facts["bad_declaration"]
+
+        assert reply["success"] is False and "checks_injectable" in reply["error"]
+
+
+class TestEvidenceGate:
+    """Section 6: at close, a declared type must carry its required evidence."""
+
+    def test_a_completion_without_evidence_names_the_missing_fields(
+        self, record: Record
+    ) -> None:
+        """The refusal names every missing required field."""
+        reply = record.replies[("report_task_progress", "refused_without_evidence")]
+
+        assert reply["missing_fields"] == ["answer"]
+
+    def test_the_card_stays_with_the_agent_and_closes_with_evidence(
+        self, record: Record
+    ) -> None:
+        """A refused close leaves the card claimable by its holder's next report."""
+        assert record.facts["completion"]["success"] is True
+
+
+class TestHandoff:
+    """Section 6: closing evidence reaches every dependent card's inputs."""
+
+    def test_the_dependent_receives_evidence_and_upstream_inputs_without_raw(
+        self, record: Record
+    ) -> None:
+        """Evidence and the upstream card's inputs arrive; ``raw`` never does."""
+        inputs = record.facts["checker_offer"]["task"]["inputs"]
+
+        assert inputs == {
+            "query": "an invented excerpt",
+            "answer": "Invented Gazette, 2026-01-11",
+            "seeded": "kept",
+        }
+
+
+class TestEligibilityAndDependencies:
+    """Section 6: who may be offered a card, and when."""
+
+    def test_a_card_waits_for_its_dependencies(self, record: Record) -> None:
+        """The verify is not offered while the find it depends on is open."""
+        assert _no_task(record.facts["verify_before_find_done"])
+
+    def test_the_producer_is_never_offered_the_check_of_its_own_work(
+        self, record: Record
+    ) -> None:
+        """K12: the agent that closed the find never gets its verify."""
+        assert _no_task(record.facts["producer_pulls_its_verify"])
+
+    def test_no_agent_of_the_producers_vendor_is_offered_the_check(
+        self, record: Record
+    ) -> None:
+        """K12: nor does any agent registered with the producer's vendor."""
+        assert _no_task(record.facts["same_vendor_pulls_the_verify"])
+
+    def test_an_agent_of_another_vendor_is_offered_the_check(
+        self, record: Record
+    ) -> None:
+        """The verify goes to the agent the rule allows."""
+        assert record.facts["checker_offer"]["task"]["id"] == "chain-verify"
+
+
+#: Known gap 5 of section 9: a fresh server never builds a lease manager.
+#: Strict, so the fix for #1022 fails here until this marker is removed.
+_NO_LEASES = pytest.mark.xfail(
+    strict=True, reason="#1022: a fresh server holds no leases, so nothing is fenced"
+)
+
+
+@_NO_LEASES
+class TestFencing:
+    """Section 6: a report from a superseded claim is refused (ADR-0012 D11)."""
+
+    def test_each_claim_carries_a_real_and_rising_epoch(self, record: Record) -> None:
+        """Epoch 0 means "no epoch" and is never fenced; a claim needs a real one."""
+        first, second = record.facts["fence_epochs"]
+
+        assert (first >= 1, second > first) == (True, True), (
+            f"claims carried epochs {first} and {second}: the server holds no "
+            "leases, so no report can be fenced and no card is recovered"
+        )
+
+    def test_a_completion_from_the_superseded_claim_is_refused(
+        self, record: Record
+    ) -> None:
+        """The older claim's completion does not close the card."""
+        assert record.facts["fence_stale"]["success"] is False
+
+    def test_the_current_claims_completion_is_accepted(self, record: Record) -> None:
+        """The newer claim closes the card."""
+        assert record.facts["fence_current"]["success"] is True
+
+
+class TestRedoBudget:
+    """Section 3: a card can be sent back at most three times."""
+
+    def test_three_redos_are_accepted_and_counted(self, record: Record) -> None:
+        """Each accepted redo counts up from one."""
+        counts = [reply.get("redo_count") for reply in record.facts["redos"][:3]]
+
+        assert counts == [1, 2, 3]
+
+    def test_the_fourth_redo_is_refused(self, record: Record) -> None:
+        """The fourth request names the exceeded budget."""
+        assert record.facts["redos"][3]["error"] == "max_redo_count_exceeded"
+
+
+class TestSubjects:
+    """Section 3: subjects are normalised the same way everywhere."""
+
+    def test_an_opinion_subject_is_a_lowercase_dotted_slug(
+        self, record: Record
+    ) -> None:
+        """Only a-z, 0-9 and the dot survive, and it is at most 80 characters."""
+        subject = record.replies[("give_opinion", "default")]["subject"]
+
+        assert re.fullmatch(r"[a-z0-9.]{1,80}", subject) and subject == "source.archive"
+
+    def test_every_write_is_filed_under_the_writers_project(
+        self, record: Record
+    ) -> None:
+        """K6: the opinion's project is the agent's registration."""
+        reply = record.replies[("give_opinion", "default")]
+
+        assert reply["project_id"] == record.facts["chain_project"]
+
+
+class TestCost:
+    """Section 7: cost on task completion."""
+
+    def test_an_in_progress_report_records_its_cost_at_once(
+        self, record: Record
+    ) -> None:
+        """The ledger holds the row while the card is still open."""
+        receipt = record.facts["in_progress_cost"]["cost"]
+
+        assert (receipt["accepted"], record.facts["ledger_after_in_progress"]) == (1, 1)
+
+    def test_a_refused_report_records_no_cost(self, record: Record) -> None:
+        """A refused report's records do not reach the ledger."""
+        assert record.facts["ledger_after_refusal"] == 1
+
+    def test_a_resend_is_not_counted_twice_and_a_stamping_record_is_refused(
+        self, record: Record
+    ) -> None:
+        """Dedup on ``seq``; a record that sets a stamped field is refused alone."""
+        receipt = record.facts["completion"]["cost"]
+
+        assert (
+            receipt["accepted"],
+            receipt["already_present"],
+            [r["index"] for r in receipt["rejected"]],
+            record.facts["ledger_after_completion"],
+        ) == (1, 1, [2], 2)
+
+    def test_marcus_prices_the_rows_itself(self, record: Record) -> None:
+        """The worker's ``usd`` never overrides Marcus's own price."""
+        totals = record.replies[("get_cost_summary", "project")]["totals"]
+
+        assert (totals["events"], totals["total_tokens"], totals["total_cost_usd"]) == (
+            2,
+            3542,
+            0.005262,
+        )
+
+    def test_reported_rows_carry_their_testimony_into_the_case(
+        self, record: Record
+    ) -> None:
+        """``basis``, ``reported_by`` and ``reported_usd`` travel to ``export_case``."""
+        costs = record.replies[("export_case", "default")]["costs"]
+        first = next(
+            c for c in costs if c["input_tokens"] == FIRST_COST["input_tokens"]
+        )
+
+        assert (first["basis"], first["reported_by"], first["reported_usd"]) == (
+            "attested",
+            "agent",
+            FIRST_COST["usd"],
+        )
+
+
+# Known gap 6 of section 9; strict, so the fix for #1023 must remove it.
+@pytest.mark.xfail(
+    strict=True, reason="#1023: add_project drops the name and tags of a SQLite board"
+)
+class TestRegisteringAnExistingBoard:
+    """Section 3: ``add_project`` registers a board under the caller's name."""
+
+    def test_the_name_and_tags_given_are_the_ones_registered(
+        self, record: Record
+    ) -> None:
+        """The project comes back with the name and tags the call gave."""
+        project = record.replies[("add_project", "default")]["project"]
+
+        assert (project["name"], project["tags"]) == ("contract-existing", [])
