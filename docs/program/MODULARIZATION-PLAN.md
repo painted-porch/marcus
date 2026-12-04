@@ -46,11 +46,15 @@ These were decided by Lawrence Gray and are not open for re-decision by a sessio
 | 2026-11-29 | #1017 is inserted as step 3, before the contract tests (#940): the nightly end-to-end must-pass test stops depending on a local `config_marcus.json` and an AI key, and `develop` gets `main`'s `tests.yml`. The nightly Test Suite has failed every night, so the contract suite must land on a run that is already green. The order is 73 steps. |
 | 2026-11-29 | The 2,173 unit tests with no `unit` marker, which ran only nightly and never on a pull request, are folded into #1017, with a guard test that keeps new files marked. |
 | 2026-11-30 | #1020 is inserted as step 4, before the contract tests (#940): the 81 unit tests that start a real process (`git`, `bash`, a shell) move to `tests/integration/`, which the pull-request job still runs, and a guard makes any process started from a unit test fail. 30 of them took 71 of the unit suite's 132 seconds. The order is 74 steps. |
+| 2026-12-03 | #1022, #1023 and #1024, three kernel defects the contract suite (#940) found on its first run, are inserted after #940, before #941 and the first kernel release (#942). The release is the contract every extension pins to, and #1022 makes its lease and fencing promise false when a server is seeded through `create_project`, which is how every extension runs it. |
+| 2026-12-03 | The kernel performance issues #1026, #1027 and the speed half of #1028 go to a backlog until modularization is finished: no extension is blocked, no contract promise covers speed, and Track C moves and splits the same code (#928, #933, #424). They are on the board as Blocked with no `Order`. |
+| 2026-12-03 | #1030 is inserted as step 7, after #1022: a timing check on the kernel's hot paths, so no modularization step makes them do more work than today's baseline. It measures and fixes nothing. The order is 78 steps. |
+| 2026-12-03 | #1024 also settles whether the conversation logs are part of the contract. Cato reads them from the Marcus checkout and replaces a kernel function by name, and neither is in the contract, so this is settled before the first release. |
 
 ## The order
 
-The program is one sequence of 74 steps, done one at a time.
-Each step's position is the Program board's `Order` field, a number from 1 to 74.
+The program is one sequence of 78 steps, done one at a time.
+Each step's position is the Program board's `Order` field, a number from 1 to 78.
 Only the lowest-numbered step that is not Done is at Resume now; every later step is Blocked until the one before it is Done.
 Each step's issue says which step comes before it.
 
@@ -91,6 +95,10 @@ Track A comes first because every project moved in Track B has to pin a kernel r
 | [#1017](https://github.com/painted-porch/marcus/issues/1017) | CI runs what we think it runs: the nightly end-to-end must-pass test runs without a local config file or AI key, `develop` gets `main`'s `tests.yml`, and every unit test carries the `unit` marker (inserted 2026-11-29) | 1 to 2 |
 | [#1020](https://github.com/painted-porch/marcus/issues/1020) | Unit tests start no processes: the tests that run real `git`, `bash` or a shell move to the integration suite, and a guard keeps them out (inserted 2026-11-30) | 1 to 2 |
 | [#940](https://github.com/painted-porch/marcus/issues/940) | A2: a contract test suite, and CI that notices drift | 2 to 3 |
+| [#1022](https://github.com/painted-porch/marcus/issues/1022) | A server seeded through `create_project` builds its lease manager, so claims are fenced and a dead agent's card is recovered (inserted 2026-12-03) | 1 to 3 |
+| [#1030](https://github.com/painted-porch/marcus/issues/1030) | A timing check on the kernel's hot paths: work counts per call against a recorded baseline, so modularization cannot quietly make them slower (inserted 2026-12-03) | 1 to 2 |
+| [#1023](https://github.com/painted-porch/marcus/issues/1023) | `add_project` keeps a SQLite board's name and tags, and its reply matches what it stored (inserted 2026-12-03) | 1 |
+| [#1024](https://github.com/painted-porch/marcus/issues/1024) | `query_project_history` agrees with the board for `summary`, `tasks` and `agent_history`, and the conversation logs are either part of the contract or no longer read by Cato (inserted 2026-12-03) | 1 to 2 |
 | [#941](https://github.com/painted-porch/marcus/issues/941) | A3: remove the kernel's built-in task-type names | 1 |
 | [#942](https://github.com/painted-porch/marcus/issues/942) | A4: cut a release that passes the release checklist; every project pins releases, not commits (scope amended 2026-11-29) | 2 to 3 |
 
