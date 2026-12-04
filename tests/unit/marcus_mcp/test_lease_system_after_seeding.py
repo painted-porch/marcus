@@ -55,7 +55,7 @@ class TestLeaseSystemAfterSeeding:
         """A board installed by create_project gets a lease manager before a claim."""
         fake = _fake_server(kanban_client=Mock())
 
-        await MarcusServer.ensure_lease_monitor_running(fake)  # type: ignore[arg-type]
+        await MarcusServer.ensure_lease_monitor_running(fake)
 
         fake._initialize_monitoring_systems.assert_awaited_once()
 
@@ -64,7 +64,7 @@ class TestLeaseSystemAfterSeeding:
         """A lease nobody expires recovers nothing; the new monitor must run."""
         fake = _fake_server(kanban_client=Mock())
 
-        await MarcusServer.ensure_lease_monitor_running(fake)  # type: ignore[arg-type]
+        await MarcusServer.ensure_lease_monitor_running(fake)
 
         fake.lease_monitor.start.assert_awaited_once()
 
@@ -73,7 +73,7 @@ class TestLeaseSystemAfterSeeding:
         """With no project yet there is nothing to lease."""
         fake = _fake_server(kanban_client=None)
 
-        await MarcusServer.ensure_lease_monitor_running(fake)  # type: ignore[arg-type]
+        await MarcusServer.ensure_lease_monitor_running(fake)
 
         fake._initialize_monitoring_systems.assert_not_awaited()
 
@@ -83,7 +83,7 @@ class TestLeaseSystemAfterSeeding:
         existing = Mock()
         fake = _fake_server(kanban_client=Mock(), lease_manager=existing)
 
-        await MarcusServer.ensure_lease_monitor_running(fake)  # type: ignore[arg-type]
+        await MarcusServer.ensure_lease_monitor_running(fake)
 
         fake._initialize_monitoring_systems.assert_not_awaited()
 
@@ -92,6 +92,6 @@ class TestLeaseSystemAfterSeeding:
         """A running monitor is left alone."""
         fake = _fake_server(kanban_client=Mock(), lease_manager=Mock())
 
-        await MarcusServer.ensure_lease_monitor_running(fake)  # type: ignore[arg-type]
+        await MarcusServer.ensure_lease_monitor_running(fake)
 
         fake.lease_monitor.start.assert_not_awaited()
