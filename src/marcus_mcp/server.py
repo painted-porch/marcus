@@ -1256,12 +1256,29 @@ class MarcusServer:
         return evicted
 
     async def ensure_lease_monitor_running(self) -> None:
-        """Start the lease monitor if it exists but isn't running.
+        """Build the lease system if a board has none, then start its monitor.
 
         In HTTP mode, the monitor must start on uvicorn's event loop,
         not on the temporary setup loop. This method is called from
-        MCP tool handlers which run on the correct loop.
+        MCP tool handlers which run on the correct loop: first thing in
+        ``request_next_task``, and on every other tool call through the
+        roster hook (``ensure_registrations_loaded``).
+
+        Issue #1022: ``initialize()`` builds the lease system only when
+        the server already has a board at startup. A server that starts
+        empty gets its board later, from ``create_project``,
+        ``add_project`` or a project switch, each of which installs a
+        kanban client through the setter and none of which builds the
+        lease system. That is how every extension runs Marcus, so no
+        claim carried a lease: a superseded agent's report was never
+        fenced and a dead agent's card was never recovered. Building it
+        here, where every claim passes before it is made, covers every
+        way a board can arrive, including ones added later.
+        ``_initialize_monitoring_systems`` is idempotent and builds
+        nothing without a board.
         """
+        if self.lease_manager is None and self.kanban_client is not None:
+            await self._initialize_monitoring_systems()
         if self.lease_monitor and not self.lease_monitor._running:
             logger.info("Starting lease monitor on active event loop")
             await self.lease_monitor.start()
