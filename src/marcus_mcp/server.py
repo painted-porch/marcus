@@ -910,50 +910,84 @@ class MarcusServer:
 
         # Initialize lease management
         if self.lease_manager is None:
-            from src.core.assignment_lease import (
-                AssignmentLeaseManager,
-                LeaseMonitor,
-            )
+            self._build_lease_system(await self._lease_settings())
 
-            # Get lease configuration - project-specific or global
-            lease_config: Union[TaskLeaseSettings, Dict[str, Any]] = {}
+    async def _lease_settings(
+        self,
+    ) -> Union[TaskLeaseSettings, Dict[str, Any]]:
+        """Return the active project's lease settings, or the global ones.
 
-            # Check for project-specific lease config
-            if hasattr(self, "project_registry") and self.project_registry:
-                active_project = await self.project_registry.get_active_project()
-                if active_project and hasattr(active_project, "task_lease"):
-                    lease_config = active_project.task_lease
+        Returns
+        -------
+        Union[TaskLeaseSettings, Dict[str, Any]]
+            The project's ``task_lease`` when it has one, otherwise the
+            server config's ``task_lease``.
+        """
+        lease_config: Union[TaskLeaseSettings, Dict[str, Any]] = {}
 
-            # Fall back to global config
-            if not lease_config:
-                global_config = get_config()
-                lease_config = global_config.task_lease
+        # Check for project-specific lease config
+        if hasattr(self, "project_registry") and self.project_registry:
+            active_project = await self.project_registry.get_active_project()
+            if active_project and hasattr(active_project, "task_lease"):
+                lease_config = active_project.task_lease
 
-            # ADR-0012 D3: one mapping for both the dataclass and a
-            # project's dict; unknown and pre-D3 keys are ignored.
-            self.lease_manager = AssignmentLeaseManager.from_settings(
-                kanban_client,
-                self.assignment_persistence,
-                lease_config,
-                task_list=self.project_tasks,
-                project_client_resolver=(
-                    self.project_manager.get_kanban_client_for_project
-                ),
-            )
+        # Fall back to global config
+        if not lease_config:
+            lease_config = get_config().task_lease
+        return lease_config
 
-            self.lease_monitor = LeaseMonitor(self.lease_manager)
+    def _build_lease_system(
+        self, lease_config: Union[TaskLeaseSettings, Dict[str, Any]]
+    ) -> None:
+        """Build the lease manager and its (stopped) monitor, at most once.
 
-            # Wire up recovery callback so in-memory tracking is cleaned
-            # when a lease is recovered. Without this, agent_tasks keeps
-            # the recovered task and the assignment filter blocks other
-            # agents from grabbing it.
-            self.lease_manager.on_recovery_callback = self._handle_lease_recovery
+        Synchronous on purpose (issue #1022): agents polling together
+        right after a seed reach ``_initialize_monitoring_systems``
+        together, and its settings lookup awaits. If the check and the
+        build could interleave, each caller would build a manager and the
+        last would replace one that may already have handed out leases.
+        With nothing awaited between them, the first caller builds and
+        every later one sees its manager.
 
-            # NOTE: Don't start the monitor here. In HTTP mode,
-            # this runs on a temporary event loop that's abandoned
-            # when uvicorn starts. The monitor must start on
-            # uvicorn's loop via ensure_lease_monitor_running().
-            logger.info("Assignment lease system initialized (monitor pending)")
+        Parameters
+        ----------
+        lease_config : Union[TaskLeaseSettings, Dict[str, Any]]
+            The settings from :meth:`_lease_settings`.
+        """
+        if self.lease_manager is not None:
+            return
+        # K13's wrapper duck-types KanbanInterface in full; see above.
+        kanban_client = cast(KanbanInterface, self.kanban_client)
+        if not kanban_client:
+            return
+
+        from src.core.assignment_lease import AssignmentLeaseManager, LeaseMonitor
+
+        # ADR-0012 D3: one mapping for both the dataclass and a
+        # project's dict; unknown and pre-D3 keys are ignored.
+        self.lease_manager = AssignmentLeaseManager.from_settings(
+            kanban_client,
+            self.assignment_persistence,
+            lease_config,
+            task_list=self.project_tasks,
+            project_client_resolver=(
+                self.project_manager.get_kanban_client_for_project
+            ),
+        )
+
+        self.lease_monitor = LeaseMonitor(self.lease_manager)
+
+        # Wire up recovery callback so in-memory tracking is cleaned
+        # when a lease is recovered. Without this, agent_tasks keeps
+        # the recovered task and the assignment filter blocks other
+        # agents from grabbing it.
+        self.lease_manager.on_recovery_callback = self._handle_lease_recovery
+
+        # NOTE: Don't start the monitor here. In HTTP mode,
+        # this runs on a temporary event loop that's abandoned
+        # when uvicorn starts. The monitor must start on
+        # uvicorn's loop via ensure_lease_monitor_running().
+        logger.info("Assignment lease system initialized (monitor pending)")
 
     def _handle_lease_recovery(self, agent_id: str, task_id: str) -> None:
         """Clean up all in-memory state when a lease is recovered.

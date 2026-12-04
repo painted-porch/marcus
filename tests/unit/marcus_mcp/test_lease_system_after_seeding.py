@@ -14,11 +14,13 @@ the live event loop. These tests pin that it builds the lease system when
 a board exists without one, and that it never builds or starts it twice.
 """
 
+import asyncio
 from typing import Any, Optional
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from src.core import assignment_lease
 from src.marcus_mcp.server import MarcusServer
 
 pytestmark = pytest.mark.unit
@@ -95,3 +97,43 @@ class TestLeaseSystemAfterSeeding:
         await MarcusServer.ensure_lease_monitor_running(fake)
 
         fake.lease_monitor.start.assert_not_awaited()
+
+
+class TestConcurrentFirstCalls:
+    """Agents polling together right after a seed build one lease system."""
+
+    @pytest.mark.asyncio
+    async def test_two_concurrent_first_calls_build_one_lease_manager(self) -> None:
+        """A second manager would replace the first after it handed out leases."""
+
+        async def _yielding_lookup() -> None:
+            await asyncio.sleep(0)
+            return None
+
+        fake = Mock()
+        fake.kanban_client = Mock()
+        fake.assignment_monitor = Mock()
+        fake.lease_manager = None
+        fake.lease_monitor = None
+        fake.project_registry.get_active_project = AsyncMock(
+            side_effect=_yielding_lookup
+        )
+        # The real settings lookup and build, bound to the stand-in.
+        fake._lease_settings = lambda: MarcusServer._lease_settings(fake)
+        fake._build_lease_system = lambda config: MarcusServer._build_lease_system(
+            fake, config
+        )
+        built = Mock(side_effect=lambda *a, **k: Mock())
+
+        with (
+            patch.object(
+                assignment_lease.AssignmentLeaseManager, "from_settings", built
+            ),
+            patch.object(assignment_lease, "LeaseMonitor", Mock()),
+        ):
+            await asyncio.gather(
+                MarcusServer._initialize_monitoring_systems(fake),
+                MarcusServer._initialize_monitoring_systems(fake),
+            )
+
+        assert built.call_count == 1
