@@ -12,10 +12,11 @@ the scenario's server wrote, read-only, and checks the names are there.
 import json
 import sqlite3
 from pathlib import Path
-from typing import Set
+from typing import Any, Dict, List, Set
 
 import pytest
 
+from tests.contract.contract_doc import REPO_ROOT
 from tests.contract.scenario import Record
 from tests.contract.server import KernelServer
 
@@ -85,6 +86,68 @@ def test_each_project_keeps_its_decisions_and_artifacts(
     history = data_dir / "project_history" / record.facts["chain_project"]
 
     assert {"decisions.json", "artifacts.json"} <= {p.name for p in history.iterdir()}
+
+
+def _log_lines(directory: Path, pattern: str) -> List[Dict[str, Any]]:
+    lines: List[Dict[str, Any]] = []
+    for path in sorted(directory.glob(pattern)):
+        for line in path.read_text(errors="replace").splitlines():
+            try:
+                lines.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return lines
+
+
+def test_the_conversation_log_is_in_the_data_dir_with_its_keys(
+    data_dir: Path, record: Record
+) -> None:
+    """``logs/conversations/conversations_*.jsonl`` carries the run's messages.
+
+    Section 8: each line carries ``timestamp``, ``conversation_type``,
+    ``worker_id``, ``message`` and ``metadata``, whose ``project_id`` names
+    the project (issue #1024).
+    """
+    lines = _log_lines(data_dir / "logs" / "conversations", "conversations_*.jsonl")
+    mine = [
+        line
+        for line in lines
+        if (line.get("metadata") or {}).get("project_id")
+        == record.facts["chain_project"]
+    ]
+
+    assert mine and all(
+        {"timestamp", "conversation_type", "worker_id", "message", "metadata"}
+        <= set(line)
+        for line in mine
+    )
+
+
+def test_the_agent_event_log_is_in_the_data_dir_with_its_keys(
+    data_dir: Path, record: Record
+) -> None:
+    """``logs/agent_events/agent_events_*.jsonl`` lines carry their three keys.
+
+    Section 8: ``timestamp``, ``event_type`` and ``data`` (issue #1024).
+    """
+    lines = _log_lines(data_dir / "logs" / "agent_events", "agent_events_*.jsonl")
+
+    assert lines and all(
+        {"timestamp", "event_type", "data"} <= set(line) for line in lines
+    )
+
+
+def test_the_run_wrote_no_log_into_the_code_checkout(
+    record: Record,
+) -> None:
+    """Before 2.1.0 the logs went to ``<checkout>/logs``; none of this run's do."""
+    checkout_logs = REPO_ROOT / "logs" / "conversations"
+    project = record.facts["chain_project"]
+
+    assert not any(
+        project in path.read_text(errors="replace")
+        for path in checkout_logs.glob("*.jsonl")
+    )
 
 
 def test_the_suite_made_no_model_provider_call(

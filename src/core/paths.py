@@ -197,6 +197,26 @@ def marcus_state_dir() -> Path:
     return _repo_root() / "data"
 
 
+def marcus_logs_dir() -> Path:
+    """Resolve the directory the kernel's readable logs are written to.
+
+    The conversation logs (``conversations/``) and the agent-event log
+    (``agent_events/``) are part of the kernel's door: section 8 of
+    ``docs/architecture/kernel-contract.md`` names them, and a reader such
+    as Cato reads them from a run's data directory (issue #1024). They were
+    once written into the code checkout, so one run's logs were read by the
+    next run on the same checkout.
+
+    Returns
+    -------
+    Path
+        ``<data dir>/logs``, where the data directory is
+        :func:`marcus_state_dir`'s: ``$MARCUS_DATA_DIR`` when set, otherwise
+        ``<checkout>/data``.
+    """
+    return marcus_state_dir() / "logs"
+
+
 def _relative_to_data_dir(configured: str) -> Path:
     """Resolve a relative configured path against the data directory.
 

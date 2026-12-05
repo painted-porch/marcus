@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from src.core.paths import marcus_state_dir
+from src.core.paths import marcus_logs_dir, marcus_state_dir
 
 logger = logging.getLogger(__name__)
 
@@ -417,17 +417,18 @@ class ProjectHistoryPersistence:
             # code checkout meant a live check with its own data
             # directory accumulated marcus.db and project_history/ inside
             # a git worktree (issue #792).
-            # ``marcus_root`` keeps its original meaning, the code
-            # checkout, because it is also where conversation logs are
-            # read from (``logs/conversations``) and those are not state
-            # that an isolated instance owns. Only the data moves.
+            # The conversation logs it scans moved there too (issue
+            # #1024): they are part of the kernel's door, and in the
+            # checkout one run's logs were read by the next.
             self.marcus_root = Path(__file__).parent.parent.parent
             data_dir = marcus_state_dir()
+            self.logs_dir = marcus_logs_dir()
         else:
             # An explicit root keeps the historical layout, which the
             # analysis tools pass directly.
             self.marcus_root = Path(marcus_root)
             data_dir = self.marcus_root / "data"
+            self.logs_dir = self.marcus_root / "logs"
 
         self.history_dir = data_dir / "project_history"
         self.history_dir.mkdir(parents=True, exist_ok=True)
@@ -895,8 +896,7 @@ class ProjectHistoryPersistence:
         task_ids: set[str] = set()
 
         try:
-            # Conversation logs are stored in logs/conversations/
-            conversations_dir = self.marcus_root / "logs" / "conversations"
+            conversations_dir = self.logs_dir / "conversations"
             if not conversations_dir.exists():
                 logger.debug("No conversations directory found")
                 return task_ids
@@ -944,8 +944,7 @@ class ProjectHistoryPersistence:
         project_ids: set[str] = set()
 
         try:
-            # Conversation logs are stored in logs/conversations/
-            conversations_dir = self.marcus_root / "logs" / "conversations"
+            conversations_dir = self.logs_dir / "conversations"
             if not conversations_dir.exists():
                 logger.debug("No conversations directory found")
                 return project_ids

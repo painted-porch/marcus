@@ -55,7 +55,7 @@ The logger integrates at the centralized MCP handler dispatch point:
          │
          └─── Logger captures activity
               │
-              ├─── Conversation logs (logs/conversations/)
+              ├─── Conversation logs (<data dir>/logs/conversations/)
               │    • WARNING entries for failures
               │    • Full response context
               │    • Diagnostic pointers
@@ -70,7 +70,7 @@ The logger integrates at the centralized MCP handler dispatch point:
 
 Marcus uses multiple specialized log streams:
 
-1. **Conversation Logs** (`logs/conversations/marcus_*.log`)
+1. **Server Logs** (`logs/marcus_*.log`)
    - Structured JSON logs (structlog)
    - PM decisions, worker messages, MCP tool activity
    - **MCP tool logger writes here**
@@ -80,7 +80,7 @@ Marcus uses multiple specialized log streams:
    - Diagnostic reports from `task_diagnostics.py`
    - Dependency analysis, filtering statistics
 
-3. **Agent Event Logs** (`logs/agent_events/*.jsonl`)
+3. **Agent Event Logs** (`<data dir>/logs/agent_events/*.jsonl`)
    - Lightweight event tracking (JSON Lines)
    - Agent lifecycle events
    - Used by visualization systems
@@ -436,7 +436,7 @@ def _log_mcp_tool_failure(...):
 
 1. **Check conversation logs** for activity overview:
    ```bash
-   grep 'returned failure' logs/conversations/marcus_*.log | tail -20
+   grep 'returned failure' logs/marcus_*.log | tail -20
    ```
 
 2. **For request_next_task failures,** check Python logs for diagnostics:
@@ -446,13 +446,13 @@ def _log_mcp_tool_failure(...):
 
 3. **Filter by tool:**
    ```bash
-   grep 'create_project.*returned failure' logs/conversations/marcus_*.log
+   grep 'create_project.*returned failure' logs/marcus_*.log
    ```
 
 4. **Time-based investigation:**
    ```bash
    # Find failures around 10:35 AM
-   grep '10:35:' logs/conversations/marcus_*.log | grep 'returned failure'
+   grep '10:35:' logs/marcus_*.log | grep 'returned failure'
    ```
 
 ### For Developers
@@ -544,7 +544,7 @@ python dev-tools/examples/test_mcp_logger_live.py
 **Verification:**
 ```bash
 # Activity tracking
-grep 'returned failure' logs/conversations/marcus_*.log
+grep 'returned failure' logs/marcus_*.log
 
 # Diagnostic reports
 grep -A 30 'Diagnostic Report' logs/marcus_*.log
@@ -582,22 +582,22 @@ Total overhead: <1% of MCP tool execution time
 **Healthy System:**
 ```bash
 # Mostly successes, few failures
-grep 'MCP tool' logs/conversations/marcus_*.log | \
+grep 'MCP tool' logs/marcus_*.log | \
     grep -c 'succeeded'
 # Example output: 245
 
-grep 'returned failure' logs/conversations/marcus_*.log | wc -l
+grep 'returned failure' logs/marcus_*.log | wc -l
 # Example output: 12
 ```
 
 **Problem Indicators:**
 ```bash
 # High failure rate for specific tool
-grep 'request_next_task.*returned failure' logs/conversations/marcus_*.log | wc -l
+grep 'request_next_task.*returned failure' logs/marcus_*.log | wc -l
 # If consistently high: investigate diagnostics
 
 # Unexpected tool failures
-grep 'create_project.*returned failure' logs/conversations/marcus_*.log
+grep 'create_project.*returned failure' logs/marcus_*.log
 # If frequent: check project configuration
 ```
 
@@ -618,7 +618,7 @@ Conversation logs use automatic rotation (via structlog configuration):
 python -c "from src.logging.mcp_tool_logger import log_mcp_tool_response; print('OK')"
 
 # Check log directory
-ls -la logs/conversations/
+ls -la logs/
 ```
 
 **Missing diagnostic pointers:**

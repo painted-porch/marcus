@@ -69,6 +69,8 @@ from typing import Any, Dict, List, Optional
 
 import structlog
 
+from src.core.paths import marcus_logs_dir
+
 
 class ConversationType(Enum):
     """
@@ -128,6 +130,29 @@ class ConversationType(Enum):
     ERROR = "error"
 
 
+def resolve_log_dir(log_dir: Optional[str]) -> Path:
+    """Return the directory a conversation logger writes to.
+
+    Parameters
+    ----------
+    log_dir : Optional[str]
+        ``None`` for the default, ``<data dir>/logs/conversations``, which
+        section 8 of the kernel contract names (issue #1024). A relative
+        path is taken against the code checkout and an absolute one as
+        given, as before.
+
+    Returns
+    -------
+    Path
+        The directory.
+    """
+    if log_dir is None:
+        return marcus_logs_dir() / "conversations"
+    if Path(log_dir).is_absolute():
+        return Path(log_dir)
+    return Path(__file__).parent.parent.parent / log_dir
+
+
 class ConversationLogger:
     """
     Comprehensive structured logger for Marcus system conversations.
@@ -143,9 +168,11 @@ class ConversationLogger:
 
     Parameters
     ----------
-    log_dir : str, default="logs/conversations"
-        Directory path where log files will be stored. The directory will be
-        created if it doesn't exist, including parent directories.
+    log_dir : Optional[str], default=None
+        Directory path where log files will be stored; by default
+        ``<data dir>/logs/conversations`` (see :func:`resolve_log_dir`). The
+        directory will be created if it doesn't exist, including parent
+        directories.
 
     Attributes
     ----------
@@ -246,12 +273,8 @@ class ConversationLogger:
     log_thinking : Utility function for internal process logging
     """
 
-    def __init__(self, log_dir: str = "logs/conversations") -> None:
-        # Use absolute path based on Marcus root directory
-        marcus_root = Path(__file__).parent.parent.parent
-        self.log_dir = (
-            marcus_root / log_dir if not Path(log_dir).is_absolute() else Path(log_dir)
-        )
+    def __init__(self, log_dir: Optional[str] = None) -> None:
+        self.log_dir = resolve_log_dir(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
 
         # Configure structlog for structured JSON logging

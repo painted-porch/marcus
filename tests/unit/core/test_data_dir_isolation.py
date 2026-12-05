@@ -25,6 +25,7 @@ documented.
 """
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -310,16 +311,24 @@ class TestHistoryIsReadFromWhereItIsWritten:
 
         assert reader.state_dir == tmp_path / "state" / "marcus_state"
 
-    def test_conversation_logs_stay_beside_the_code(
+    def test_conversation_logs_follow_the_data_dir(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Logs are not data; moving them would break decision loading."""
+        """Issue #1024: the logs are part of the door, under the data dir."""
         from src.analysis.aggregator import ProjectHistoryAggregator
 
         monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
         reader = ProjectHistoryAggregator()
 
-        assert reader.logs_dir == Path(__file__).parents[3] / "logs"
+        assert reader.logs_dir == tmp_path / "state" / "logs"
+
+    def test_an_explicit_root_keeps_its_own_logs(self, tmp_path: Path) -> None:
+        """An analysis tool reading an old checkout reads its ``logs/``."""
+        from src.analysis.aggregator import ProjectHistoryAggregator
+
+        reader = ProjectHistoryAggregator(marcus_root=tmp_path / "repo")
+
+        assert reader.logs_dir == tmp_path / "repo" / "logs"
 
     def test_an_explicit_root_still_wins(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -779,3 +788,137 @@ class TestTheOverrideIsNormalizedEverywhere:
 
         assert marcus_state_dir() == tmp_path / "scratch" / "state"
         assert cost_store_path() == tmp_path / "scratch" / "state" / "costs.db"
+
+
+class TestTheLogsFollowTheDataDir:
+    """Issue #1024: every log a reader may read is written under the data dir.
+
+    The conversation logs and the agent-event log are part of the kernel's
+    door (section 8 of the contract). They used to be written into the code
+    checkout, so one run's logs were read by the next run on the same
+    checkout, and a reader had to know where the code was.
+    """
+
+    def test_the_logs_dir_is_under_the_data_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``marcus_logs_dir`` is ``<data dir>/logs``."""
+        from src.core.paths import marcus_logs_dir
+
+        monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
+
+        assert marcus_logs_dir() == tmp_path / "state" / "logs"
+
+    def test_the_conversation_logger_writes_under_the_data_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A default logger writes ``<data dir>/logs/conversations``.
+
+        The path is checked without building a second logger, which would
+        attach file handlers to the process-wide loggers.
+        """
+        from src.logging.conversation_logger import resolve_log_dir
+
+        monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
+
+        assert resolve_log_dir(None) == (tmp_path / "state" / "logs" / "conversations")
+
+    def test_agent_events_are_written_under_the_data_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``log_agent_event`` appends to ``<data dir>/logs/agent_events``."""
+        from src.logging.agent_events import log_agent_event
+
+        monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
+        log_agent_event("worker_registration", {"worker_id": "w1"})
+
+        written = list((tmp_path / "state" / "logs" / "agent_events").iterdir())
+        assert [p.name.startswith("agent_events_") for p in written] == [True]
+
+    def test_the_history_store_reads_the_logs_it_writes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Decision loading scans the same directory the logger writes."""
+        from src.core.project_history import ProjectHistoryPersistence
+
+        monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
+
+        assert ProjectHistoryPersistence().logs_dir == tmp_path / "state" / "logs"
+
+    def test_the_conversation_index_reads_the_data_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The index reads ``<data dir>/logs/conversations``."""
+        from src.analysis.helpers.conversation_index import ConversationIndexer
+
+        monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
+
+        assert ConversationIndexer().conversations_dir == (
+            tmp_path / "state" / "logs" / "conversations"
+        )
+
+    def test_nothing_builds_the_logs_from_a_hardcoded_root(self) -> None:
+        """No ``/"logs"/"conversations"`` or ``/"agent_events"`` outside the reader.
+
+        Every log section 8 of the contract names is reached through
+        ``src.core.paths.marcus_logs_dir()``; the one exception is the
+        analysis read path, which honours a root its caller passes.
+        """
+        import re
+
+        src = Path(__file__).parents[3] / "src"
+        pattern = re.compile(r'"logs"\s*/\s*"(conversations|agent_events)"')
+        allowed = {"analysis/helpers/conversation_index.py"}
+        offenders = sorted(
+            str(path.relative_to(src))
+            for path in src.rglob("*.py")
+            if pattern.search(path.read_text())
+            and str(path.relative_to(src)) not in allowed
+        )
+
+        assert not offenders, (
+            "these build a log directory from a hardcoded root instead of "
+            f"src.core.paths.marcus_logs_dir(): {offenders}"
+        )
+
+
+class TestTheRepositorysOwnLogReadersFollowTheDataDir:
+    """The debugger and the monitoring script read where the kernel writes.
+
+    Codex on PR #1036: after the writers moved, these two still read only
+    ``<checkout>/logs/conversations``, so they could not show a new run.
+    """
+
+    @staticmethod
+    def _load(relative: str) -> Any:
+        import importlib.util
+
+        path = Path(__file__).parents[3] / relative
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_the_monitoring_script_defaults_to_the_data_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``--logs-dir`` defaults to ``<data dir>/logs/conversations``."""
+        monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
+        script = self._load("scripts/monitor_false_positives.py")
+
+        assert script.default_logs_dir() == (
+            tmp_path / "state" / "logs" / "conversations"
+        )
+
+    def test_the_debugger_reads_the_data_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The conversation debugger reads ``<data dir>/logs/conversations``."""
+        pytest.importorskip("flask")
+        monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
+        app = self._load("dev-tools/conversation-debugger/app.py")
+
+        assert app.get_log_directory() == (
+            tmp_path / "state" / "logs" / "conversations"
+        )

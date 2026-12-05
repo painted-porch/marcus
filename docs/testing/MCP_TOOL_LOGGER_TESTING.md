@@ -67,10 +67,10 @@ python dev-tools/examples/test_mcp_logger_live.py
 **After running, verify:**
 ```bash
 # See all MCP tool failures
-grep 'returned failure' logs/conversations/marcus_*.log
+grep 'returned failure' logs/marcus_*.log
 
 # See diagnostic pointers (request_next_task only)
-grep 'Diagnostic Report' logs/conversations/marcus_*.log
+grep 'Diagnostic Report' logs/marcus_*.log
 
 # See actual diagnostic reports (WHY failures occurred)
 grep -A 30 'Diagnostic Report (for operators)' logs/marcus_*.log
@@ -104,7 +104,7 @@ python -m src.marcus_mcp.server --http
 **Verify Logs:**
 ```bash
 # Monitor conversation logs (activity tracking)
-tail -f logs/conversations/marcus_*.log | grep -A 5 "returned failure"
+tail -f logs/marcus_*.log | grep -A 5 "returned failure"
 
 # Monitor Python logs (diagnostic reports)
 tail -f logs/marcus_*.log | grep -A 20 "Diagnostic Report"
@@ -112,7 +112,7 @@ tail -f logs/marcus_*.log | grep -A 20 "Diagnostic Report"
 
 ## What to Look For
 
-### In Conversation Logs (`logs/conversations/marcus_*.log`)
+### In Server Logs (`logs/marcus_*.log`)
 
 **Success (DEBUG level):**
 ```json
@@ -192,7 +192,7 @@ pytest tests/integration/logging/test_mcp_tool_logger_integration.py -v
 
 ### ✅ Log Files Created
 ```bash
-ls -lh logs/conversations/marcus_*.log
+ls -lh logs/marcus_*.log
 ls -lh logs/marcus_*.log
 ```
 
@@ -225,7 +225,7 @@ ls -lh logs/marcus_*.log
 
 **Verify:**
 ```bash
-grep "No suitable tasks" logs/conversations/marcus_*.log
+grep "No suitable tasks" logs/marcus_*.log
 grep "Diagnostic Report" logs/marcus_*.log
 ```
 
@@ -246,7 +246,7 @@ grep "Diagnostic Report" logs/marcus_*.log
 **Verify:**
 ```bash
 # Conversation log should NOT say "dependency_issue"
-grep "dependency_issue" logs/conversations/marcus_*.log
+grep "dependency_issue" logs/marcus_*.log
 # (should find nothing)
 
 # Python log SHOULD have dependency analysis
@@ -267,7 +267,7 @@ grep "blocked by" logs/marcus_*.log
 
 **Verify:**
 ```bash
-grep "create_project.*returned failure" logs/conversations/marcus_*.log
+grep "create_project.*returned failure" logs/marcus_*.log
 # Should NOT contain "Diagnostic Report" reference
 ```
 
@@ -281,7 +281,7 @@ grep "create_project.*returned failure" logs/conversations/marcus_*.log
 python -c "from src.logging.conversation_logger import conversation_logger; print(conversation_logger.log_dir)"
 
 # Check log directory exists
-ls -la logs/conversations/
+ls -la logs/
 ```
 
 ### Missing Diagnostic Pointer

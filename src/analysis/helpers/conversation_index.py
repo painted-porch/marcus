@@ -25,7 +25,7 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
-from src.core.paths import marcus_db_path
+from src.core.paths import marcus_db_path, marcus_logs_dir
 from src.core.persistence import SQLitePersistence
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,12 @@ class ConversationIndexer:
             marcus_root = Path(__file__).parent.parent.parent.parent
 
         self.marcus_root = Path(marcus_root)
-        self.conversations_dir = self.marcus_root / "logs" / "conversations"
+        # Under the data directory (issue #1024) unless a root was passed.
+        self.conversations_dir = (
+            self.marcus_root / "logs" / "conversations"
+            if explicit_root
+            else marcus_logs_dir() / "conversations"
+        )
         self.db_path = (
             self.marcus_root / "data" / "marcus.db"
             if explicit_root
