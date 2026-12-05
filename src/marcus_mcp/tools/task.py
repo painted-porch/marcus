@@ -889,29 +889,17 @@ def _escalate_behavior_evidence_response(
     return escalated
 
 
-# Task types whose completion requires typed evidence (issue #737).
-# The implement type is deliberately absent: it stays on the existing
-# smoke gate and behavior-evidence machinery above. This is the
-# literal fallback for a project that registers nothing (ADR-0013
-# K2) -- see _task_type_requires_typed_evidence, which also honors a
-# project's own registration for a type named something else
-# (issue #830, second half: Codex flagged this exact set, alongside
-# eligibility.py's now-fixed one, as the same hardcoded-literal-names
-# root cause).
-EVIDENCE_REQUIRED_TASK_TYPES = frozenset({"find", "verify", "synthesize"})
-
-
 def _task_type_requires_typed_evidence(
     task_type: str, state: Any, project_id: Optional[str]
 ) -> bool:
     """Decide whether a task type's completion must carry typed evidence.
 
-    True for the literal :data:`EVIDENCE_REQUIRED_TASK_TYPES` (the
-    fallback for a project that registers nothing), or for any task
-    type a project's ADR-0013 K2 registration names at all -- a
-    registration entry existing is itself the declaration "this type's
-    completion is evidence-gated," independent of what the project
-    happens to call it.
+    True for any task type the project's ADR-0013 K2 declaration names:
+    a declaration entry existing is itself the statement "this type's
+    completion is evidence-gated", whatever the project calls it.
+    Issue #941 removed the kernel's built-in ``find``/``verify``/
+    ``synthesize`` fallback, so a type the project does not declare is
+    never gated, and the kernel knows no extension's type names.
 
     Parameters
     ----------
@@ -929,8 +917,6 @@ def _task_type_requires_typed_evidence(
     bool
         True when the type is evidence-gated.
     """
-    if task_type in EVIDENCE_REQUIRED_TASK_TYPES:
-        return True
     return task_type_registration(task_type, state, project_id) is not None
 
 
@@ -949,8 +935,8 @@ def _typed_evidence_rejection(
 ) -> Dict[str, Any]:
     """Build the rejection for a typed completion without valid evidence.
 
-    Issue #737: a find, verify, or synthesize task cannot close
-    without the typed payload its ``output_schema`` requires. This is
+    Issue #737: a card of a declared task type cannot close without
+    the typed payload its schema requires. This is
     the structured refusal the agent receives, naming exactly the
     fields that are missing so the correction is mechanical.
 
@@ -1053,10 +1039,11 @@ async def _apply_typed_evidence_gate(
 ) -> Optional[Dict[str, Any]]:
     """Refuse a typed completion whose evidence fails its contract.
 
-    Issue #737, step 4: when a find, verify, or synthesize task
-    reports ``completed``, its ``evidence`` must contain every field
-    the task's ``output_schema`` requires (with no schema, any
-    non-empty dict passes). The rejection names the missing fields.
+    Issue #737, step 4: when a card of a declared task type reports
+    ``completed``, its ``evidence`` must contain every field the card's
+    ``output_schema`` (or else the declaration's ``evidence_schema``)
+    requires; with neither, any non-empty dict passes. The rejection
+    names the missing fields.
     Repeated failure reuses the #677 retry ceiling
     (:func:`_record_behavior_evidence_attempt`): after
     ``MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS`` rejections the next one
@@ -1141,13 +1128,10 @@ async def _apply_typed_evidence_gate(
 
 APPROVE_TASK_TYPE = "approve"
 
-# Task types whose accepted evidence is written to the record (the
-# audit bundle reads it from the completed task's source_context).
 # Approve is recorded but not evidence-gated: the human's decision is
-# the approval; a payload is kept when provided. This is the literal
-# fallback -- see _task_type_is_evidence_recorded for the registered
-# case (issue #830, second half).
-EVIDENCE_RECORDED_TASK_TYPES = EVIDENCE_REQUIRED_TASK_TYPES | {APPROVE_TASK_TYPE}
+# the approval; a payload is kept when provided. It is the one task type
+# the kernel names, because the approval rule is the kernel's own
+# (only a human principal may close one).
 
 
 def _task_type_is_evidence_recorded(
@@ -1155,11 +1139,10 @@ def _task_type_is_evidence_recorded(
 ) -> bool:
     """Decide whether a task type's accepted evidence hands off to dependents.
 
-    True for the literal :data:`EVIDENCE_RECORDED_TASK_TYPES`, or for
-    any task type a project's ADR-0013 K2 registration names at all --
-    the same generalization as :func:`_task_type_requires_typed_evidence`,
-    kept as a separate check because ``approve`` is recorded without
-    being evidence-gated.
+    True for an approval card, or for any task type the project's
+    ADR-0013 K2 declaration names -- the same rule as
+    :func:`_task_type_requires_typed_evidence`, kept as a separate check
+    because ``approve`` is recorded without being evidence-gated.
 
     Parameters
     ----------
@@ -1175,7 +1158,7 @@ def _task_type_is_evidence_recorded(
     bool
         True when accepted evidence for this type is handed off.
     """
-    if task_type in EVIDENCE_RECORDED_TASK_TYPES:
+    if task_type == APPROVE_TASK_TYPE:
         return True
     return task_type_registration(task_type, state, project_id) is not None
 
@@ -8075,9 +8058,9 @@ async def _record_progress(
             _completion_in_flight.add(task_id)
             _completion_inflight_acquired = True
 
-            # TYPED-EVIDENCE GATE (issue #737, step 4). A find, verify,
-            # or synthesize task cannot close without the evidence its
-            # output_schema requires; the rejection names the missing
+            # TYPED-EVIDENCE GATE (issue #737, step 4). A card of a
+            # declared task type cannot close without the evidence its
+            # schema requires; the rejection names the missing
             # fields and the #677 ceiling terminalizes a stuck agent.
             # Runs BEFORE the LLM validation and smoke gates: those are
             # the implement type's machinery and never see typed tasks.

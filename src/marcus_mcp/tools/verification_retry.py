@@ -32,11 +32,9 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from src.core.models import Task, TaskStatus
+from src.marcus_mcp.coordinator.task_type_registration import verified_task_type
 
 logger = logging.getLogger(__name__)
-
-VERIFY_TASK_TYPE = "verify"
-FIND_TASK_TYPE = "find"
 
 #: How many times a claim author may be sent back before the case is
 #: declined. Three matches the workflows this stands in for, and the
@@ -89,23 +87,26 @@ def _verdict_failed(evidence: Dict[str, Any]) -> bool:
     return bool(evidence.get(FAILED_CLAIMS_KEY))
 
 
-def _authors_of(verify_task: Task, tasks: List[Task]) -> List[Task]:
+def _authors_of(verify_task: Task, checked_type: str, tasks: List[Task]) -> List[Task]:
     """Find the tasks whose claims this verify task checked.
 
     Parameters
     ----------
     verify_task : Task
         The verify task that just closed.
+    checked_type : str
+        The task type the project declares ``verify_task``'s type
+        checks (``verifies_task_type``).
     tasks : List[Task]
         Every task on the board.
 
     Returns
     -------
     List[Task]
-        The find tasks it depends on.
+        The cards of ``checked_type`` it depends on.
     """
     deps = set(verify_task.dependencies or [])
-    return [t for t in tasks if t.id in deps and t.task_type == FIND_TASK_TYPE]
+    return [t for t in tasks if t.id in deps and t.task_type == checked_type]
 
 
 def _dependents_of(task_ids: List[str], tasks: List[Task]) -> List[Task]:
@@ -190,17 +191,20 @@ async def apply_verification_outcome(
         ``None`` when nothing is needed, otherwise a dict whose
         ``action`` is ``retry`` or ``declined``.
     """
-    if verify_task.task_type != VERIFY_TASK_TYPE:
+    checked_type = verified_task_type(
+        verify_task.task_type, state, getattr(verify_task, "project_id", None)
+    )
+    if checked_type is None:
         return None
     if not _verdict_failed(evidence):
         return None
 
     tasks = list(getattr(state, "project_tasks", None) or [])
-    authors = _authors_of(verify_task, tasks)
+    authors = _authors_of(verify_task, checked_type, tasks)
     if not authors:
         logger.warning(
             "Verification retry: verify task %s reported failures but "
-            "depends on no find task; nothing to re-open.",
+            "depends on no card of the type it checks; nothing to re-open.",
             verify_task.id,
         )
         return None

@@ -39,15 +39,11 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.core.models import Task, TaskStatus, WorkerStatus
-from src.marcus_mcp.coordinator.task_type_registration import (
-    task_type_registration as _task_type_registration,
-)
+from src.marcus_mcp.coordinator.task_type_registration import verified_task_type
 
 logger = logging.getLogger(__name__)
 
 APPROVE_TYPE = "approve"
-VERIFY_TYPE = "verify"
-FIND_TYPE = "find"
 
 
 def _verify_producer_type(
@@ -55,15 +51,13 @@ def _verify_producer_type(
 ) -> Optional[str]:
     """Return the task type whose completion ``task_type`` checks.
 
-    Issue #830: the self-check exclusion (K12) and ``_claim_authors``
-    used to recognize only the literal ``"verify"``/``"find"`` pair, so
-    an extension registering differently-named task types silently lost
-    the guarantee. This reads the project's K2 registration
-    (``task_type_registrations[task_type]["verifies_task_type"]``)
-    first, and falls back to the literal ``"find"`` producer only when
-    ``task_type`` is itself the literal ``"verify"`` -- the fallback
-    issue #830 asks for, so a project that registers nothing behaves
-    exactly as it did before K2 existed.
+    The project's K2 declaration says so, and nothing else does:
+    ``task_type_registrations[task_type]["verifies_task_type"]``.
+    Issue #830 made the self-check exclusion (K12) read the declaration
+    so an extension could name its types freely; issue #941 removed the
+    literal ``"verify"``/``"find"`` fallback that remained, so a card
+    named ``verify`` on a project that declares nothing is an ordinary
+    card.
 
     Parameters
     ----------
@@ -80,15 +74,10 @@ def _verify_producer_type(
     -------
     Optional[str]
         The producer task type to protect against self-checking, or
-        ``None`` when ``task_type`` is not a verify-shaped type at all.
+        ``None`` when the project declares no type that ``task_type``
+        verifies.
     """
-    registration = _task_type_registration(task_type, state, project_id)
-    producer = registration.get("verifies_task_type") if registration else None
-    if producer:
-        return str(producer)
-    if task_type == VERIFY_TYPE:
-        return FIND_TYPE
-    return None
+    return verified_task_type(task_type, state, project_id)
 
 
 def _claim_authors(task: Task, producer_type: str, state: Any) -> List[Tuple[str, str]]:
@@ -103,9 +92,8 @@ def _claim_authors(task: Task, producer_type: str, state: Any) -> List[Tuple[str
         The verify-shaped task being offered.
     producer_type : str
         The task type whose completion ``task`` checks (from
-        :func:`_verify_producer_type`) -- the literal ``"find"`` for an
-        unregistered project, or whatever a project's K2 registration
-        names.
+        :func:`_verify_producer_type`), as the project's K2
+        declaration names it.
     state : Any
         Marcus server state; ``project_tasks`` holds the board's tasks
         and ``agent_status`` the registered workers.

@@ -637,6 +637,7 @@ async def register_sqlite_board(
     name: str,
     tags: List[str],
     registry: Optional["ProjectRegistry"] = None,
+    task_type_registrations: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> str:
     """Register a directly-seeded SQLite board in the project registry.
 
@@ -678,6 +679,14 @@ async def register_sqlite_board(
     registry : ProjectRegistry | None
         Injected in tests; defaults to Marcus's file-backed registry
         under the package root.
+    task_type_registrations : Optional[Dict[str, Dict[str, Any]]]
+        The board's ADR-0013 K2 task-type declaration. The kernel
+        applies card-type rules only to the types a card's project
+        declares (issue #941), so a seeder that writes typed cards
+        passes its declaration here. It is validated before anything is
+        written and lands on the record whether the board is new,
+        already registered, or migrated from a UUID record. ``None``
+        leaves whatever declaration the record has.
 
     Returns
     -------
@@ -687,6 +696,8 @@ async def register_sqlite_board(
 
     Raises
     ------
+    InvalidConfigurationError
+        ``task_type_registrations`` is malformed.
     StateConflictError
         ``project_id`` is already registered against a *different*
         database path. ``ProjectConfig.id`` is the kanban project id
@@ -696,6 +707,8 @@ async def register_sqlite_board(
         redirecting anything already holding this project id to the
         new board.
     """
+    if task_type_registrations is not None:
+        validate_task_type_registrations(task_type_registrations)
     absolute = str(Path(db_path).resolve())
     registry = registry or ProjectRegistry()
     await registry.initialize()
@@ -720,6 +733,13 @@ async def register_sqlite_board(
                     },
                 ),
             )
+        if (
+            task_type_registrations is not None
+            and existing.task_type_registrations != task_type_registrations
+        ):
+            await registry.update_project(
+                project_id, {"task_type_registrations": task_type_registrations}
+            )
         return existing.id
 
     # Migration path: a board registered by a pre-GH-306 caller carries
@@ -740,10 +760,11 @@ async def register_sqlite_board(
             legacy = candidate
             break
 
-    task_type_registrations: Dict[str, Dict[str, Any]] = {}
+    declared: Dict[str, Dict[str, Any]] = dict(task_type_registrations or {})
     legacy_was_active = False
     if legacy is not None:
-        task_type_registrations = dict(legacy.task_type_registrations)
+        if task_type_registrations is None:
+            declared = dict(legacy.task_type_registrations)
         active = await registry.get_active_project()
         legacy_was_active = active is not None and active.id == legacy.id
 
@@ -763,7 +784,7 @@ async def register_sqlite_board(
             "project_id": project_id,
         },
         tags=list(tags),
-        task_type_registrations=task_type_registrations,
+        task_type_registrations=declared,
     )
     new_id = await registry.add_project(config)
 

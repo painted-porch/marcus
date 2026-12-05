@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.1.0**
+**Contract version: 2.2.0**
 
 ## What this is, briefly
 
@@ -19,6 +19,7 @@ Version 2.0.2 (issue #1022) closes one of them: a server seeded after it starts 
 Version 2.0.3 (issue #1023) closes another: `add_project` registers a SQLite board under the name and tags the caller gives.
 Version 2.0.4 (issue #1024) closes the last of them: `query_project_history` answers `summary`, `tasks` and `agent_history` from the project's board and its registered agents.
 Version 2.1.0 (issue #1024) adds the conversation logs and the agent-event log to what a reader may read from a data directory (section 8); they are now written there instead of into the code checkout.
+Version 2.2.0 (issue #941) removes the kernel's built-in task-type names: every rule a card's type selects now follows the project's declaration and nothing else (sections 5 and 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -36,7 +37,7 @@ A kernel author needs section 1 first, because a change to anything here changes
 | Door | everything in this document |
 | Card | one task on the board |
 | Seed spec | one entry of `create_project(options.tasks)` or `create_tasks(options.tasks)`: a card put on the board exactly as written |
-| Task type | a label on a card, such as `find` or `verify`, that selects which kernel rules apply to it |
+| Task type | a label on a card, in the project's own words (the citation verifier's are `find`, `verify`, `approve` and `synthesize`); the project's declaration says which kernel rules apply to it |
 | Task-type declaration | a project's list of the card types it uses and the evidence each must carry, `options.task_type_registrations` |
 | Evidence | the structured result an agent attaches when it closes a card |
 | Verify card | a card whose type checks another card's work; the kernel never offers it to the agent, or the vendor, that did that work |
@@ -79,6 +80,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.2.0 | #941 | MINOR. The kernel no longer recognises `find`, `verify` and `synthesize` by name. A type the project does not declare is an ordinary card: no evidence gate, no self-check exclusion, and its evidence is neither recorded nor handed off (sections 5 and 6). A card whose declared type verifies another gets its own `inputs` alone from `get_task_context`, whatever the type is called; the kernel already did this for a type named `verify`, which is what every extension's verifier is called, and section 3 now says so. `export_case`'s `summary.answer` is the `answer` a case's card reported, whatever its type, where before only a card named `synthesize` counted. Known gap 4 of 2.1.0 is closed and removed (section 9). |
 | 2.1.0 | #1024 | MINOR. Section 8 names `logs/conversations/` and `logs/agent_events/` and the keys a reader may rely on in them. The kernel writes them under its data directory; before 2.1.0 it wrote them into the code checkout (`<checkout>/logs/`), and a run made with an older kernel keeps them there. |
 | 2.0.4 | #1024 | PATCH. `query_project_history` answers `summary`, `tasks`, `blocked_tasks` and `agent_history` from the project's own board and the agents registered to it, as section 3 now says: a task is a card, with the board's status words, and `agent_history` finds an agent registered to the project. `agent_history`'s reply is one object, like `summary`'s. Known gap 5 of 2.0.3 is closed and removed (section 9). |
 | 2.0.3 | #1023 | PATCH. `add_project` now registers a SQLite board under the `name` and `tags` the call gives, and its reply is the project as registered, read back from the registry. Registering a board already registered changes nothing; a `config.project_id` already registered against another `db_path` is refused (both as before, now written down in section 3). Known gap 5 of 2.0.2 is closed and removed; gap 6 is renumbered 5 (section 9). |
@@ -268,9 +270,12 @@ A card that depends on a declined card is never offered, except a best-effort in
 
 **Reply:** `success` and `context` with `task_id`, `dependent_tasks`, `previous_implementations`, `architectural_decisions`, `artifacts`, `related_patterns`, `is_subtask` and `project_contract`.
 
+**Reply for a verifier card:** `success` and `context` with `is_subtask`, `task_type` and `inputs`.
+
 **Rules.**
 It describes the card's neighbourhood: the cards that depend on it, and the decisions and artifacts logged against related cards.
 It does not carry the card's `inputs`; those arrive on `request_next_task`.
+A verifier card, one whose declared type verifies another type (section 5), is the exception: it gets its own `inputs` and nothing else, so the work it checks reaches it only through what the handoff wrote, never through the checked card's decisions, artifacts or reasoning.
 
 ##### `get_project_status`
 
@@ -434,6 +439,7 @@ An extension that seeds with `create_project` does not need it.
 
 **Rules.**
 A case is every card labelled `case:<case_id>`.
+`summary.answer` is the `answer` field of the evidence a case's card reported, the latest-created such card's when several did, or null when none did; the card's type does not matter.
 Each entry of `tasks` carries `task_id`, `name`, `task_type`, `status`, `inputs`, `evidence`, `worked_by`, `dependencies`, `created_at` and `updated_at`.
 Each entry of `costs` carries `agent_id`, `task_id`, `provider`, `model`, `input_tokens`, `output_tokens`, `total_tokens`, `timestamp`, `basis`, `reported_by` and `reported_usd` (section 7).
 The bundle keeps each card's `raw` evidence field, which is never handed to another agent, so it is meant for a person or an auditor, not a worker.
@@ -579,9 +585,10 @@ The citation verifier's declaration is the worked example, `TASK_TYPE_REGISTRATI
  "verify": {"evidence_schema": {"type": "object", "required": ["verdict", "checks"]}, "verifies_task_type": "find"}}
 ```
 
-**Declare every type you use.**
-Today a project with no declaration falls back to three built-in names, `find`, `verify` and `synthesize`, hard-coded in the kernel.
-That fallback is not part of the door, and Track A3 (#941) removes it.
+**Declare every type you want a rule applied to.**
+A type the project does not declare is an ordinary card, whatever it is called: its close is not evidence-gated, it is offered to any agent, and its evidence is neither recorded nor handed off.
+The kernel knows one type name of its own, `approve`, because the approval rule is the kernel's (section 6); declaring `approve` as well adds an evidence gate to it.
+Before version 2.2.0 (#941) the kernel applied the evidence gate, the self-check exclusion and the handoff to `find`, `verify` and `synthesize` by name, on a project that declared nothing.
 
 ## 6. The rules the kernel enforces on cards
 
@@ -594,13 +601,14 @@ The kernel never reads what a field says, so a verify card whose verdict is "rej
 Anything that should happen only on a passing verdict is the extension's own action.
 
 **Handoff.**
-When a card closes with evidence, its evidence and its own inputs, minus the `raw` field, are copied into the `inputs` of every card that depends on it.
+When a card of a declared type, or an approval card, closes with evidence, its evidence and its own inputs, minus the `raw` field, are copied into the `inputs` of every card that depends on it.
 A dependent's seeded inputs are never overwritten.
 When a card is sent back and closes again, only the keys it contributed last time are replaced (ADR-0013 K7).
 The handoff is the only way upstream results reach a downstream worker.
 
 **Offer-time eligibility.**
 A card whose type verifies another type is never offered to the agent that closed the card it checks, nor to any agent registered with that agent's vendor (ADR-0013 K12).
+Its `get_task_context` reply is its own `inputs` alone (section 3).
 The refused agent sees the ordinary no-task reply, so the rule cannot be probed.
 An approval card is offered only to an agent registered with `principal: "human"`, and every other card only to `principal: "agent"`.
 
@@ -694,7 +702,7 @@ A reader opens these files read-only and never writes them.
 Every other file under the data directory (`assignments/`, `audit_logs/`, `backups/`, `cache/`, `server.pid`) is kernel-internal and outside the door.
 Column and key names inside these files are part of the door only where this table names them; adding a column is a MINOR change and removing one is a MAJOR change.
 
-## 9. Known gaps in version 2.0.4
+## 9. Known gaps in version 2.2.0
 
 Writing this contract against a live server found the following.
 Each is a real limit of the door today, and each has a follow-up.
@@ -702,6 +710,7 @@ Version 1.0.0 listed two more, both closed by 2.0.0 (#1014): `create_tasks` and 
 Version 2.0.1 listed one more, closed by 2.0.2 (#1022): a server seeded after it started held no leases, so no report was fenced and a dead agent's card was never recovered.
 Version 2.0.2 listed one more, closed by 2.0.3 (#1023): `add_project` registered a SQLite board as `<config.project_id> - Main Board`, with the Tow experiment's tags, whatever the call sent.
 Version 2.0.3 listed one more, closed by 2.0.4 (#1024): on a seeded project, `summary` counted one task, `tasks` with a `status` found none of the done cards, and `agent_history` refused an agent registered to the project.
+Version 2.1.0 listed one more, closed by 2.2.0 (#941): a project with no declaration fell back to three built-in type names, `find`, `verify` and `synthesize`.
 
 1. **A server offers work only from its active project.**
    `request_next_task` offers an agent the cards of its own project, but only while that project is the server's active one; an agent registered to any other project is told there is no work, even with cards waiting on its board.
@@ -712,7 +721,6 @@ Version 2.0.3 listed one more, closed by 2.0.4 (#1024): on a seeded project, `su
    It is a software-building requirement and leaves with Track C (step 8a); until then, pass any absolute directory.
 3. **`request_next_task`'s `instructions` carry software-building text** (a test-driven workflow, a commit duty).
    It leaves with Track C (steps 8b.2 and 8b.3).
-4. **The built-in task-type fallback** (section 5) is removed by Track A3, #941.
 
 ## 10. How to verify this document
 
@@ -724,7 +732,7 @@ Version 2.0.3 listed one more, closed by 2.0.4 (#1024): on a seeded project, `su
 
 ## Related
 
-- Issue #939 (this document, 1.0.0), issue #1014 (2.0.0), issue #940 (2.0.1 and the contract test suite), issue #1022 (2.0.2), issue #1023 (2.0.3), issue #1024 (2.0.4 and 2.1.0), epic #938, Track A3 #941, Track A4 #942.
+- Issue #939 (this document, 1.0.0), issue #1014 (2.0.0), issue #940 (2.0.1 and the contract test suite), issue #1022 (2.0.2), issue #1023 (2.0.3), issue #1024 (2.0.4 and 2.1.0), Track A3 #941 (2.2.0), epic #938, Track A4 #942.
 - Issues #1022, #1023 and #1024: the gaps the contract test suite found.
 - Issue #742 (cost on task completion), Cato issues #52 and #54 (readers of a data directory), #889 (schema drift guard), PR #919 (the MCP-only write path), PR #867 (the usage-ingestion API).
 - `docs/architecture/extension-contract.md`, `docs/architecture/building-an-extension.md`, `docs/architecture/adr/0013-kernel-and-extensions.md`.

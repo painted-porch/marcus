@@ -93,6 +93,38 @@ class TestHandoff:
         }
 
 
+class TestUndeclaredTypes:
+    """Section 5: a type the project does not declare is an ordinary card (#941)."""
+
+    def test_an_undeclared_find_closes_without_its_evidence_being_checked(
+        self, record: Record
+    ) -> None:
+        """No evidence gate: the kernel knows no ``find`` of its own."""
+        assert record.facts["undeclared_close_without_evidence"]["success"] is True
+
+    def test_the_author_is_offered_the_undeclared_verify_of_its_own_work(
+        self, record: Record
+    ) -> None:
+        """No self-check exclusion: nothing declares that verify checks find."""
+        offer = record.facts["undeclared_author_pulls_the_verify"]
+
+        assert offer["task"]["id"] == "plain-verify"
+
+    def test_an_undeclared_cards_evidence_is_not_handed_off(
+        self, record: Record
+    ) -> None:
+        """Only a declared type's evidence reaches its dependents' inputs."""
+        offer = record.facts["undeclared_author_pulls_the_verify"]
+
+        assert "answer" not in (offer["task"].get("inputs") or {})
+
+    def test_an_undeclared_verify_closes_with_no_evidence(self, record: Record) -> None:
+        """No evidence gate on the verify either."""
+        reply = record.facts["undeclared_verify_close_without_evidence"]
+
+        assert reply["success"] is True
+
+
 class TestEligibilityAndDependencies:
     """Section 6: who may be offered a card, and when."""
 
@@ -117,6 +149,30 @@ class TestEligibilityAndDependencies:
     ) -> None:
         """The verify goes to the agent the rule allows."""
         assert record.facts["checker_offer"]["task"]["id"] == "chain-verify"
+
+
+class TestTheVerifiersView:
+    """Sections 3 and 6: a verifier sees what the handoff wrote, and no more."""
+
+    def test_a_declared_verifiers_context_is_its_inputs_alone(
+        self, record: Record
+    ) -> None:
+        """``get_task_context`` on a verify card carries only its own inputs."""
+        context = record.facts["verifier_context"]["context"]
+
+        assert context == {
+            "is_subtask": False,
+            "task_type": "verify",
+            "inputs": record.facts["checker_offer"]["task"]["inputs"],
+        }
+
+    def test_the_case_answer_is_the_answer_a_card_reported(
+        self, record: Record
+    ) -> None:
+        """``export_case`` reads ``answer`` from the evidence, whatever the type."""
+        bundle = record.replies[("export_case", "default")]
+
+        assert bundle["summary"]["answer"] == "Invented Gazette, 2026-01-11"
 
 
 class TestFencing:

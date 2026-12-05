@@ -25,6 +25,7 @@ from src.marcus_mcp.coordinator.task_assignment_integration import (
     _build_eligibility_check,
 )
 from src.marcus_mcp.tools import task as task_module
+from tests.utils.task_types import FIND_VERIFY_SYNTHESIZE, declaring_registry
 
 pytestmark = pytest.mark.unit
 
@@ -103,6 +104,9 @@ def _make_state(tasks: List[Task], workers: List[WorkerStatus]) -> Mock:
         return_value=set()
     )
     state.eligibility_refusals = []
+    # The board's project declares that verify checks find; issue #941
+    # made that declaration the only thing that makes a card a verifier.
+    state.project_registry = declaring_registry(FIND_VERIFY_SYNTHESIZE, PROJECT_ID)
     return state
 
 
