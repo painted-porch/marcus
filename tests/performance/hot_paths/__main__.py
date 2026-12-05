@@ -4,10 +4,11 @@ Run the kernel hot-path check (issue #1030).
 Usage::
 
     python -m tests.performance.hot_paths                  # check, time printed only
-    python -m tests.performance.hot_paths --enforce-time   # CI: time past the margin fails
+    python -m tests.performance.hot_paths --enforce-time   # CI: slow time fails
     python -m tests.performance.hot_paths --out run.json   # also save this run
     python -m tests.performance.hot_paths --write-baseline # record this run's counts
-    python -m tests.performance.hot_paths --from run.json --write-baseline --record-times
+    python -m tests.performance.hot_paths --from a.json b.json c.json \
+        --write-baseline --record-times
 
 The check starts a real kernel server with the model off, runs the fixed
 workload in ``workload.py``, and compares each call's work counts and median
@@ -15,8 +16,10 @@ time with ``baseline.json``. It exits 1 on any difference ``gate.compare``
 reports, and on any model-provider call. The report is printed, and appended
 to ``$GITHUB_STEP_SUMMARY`` when that is set.
 
-Times in the baseline are CI's. Record them only from a run on CI, saved with
-``--out`` and uploaded as the job's artifact, then written with ``--from``.
+Times in the baseline are CI's. Record them only from runs on CI, saved with
+``--out`` and uploaded as the job's artifact (``hot-paths-<attempt>``), then
+written with ``--from``: several runs, because one run's medians can be off by
+a factor of two, and ``--from`` records the median of their medians.
 """
 
 import argparse
@@ -26,10 +29,11 @@ import platform
 import subprocess  # nosec B404 - reads the current commit, fixed argv
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 from tests.performance.hot_paths.gate import (
     baseline_from,
+    combine_runs,
     compare,
     render_report,
     summarize,
@@ -53,9 +57,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", type=Path, help="save this run's summary as JSON")
     parser.add_argument(
         "--from",
-        dest="source",
+        dest="sources",
         type=Path,
-        help="use a saved run instead of running the workload",
+        nargs="+",
+        help="use saved runs instead of running the workload; several are "
+        "combined into the median of their medians",
     )
     parser.add_argument(
         "--write-baseline",
@@ -102,8 +108,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         0 on pass, 1 on any difference from the baseline or any model call.
     """
     args = _parser().parse_args(argv)
-    if args.source:
-        saved: Dict[str, Any] = json.loads(args.source.read_text(encoding="utf-8"))
+    if args.sources:
+        saved = combine_runs(
+            [json.loads(path.read_text(encoding="utf-8")) for path in args.sources]
+        )
         measured, model_calls = saved["calls"], int(saved["model_calls"])
         commit, where = saved["commit"], saved["measured_on"]
     else:

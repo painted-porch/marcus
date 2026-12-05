@@ -190,7 +190,7 @@ def _install_handoff_counter() -> None:
         _bump("thread_handoffs")
         return original(self, executor, func, *args)
 
-    loop_class.run_in_executor = run_in_executor  # type: ignore[method-assign,assignment]
+    setattr(loop_class, "run_in_executor", run_in_executor)
 
 
 def _install_call_recorder(records_path: pathlib.Path) -> None:

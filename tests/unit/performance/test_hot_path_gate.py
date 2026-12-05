@@ -16,6 +16,7 @@ from tests.performance.hot_paths.gate import (
     INFORMATIONAL,
     Finding,
     baseline_from,
+    combine_runs,
     compare,
     render_report,
     summarize,
@@ -48,6 +49,7 @@ def _baseline(git_total: int, median: float = 1.0, calls: int = 3) -> Dict[str, 
     return {
         "kernel_commit": "abc",
         "time_margin": 2.0,
+        "time_floor_seconds": 0.02,
         "calls": {
             PULL_KEY: {"calls": calls, "counts": gated, "median_seconds": median}
         },
@@ -147,6 +149,26 @@ class TestCompareTime:
 
         assert [(f.counter, f.kind) for f in findings] == [("median_seconds", "slower")]
 
+    def test_compare_passes_a_fast_call_inside_the_floor(self) -> None:
+        """A 3 ms read at 9 ms is three times slower but only 6 ms: noise."""
+        findings = compare(
+            _baseline(6, median=0.003),
+            summarize(_pulls(2, 2, 2, seconds=0.009)),
+            True,
+        )
+
+        assert findings == []
+
+    def test_compare_fails_a_fast_call_past_the_floor(self) -> None:
+        """A 3 ms read at 30 ms is past both the margin and the floor."""
+        findings = compare(
+            _baseline(6, median=0.003),
+            summarize(_pulls(2, 2, 2, seconds=0.030)),
+            True,
+        )
+
+        assert [f.kind for f in findings] == ["slower"]
+
     def test_compare_reports_but_passes_time_when_not_enforced(self) -> None:
         """On a developer's machine the CI baseline's times are only a guide."""
         findings = compare(
@@ -194,3 +216,35 @@ class TestRenderReport:
         report = render_report(_baseline(6), summarize(_pulls(2, 3, 2)), [finding])
 
         assert "request_next_task @ 50 cards: git launches 7, baseline 6" in report
+
+
+class TestCombineRuns:
+    """Several saved CI runs become one: same counts, median of the medians."""
+
+    def _saved(self, seconds: float, git: int = 2) -> Dict[str, Any]:
+        return {
+            "commit": "def",
+            "measured_on": "GitHub Actions, Linux x86_64",
+            "model_calls": 0,
+            "calls": summarize(_pulls(git, git, git, seconds=seconds)),
+        }
+
+    def test_combine_runs_takes_the_median_of_the_medians(self) -> None:
+        """One fast run does not set the baseline's time."""
+        saved = [self._saved(s) for s in (0.5, 0.7, 0.9)]
+
+        combined = combine_runs(saved)
+
+        assert combined["calls"][PULL_KEY]["median_seconds"] == pytest.approx(0.7)
+
+    def test_combine_runs_refuses_runs_whose_counts_differ(self) -> None:
+        """Counts are exact; runs that disagree are not the same code."""
+        with pytest.raises(ValueError, match="git_launches"):
+            combine_runs([self._saved(0.5, git=2), self._saved(0.5, git=3)])
+
+    def test_combine_runs_adds_up_model_calls(self) -> None:
+        """A model call in any run is still a model call."""
+        saved = [self._saved(0.5), self._saved(0.5)]
+        saved[1]["model_calls"] = 1
+
+        assert combine_runs(saved)["model_calls"] == 1

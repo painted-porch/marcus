@@ -132,7 +132,7 @@ jobs:
         env:
           HOT_PATHS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          python -m tests.performance.hot_paths --out hot-paths.json
+          python -m tests.performance.hot_paths --enforce-time --out hot-paths.json
         timeout-minutes: 5
 
       - name: Keep the hot-path measurement

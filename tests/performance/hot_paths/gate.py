@@ -8,10 +8,11 @@ Two kinds of number, held to different rules:
   machine. Any change fails. A rise is a regression. A fall must lower the
   baseline in the same change, so a path that was made cheaper cannot quietly
   become expensive again (a ratchet).
-* **Wall time** varies by machine and by load. The baseline holds medians
-  measured on CI's machine. Time fails only when a median is more than
-  ``time_margin`` times its baseline, and only where enforcement is asked
-  for (CI); elsewhere it is printed as a guide.
+* **Wall time** varies by machine and by load. The baseline holds the median
+  of several CI runs' medians (``combine_runs``). Time fails only when a
+  median is more than ``time_margin`` times its baseline and also more than
+  ``time_floor_seconds`` above it, and only where enforcement is asked for
+  (CI); elsewhere it is printed as a guide.
 
 Counts are totalled over a call kind's rounds; time is the median of them.
 """
@@ -33,6 +34,10 @@ GATED = tuple(name for name in COUNTERS if name not in INFORMATIONAL)
 
 #: A median more than this many times its baseline fails, when enforced.
 DEFAULT_TIME_MARGIN = 2.0
+
+#: ...and only when it is also this many seconds above its baseline, so a
+#: 3 ms read does not fail on a millisecond of noise.
+DEFAULT_TIME_FLOOR_SECONDS = 0.02
 
 #: Each call kind's summary: rounds, counts totalled, median seconds.
 Summary = Dict[str, Dict[str, Any]]
@@ -123,6 +128,7 @@ def compare(
     """
     recorded: Dict[str, Any] = baseline.get("calls", {})
     margin = float(baseline.get("time_margin", DEFAULT_TIME_MARGIN))
+    floor = float(baseline.get("time_floor_seconds", DEFAULT_TIME_FLOOR_SECONDS))
     findings: List[Finding] = []
     for key, base in recorded.items():
         run = measured.get(key)
@@ -145,7 +151,8 @@ def compare(
         if (
             enforce_time
             and then_seconds
-            and run["median_seconds"] > margin * float(then_seconds)
+            and run["median_seconds"]
+            > max(margin * float(then_seconds), float(then_seconds) + floor)
         ):
             findings.append(
                 Finding(
@@ -160,6 +167,63 @@ def compare(
         if key not in recorded:
             findings.append(Finding(key, "", measured[key]["calls"], 0, "no baseline"))
     return findings
+
+
+def combine_runs(saved: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Combine several saved runs into one, for recording CI's times.
+
+    One CI run's medians can be fast or slow by a factor of two; the median of
+    several runs' medians is what the margin is measured against.
+
+    Parameters
+    ----------
+    saved : Sequence[Dict[str, Any]]
+        Runs saved with ``--out``: ``commit``, ``measured_on``,
+        ``model_calls`` and ``calls``.
+
+    Returns
+    -------
+    Dict[str, Any]
+        One saved run: the first run's commit and place, every run's model
+        calls added up, each call kind's counts, and the median of its medians.
+
+    Raises
+    ------
+    ValueError
+        When no runs are given, or two runs disagree on a call kind's rounds
+        or counts: counts are exact, so such runs did not measure the same
+        code.
+    """
+    if not saved:
+        raise ValueError("no runs to combine")
+    first = saved[0]
+    calls: Summary = {}
+    for key, run in first["calls"].items():
+        for other in saved[1:]:
+            theirs = other["calls"].get(key)
+            if theirs is None or theirs["calls"] != run["calls"]:
+                raise ValueError(f"{key}: runs measured different rounds")
+            for name in COUNTERS:
+                if name in INFORMATIONAL:
+                    continue
+                if theirs["counts"].get(name) != run["counts"].get(name):
+                    raise ValueError(
+                        f"{key}: {name} {run['counts'].get(name)} in one run, "
+                        f"{theirs['counts'].get(name)} in another"
+                    )
+        calls[key] = {
+            "calls": run["calls"],
+            "counts": dict(run["counts"]),
+            "median_seconds": statistics.median(
+                other["calls"][key]["median_seconds"] for other in saved
+            ),
+        }
+    return {
+        "commit": first["commit"],
+        "measured_on": first["measured_on"],
+        "model_calls": sum(int(run["model_calls"]) for run in saved),
+        "calls": calls,
+    }
 
 
 def baseline_from(
@@ -207,6 +271,9 @@ def baseline_from(
             previous.get("seconds_measured_on", "") if not record_times else ""
         ),
         "time_margin": float(previous.get("time_margin", DEFAULT_TIME_MARGIN)),
+        "time_floor_seconds": float(
+            previous.get("time_floor_seconds", DEFAULT_TIME_FLOOR_SECONDS)
+        ),
         "calls": calls,
     }
 
@@ -267,13 +334,16 @@ def render_report(
         lines.extend(f"- {_describe(f)}" for f in findings)
     else:
         lines.append("**PASS**: every work count matches its baseline.")
+    floor_ms = (
+        float(baseline.get("time_floor_seconds", DEFAULT_TIME_FLOOR_SECONDS)) * 1000
+    )
     lines += [
         "",
         f"Baseline kernel commit `{baseline.get('kernel_commit', '?')}`. "
         "Counts are totals over the call's rounds. "
         f"Time is the server-side median; it fails above "
         f"{float(baseline.get('time_margin', DEFAULT_TIME_MARGIN)):g}x its "
-        "baseline, on CI only.",
+        f"baseline and {floor_ms:g} ms over it, on CI only.",
         "",
         "| Call | Calls | Median ms (baseline) | Work counts, measured (baseline) |",
         "| --- | --- | --- | --- |",

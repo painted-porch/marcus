@@ -169,7 +169,8 @@ class KernelServer:
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError(
-                    f"the server exited with {self.process.returncode}; see {self.log_path}"
+                    f"the server exited with {self.process.returncode}; "
+                    f"see {self.log_path}"
                 )
             if self._answers():
                 return

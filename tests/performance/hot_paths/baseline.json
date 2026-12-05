@@ -2,6 +2,7 @@
   "kernel_commit": "fe668f48b05b9d5c7a28cf563826bfe1cca8d29a",
   "seconds_measured_on": "GitHub Actions, Linux x86_64",
   "time_margin": 2.0,
+  "time_floor_seconds": 0.02,
   "calls": {
     "request_next_task @ 50 cards": {
       "calls": 3,
@@ -16,7 +17,7 @@
         "conversation_log_scans": 0,
         "thread_handoffs": 224
       },
-      "median_seconds": 0.5877
+      "median_seconds": 0.71
     },
     "report_task_progress(completed) @ 50 cards": {
       "calls": 3,
@@ -31,7 +32,7 @@
         "conversation_log_scans": 0,
         "thread_handoffs": 516
       },
-      "median_seconds": 0.0582
+      "median_seconds": 0.089
     },
     "query_project_history(opinions) @ 50 cards": {
       "calls": 3,
@@ -46,7 +47,7 @@
         "conversation_log_scans": 3,
         "thread_handoffs": 6
       },
-      "median_seconds": 0.0025
+      "median_seconds": 0.0032
     },
     "request_next_task @ 241 cards": {
       "calls": 5,
@@ -61,7 +62,7 @@
         "conversation_log_scans": 0,
         "thread_handoffs": 1315
       },
-      "median_seconds": 0.0969
+      "median_seconds": 0.1443
     },
     "report_task_progress(completed) @ 241 cards": {
       "calls": 5,
@@ -76,7 +77,7 @@
         "conversation_log_scans": 0,
         "thread_handoffs": 3725
       },
-      "median_seconds": 0.2204
+      "median_seconds": 0.3234
     },
     "query_project_history(opinions) @ 241 cards": {
       "calls": 5,
@@ -91,7 +92,7 @@
         "conversation_log_scans": 5,
         "thread_handoffs": 10
       },
-      "median_seconds": 0.0027
+      "median_seconds": 0.0035
     }
   }
 }
