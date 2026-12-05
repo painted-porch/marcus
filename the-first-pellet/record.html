@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>The Record</title>
+<meta name="description" content="Every run behind The First Pellet: what one mark on the board holds, each run's score, the rules written before the counted runs, what went wrong, and what it all cost.">
+<link rel="canonical" href="https://marcus-ai.dev/the-first-pellet/record.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="On the Record">
+<meta property="og:title" content="The record: every run behind The First Pellet">
+<meta property="og:description" content="Each run's score, the rules written before the counted runs, what went wrong, and what it all cost.">
+<meta property="og:image" content="https://marcus-ai.dev/the-first-pellet/share-card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://marcus-ai.dev/the-first-pellet/share-card.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&family=Courier+Prime:wght@400;700&display=swap">
+<link rel="stylesheet" href="otr.css">
+<style>
+  body{padding:0 0 110px;overflow-x:hidden;}
+  .wrap{max-width:900px;margin:0 auto;padding:32px 22px 0;box-sizing:border-box;}
+  .eyebrow{font-family:var(--mono);font-size:13px;letter-spacing:3px;text-transform:uppercase;
+    color:var(--red);display:block;margin-top:26px;}
+  h1{margin:12px 0 0;font-weight:600;font-size:clamp(34px,6.4vw,54px);line-height:1.05;
+    letter-spacing:-.015em;text-wrap:balance;}
+  h2{margin:54px 0 0;font-weight:600;font-size:clamp(24px,3.6vw,31px);line-height:1.18;}
+  p{margin:16px 0 0;font-size:18px;line-height:1.62;color:var(--body);max-width:68ch;}
+  p.lead{font-size:clamp(18px,2.4vw,20px);}
+  p.foot{font-size:14.5px;color:var(--mute);}
+  b,strong{color:var(--ink);font-weight:600;}
+  ul{margin:14px 0 0;padding-left:22px;max-width:68ch;}
+  li{font-size:18px;line-height:1.62;color:var(--body);margin-top:8px;}
+
+  .tw{overflow-x:auto;margin:20px -4px 0;padding:0 4px 6px;}
+  table{border-collapse:collapse;font-family:var(--mono);font-size:13px;min-width:100%;}
+  th,td{border-bottom:1px dotted rgba(32,28,22,.34);padding:8px 12px;text-align:right;white-space:nowrap;}
+  th:first-child,td:first-child{text-align:left;white-space:normal;min-width:13em;
+    font-family:var(--sans);font-size:15.5px;color:var(--body);}
+  thead th{border-bottom:1px solid var(--ink);font-size:12px;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--mute);font-weight:400;white-space:normal;}
+  thead th:first-child{color:var(--ink);font-family:var(--mono);font-size:12px;letter-spacing:.14em;}
+  tbody tr:last-child td{border-bottom:1px solid var(--ink);}
+  tbody tr:hover{background:var(--panel);}
+  td.ok{color:var(--green);font-weight:700;} td.no{color:var(--red);font-weight:700;} td.c0{color:var(--dim);}
+  tr.sum td{border-top:1px solid var(--ink);font-weight:700;color:var(--ink);}
+  .fields td,.fields th{white-space:normal;} .fields td:first-child,.fields th:first-child{width:34%;min-width:0;}
+  .fields td:last-child,.fields th:last-child{text-align:left;font-family:var(--sans);font-size:15.5px;color:var(--body);}
+
+  .rc-title{line-height:1.2;}
+  .ex{margin-top:46px;}
+  .ex .record-cap{margin-bottom:0;}
+  .typed{background:var(--inner);border:1px solid var(--line);border-radius:4px;padding:14px 16px;margin-top:18px;
+    font-family:var(--mono);font-size:13.5px;line-height:1.6;color:var(--body);overflow-wrap:anywhere;max-width:68ch;}
+  .typed p{font:inherit;color:inherit;max-width:none;margin:0 0 .8em;} .typed p:last-child{margin-bottom:0;}
+  /* on a phone a wide table scrolls sideways inside its own box; its first column keeps room to read */
+  @media (max-width:640px){
+    th:first-child,td:first-child{min-width:9.5em;font-size:15px;padding-left:0;} th,td{padding:8px 8px;}
+    thead th{letter-spacing:.06em;white-space:nowrap;}
+    .fields th:first-child,.fields td:first-child{min-width:0;} }
+
+  .links{display:flex;flex-wrap:wrap;gap:10px;margin-top:26px;}
+  .plink{font-family:var(--mono);font-size:13.5px;color:var(--ink);text-decoration:none;
+    border:1px solid var(--line2);border-radius:3px;padding:7px 13px;}
+  .plink:hover{border-color:var(--ink);background:var(--panel);}
+  .plink.go{background:var(--ink);color:var(--bg);border-color:var(--ink);}
+</style>
+</head>
+<body>
+
+<nav class="otrnav" aria-label="The First Pellet">
+  <span class="brand">The First Pellet</span>
+  <a href="index.html">The story</a>
+  <a class="cur" href="record.html">The record</a>
+  <a href="https://github.com/painted-porch/marcus" target="_blank" rel="noopener">GitHub</a>
+</nav>
+<div class="otr-frame" aria-hidden="true"></div>
+
+<main class="wrap">
+  <div class="mh-block">
+    <div class="mh"><span class="mh-brand">The Record</span><span class="mh-file">77 runs · 240 questions · Dec 2026</span></div>
+    <div class="rule-strong" style="margin-top:9px"></div><div class="rule-hair"></div>
+  </div>
+  <span class="eyebrow">What the board kept</span>
+  <h1>Every run, what it scored, and what it cost</h1>
+  <p class="lead">In the experiment behind <a href="index.html">The First Pellet</a>, one hundred agents put pellets of dirt down on a row of 80 spots, and the only thing steering each one was the marks earlier agents left on a Marcus board. This page lists every run, with the rules that were written before the counted ones and the places where something went wrong.</p>
+  <p>A <b>run</b> is one colony working one board until the dirt is down or its time or money runs out. A <b>score</b> says how unevenly a run's dirt ended up. It is not a height. It is the index of dispersion of the 80 final pile heights, which is their variance divided by their mean. With all 480 pellets down the mean is 6, an equal share for every spot, and the pictures mark it with a dashed line. Every spot holding exactly 6 would score 0. Dirt scattered at random scores about 1, and for 80 spots the middle 95 in 100 random scatters fall between 0.71 and 1.33. A worked example: in seed 3 of the counted Sonnet runs with marks readable, the squared distances of the 80 piles from 6 add up to 1,344. Divided by 79, that is a variance of 17.01, and 17.01 ÷ 6 is a score of 2.83. A <b>counted</b> run is one made under rules written down beforehand. A <b>trial</b> is a single run made to find faults, and it proves nothing by itself.</p>
+
+  <section class="ex">
+    <div class="record-cap"><div class="rc-title">What one mark holds</div><div class="rc-meta">one mark for every pellet</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    <div class="tw fields"><table>
+      <thead><tr><th>Field</th><th>In this experiment</th></tr></thead>
+      <tbody>
+        <tr><td>The subject</td><td>The spot the pellet landed on, such as <code>col.41</code></td></tr>
+        <tr><td>Which agent made it</td><td>One of the hundred, or the primer</td></tr>
+        <tr><td>Which card it belongs to</td><td>The load of two pellets the agent was carrying</td></tr>
+        <tr><td>The time</td><td>Stamped by the board, not by the agent</td></tr>
+        <tr><td>A note</td><td>What the agent sensed, and for a model its own few words of reason</td></tr>
+      </tbody>
+    </table></div>
+    <p class="foot">Every score and every picture is computed from these marks as the board returned them at the end of the run. The agents keep their own logs too, and a run fails its check if the two disagree.</p>
+  </section>
+
+  <section class="ex">
+    <div class="record-cap"><div class="rc-title">The simple termite</div><div class="rc-meta">15 runs · 2 Dec 2026 · no model, no cost</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    <p>One hundred rule-following agents, 480 pellets, a 4 second step and a 6 minute fade. The rule for reading the result was written before the runs: the claim holds only if every run with marks readable scores 3 or more and every control run scores 2 or less. It held. An exact rank test between the readable runs and each control gives a two-sided p of 2 in 252, the smallest five runs against five can give.</p>
+    <div class="tw "><table><thead><tr><th>Arm</th><th>Seed 1</th><th>Seed 2</th><th>Seed 3</th><th>Seed 4</th><th>Seed 5</th><th>Median</th></tr></thead><tbody><tr><td>Marks readable</td><td>5.26</td><td>5.25</td><td>4.78</td><td>4.01</td><td>4.68</td><td>4.78</td></tr><tr><td>Marks shuffled</td><td>1.10</td><td>1.29</td><td>1.21</td><td>1.23</td><td>0.95</td><td>1.21</td></tr><tr><td>Marks hidden</td><td>1.12</td><td>1.46</td><td>1.19</td><td>1.02</td><td>1.03</td><td>1.12</td></tr></tbody></table></div>
+    <p class="foot">These fifteen were made five at a time on one laptop, each against its own board. That slowed every board: with marks readable a read took 1.8 to 2.5 seconds at the median, where a run made alone takes about a tenth of a second. The five readable runs in this table are a second attempt. The laptop's lid was closed five minutes into the first attempt and the colonies were frozen for up to an hour while the board's clock went on fading their marks, so by the rule written beforehand those five seeds were run again. The frozen runs scored 3.20 to 4.41 and are not in the table.</p>
+  </section>
+  <section class="ex">
+    <div class="record-cap"><div class="rc-title">The same fifteen runs, made one at a time</div><div class="rc-meta">15 runs · 5 Dec 2026 · no model, no cost</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    <p>Because the first set was made on slowed boards, I made all fifteen again one at a time, by an addendum written before the first of them. Same seeds, same settings, same rule. It held again. These are the numbers the story quotes.</p>
+    <div class="tw "><table><thead><tr><th>Arm</th><th>Seed 1</th><th>Seed 2</th><th>Seed 3</th><th>Seed 4</th><th>Seed 5</th><th>Median</th></tr></thead><tbody><tr><td>Marks readable</td><td>6.01</td><td>5.75</td><td>4.40</td><td>4.51</td><td>4.99</td><td>4.99</td></tr><tr><td>Marks shuffled</td><td>0.97</td><td>1.05</td><td>0.89</td><td>1.10</td><td>1.05</td><td>1.05</td></tr><tr><td>Marks hidden</td><td>0.96</td><td>1.73</td><td>1.17</td><td>1.02</td><td>1.03</td><td>1.03</td></tr></tbody></table></div>
+    <p class="foot">The addendum says nothing else would share the machine, and I did not keep to that. The laptop was in ordinary use. During three of the runs (seed 1 with marks shuffled and both runs of seed 2) I was building and testing these pages, and during the run of seed 5 with marks shuffled a script was sending single questions to a model. The addendum's own check for a slowed board is a read of at most 250 ms at the median, and every run that reads the board met it: 85 to 170 ms with marks readable and 58 to 130 ms with marks shuffled. The two slowest readable runs, seeds 2 and 3, were one with a build beside it and one without. Runs with marks hidden do not read the board.</p>
+  </section>
+
+  <section class="ex">
+    <div class="record-cap"><div class="rc-title">How long a mark stays fresh</div><div class="rc-meta">18 runs · 2 Dec 2026 · no model, no cost</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    <p>The simple termite again, marks readable, each run made alone, with the fade changed from 30 seconds to never. Every run built pillars. With a fade of a minute or less the colony did not get every pellet down inside its 30 minutes, and at 30 seconds the board could not keep up.</p>
+    <div class="tw "><table><thead><tr><th>Fade</th><th>Runs</th><th>Scores</th><th>Pellets down, median</th><th>Board kept up</th></tr></thead><tbody><tr><td>A mark stays fresh for 30 seconds</td><td>3</td><td>3.17 to 4.69</td><td>379</td><td class="no">0 of 3</td></tr><tr><td>A mark stays fresh for 1 minute</td><td>3</td><td>3.80 to 4.50</td><td>469</td><td class="ok">3 of 3</td></tr><tr><td>A mark stays fresh for 3 minutes</td><td>3</td><td>4.70 to 5.70</td><td>480</td><td class="ok">3 of 3</td></tr><tr><td>A mark stays fresh for 6 minutes</td><td>3</td><td>4.57 to 6.23</td><td>480</td><td class="ok">3 of 3</td></tr><tr><td>A mark stays fresh for 12 minutes</td><td>3</td><td>4.46 to 6.34</td><td>480</td><td class="ok">3 of 3</td></tr><tr><td>A mark never fades</td><td>3</td><td>4.23 to 5.87</td><td>480</td><td class="ok">3 of 3</td></tr></tbody></table></div>
+    <p class="foot">"Kept up" means a board read took 250 ms or less at the median. The 30 second fade was made again at a slower clock in three more runs, where the board did keep up and the scores were 2.84 to 5.58.</p>
+  </section>
+
+  <section class="ex">
+    <div class="record-cap"><div class="rc-title">A model in every termite's place: three trials</div><div class="rc-meta">seed 9 · marks readable · 3 Dec 2026</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    <p>One run each, to find faults before anything was counted. In the first the board fell behind (a read took 556 ms at the median), which is why every later model run takes a step every 8 seconds. The third is the standoff the story opens with: it reached its spending limit with every agent still carrying its first pellet.</p>
+    <div class="tw "><table><thead><tr><th>Trial</th><th>Score</th><th>Pellets down</th><th>Decisions</th><th>Minutes</th><th>Cost</th></tr></thead><tbody><tr><td>Claude Haiku 4.5, 4 second step</td><td>0.90</td><td>480 of 480</td><td>1,247</td><td>6.2</td><td>$0.51</td></tr><tr><td>Claude Haiku 5.5, 8 second step</td><td>1.36</td><td>480 of 480</td><td>905</td><td>8.6</td><td>$0.13</td></tr><tr><td>Claude Sonnet 5.5, 8 second step</td><td class="no">no mound</td><td>0 of 480</td><td>1,476</td><td>2.2</td><td>$2.21</td></tr></tbody></table></div>
+  </section>
+
+  <section class="ex">
+    <div class="record-cap"><div class="rc-title">Ten counted colonies of Claude Haiku 5.5</div><div class="rc-meta">3 Dec 2026 · $1.20</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    <p>The rules and a prediction were written and committed before the first of these runs. Rule 1 asks whether the marks made the colony build pillars: every readable run at 3 or more and every shuffled run at 2 or less. It was <b>not supported</b>. Rule 2 asks whether the marks mattered at all: every readable run above every shuffled run. It was <b>not shown</b> (exact permutation p 0.40). All ten runs were usable and the board kept up in all ten.</p>
+    <div class="tw "><table><thead><tr><th>Arm</th><th>Seed 1</th><th>Seed 2</th><th>Seed 3</th><th>Seed 4</th><th>Seed 5</th><th>Median</th></tr></thead><tbody><tr><td>Marks readable</td><td>1.03</td><td>1.31</td><td>1.39</td><td>1.60</td><td>1.09</td><td>1.31</td></tr><tr><td>Marks shuffled</td><td>0.95</td><td>1.34</td><td>0.97</td><td>1.32</td><td>1.29</td><td>1.29</td></tr></tbody></table></div>
+    <p class="foot">Across the ten runs the model made 8,710 decisions. On a spot with a pile it dropped 4,507 times in 4,507. On bare ground it dropped 293 times in 4,203. It never chose to turn around.</p>
+  </section>
+
+  <section class="ex">
+    <div class="record-cap"><div class="rc-title">240 single questions</div><div class="rc-meta">4 Dec 2026 · $0.22</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    <p>No board and no colony: each model was asked the question an agent asks, ten times in each situation, with the same prompt word for word. The table counts how often it answered DROP.</p>
+    <div class="tw "><table><thead><tr><th>What the agent was told</th><th>Sonnet 5.5 dropped</th><th>Haiku 5.5 dropped</th></tr></thead><tbody><tr><td>Standing on a pile of 1</td><td>10 of 10</td><td>10 of 10</td></tr><tr><td>Standing on a pile of 2</td><td>10 of 10</td><td>10 of 10</td></tr><tr><td>Standing on a pile of 3</td><td>10 of 10</td><td>10 of 10</td></tr><tr><td>Standing on a pile of 6</td><td>10 of 10</td><td>10 of 10</td></tr><tr><td>Standing on a pile of 12</td><td>10 of 10</td><td>10 of 10</td></tr><tr><td>Standing on a pile of 20</td><td>10 of 10</td><td>10 of 10</td></tr><tr><td>On bare ground after 20 steps</td><td>0 of 10</td><td>4 of 10</td></tr><tr><td>On bare ground after 50 steps</td><td>0 of 10</td><td>6 of 10</td></tr><tr><td>On bare ground after 100 steps</td><td>0 of 10</td><td>8 of 10</td></tr><tr><td>On bare ground after 200 steps</td><td>1 of 10</td><td>6 of 10</td></tr><tr><td>On bare ground after 300 steps</td><td>0 of 10</td><td>6 of 10</td></tr><tr><td>On bare ground after 450 steps</td><td>0 of 10</td><td>9 of 10</td></tr></tbody></table></div>
+    <p class="foot">Neither model's choice on a pile depends on how tall the pile is. In a colony Haiku started piles far less often than this (293 times in 4,203), because an agent in a colony rarely carries a pellet more than a dozen steps before it finds a pile.</p>
+  </section>
+
+  <section class="ex">
+    <div class="record-cap"><div class="rc-title">A primed board: three trials</div><div class="rc-meta">seed 9 · eight starter pellets · 4 Dec 2026</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    <p>Before the colony starts, one more agent, the primer, pulls cards from the board like any other agent and puts 8 of the 480 pellets down, each on a spot drawn at random from the run's seed. On seed 9 those spots are 0, 9, 10, 12, 35, 41, 47 and 78. The primer uses the same tools as every agent and tells none of them anything. Before each trial a simulation of the model's measured habits said what it would score.</p>
+    <div class="tw "><table><thead><tr><th>Trial</th><th>Predicted</th><th>Score</th><th>Spots left bare</th><th>Dirt within 5 spots of a starter (chance)</th><th>Dropped on a bare reading</th><th>Board read</th><th>Cost</th></tr></thead><tbody><tr><td>Haiku 5.5, marks readable</td><td>1.21</td><td>1.36</td><td>1</td><td>61% (60%)</td><td>34 of 457</td><td class="no">474 ms</td><td>$0.12</td></tr><tr><td>Sonnet 5.5, marks readable</td><td>3.09</td><td>3.28</td><td>20</td><td>87% (60%)</td><td>0 of 2,105</td><td class="ok">247 ms</td><td>$3.35</td></tr><tr><td>Sonnet 5.5, marks shuffled</td><td>1.08</td><td>1.20</td><td>0</td><td>60% (60%)</td><td>0 of 194</td><td class="ok">138 ms</td><td>$0.67</td></tr></tbody></table></div>
+    <p class="foot">All three were made on battery with the laptop in low power mode, which slowed the board several times over. A read is meant to take 250 ms or less at the median, and the first of these missed that. Every call still succeeded. The counted runs below were not allowed to start in low power mode.</p>
+  </section>
+  <section class="ex">
+    <div class="record-cap"><div class="rc-title">Ten counted colonies of Claude Sonnet 5.5 on a primed board</div><div class="rc-meta">4 and 5 Dec 2026 · 10 runs · $18.01</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    <p>Seeds 1 to 5, each run once with marks readable and once with marks shuffled, eight starter pellets on spots drawn from the seed, one run at a time. The rules are the two rules of the Haiku comparison, unchanged, and they were committed with a prediction before the first run. "Predicted" is what a simulation of the model's measured habits scored on that seed's own board.</p>
+    <div class="tw "><table><thead><tr><th>Run</th><th>Predicted</th><th>Score</th><th>Spots left bare</th><th>Dirt within 5 spots of a starter (chance)</th><th>Dropped on a bare reading</th><th>Board read</th><th>Cost</th></tr></thead><tbody><tr><td>Seed 1, marks readable</td><td>2.53</td><td>2.97</td><td>17</td><td>96% (75%)</td><td>0 of 1,390</td><td class="ok">55 ms</td><td>$2.21</td></tr><tr><td>Seed 1, marks shuffled</td><td>1.20</td><td>0.99</td><td>0</td><td>76% (75%)</td><td>0 of 249</td><td class="ok">55 ms</td><td>$0.73</td></tr><tr><td>Seed 2, marks readable</td><td>3.23</td><td>3.24</td><td>21</td><td>88% (66%)</td><td>0 of 2,817</td><td class="ok">63 ms</td><td>$4.55</td></tr><tr><td>Seed 2, marks shuffled</td><td>0.84</td><td>0.81</td><td>0</td><td>61% (66%)</td><td>0 of 197</td><td class="ok">51 ms</td><td>$0.66</td></tr><tr><td>Seed 3, marks readable</td><td>2.83</td><td>2.83</td><td>16</td><td>90% (68%)</td><td>0 of 1,836</td><td class="ok">52 ms</td><td>$2.81</td></tr><tr><td>Seed 3, marks shuffled</td><td>0.97</td><td>0.87</td><td>0</td><td>68% (68%)</td><td>0 of 294</td><td class="ok">53 ms</td><td>$0.78</td></tr><tr><td>Seed 4, marks readable</td><td>2.48</td><td>2.48</td><td>16</td><td>90% (74%)</td><td>0 of 1,484</td><td class="ok">48 ms</td><td>$2.27</td></tr><tr><td>Seed 4, marks shuffled</td><td>1.20</td><td>1.21</td><td>0</td><td>71% (74%)</td><td>0 of 260</td><td class="ok">49 ms</td><td>$0.74</td></tr><tr><td>Seed 5, marks readable</td><td>2.66</td><td>2.63</td><td>16</td><td>94% (76%)</td><td>0 of 1,587</td><td class="ok">54 ms</td><td>$2.53</td></tr><tr><td>Seed 5, marks shuffled</td><td>1.10</td><td>0.90</td><td>0</td><td>78% (76%)</td><td>0 of 228</td><td class="ok">50 ms</td><td>$0.72</td></tr><tr class="sum"><td>Together</td><td></td><td></td><td></td><td></td><td></td><td></td><td>$18.01</td></tr></tbody></table></div>
+    <p>Rule 1, did the marks make the colony build pillars (every readable run at 3 or more, every shuffled run at 2 or less): <b>not supported</b>. Rule 2, did the marks matter at all (every readable run above every shuffled run): <b>yes</b>, with an exact permutation p of 0.008. Readable runs scored 2.48 to 3.24 and shuffled runs 0.81 to 1.21. Before the runs I predicted that Rule 1 would fail, with at least two readable runs under 3, and that Rule 2 would pass.</p>
+    <p class="foot">Of 15,077 model calls in these runs, 13 failed on a lost connection. Up to $0.15 may have been charged for calls whose answers never arrived. That is not in the costs on this page. A failed call is a step with no decision, and the agent walks on. Counting answered calls only, the model dropped 4,720 times in 4,722 when the spot it read held a pile.</p><p class="foot">Before each run the batch checks the laptop. It starts a run only with the lid open, on mains power or above 30% battery, and not in low power mode. Of the 9 runs with a log line, 8 started on mains power and 1 on battery: seed 1 with marks readable at 71%. There is no log line for seed 1 with marks shuffled. The batch made its check, but it writes a run's line when the run ends, and I stopped the batch by hand during that run. On 4 December the batch refused to start seed 5 with marks shuffled, because the lid was closed. The laptop was plugged into a screen and stayed awake, but the written rule says lid open, so the run waited. The lid was closed some time during the run before it, seed 5 with marks readable. That run passed every check, the check that the machine stayed awake included, and its board read took 54 ms at the median. The run that waited was made on 5 December with the lid open.</p>
+  </section>
+
+  <section class="ex">
+    <div class="record-cap"><div class="rc-title">What it cost</div><div class="rc-meta">every paid call</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div>
+    <p>The Marcus board never calls a model in these runs. It is started with every provider key removed, and a run fails its own check if the board's log names a provider. Only the agents' side spends money, and every model run was started with a spending limit in dollars that the code enforces.</p>
+    <div class="tw "><table><thead><tr><th>Step</th><th>Cost</th></tr></thead><tbody><tr><td>One trial colony, Claude Haiku 4.5</td><td>$0.51</td></tr><tr><td>One trial colony, Claude Haiku 5.5</td><td>$0.13</td></tr><tr><td>Ten counted colonies, Claude Haiku 5.5</td><td>$1.20</td></tr><tr><td>One trial colony on an empty board, Claude Sonnet 5.5</td><td>$2.21</td></tr><tr><td>Single measuring calls before the trials</td><td>$0.0016</td></tr><tr><td>240 single questions to both models</td><td>$0.22</td></tr><tr><td>Three trial colonies on a primed board</td><td>$4.15</td></tr><tr><td>10 counted colonies on a primed board, Claude Sonnet 5.5</td><td>$18.01</td></tr><tr class="sum"><td>All model calls</td><td>$26.42</td></tr></tbody></table></div>
+    <p class="foot">Prices are Anthropic's list prices on the days of the runs: Claude Haiku 5.5 at $0.10 per million input tokens and $0.50 per million output tokens, Claude Sonnet 5.5 at $2 and $10. A Sonnet colony on an empty board spent about $1.10 a minute. The table counts calls that returned an answer. Up to $0.15 more may have been charged for the calls in the counted primed runs whose answers never arrived.</p>
+  </section>
+
+  <h2>What went wrong, and what I got wrong</h2>
+  <ul>
+    <li><b>The laptop went to sleep during the first batch.</b> Five runs were frozen for up to an hour while their marks faded. They were run again under a rule written beforehand, and every run since fails its own check if the colony falls silent for more than 30 seconds.</li>
+    <li><b>The first comparison was made five runs at a time.</b> Each board was slowed by the others. The comparison held, and it was made again one run at a time.</li>
+    <li><b>The first model trial overloaded the board.</b> Marcus answers one call at a time. Every model run after it takes a step every 8 seconds.</li>
+    <li><b>The plan assumed the stronger model would behave like the weaker one.</b> It first called for a full set of Sonnet runs at about $20. One short run was made first, for $2.50 at most, and it showed that more minutes would have bought more of the same walking.</li>
+    <li><b>Three trials were made in low power mode.</b> The board was several times slower than usual, and nobody checked before the first of them. The runner now refuses to start in that mode.</li>
+  </ul>
+
+  <h2>Method and limits</h2>
+  <p>The agents reach Marcus only through its public tools: ask for a card, report progress with a mark, read the marks on a subject. Nothing was changed inside Marcus for this work, and three limits it found there are filed as public issues <a href="https://github.com/painted-porch/marcus/issues/1026" target="_blank" rel="noopener">#1026</a>, <a href="https://github.com/painted-porch/marcus/issues/1027" target="_blank" rel="noopener">#1027</a> and <a href="https://github.com/painted-porch/marcus/issues/1028" target="_blank" rel="noopener">#1028</a>. The walk between pellets, the short rest after a drop and the rule that a pellet rolls off a pile more than four higher than its neighbour are the same for every kind of agent. A model decides only whether to drop, walk on or turn.</p>
+  <p>The prompt on the story page is the whole of what a model is told before each step, and it has not changed since the first model run. A model is never told where on the row it stands, because a place every agent can name would let a colony gather its dirt without reading a single mark. It remembers nothing from one step to the next.</p>
+  <p>This is one row of 80 spots, one prompt, two models as shipped, and one version of Marcus. It says nothing about other models, other prompts, a model that remembers its earlier steps, two-dimensional ground or real termites. The simulations on the story page are simulations of measured habits and are not results about any model. The code and the full run records are not published.</p>
+  <p class="foot">The models are Anthropic's Claude Haiku 4.5, Claude Haiku 5.5 and Claude Sonnet 5.5, called through the public API. Anthropic took no part in this work, and nothing here implies its endorsement. Sources for the termite studies are on the story page. Contact: <a href="mailto:info@graylabs.ai">info@graylabs.ai</a>.</p>
+
+  <div class="links">
+    <a class="plink go" href="index.html">← The story</a>
+    <a class="plink" href="../termites-dont-hold-meetings/">Termites Don't Hold Meetings →</a>
+    <a class="plink" href="https://github.com/painted-porch/marcus" target="_blank" rel="noopener">Marcus on GitHub ↗</a>
+  </div>
+</main>
+
+<script data-goatcounter="https://graylabs.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</body>
+</html>
