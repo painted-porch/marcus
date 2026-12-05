@@ -12,12 +12,50 @@ enabling agents to:
 """
 
 import logging
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from src.analysis.aggregator import ProjectHistoryAggregator
 from src.analysis.query_api import ProjectHistoryQuery
 
+if TYPE_CHECKING:
+    from src.core.models import Task
+
 logger = logging.getLogger(__name__)
+
+
+def _board_reader(state: Any) -> Any:
+    """Read a project's cards from that project's own board (issue #1024).
+
+    The project need not be the server's active one: the per-project
+    client is the one the lease system uses for the same reason.
+    """
+
+    async def read(project_id: str) -> Optional[List["Task"]]:
+        manager = getattr(state, "project_manager", None)
+        resolve = getattr(manager, "get_kanban_client_for_project", None)
+        if resolve is None:
+            return None
+        client = await resolve(project_id)
+        if client is None:
+            return None
+        cards: List["Task"] = await client.get_all_tasks()
+        return [
+            card
+            for card in cards
+            if getattr(card, "project_id", None) in (None, "", project_id)
+        ]
+
+    return read
+
+
+def _roster_reader(state: Any) -> Any:
+    """Read the ids of the agents registered to a project (issue #1024)."""
+
+    def read(project_id: str) -> List[str]:
+        mapping = getattr(state, "agent_project_map", None) or {}
+        return [agent for agent, project in mapping.items() if project == project_id]
+
+    return read
 
 
 async def query_project_history(
@@ -71,8 +109,9 @@ async def query_project_history(
     Get project summary:
     >>> await query_project_history("proj123", "summary", state)
 
-    Find completed tasks:
-    >>> await query_project_history("proj123", "tasks", state, status="completed")
+    Find done tasks (``status`` is a board status: ``todo``,
+    ``in_progress``, ``done``, ``blocked`` or ``declined``):
+    >>> await query_project_history("proj123", "tasks", state, status="done")
 
     Find decisions by agent with pagination:
     >>> await query_project_history("proj123", "decisions", state, agent_id="agent1", limit=100, offset=0)  # noqa: E501
@@ -101,7 +140,11 @@ async def query_project_history(
         limit = min(limit, 10000)
 
         # Initialize aggregator and query API
-        aggregator = ProjectHistoryAggregator()
+        # The board and the roster are the truth for which tasks and agents
+        # a project has (issue #1024); the other sources are attached.
+        aggregator = ProjectHistoryAggregator(
+            board=_board_reader(state), roster=_roster_reader(state)
+        )
         query_api = ProjectHistoryQuery(aggregator)
 
         # Route to appropriate query method

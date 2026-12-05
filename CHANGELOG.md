@@ -153,6 +153,12 @@ It registered every SQLite board as `<config.project_id> - Main Board` with the 
 Registering a board already registered still changes nothing.
 No kernel code writes the Tow experiment's tag any more.
 
+- `query_project_history` answers `summary`, `tasks` and `agent_history` from the project's own board and the agents registered to it (#1024, kernel contract 2.0.4).
+On a seeded project, the way every extension creates one, `summary` counted 1 task of 4, `tasks` with `status: "done"` found none of the 3 done cards, and `agent_history` refused an agent registered to the project, because the history aggregator built its task and agent lists only from conversation logs and the memory store.
+`ProjectHistoryAggregator` in `src/analysis/aggregator.py` now takes a board reader and a roster reader; with a board, its cards are the tasks, with the board's status words (`todo`, `in_progress`, `done`, `blocked`, `declined`), and decisions, artifacts and outcomes are attached to them.
+Without a board it builds tasks as before, and a successful one reads `done` there too.
+The contract suite checks the three answers against the board file.
+
 ### Changed
 - The rescue sweep lands one task's work, not a whole session branch (#796, ADR-0012 D2).
 A completion whose merge conflicts is marked BLOCKED, and a sweep on another agent's no-task poll used to rebase that agent's branch onto `main` and fast-forward the whole branch in.

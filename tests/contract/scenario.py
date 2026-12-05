@@ -392,9 +392,11 @@ def _chain(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None
         )
         for kind in HISTORY_QUERY_TYPES
     }
+    # The board as the history queries saw it, read straight from the file,
+    # so their answers are checked against the board, not only their shape.
+    record.facts["board_at_history"] = _board_rows(data_dir, project)
     for kind, reply in record.facts["history"].items():
-        if kind != "agent_history":
-            record.replies[("query_project_history", kind)] = reply
+        record.replies[("query_project_history", kind)] = reply
     driver.call("export_case", {"case_id": "c1"}, "default")
     driver.call("get_cost_summary", {"project_id": project}, "project")
     run_id = (record.facts["completion"].get("cost") or {}).get("run_id")
@@ -551,6 +553,16 @@ def _around_the_board(driver: _Driver, data_dir: Path) -> None:
         "default",
     )
     driver.call("get_project_status", {"project_id": "no-such-project"}, "refused")
+
+
+def _board_rows(data_dir: Path, project: str) -> List[Dict[str, Any]]:
+    """A project's cards, read straight from the board file."""
+    with sqlite3.connect(f"file:{data_dir / 'kanban.db'}?mode=ro", uri=True) as conn:
+        rows = conn.execute(
+            "SELECT id, status, assigned_to FROM tasks WHERE project_id = ?",
+            (project,),
+        ).fetchall()
+    return [{"id": r[0], "status": r[1], "assigned_to": r[2]} for r in rows]
 
 
 def _ledger_rows(data_dir: Path, project: str) -> int:

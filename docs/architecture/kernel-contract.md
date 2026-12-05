@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.0.3**
+**Contract version: 2.0.4**
 
 ## What this is, briefly
 
@@ -17,6 +17,7 @@ Version 2.0.0 (issue #1014) makes `create_tasks` and `get_project_status` act on
 Version 2.0.1 (issue #940) corrects this document where the contract test suite found it did not match the kernel, and lists the defects the suite found as known gaps (section 9).
 Version 2.0.2 (issue #1022) closes one of them: a server seeded after it starts now builds its lease system, so the lease and fencing rules of section 6 hold for every extension.
 Version 2.0.3 (issue #1023) closes another: `add_project` registers a SQLite board under the name and tags the caller gives.
+Version 2.0.4 (issue #1024) closes the last of them: `query_project_history` answers `summary`, `tasks` and `agent_history` from the project's board and its registered agents.
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -77,6 +78,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.0.4 | #1024 | PATCH. `query_project_history` answers `summary`, `tasks`, `blocked_tasks` and `agent_history` from the project's own board and the agents registered to it, as section 3 now says: a task is a card, with the board's status words, and `agent_history` finds an agent registered to the project. `agent_history`'s reply is one object, like `summary`'s. Known gap 5 of 2.0.3 is closed and removed (section 9). |
 | 2.0.3 | #1023 | PATCH. `add_project` now registers a SQLite board under the `name` and `tags` the call gives, and its reply is the project as registered, read back from the registry. Registering a board already registered changes nothing; a `config.project_id` already registered against another `db_path` is refused (both as before, now written down in section 3). Known gap 5 of 2.0.2 is closed and removed; gap 6 is renumbered 5 (section 9). |
 | 2.0.2 | #1022 | PATCH. The kernel now keeps the lease and fencing rules of section 6 on a server that starts with no project and is seeded with `create_project`, `add_project` or a project switch: it builds its lease system before the first claim. Known gap 5 of 2.0.1 is closed and removed; gaps 6 and 7 are renumbered 5 and 6 (section 9). |
 | 2.0.1 | #940 | PATCH. Corrected to match the kernel, as found by the contract test suite: `query_project_history`'s reply for each `query_type` (section 3) and the cost receipt written as named fields (section 7). Known gaps 5 to 7 added (section 9). |
@@ -459,14 +461,17 @@ The bundle keeps each card's `raw` evidence field, which is never handed to anot
 **Reply:** `success` and `data`; what `data` holds depends on the `query_type`.
 For `decisions`, `opinions` and `artifacts`, `data` is a list and the reply adds `count` and `pagination` (`limit`, `offset`); the `opinions` query also adds `total_subjects`.
 For `tasks`, `blocked_tasks`, `task_dependencies`, `timeline` and `conversations`, `data` is a list and the reply adds `count`.
-For `summary` and `agent_metrics`, `data` is one object.
-`agent_history` has no reply shape in this version, because on a seeded project it refuses an agent registered to the project (section 9, gap 5).
+For `summary`, `agent_history` and `agent_metrics`, `data` is one object.
 
 **Rules.**
 `query_type` is one of `summary`, `tasks`, `blocked_tasks`, `task_dependencies`, `decisions`, `opinions`, `artifacts`, `agent_history`, `agent_metrics`, `timeline` or `conversations`.
 A `decisions` entry carries `decision_id`, `agent_id`, `task_id`, `what`, `why`, `impact`, `subject`, `kind`, `affected_tasks`, `confidence` and `timestamp`.
 An `opinions` entry is one subject: `subject`, `count`, `opinion_count`, `agents`, `task_ids`, `first_seen`, `last_seen` and the `opinions` themselves.
 An `artifacts` entry carries `artifact_id`, `task_id`, `agent_id`, `filename`, `artifact_type`, `description`, `content` and `absolute_path`.
+The project's tasks are the cards on its board, each with the board's status: `todo`, `in_progress`, `done`, `blocked` or `declined`.
+`summary` counts them (`total_tasks`, and `completed_tasks` for the `done` ones), `tasks` lists them, and the `status` filter takes those words.
+`blocked_tasks` lists the `blocked` cards and any card with a reported blocker.
+`agent_history` finds an agent registered to the project or assigned one of its cards; its `tasks_completed` counts the `done` cards assigned to it.
 
 ##### `get_cost_summary`
 
@@ -678,13 +683,14 @@ A reader opens these files read-only and never writes them.
 Every other file under the data directory (`assignments/`, `audit_logs/`, `backups/`, `cache/`, `server.pid`) is kernel-internal and outside the door.
 Column and key names inside these files are part of the door only where this table names them; adding a column is a MINOR change and removing one is a MAJOR change.
 
-## 9. Known gaps in version 2.0.3
+## 9. Known gaps in version 2.0.4
 
 Writing this contract against a live server found the following.
 Each is a real limit of the door today, and each has a follow-up.
 Version 1.0.0 listed two more, both closed by 2.0.0 (#1014): `create_tasks` and `get_project_status` acted on the server's active project, and the name `create_project` replied with did not find the project.
 Version 2.0.1 listed one more, closed by 2.0.2 (#1022): a server seeded after it started held no leases, so no report was fenced and a dead agent's card was never recovered.
 Version 2.0.2 listed one more, closed by 2.0.3 (#1023): `add_project` registered a SQLite board as `<config.project_id> - Main Board`, with the Tow experiment's tags, whatever the call sent.
+Version 2.0.3 listed one more, closed by 2.0.4 (#1024): on a seeded project, `summary` counted one task, `tasks` with a `status` found none of the done cards, and `agent_history` refused an agent registered to the project.
 
 1. **A server offers work only from its active project.**
    `request_next_task` offers an agent the cards of its own project, but only while that project is the server's active one; an agent registered to any other project is told there is no work, even with cards waiting on its board.
@@ -696,11 +702,6 @@ Version 2.0.2 listed one more, closed by 2.0.3 (#1023): `add_project` registered
 3. **`request_next_task`'s `instructions` carry software-building text** (a test-driven workflow, a commit duty).
    It leaves with Track C (steps 8b.2 and 8b.3).
 4. **The built-in task-type fallback** (section 5) is removed by Track A3, #941.
-5. **Three history queries disagree with the board on a seeded project** (issue #1024).
-   `summary` counts one task, `tasks` with a `status` finds none of the done cards, and `agent_history` refuses an agent registered to the project.
-   `decisions`, `opinions` and `artifacts` are correct.
-
-The contract test suite checks the shape of those three replies, not their values; issue #1024 decides the behaviour and adds the tests for it.
 
 ## 10. How to verify this document
 
@@ -712,7 +713,7 @@ The contract test suite checks the shape of those three replies, not their value
 
 ## Related
 
-- Issue #939 (this document, 1.0.0), issue #1014 (2.0.0), issue #940 (2.0.1 and the contract test suite), issue #1022 (2.0.2), issue #1023 (2.0.3), epic #938, Track A3 #941, Track A4 #942.
+- Issue #939 (this document, 1.0.0), issue #1014 (2.0.0), issue #940 (2.0.1 and the contract test suite), issue #1022 (2.0.2), issue #1023 (2.0.3), issue #1024 (2.0.4), epic #938, Track A3 #941, Track A4 #942.
 - Issues #1022, #1023 and #1024: the gaps the contract test suite found.
 - Issue #742 (cost on task completion), Cato issues #52 and #54 (readers of a data directory), #889 (schema drift guard), PR #919 (the MCP-only write path), PR #867 (the usage-ingestion API).
 - `docs/architecture/extension-contract.md`, `docs/architecture/building-an-extension.md`, `docs/architecture/adr/0013-kernel-and-extensions.md`.
