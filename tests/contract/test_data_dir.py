@@ -69,7 +69,10 @@ def test_marcus_db_persistence_has_its_documented_columns(data_dir: Path) -> Non
 def test_the_registry_is_keyed_by_registry_id_with_the_active_project(
     data_dir: Path, record: Record
 ) -> None:
-    """``marcus_state/projects.json``: registry id to project, plus ``active_project``."""
+    """``marcus_state/projects.json``: registry id to project, and the active one.
+
+    The active project is the file's ``active_project`` key.
+    """
     registry = json.loads((data_dir / "marcus_state" / "projects.json").read_text())
 
     assert {record.facts["chain_project"], "active_project"} <= set(registry)

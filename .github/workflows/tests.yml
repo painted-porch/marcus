@@ -124,6 +124,29 @@ jobs:
           pytest tests/contract -m contract -v --tb=short
         timeout-minutes: 10
 
+      # The kernel's hot paths, held to tests/performance/hot_paths/baseline.json
+      # (#1030). Work counts are exact on every machine and fail on any change;
+      # the baseline itself may not be raised against the base commit's without
+      # a recorded reason. The measurement is kept so CI's times can be recorded.
+      - name: Check the kernel's hot paths
+        if: always()
+        env:
+          HOT_PATHS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          RATCHET_BASE: ${{ steps.base.outputs.ref }}
+        run: |
+          RATCHET=()
+          if [ -n "$RATCHET_BASE" ]; then RATCHET=(--ratchet-base "$RATCHET_BASE"); fi
+          python -m tests.performance.hot_paths --enforce-time --out hot-paths.json "${RATCHET[@]}"
+        timeout-minutes: 5
+
+      - name: Keep the hot-path measurement
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hot-paths-${{ github.run_attempt }}
+          path: hot-paths.json
+          if-no-files-found: ignore
+
       - name: Generate test summary
         if: always()
         run: |

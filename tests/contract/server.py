@@ -100,10 +100,23 @@ class KernelServer:
     ----------
     workdir : Path
         A fresh directory for the config, the data directory and the log.
+    module : str
+        The module run with ``python -m``. The hot-path check (#1030) runs a
+        probe that counts each call's work and then runs the server itself.
+    extra_env : Optional[Dict[str, str]]
+        More environment for the server process. Model-provider keys are
+        stripped after it is applied, so it cannot bring one back.
     """
 
-    def __init__(self, workdir: Path) -> None:
+    def __init__(
+        self,
+        workdir: Path,
+        module: str = "src.marcus_mcp.server",
+        extra_env: Optional[Dict[str, str]] = None,
+    ) -> None:
         self.workdir = workdir
+        self.module = module
+        self.extra_env = dict(extra_env or {})
         self.port = free_port()
         self.data_dir = workdir / "data"
         self.config_path = workdir / "config.json"
@@ -130,7 +143,8 @@ class KernelServer:
         """
         self.data_dir.mkdir(parents=True, exist_ok=True)
         write_config(self.config_path, self.port)
-        env = {k: v for k, v in os.environ.items() if k not in STRIPPED_KEYS}
+        env = {**os.environ, **self.extra_env}
+        env = {k: v for k, v in env.items() if k not in STRIPPED_KEYS}
         env.update(
             MARCUS_DATA_DIR=str(self.data_dir),
             MARCUS_CONFIG=str(self.config_path),
@@ -142,7 +156,7 @@ class KernelServer:
                 [
                     sys.executable,
                     "-m",
-                    "src.marcus_mcp.server",
+                    self.module,
                     "--http",
                     "--all-tools",
                 ],
@@ -155,7 +169,8 @@ class KernelServer:
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError(
-                    f"the server exited with {self.process.returncode}; see {self.log_path}"
+                    f"the server exited with {self.process.returncode}; "
+                    f"see {self.log_path}"
                 )
             if self._answers():
                 return
