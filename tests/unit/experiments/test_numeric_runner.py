@@ -18,6 +18,7 @@ from runners.numeric_runner import (
     sample_approvals,
 )
 
+from src.core.error_framework import StateConflictError
 from src.core.persistence import MemoryPersistence, Persistence
 from src.core.project_registry import (
     ProjectConfig,
@@ -260,5 +261,37 @@ class TestTheBoardDeclaresItsTaskTypes:
         registry = ProjectRegistry(Persistence(MemoryPersistence()))
         await register_board("numeric-b", str(tmp_path / "one.db"), registry)
 
-        with pytest.raises(ValueError, match="already registered"):
+        with pytest.raises(StateConflictError, match="already registered"):
             await register_board("numeric-b", str(tmp_path / "two.db"), registry)
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_a_board_the_old_runner_registered_is_migrated_not_duplicated(
+        self, tmp_path
+    ):
+        """The old runner registered a board under a generated UUID.
+
+        Re-registering it must leave one entry, under the cards' project id,
+        carrying the declaration, and still the active project (Codex, #1037).
+        """
+        registry = ProjectRegistry(Persistence(MemoryPersistence()))
+        db = str((tmp_path / "kanban.db").resolve())
+        legacy_id = await registry.add_project(
+            ProjectConfig(
+                id="",
+                name="numeric-b - Main Board",
+                provider="sqlite",
+                provider_config={"db_path": db, "project_name": "numeric-b"},
+            )
+        )
+
+        await register_board("numeric-b", db, registry)
+
+        projects = await registry.list_projects()
+        active = await registry.get_active_project()
+        assert (
+            legacy_id != "numeric-b",
+            [p.id for p in projects],
+            projects[0].task_type_registrations,
+            active.id,
+        ) == (True, ["numeric-b"], TASK_TYPE_REGISTRATIONS, "numeric-b")

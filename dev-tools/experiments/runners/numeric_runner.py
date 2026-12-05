@@ -46,7 +46,10 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.core.project_registry import ProjectConfig, ProjectRegistry  # noqa: E402
+from src.core.project_registry import (  # noqa: E402
+    ProjectRegistry,
+    register_sqlite_board,
+)
 from src.integrations.providers.sqlite_kanban import SQLiteKanban  # noqa: E402
 
 #: One task spec: (role, task_data without dependencies, depends-on roles).
@@ -370,10 +373,14 @@ async def register_board(
     learns the board exists, and the kernel applies none of the card
     rules :data:`TASK_TYPE_REGISTRATIONS` declares.
 
-    The board is registered under ``project_id`` itself, because every
-    card carries that id and the kernel finds a card's declaration by
-    it. Registering again changes nothing; an entry made before issue
-    #941, with no declaration, is given it.
+    Registration is the kernel's own ``register_sqlite_board``: the
+    board is registered under ``project_id`` itself, because every card
+    carries that id and the kernel finds a card's declaration by it;
+    registering again changes nothing; and a board this runner
+    registered before under a generated UUID is migrated to that id,
+    keeping its active status, instead of being registered twice. The
+    declaration is then written onto the entry if it is not there yet
+    (issue #941).
 
     Parameters
     ----------
@@ -393,41 +400,25 @@ async def register_board(
 
     Raises
     ------
-    ValueError
+    StateConflictError
         ``project_id`` is already registered to a different board file.
     """
-    absolute = str(Path(db_path).resolve())
     registry = registry or ProjectRegistry()
-    await registry.initialize()
-
-    existing = await registry.get_project(project_id)
-    if existing is not None:
-        registered_db = existing.provider_config.get("db_path")
-        if registered_db and str(Path(registered_db).resolve()) != absolute:
-            raise ValueError(
-                f"project id {project_id!r} is already registered to "
-                f"{registered_db}; choose another --project-id for {absolute}"
-            )
-        if existing.task_type_registrations != TASK_TYPE_REGISTRATIONS:
-            await registry.update_project(
-                project_id, {"task_type_registrations": TASK_TYPE_REGISTRATIONS}
-            )
-        return existing.id
-
-    config = ProjectConfig(
-        id=project_id,
+    registry_id = await register_sqlite_board(
+        project_id,
+        db_path,
         name=f"{project_id} - Main Board",
-        provider="sqlite",
-        provider_config={
-            "db_path": absolute,
-            "project_name": project_id,
-            "attachments_dir": str(Path(absolute).parent / "attachments"),
-            "project_id": project_id,
-        },
         tags=["auto-created", "sqlite", "numeric-verifier"],
-        task_type_registrations=TASK_TYPE_REGISTRATIONS,
+        registry=registry,
     )
-    return await registry.add_project(config)
+    project = await registry.get_project(registry_id)
+    if project is not None and (
+        project.task_type_registrations != TASK_TYPE_REGISTRATIONS
+    ):
+        await registry.update_project(
+            registry_id, {"task_type_registrations": TASK_TYPE_REGISTRATIONS}
+        )
+    return registry_id
 
 
 def build_parser() -> argparse.ArgumentParser:
