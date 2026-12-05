@@ -143,6 +143,11 @@ def group_opinions_by_subject(
     return entries
 
 
+def _is_blocked(task: TaskHistory) -> bool:
+    """Return whether the board holds the task as blocked or it reported a blocker."""
+    return task.status == "blocked" or bool(task.blockers_reported)
+
+
 class ProjectHistoryQuery:
     """
     Query interface for project history with filtering and search capabilities.
@@ -229,7 +234,9 @@ class ProjectHistoryQuery:
         project_id : str
             Project to search
         status : str
-            Task status to filter by (e.g., "completed", "in_progress", "blocked")
+            Task status to filter by: the board's own words, ``todo``,
+            ``in_progress``, ``done``, ``blocked`` or ``declined`` (issue
+            #1024)
 
         Returns
         -------
@@ -313,7 +320,7 @@ class ProjectHistoryQuery:
             Tasks with reported blockers
         """
         history = await self.get_project_history(project_id)
-        return [task for task in history.tasks if task.blockers_reported]
+        return [task for task in history.tasks if _is_blocked(task)]
 
     async def get_task_dependency_chain(
         self, project_id: str, task_id: str
@@ -613,8 +620,8 @@ class ProjectHistoryQuery:
             }
 
         tasks = await self.find_tasks_by_agent(project_id, agent_id)
-        completed_tasks = [t for t in tasks if t.status == "completed"]
-        blocked_tasks = [t for t in tasks if t.blockers_reported]
+        completed_tasks = [t for t in tasks if t.status == "done"]
+        blocked_tasks = [t for t in tasks if _is_blocked(t)]
 
         # Calculate average hours for completed tasks
         total_hours = sum(t.actual_hours for t in completed_tasks if t.actual_hours > 0)
@@ -760,8 +767,8 @@ class ProjectHistoryQuery:
         """
         history = await self.get_project_history(project_id)
 
-        completed = len([t for t in history.tasks if t.status == "completed"])
-        blocked = len([t for t in history.tasks if t.blockers_reported])
+        completed = len([t for t in history.tasks if t.status == "done"])
+        blocked = len([t for t in history.tasks if _is_blocked(t)])
 
         # Calculate project duration
         duration_hours = 0.0

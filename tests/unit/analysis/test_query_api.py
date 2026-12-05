@@ -5,7 +5,6 @@ Tests filtering, searching, and analysis methods for project history queries.
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -92,7 +91,7 @@ def sample_project_history() -> ProjectHistory:
         task_id="task1",
         name="Build API",
         description="Create REST API",
-        status="completed",
+        status="done",
         estimated_hours=8.0,
         actual_hours=10.0,
         started_at=two_days_ago,
@@ -260,7 +259,7 @@ class TestTaskQueries:
     @pytest.mark.asyncio
     async def test_find_tasks_by_status(self, query_api: ProjectHistoryQuery) -> None:
         """Test finding tasks by status."""
-        completed = await query_api.find_tasks_by_status("proj1", "completed")
+        completed = await query_api.find_tasks_by_status("proj1", "done")
         assert len(completed) == 1
         assert completed[0].task_id == "task1"
 

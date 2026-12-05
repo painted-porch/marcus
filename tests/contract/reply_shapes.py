@@ -331,6 +331,7 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
     },
     "query_project_history": {
         "summary": _ONE_OBJECT,
+        "agent_history": _ONE_OBJECT,
         "agent_metrics": _ONE_OBJECT,
         "tasks": _LISTED,
         "blocked_tasks": _LISTED,

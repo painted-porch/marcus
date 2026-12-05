@@ -240,3 +240,45 @@ class TestRegisteringAnExistingBoard:
         project = record.replies[("add_project", "default")]["project"]
 
         assert (project["name"], project["tags"]) == ("contract-existing", [])
+
+
+class TestHistoryAgreesWithTheBoard:
+    """Section 3: ``summary``, ``tasks`` and ``agent_history`` answer from the board.
+
+    Each is checked against the chain project's cards as the board file held
+    them when the queries ran (issue #1024).
+    """
+
+    def test_summary_counts_every_card_and_the_done_ones(self, record: Record) -> None:
+        """``total_tasks`` and ``completed_tasks`` are the board's."""
+        board = record.facts["board_at_history"]
+        summary = record.facts["history"]["summary"]["data"]
+
+        assert (summary["total_tasks"], summary["completed_tasks"]) == (
+            len(board),
+            sum(card["status"] == "done" for card in board),
+        )
+
+    def test_tasks_with_status_done_lists_the_done_cards(self, record: Record) -> None:
+        """``status`` takes the board's own status words."""
+        board = record.facts["board_at_history"]
+        listed = record.facts["history"]["tasks"]["data"]
+
+        assert sorted(task["task_id"] for task in listed) == sorted(
+            card["id"] for card in board if card["status"] == "done"
+        )
+
+    def test_agent_history_finds_an_agent_registered_to_the_project(
+        self, record: Record
+    ) -> None:
+        """``finder`` is found, with the done cards assigned to it."""
+        board = record.facts["board_at_history"]
+        reply = record.facts["history"]["agent_history"]
+
+        assert (reply["success"], reply["data"]["tasks_completed"]) == (
+            True,
+            sum(
+                card["status"] == "done" and card["assigned_to"] == "finder"
+                for card in board
+            ),
+        )
