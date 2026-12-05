@@ -274,6 +274,8 @@ async def add_project(server: Any, arguments: Dict[str, Any]) -> Dict[str, Any]:
             project_id = await register_sqlite_board(
                 project_id=sqlite_project_id,
                 db_path=db_path,
+                name=name,
+                tags=list(tags or []),
                 registry=server.project_registry,
             )
         except Exception as e:
@@ -346,14 +348,21 @@ async def add_project(server: Any, arguments: Dict[str, Any]) -> Dict[str, Any]:
             await server.project_manager.switch_project(project_id)
             server.kanban_client = await server.project_manager.get_kanban_client()
 
+        # The reply is the project as registered, read back (issue #1023):
+        # it once repeated a hard-coded name and tag list that matched
+        # neither the call nor the registry. Re-registering a board
+        # changes nothing, so a second call's name and tags are not the
+        # stored ones, and only a read-back can say what is.
+        registered = await server.project_registry.get_project(project_id)
+        active = await server.project_registry.get_active_project()
         return {
             "success": True,
             "project": {
                 "id": project_id,
-                "name": f"{project_id} - Main Board",
+                "name": registered.name if registered else name,
                 "provider": "sqlite",
-                "tags": ["auto-created", "sqlite"],
-                "is_active": make_active,
+                "tags": list(registered.tags) if registered else list(tags or []),
+                "is_active": active is not None and active.id == project_id,
             },
         }
 

@@ -13,8 +13,6 @@ of those promises against what the scenario's real server did.
 import re
 from typing import Any, Dict
 
-import pytest
-
 from tests.contract.scenario import FIRST_COST, Record
 
 
@@ -232,10 +230,6 @@ class TestCost:
         )
 
 
-# Known gap 5 of section 9; strict, so the fix for #1023 must remove it.
-@pytest.mark.xfail(
-    strict=True, reason="#1023: add_project drops the name and tags of a SQLite board"
-)
 class TestRegisteringAnExistingBoard:
     """Section 3: ``add_project`` registers a board under the caller's name."""
 

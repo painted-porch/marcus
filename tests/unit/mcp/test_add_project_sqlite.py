@@ -171,7 +171,7 @@ class TestAddProjectSqlite:
         assert second["success"] is False
 
     @pytest.mark.asyncio
-    async def test_re_registering_with_a_new_project_root_reaches_an_already_loaded_client(
+    async def test_a_new_project_root_reaches_an_already_loaded_client(
         self, tmp_path: Path
     ) -> None:
         """Re-registering with a new project_root must reach a client
@@ -243,7 +243,7 @@ class TestAddProjectSqlite:
         assert client._project_root == str(new_root)
 
     @pytest.mark.asyncio
-    async def test_re_registering_an_already_active_project_with_make_active_false_still_rebuilds_it(
+    async def test_an_active_project_re_registered_inactive_still_rebuilds_it(
         self, tmp_path: Path
     ) -> None:
         """Re-registering the ALREADY-ACTIVE project with
@@ -330,3 +330,101 @@ class TestAddProjectSqlite:
         # make_active was False, so it kept pointing at stale_client.
         assert server.kanban_client is not stale_client
         assert server.kanban_client._project_root == str(new_root)
+
+
+class TestAddProjectSqliteKeepsWhatTheCallerGave:
+    """Issue #1023: a SQLite board is registered under the caller's name and tags.
+
+    ``add_project`` used to drop both: the project was registered as
+    ``<project_id> - Main Board`` with the Tow experiment's tags whatever
+    the call sent, and the reply reported a third, different tag list. The
+    reply is now the project as registered, read back from the registry.
+    """
+
+    @staticmethod
+    def _server(tmp_path: Path) -> Mock:
+        server = Mock()
+        server.project_registry = _file_backed_registry(tmp_path)
+        server.project_manager = AsyncMock()
+        return server
+
+    @staticmethod
+    def _arguments(db: Path, **extra: object) -> dict:
+        arguments = {
+            "name": "Field survey",
+            "provider": "sqlite",
+            "config": {"project_id": "field-survey-board", "db_path": str(db)},
+            "make_active": False,
+        }
+        arguments.update(extra)
+        return arguments
+
+    @pytest.mark.asyncio
+    async def test_the_registry_stores_the_name_and_tags_given(
+        self, tmp_path: Path
+    ) -> None:
+        """An independent reader finds the caller's name and tags."""
+        server = self._server(tmp_path)
+
+        await add_project(
+            server, self._arguments(tmp_path / "b.db", tags=["survey", "field"])
+        )
+
+        stored = await _file_backed_registry(tmp_path).get_project("field-survey-board")
+        assert stored is not None
+        assert (stored.name, stored.tags) == ("Field survey", ["survey", "field"])
+
+    @pytest.mark.asyncio
+    async def test_the_reply_is_the_project_as_registered(self, tmp_path: Path) -> None:
+        """The reply's name and tags are the stored ones."""
+        server = self._server(tmp_path)
+
+        reply = await add_project(
+            server, self._arguments(tmp_path / "b.db", tags=["survey"])
+        )
+
+        assert (reply["project"]["name"], reply["project"]["tags"]) == (
+            "Field survey",
+            ["survey"],
+        )
+
+    @pytest.mark.asyncio
+    async def test_no_tags_given_registers_no_tags(self, tmp_path: Path) -> None:
+        """The contract's default is an empty list, and no extension's tag."""
+        server = self._server(tmp_path)
+
+        reply = await add_project(server, self._arguments(tmp_path / "b.db"))
+
+        assert reply["project"]["tags"] == []
+
+    @pytest.mark.asyncio
+    async def test_registering_the_same_board_again_changes_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        """A second call for the same board replies with the first registration."""
+        server = self._server(tmp_path)
+        db = tmp_path / "b.db"
+        await add_project(server, self._arguments(db, tags=["survey"]))
+
+        reply = await add_project(
+            server, self._arguments(db, name="Renamed", tags=["other"])
+        )
+
+        assert (reply["project"]["name"], reply["project"]["tags"]) == (
+            "Field survey",
+            ["survey"],
+        )
+
+    @pytest.mark.asyncio
+    async def test_is_active_reports_the_registry_not_the_request(
+        self, tmp_path: Path
+    ) -> None:
+        """An already active board re-registered with make_active false is active."""
+        server = self._server(tmp_path)
+        db = tmp_path / "b.db"
+        await add_project(server, self._arguments(db))
+        await server.project_registry.set_active_project("field-survey-board")
+
+        reply = await add_project(server, self._arguments(db))
+
+        assert reply["project"]["is_active"] is True

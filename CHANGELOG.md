@@ -147,6 +147,12 @@ A server that started with no project and was seeded with `create_project`, whic
 The lease system is now built on the first tool call that finds a board without one, however the board arrived, and its monitor starts on the live event loop.
 In an end-to-end check with a 6-second silence timeout, a dead agent's card came back after about a minute; before the fix it had not come back after 150 seconds.
 
+- `add_project` registers a SQLite board under the name and tags the call gives (#1023, kernel contract 2.0.3).
+It registered every SQLite board as `<config.project_id> - Main Board` with the tags `auto-created`, `sqlite` and `tow-experiment`, whatever the call sent, and replied with a third tag list that matched neither.
+`register_sqlite_board` in `src/core/project_registry.py` now takes the name and tags as required arguments, and `add_project`'s reply is the project read back from the registry, including whether it is active.
+Registering a board already registered still changes nothing.
+No kernel code writes the Tow experiment's tag any more.
+
 ### Changed
 - The rescue sweep lands one task's work, not a whole session branch (#796, ADR-0012 D2).
 A completion whose merge conflicts is marked BLOCKED, and a sweep on another agent's no-task poll used to rebase that agent's branch onto `main` and fast-forward the whole branch in.
