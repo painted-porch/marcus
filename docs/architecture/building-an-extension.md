@@ -177,8 +177,9 @@ If you find yourself writing an `import` of your own verification code into anyt
 K12's decision is general: a verification extension needs the kernel to exclude an artifact's producer, and anyone who shares its vendor, from the task that checks that artifact.
 The exclusion applies whether your task types are named `find`/`verify` or something else entirely.
 `src/marcus_mcp/coordinator/eligibility.py`'s `is_eligible` reads your project's ADR-0013 K2 registration to learn which task type is the verify-shaped one and which type it checks: set `"verifies_task_type"` on the verify-shaped type's registration entry (`task_type_registrations["check"] = {"verifies_task_type": "write", ...}`), and the exclusion applies to that pair exactly the way it always has to `find`/`verify`.
-If you register nothing, the literal `find`/`verify` pair is still honored as a fallback — unregistered behaves exactly as it did before K2 existed.
-Fixed in [#830](https://github.com/painted-porch/marcus/issues/830).
+The same declaration gives the verify-shaped card a `get_task_context` reply of its own `inputs` alone, so the checked card's decisions and artifacts never reach its checker.
+If you register nothing, nothing is excluded: since [#941](https://github.com/painted-porch/marcus/issues/941) (kernel contract 2.2.0) the kernel knows no type names of its own, so a card called `verify` on a project that declares nothing is an ordinary card, offered to anyone, with no evidence gate.
+Made general in [#830](https://github.com/painted-porch/marcus/issues/830); the literal fallback removed in #941.
 This is enforced at the point the kernel decides what to offer (`filter_eligible_tasks`) — not something your extension calls — and the refusal is silent, so a worker cannot probe around it.
 
 ## Where the kernel/extension boundary sits in the code

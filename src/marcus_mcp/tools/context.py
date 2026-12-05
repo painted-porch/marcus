@@ -18,6 +18,7 @@ from src.core.project_history import (
 )
 from src.logging.agent_events import log_agent_event
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
+from src.marcus_mcp.coordinator.task_type_registration import verified_task_type
 
 logger = logging.getLogger(__name__)
 
@@ -532,12 +533,14 @@ async def get_task_context(task_id: str, state: Any) -> Dict[str, Any]:
 
                 return {"success": True, "context": context_dict}
 
-        # Issue #737: a verify task sees the claim and nothing else.
-        # Its context is the ``inputs`` the board wrote when the find
-        # task closed — never the dependency's evidence, reasoning, or
+        # Issue #737: a verifier sees the claim and nothing else. Its
+        # context is the ``inputs`` the board wrote when the checked
+        # card closed — never the dependency's evidence, reasoning, or
         # raw response — and it works without the Context system, so
         # the independence invariant cannot be eroded by context
-        # enrichment added elsewhere.
+        # enrichment added elsewhere. A card is a verifier because its
+        # project declares that its type verifies another (#941), not
+        # because of what the type is called.
         sor_task = next(
             (
                 t
@@ -546,12 +549,14 @@ async def get_task_context(task_id: str, state: Any) -> Dict[str, Any]:
             ),
             None,
         )
-        if sor_task is not None and sor_task.task_type == "verify":
+        if sor_task is not None and verified_task_type(
+            sor_task.task_type, state, getattr(sor_task, "project_id", None)
+        ):
             return {
                 "success": True,
                 "context": {
                     "is_subtask": False,
-                    "task_type": "verify",
+                    "task_type": sor_task.task_type,
                     "inputs": dict(sor_task.inputs or {}),
                 },
             }

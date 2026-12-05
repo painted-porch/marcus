@@ -349,10 +349,11 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                         "type": "object",
                         "description": (
                             "Typed evidence payload. REQUIRED when "
-                            "completing a find, verify, or synthesize task "
-                            "(#737): every field the task's output_schema "
-                            "requires must be present or the completion is "
-                            "rejected with the missing fields named. Also "
+                            "completing a card of a task type the project "
+                            "declares (#737, #941): every field the card's "
+                            "schema requires must be present or the "
+                            "completion is rejected with the missing fields "
+                            "named. Also "
                             "carries behavior evidence for integration "
                             "tasks (#677)."
                         ),

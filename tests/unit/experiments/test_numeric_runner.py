@@ -11,9 +11,18 @@ import json
 
 import pytest
 from runners.numeric_runner import (
+    TASK_TYPE_REGISTRATIONS,
     build_case_spec,
     discover_cases,
+    register_board,
     sample_approvals,
+)
+
+from src.core.persistence import MemoryPersistence, Persistence
+from src.core.project_registry import (
+    ProjectConfig,
+    ProjectRegistry,
+    validate_task_type_registrations,
 )
 
 
@@ -161,3 +170,95 @@ class TestCaseSpec:
         verify_data = next(data for role, data, _ in spec if role == "verify_report")
         required = verify_data["output_schema"]["required"]
         assert "verdict" in required and "failed_claims" in required
+
+
+class TestTheBoardDeclaresItsTaskTypes:
+    """Issue #941: the kernel gates only the card types a project declares.
+
+    The kernel used to recognise ``find``, ``verify`` and ``synthesize``
+    by name, and this runner, which writes the board directly and never
+    calls ``create_project``, relied on that.  It now registers the board
+    with its own declaration, under the ``project_id`` its cards carry so
+    the kernel can find it.
+    """
+
+    @pytest.mark.unit
+    def test_every_evidence_gated_type_on_the_board_is_declared(self, staged_case):
+        """find, verify and synthesize are declared; approve is not.
+
+        ``approve`` is the kernel's own rule (only a human may close one)
+        and was never evidence-gated; declaring it would start gating the
+        person's approval, which this change must not do.
+        """
+        spec = build_case_spec("case-000", staged_case, True, "p")
+        on_board = {data["task_type"] for _, data, _ in spec}
+
+        assert set(TASK_TYPE_REGISTRATIONS) == on_board - {"approve"}
+
+    @pytest.mark.unit
+    def test_verify_is_declared_to_check_find(self):
+        """The self-check rule keeps a report's writer off its own check."""
+        assert TASK_TYPE_REGISTRATIONS["verify"]["verifies_task_type"] == "find"
+
+    @pytest.mark.unit
+    def test_the_declaration_is_one_the_kernel_accepts(self):
+        """``create_project`` and ``add_project`` apply the same validator."""
+        validate_task_type_registrations(TASK_TYPE_REGISTRATIONS)
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_the_board_is_registered_under_its_cards_project_id(self, tmp_path):
+        """The kernel looks a card's declaration up by ``task.project_id``."""
+        registry = ProjectRegistry(Persistence(MemoryPersistence()))
+
+        registry_id = await register_board(
+            "numeric-b", str(tmp_path / "kanban.db"), registry
+        )
+
+        project = await registry.get_project(registry_id)
+        assert (registry_id, project.task_type_registrations) == (
+            "numeric-b",
+            TASK_TYPE_REGISTRATIONS,
+        )
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_registering_again_changes_nothing(self, tmp_path):
+        """Re-seeding the same board never duplicates its registry entry."""
+        registry = ProjectRegistry(Persistence(MemoryPersistence()))
+        db = str(tmp_path / "kanban.db")
+
+        await register_board("numeric-b", db, registry)
+        await register_board("numeric-b", db, registry)
+
+        assert [p.id for p in await registry.list_projects()] == ["numeric-b"]
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_an_entry_registered_before_941_gains_the_declaration(self, tmp_path):
+        """A board registered with no declaration is given one, not re-added."""
+        registry = ProjectRegistry(Persistence(MemoryPersistence()))
+        db = str((tmp_path / "kanban.db").resolve())
+        await registry.add_project(
+            ProjectConfig(
+                id="numeric-b",
+                name="numeric-b - Main Board",
+                provider="sqlite",
+                provider_config={"db_path": db, "project_name": "numeric-b"},
+            )
+        )
+
+        await register_board("numeric-b", db, registry)
+
+        project = await registry.get_project("numeric-b")
+        assert project.task_type_registrations == TASK_TYPE_REGISTRATIONS
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_an_id_registered_to_another_board_file_is_refused(self, tmp_path):
+        """Two board files never share one project id, as ``add_project`` rules."""
+        registry = ProjectRegistry(Persistence(MemoryPersistence()))
+        await register_board("numeric-b", str(tmp_path / "one.db"), registry)
+
+        with pytest.raises(ValueError, match="already registered"):
+            await register_board("numeric-b", str(tmp_path / "two.db"), registry)

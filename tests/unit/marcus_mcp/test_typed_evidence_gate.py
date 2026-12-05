@@ -23,6 +23,7 @@ from src.core.persistence import MemoryPersistence, Persistence
 from src.core.project_registry import ProjectConfig, ProjectRegistry
 from src.marcus_mcp.tools import task as task_module
 from src.marcus_mcp.tools.context import get_task_context
+from tests.utils.task_types import FIND_VERIFY_SYNTHESIZE, declaring_registry
 
 pytestmark = pytest.mark.unit
 
@@ -77,6 +78,17 @@ def _fresh_attempt_counters() -> Any:
     task_module._smoke_behavior_evidence_attempts.clear()
 
 
+def _declared_state() -> Mock:
+    """Server state whose project declares find, verify and synthesize.
+
+    Issue #941: the gate applies only to a type the card's project
+    declares, so these tests run against a declaring project.
+    """
+    state = Mock()
+    state.project_registry = declaring_registry(FIND_VERIFY_SYNTHESIZE)
+    return state
+
+
 class TestTypedEvidenceGate:
     """Test suite for _apply_typed_evidence_gate."""
 
@@ -86,7 +98,7 @@ class TestTypedEvidenceGate:
         task = _make_task("find-1", output_schema=FIND_SCHEMA)
 
         response = await task_module._apply_typed_evidence_gate(
-            task, "finder-pplx-1", None, Mock()
+            task, "finder-pplx-1", None, _declared_state()
         )
 
         assert response is not None
@@ -101,7 +113,7 @@ class TestTypedEvidenceGate:
         partial = {"headline": "x", "publisher": "y"}
 
         response = await task_module._apply_typed_evidence_gate(
-            task, "finder-pplx-1", partial, Mock()
+            task, "finder-pplx-1", partial, _declared_state()
         )
 
         assert response is not None
@@ -116,7 +128,7 @@ class TestTypedEvidenceGate:
         task = _make_task("find-1", output_schema=FIND_SCHEMA)
 
         response = await task_module._apply_typed_evidence_gate(
-            task, "finder-pplx-1", GOOD_EVIDENCE, Mock()
+            task, "finder-pplx-1", GOOD_EVIDENCE, _declared_state()
         )
 
         assert response is None
@@ -127,10 +139,10 @@ class TestTypedEvidenceGate:
         task = _make_task("verify-1", task_type="verify", output_schema=None)
 
         rejected = await task_module._apply_typed_evidence_gate(
-            task, "verifier-gem-1", {}, Mock()
+            task, "verifier-gem-1", {}, _declared_state()
         )
         accepted = await task_module._apply_typed_evidence_gate(
-            task, "verifier-gem-1", {"verdict": "verified"}, Mock()
+            task, "verifier-gem-1", {"verdict": "verified"}, _declared_state()
         )
 
         assert rejected is not None
@@ -143,7 +155,7 @@ class TestTypedEvidenceGate:
         task = _make_task("impl-1", task_type="implement")
 
         response = await task_module._apply_typed_evidence_gate(
-            task, "dev-1", None, Mock()
+            task, "dev-1", None, _declared_state()
         )
 
         assert response is None
@@ -158,7 +170,7 @@ class TestTypedEvidenceGate:
         tells the agent not to retry.
         """
         task = _make_task("find-9", output_schema=FIND_SCHEMA)
-        state = Mock()
+        state = _declared_state()
 
         with patch.object(
             task_module,
@@ -753,7 +765,7 @@ class TestVerifyTaskContext:
             dependencies=["find-1"],
             inputs={"excerpt": "Collectively...", **claim},
         )
-        state = Mock()
+        state = _declared_state()
         state.subtask_manager = None
         state.project_tasks = [verify]
         state.context = None

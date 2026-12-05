@@ -198,6 +198,10 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
                 "project_contract": None,
             },
         },
+        "verifier": {
+            "success": {"$value": True},
+            "context": {"is_subtask": None, "task_type": None, "inputs": None},
+        },
     },
     "get_project_status": {
         "default": {
