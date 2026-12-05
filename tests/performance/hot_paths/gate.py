@@ -15,11 +15,17 @@ Two kinds of number, held to different rules:
   (CI); elsewhere it is printed as a guide.
 
 Counts are totalled over a call kind's rounds; time is the median of them.
+
+The baseline itself is ratcheted too (``check_ratchet``): CI compares a
+change's ``baseline.json`` with the base branch's, and a count raised, a call
+dropped, a time raised past the margin, or the margin or floor widened fails
+unless the change adds an ``accepted_increases`` entry with a reason for it.
+``--write-baseline`` refuses such a raise unless given ``--accept-increase``.
 """
 
 import statistics
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from tests.performance.hot_paths.probe import COUNTERS
 from tests.performance.hot_paths.workload import Measurement
@@ -226,11 +232,92 @@ def combine_runs(saved: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _entry_key(entry: Dict[str, Any]) -> Tuple[str, str, float]:
+    return (str(entry["call"]), str(entry["counter"]), float(entry["to"]))
+
+
+def _raises(
+    base: Dict[str, Any], new: Dict[str, Any]
+) -> List[Tuple[Finding, Dict[str, Any]]]:
+    """Every way ``new`` loosens ``base``, each with the entry that accepts it."""
+    raises: List[Tuple[Finding, Dict[str, Any]]] = []
+
+    def add(key: str, counter: str, then: float, now: float, kind: str) -> None:
+        raises.append(
+            (
+                Finding(key, counter, now, then, kind),
+                {"call": key, "counter": counter, "from": then, "to": now},
+            )
+        )
+
+    for setting, default in (
+        ("time_margin", DEFAULT_TIME_MARGIN),
+        ("time_floor_seconds", DEFAULT_TIME_FLOOR_SECONDS),
+    ):
+        then = float(base.get(setting, default))
+        now = float(new.get(setting, default))
+        if now > then:
+            add("(baseline)", setting, then, now, "raised")
+    margin = float(base.get("time_margin", DEFAULT_TIME_MARGIN))
+    new_calls: Dict[str, Any] = new.get("calls", {})
+    for key, old in base.get("calls", {}).items():
+        entry = new_calls.get(key)
+        if entry is None:
+            add(key, "", old["calls"], 0, "dropped")
+            continue
+        old_rounds, new_rounds = int(old["calls"]), int(entry["calls"])
+        for name in GATED:
+            then = int(old["counts"].get(name, 0))
+            now = int(entry["counts"].get(name, 0))
+            # Per call, so a change in the number of rounds cannot hide a rise.
+            if now * old_rounds > then * new_rounds:
+                add(key, name, then, now, "raised")
+        then_s, now_s = old.get("median_seconds"), entry.get("median_seconds")
+        if then_s and now_s and float(now_s) > margin * float(then_s):
+            add(key, "median_seconds", float(then_s), float(now_s), "raised")
+    return raises
+
+
+def check_ratchet(base: Optional[Dict[str, Any]], new: Dict[str, Any]) -> List[Finding]:
+    """Return every loosening of the base branch's baseline not accepted here.
+
+    Parameters
+    ----------
+    base : Optional[Dict[str, Any]]
+        The baseline on the branch this change merges into; ``None`` when it
+        has none yet.
+    new : Dict[str, Any]
+        This change's baseline.
+
+    Returns
+    -------
+    List[Finding]
+        One ``"raised"`` or ``"dropped"`` finding for each count raised (per
+        call), call dropped, time raised past the margin, or margin or floor
+        widened, that no ``accepted_increases`` entry new in this change names.
+        An entry already on the base branch cannot be reused.
+    """
+    if not base:
+        return []
+    before = {_entry_key(e) for e in base.get("accepted_increases", [])}
+    accepted = {
+        _entry_key(e)
+        for e in new.get("accepted_increases", [])
+        if _entry_key(e) not in before and str(e.get("reason", "")).strip()
+    }
+    return [
+        finding
+        for finding, entry in _raises(base, new)
+        if _entry_key(entry) not in accepted
+    ]
+
+
 def baseline_from(
     measured: Summary,
     previous: Optional[Dict[str, Any]],
     kernel_commit: str,
     record_times: bool,
+    accept_reason: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build a baseline from a run.
 
@@ -246,11 +333,21 @@ def baseline_from(
     record_times : bool
         Whether this run's medians replace the recorded ones. Only a run on
         CI's machine should record them.
+    accept_reason : Optional[str]
+        Why a raise is meant. With it, each raise is written to
+        ``accepted_increases`` with this reason; without it, a raise is
+        refused.
 
     Returns
     -------
     Dict[str, Any]
         The new baseline, ready to write as JSON.
+
+    Raises
+    ------
+    ValueError
+        When the run raises the previous baseline and no reason is given;
+        the message names every raise.
     """
     previous = previous or {}
     old_calls: Dict[str, Any] = previous.get("calls", {})
@@ -265,7 +362,7 @@ def baseline_from(
             "counts": {name: int(run["counts"].get(name, 0)) for name in GATED},
             "median_seconds": seconds,
         }
-    return {
+    written: Dict[str, Any] = {
         "kernel_commit": kernel_commit,
         "seconds_measured_on": (
             previous.get("seconds_measured_on", "") if not record_times else ""
@@ -275,7 +372,22 @@ def baseline_from(
             previous.get("time_floor_seconds", DEFAULT_TIME_FLOOR_SECONDS)
         ),
         "calls": calls,
+        "accepted_increases": list(previous.get("accepted_increases", [])),
     }
+    raises = _raises(previous, written) if previous else []
+    if raises and not (accept_reason and accept_reason.strip()):
+        names = "; ".join(_describe(finding) for finding, _ in raises)
+        raise ValueError(
+            f"this run raises the baseline: {names}. A baseline only goes "
+            "down; if the increase is meant, pass --accept-increase REASON"
+        )
+    for _, entry in raises:
+        written["accepted_increases"].append(
+            {**entry, "reason": str(accept_reason).strip()}
+        )
+    if not written["accepted_increases"]:
+        del written["accepted_increases"]
+    return written
 
 
 def _label(counter: str) -> str:
@@ -302,6 +414,14 @@ def _describe(finding: Finding) -> str:
             f"{key}: measured over {finding.measured:g} calls, baseline over "
             f"{finding.baseline:g}; the workload changed, rewrite the baseline"
         )
+    if finding.kind == "raised":
+        return (
+            f"{key}: baseline {name or 'entry'} raised from {finding.baseline:g} "
+            f"to {finding.measured:g} with no accepted increase new in this "
+            "change (--write-baseline --accept-increase REASON)"
+        )
+    if finding.kind == "dropped":
+        return f"{key}: dropped from the baseline with no accepted increase"
     if finding.kind == "not measured":
         return f"{key}: in the baseline but not measured"
     return f"{key}: measured but has no baseline; add it (--write-baseline)"

@@ -9,6 +9,9 @@ Usage::
     python -m tests.performance.hot_paths --write-baseline # record this run's counts
     python -m tests.performance.hot_paths --from a.json b.json c.json \
         --write-baseline --record-times
+    python -m tests.performance.hot_paths --write-baseline \
+        --accept-increase "#NNN adds a verify step that runs git"
+    python -m tests.performance.hot_paths --ratchet-base origin/develop   # CI
 
 The check starts a real kernel server with the model off, runs the fixed
 workload in ``workload.py``, and compares each call's work counts and median
@@ -20,6 +23,12 @@ Times in the baseline are CI's. Record them only from runs on CI, saved with
 ``--out`` and uploaded as the job's artifact (``hot-paths-<attempt>``), then
 written with ``--from``: several runs, because one run's medians can be off by
 a factor of two, and ``--from`` records the median of their medians.
+
+A baseline only goes down. ``--write-baseline`` refuses a run that raises it
+unless ``--accept-increase`` says why, and records the reason in the file.
+``--ratchet-base`` compares ``baseline.json`` with the one at a git ref (CI
+passes the pull request's base branch), so an edit by hand cannot raise it
+either.
 """
 
 import argparse
@@ -29,10 +38,12 @@ import platform
 import subprocess  # nosec B404 - reads the current commit, fixed argv
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from tests.performance.hot_paths.gate import (
+    Finding,
     baseline_from,
+    check_ratchet,
     combine_runs,
     compare,
     render_report,
@@ -42,6 +53,9 @@ from tests.performance.hot_paths.workload import run_workload
 
 #: The recorded baseline, next to this module.
 BASELINE_PATH = Path(__file__).with_name("baseline.json")
+
+#: The baseline's path in the repository, for reading it at another commit.
+BASELINE_IN_REPO = "tests/performance/hot_paths/baseline.json"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -73,8 +87,42 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --write-baseline, also record this run's medians (CI runs only)",
     )
+    parser.add_argument(
+        "--accept-increase",
+        metavar="REASON",
+        help="with --write-baseline, allow a raise and record this reason",
+    )
+    parser.add_argument(
+        "--ratchet-base",
+        metavar="REF",
+        help="fail a baseline raised against the one at this git ref (CI)",
+    )
     parser.add_argument("--baseline", type=Path, default=BASELINE_PATH)
     return parser
+
+
+def _git(*args: str) -> "subprocess.CompletedProcess[str]":
+    return subprocess.run(  # nosec B603 B607 - fixed argv
+        ["git", *args], capture_output=True, text=True, check=False
+    )
+
+
+def _baseline_at(ref: str) -> Optional[Dict[str, Any]]:
+    """Return the baseline recorded at ``ref``, or ``None`` if it had none.
+
+    Raises
+    ------
+    SystemExit
+        When ``ref`` names no commit, so a mistyped ref cannot skip the check.
+    """
+    if _git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode:
+        raise SystemExit(f"--ratchet-base: {ref} names no commit here")
+    shown = _git("show", f"{ref}:{BASELINE_IN_REPO}")
+    if shown.returncode:
+        print(f"No baseline at {ref}; nothing to ratchet against.")
+        return None
+    loaded: Dict[str, Any] = json.loads(shown.stdout)
+    return loaded
 
 
 def _head() -> str:
@@ -83,10 +131,7 @@ def _head() -> str:
     named = os.environ.get("HOT_PATHS_COMMIT")
     if named:
         return named
-    result = subprocess.run(  # nosec B603 B607 - fixed argv
-        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
-    )
-    return result.stdout.strip() or "unknown"
+    return _git("rev-parse", "HEAD").stdout.strip() or "unknown"
 
 
 def _where() -> str:
@@ -143,7 +188,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         else None
     )
     if args.write_baseline:
-        written = baseline_from(measured, previous, commit, args.record_times)
+        try:
+            written = baseline_from(
+                measured,
+                previous,
+                commit,
+                args.record_times,
+                accept_reason=args.accept_increase,
+            )
+        except ValueError as refused:
+            print(f"REFUSED: {refused}")
+            return 1
         if args.record_times:
             written["seconds_measured_on"] = where
         args.baseline.write_text(json.dumps(written, indent=2) + "\n", encoding="utf-8")
@@ -151,7 +206,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     baseline = previous or {"calls": {}}
-    findings = compare(baseline, measured, enforce_time=args.enforce_time)
+    findings: List[Finding] = compare(
+        baseline, measured, enforce_time=args.enforce_time
+    )
+    if args.ratchet_base:
+        findings += check_ratchet(_baseline_at(args.ratchet_base), baseline)
     report = render_report(baseline, measured, findings)
     print(report)
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")

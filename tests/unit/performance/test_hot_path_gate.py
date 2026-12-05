@@ -16,6 +16,7 @@ from tests.performance.hot_paths.gate import (
     INFORMATIONAL,
     Finding,
     baseline_from,
+    check_ratchet,
     combine_runs,
     compare,
     render_report,
@@ -248,3 +249,99 @@ class TestCombineRuns:
         saved[1]["model_calls"] = 1
 
         assert combine_runs(saved)["model_calls"] == 1
+
+
+class TestRatchet:
+    """A baseline may go down freely; going up needs a recorded reason."""
+
+    def test_write_refuses_to_raise_a_count(self) -> None:
+        """Doubling git launches and refreshing the baseline is refused."""
+        with pytest.raises(ValueError, match="git launches"):
+            baseline_from(summarize(_pulls(4, 4, 4)), _baseline(6), "def", False)
+
+    def test_write_records_an_accepted_increase_with_its_reason(self) -> None:
+        """An increase someone means is written down for the reviewer."""
+        written = baseline_from(
+            summarize(_pulls(4, 4, 4)),
+            _baseline(6),
+            "def",
+            False,
+            accept_reason="#999 adds a verify step that runs git",
+        )
+
+        assert written["accepted_increases"] == [
+            {
+                "call": PULL_KEY,
+                "counter": "git_launches",
+                "from": 6,
+                "to": 12,
+                "reason": "#999 adds a verify step that runs git",
+            }
+        ]
+
+    def test_write_lowers_a_count_without_a_reason(self) -> None:
+        """A fix lowers the baseline with no ceremony."""
+        written = baseline_from(summarize(_pulls(0, 0, 0)), _baseline(6), "def", False)
+
+        assert written["calls"][PULL_KEY]["counts"]["git_launches"] == 0
+
+    def test_ratchet_fails_a_hand_raised_count(self) -> None:
+        """Editing the JSON upward is caught against the base branch."""
+        findings = check_ratchet(_baseline(6), _baseline(12))
+
+        assert findings == [Finding(PULL_KEY, "git_launches", 12, 6, "raised")]
+
+    def test_ratchet_passes_a_raise_accepted_in_this_change(self) -> None:
+        """A raise with a new accepted entry passes."""
+        new = _baseline(12)
+        new["accepted_increases"] = [
+            {
+                "call": PULL_KEY,
+                "counter": "git_launches",
+                "from": 6,
+                "to": 12,
+                "reason": "x",
+            }
+        ]
+
+        assert check_ratchet(_baseline(6), new) == []
+
+    def test_ratchet_does_not_reuse_an_entry_from_the_base(self) -> None:
+        """An old acceptance cannot cover a new rise to the same number."""
+        entry = {
+            "call": PULL_KEY,
+            "counter": "git_launches",
+            "from": 6,
+            "to": 12,
+            "reason": "x",
+        }
+        base, new = _baseline(6), _baseline(12)
+        base["accepted_increases"] = [entry]
+        new["accepted_increases"] = [entry]
+
+        assert [f.kind for f in check_ratchet(base, new)] == ["raised"]
+
+    def test_ratchet_compares_per_call_when_rounds_change(self) -> None:
+        """Six launches over three calls to eight over four is no rise."""
+        assert check_ratchet(_baseline(6, calls=3), _baseline(8, calls=4)) == []
+
+    def test_ratchet_fails_a_call_dropped_from_the_baseline(self) -> None:
+        """Removing a measured call removes its guard."""
+        new = _baseline(6)
+        new["calls"] = {}
+
+        assert [f.kind for f in check_ratchet(_baseline(6), new)] == ["dropped"]
+
+    def test_ratchet_fails_a_time_raised_past_the_margin(self) -> None:
+        """Recording a median three times the old one hides a slowdown."""
+        findings = check_ratchet(_baseline(6, median=1.0), _baseline(6, median=3.0))
+
+        assert [(f.counter, f.kind) for f in findings] == [("median_seconds", "raised")]
+
+    def test_ratchet_allows_time_to_move_inside_the_margin(self) -> None:
+        """CI's medians move by run; re-recording them is normal."""
+        assert check_ratchet(_baseline(6, median=1.0), _baseline(6, median=1.5)) == []
+
+    def test_ratchet_passes_with_no_base_baseline(self) -> None:
+        """The change that adds the check has nothing to ratchet against."""
+        assert check_ratchet(None, _baseline(6)) == []

@@ -75,6 +75,7 @@ The contract is now version 2.0.1: `query_project_history`'s reply is specified 
 - A check on the kernel's hot paths, so the modularization steps cannot quietly make them slower (#1030): `python -m tests.performance.hot_paths` starts a real kernel server with the model off, seeds a 50-card and a 241-card board, and measures each `request_next_task`, `report_task_progress(completed)` and `query_project_history(opinions)` call.
 It counts each call's work (git launches, full board reads, cards rebuilt, dependency inference and its pattern checks, conversation-log scans, thread hand-offs) and compares the counts with `tests/performance/hot_paths/baseline.json`.
 A count that rises fails, naming the call and both numbers; a count that falls fails until the baseline is lowered in the same change.
+The baseline itself only goes down: CI compares it with the base branch's, and raising a count, dropping a call or widening the time margin fails unless the change records an accepted increase with its reason (`--write-baseline --accept-increase REASON`).
 It runs in the `Kernel Contract` job in about 20 seconds.
 It fixes nothing: #1026, #1027 and #1028 stay in the backlog until modularization is finished.
 
