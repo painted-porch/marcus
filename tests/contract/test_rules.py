@@ -121,14 +121,6 @@ class TestEligibilityAndDependencies:
         assert record.facts["checker_offer"]["task"]["id"] == "chain-verify"
 
 
-#: Known gap 5 of section 9: a fresh server never builds a lease manager.
-#: Strict, so the fix for #1022 fails here until this marker is removed.
-_NO_LEASES = pytest.mark.xfail(
-    strict=True, reason="#1022: a fresh server holds no leases, so nothing is fenced"
-)
-
-
-@_NO_LEASES
 class TestFencing:
     """Section 6: a report from a superseded claim is refused (ADR-0012 D11)."""
 
@@ -240,7 +232,7 @@ class TestCost:
         )
 
 
-# Known gap 6 of section 9; strict, so the fix for #1023 must remove it.
+# Known gap 5 of section 9; strict, so the fix for #1023 must remove it.
 @pytest.mark.xfail(
     strict=True, reason="#1023: add_project drops the name and tags of a SQLite board"
 )

@@ -136,6 +136,10 @@ The unit suite went from 132 to 28 seconds.
 No test sends telemetry any more: the integration tests had posted real events to the product's PostHog project on every run.
 No unit test loads the optional `sentence-transformers` model, so a developer machine takes CI's path.
 `build_session_script` takes `reap_grace_seconds` and `chore_gap_seconds` (defaults 1 and 2 seconds, unchanged).
+- A server seeded after it starts keeps its leases (#1022, kernel contract 2.0.2).
+A server that started with no project and was seeded with `create_project`, which is how every extension runs Marcus, never built its lease system: every claim carried `lease_epoch: 0`, a superseded agent's completion was accepted, and a dead agent's card was never given to anyone else.
+The lease system is now built on the first tool call that finds a board without one, however the board arrived, and its monitor starts on the live event loop.
+In an end-to-end check with a 6-second silence timeout, a dead agent's card came back after about a minute; before the fix it had not come back after 150 seconds.
 
 ### Changed
 - The rescue sweep lands one task's work, not a whole session branch (#796, ADR-0012 D2).
