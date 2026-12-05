@@ -216,7 +216,9 @@ def _refusals_before_anything_is_written(
         "create_project",
         {
             "project_name": "contract-bad-declaration",
-            "description": "Contract suite, a declaration that injects checks it may not.",
+            "description": (
+                "Contract suite, a declaration that injects checks it may not."
+            ),
             "options": {
                 "mode": "new_project",
                 "provider": "sqlite",
@@ -277,7 +279,9 @@ def _chain(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None
         {
             "agent_id": "finder",
             "task_id": "chain-find",
-            "decision": "I chose the archive because it is primary. This affects the verify.",
+            "decision": (
+                "I chose the archive because it is primary. This affects the verify."
+            ),
             "subject": "Source / Archive",
         },
         "default",
