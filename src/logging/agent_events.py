@@ -9,7 +9,6 @@ for use in the core Marcus operations.
 import json
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict
 
 
@@ -27,10 +26,11 @@ def log_agent_event(event_type: str, event_data: Dict[str, Any]) -> None:
         Event details as a dictionary
     """
     try:
-        # Create logs directory if it doesn't exist
-        # Use absolute path based on Marcus root directory
-        marcus_root = Path(__file__).parent.parent.parent
-        log_dir = marcus_root / "logs" / "agent_events"
+        # Under the data directory, where section 8 of the kernel contract
+        # says a reader finds it (issue #1024).
+        from src.core.paths import marcus_logs_dir
+
+        log_dir = marcus_logs_dir() / "agent_events"
         log_dir.mkdir(parents=True, exist_ok=True)
 
         # Create timestamped event

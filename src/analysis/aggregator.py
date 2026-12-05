@@ -29,7 +29,7 @@ from src.core.memory import AgentProfile, TaskOutcome
 
 if TYPE_CHECKING:
     from src.core.models import Task
-from src.core.paths import marcus_db_path, marcus_state_dir
+from src.core.paths import marcus_db_path, marcus_logs_dir, marcus_state_dir
 from src.core.project_history import (
     ArtifactMetadata,
     Decision,
@@ -286,8 +286,6 @@ class ProjectHistoryAggregator:
         self._roster = roster
         explicit_root = marcus_root is not None
         if marcus_root is None:
-            # Auto-detect Marcus root for the things that genuinely live
-            # beside the code: conversation logs.
             marcus_root = Path(__file__).parent.parent.parent
 
         self.marcus_root = marcus_root
@@ -301,7 +299,9 @@ class ProjectHistoryAggregator:
         self.history_persistence = ProjectHistoryPersistence(
             marcus_root if explicit_root else None
         )
-        self.logs_dir = marcus_root / "logs"
+        # The logs are under the data directory (issue #1024); an explicit
+        # root keeps its own ``logs/``, the layout of an older checkout.
+        self.logs_dir = marcus_root / "logs" if explicit_root else marcus_logs_dir()
         # Reads and writes of marcus.db go through one attribute, so they
         # cannot drift apart from history_persistence above (#792).
         self.db_path = (

@@ -536,7 +536,11 @@ async def capture_project_stall_snapshot(
         diagnostic_report = report_generator.generate_report()
 
         # Analyze conversations
-        log_dir = Path("logs/conversations")
+        # The conversation logs are under the data directory (issue #1024);
+        # this read was relative to wherever the server happened to start.
+        from src.core.paths import marcus_logs_dir
+
+        log_dir = marcus_logs_dir() / "conversations"
         conversation_analyzer = ConversationReplayAnalyzer(log_dir)
         conversation_history = conversation_analyzer.load_recent_events(
             include_conversation_hours

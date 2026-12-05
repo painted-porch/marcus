@@ -133,9 +133,12 @@ structlog.configure(
 ```
 
 ### 2. File Organization
-- **Conversation logs**: `logs/conversations/conversations_{timestamp}.jsonl`
-- **Decision logs**: `logs/conversations/decisions_{timestamp}.jsonl`
-- **Agent events**: `logs/agent_events/agent_events_{date}.jsonl`
+- **Conversation logs**: `<data dir>/logs/conversations/conversations_{timestamp}.jsonl`
+- **Decision logs**: `<data dir>/logs/conversations/decisions_{timestamp}.jsonl`
+- **Agent events**: `<data dir>/logs/agent_events/agent_events_{date}.jsonl`
+
+`<data dir>` is `$MARCUS_DATA_DIR`, or `<checkout>/data` when it is unset; section 8 of `docs/architecture/kernel-contract.md` says what a reader may rely on in these files.
+A run made before kernel contract 2.1.0 (issue #1024) wrote them into `<checkout>/logs/` instead.
 
 ### 3. Log Levels
 - **DEBUG**: Internal thinking, reasoning processes

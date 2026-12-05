@@ -166,10 +166,11 @@ class MarcusServer:
         # Check if in multi-project mode
         self.is_multi_project_mode = self.config.single_project_mode is False
 
-        # Create realtime log with line buffering
-        # Use absolute path based on Marcus root directory
-        marcus_root = Path(__file__).parent.parent.parent
-        log_dir = marcus_root / "logs" / "conversations"
+        # Create realtime log with line buffering, under the data directory
+        # where section 8 of the kernel contract names it (issue #1024).
+        from src.core.paths import marcus_logs_dir
+
+        log_dir = marcus_logs_dir() / "conversations"
         log_dir.mkdir(parents=True, exist_ok=True)
         self.realtime_log = open(
             log_dir / f"realtime_{datetime.now(timezone.utc):%Y%m%d_%H%M%S}.jsonl",

@@ -246,12 +246,12 @@ To manually verify a suspected false positive:
 
 1. Find the recovery event in logs:
    ```bash
-   grep "Recovering task task-123" logs/conversations/*.jsonl
+   grep "Recovering task task-123" $MARCUS_DATA_DIR/logs/conversations/*.jsonl
    ```
 
 2. Check if agent reported progress after recovery:
    ```bash
-   grep -A 10 "Recovering task task-123" logs/conversations/*.jsonl | grep progress
+   grep -A 10 "Recovering task task-123" $MARCUS_DATA_DIR/logs/conversations/*.jsonl | grep progress
    ```
 
 3. Examine the time gap:
@@ -272,13 +272,13 @@ To manually verify a suspected false positive:
 **Solutions:**
 ```bash
 # Verify logs exist
-ls -lh logs/conversations/*.jsonl | head -5
+ls -lh $MARCUS_DATA_DIR/logs/conversations/*.jsonl | head -5
 
 # Check log format
-head -1 logs/conversations/*.jsonl | jq .
+head -1 $MARCUS_DATA_DIR/logs/conversations/*.jsonl | jq .
 
 # Manually search for recovery events
-grep -i "recover" logs/conversations/*.jsonl | head -5
+grep -i "recover" $MARCUS_DATA_DIR/logs/conversations/*.jsonl | head -5
 ```
 
 ### Script Reports 100% False Positive Rate

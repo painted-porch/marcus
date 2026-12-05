@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.0.4**
+**Contract version: 2.1.0**
 
 ## What this is, briefly
 
@@ -18,6 +18,7 @@ Version 2.0.1 (issue #940) corrects this document where the contract test suite 
 Version 2.0.2 (issue #1022) closes one of them: a server seeded after it starts now builds its lease system, so the lease and fencing rules of section 6 hold for every extension.
 Version 2.0.3 (issue #1023) closes another: `add_project` registers a SQLite board under the name and tags the caller gives.
 Version 2.0.4 (issue #1024) closes the last of them: `query_project_history` answers `summary`, `tasks` and `agent_history` from the project's board and its registered agents.
+Version 2.1.0 (issue #1024) adds the conversation logs and the agent-event log to what a reader may read from a data directory (section 8); they are now written there instead of into the code checkout.
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -78,6 +79,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.1.0 | #1024 | MINOR. Section 8 names `logs/conversations/` and `logs/agent_events/` and the keys a reader may rely on in them. The kernel writes them under its data directory; before 2.1.0 it wrote them into the code checkout (`<checkout>/logs/`), and a run made with an older kernel keeps them there. |
 | 2.0.4 | #1024 | PATCH. `query_project_history` answers `summary`, `tasks`, `blocked_tasks` and `agent_history` from the project's own board and the agents registered to it, as section 3 now says: a task is a card, with the board's status words, and `agent_history` finds an agent registered to the project. `agent_history`'s reply is one object, like `summary`'s. Known gap 5 of 2.0.3 is closed and removed (section 9). |
 | 2.0.3 | #1023 | PATCH. `add_project` now registers a SQLite board under the `name` and `tags` the call gives, and its reply is the project as registered, read back from the registry. Registering a board already registered changes nothing; a `config.project_id` already registered against another `db_path` is refused (both as before, now written down in section 3). Known gap 5 of 2.0.2 is closed and removed; gap 6 is renumbered 5 (section 9). |
 | 2.0.2 | #1022 | PATCH. The kernel now keeps the lease and fencing rules of section 6 on a server that starts with no project and is seeded with `create_project`, `add_project` or a project switch: it builds its lease system before the first claim. Known gap 5 of 2.0.1 is closed and removed; gaps 6 and 7 are renumbered 5 and 6 (section 9). |
@@ -671,12 +673,21 @@ A reader configured with a path must read that path, never its parent with `data
 | `marcus.db` | the kernel's records: `task_metadata`, `events`, `project_config`, `task_outcomes`, `decisions`, `artifacts` | SQLite; one table `persistence(collection, key, data, stored_at)` with JSON in `data` |
 | `marcus_state/projects.json` | the project registry: registry id, name, provider, provider config | JSON object keyed by registry id, plus `active_project` |
 | `project_history/<project_id>/decisions.json`, `artifacts.json` | each project's decisions and artifacts | JSON |
+| `logs/conversations/conversations_<stamp>.jsonl` | what the kernel told each agent and what each agent said back | JSON lines; each line carries `timestamp`, `conversation_type` (such as `pm_to_worker` or `worker_to_pm`), `worker_id`, `message` and `metadata`, which carries `project_id` and `task_id` where they apply |
+| `logs/conversations/decisions_<stamp>.jsonl` | the kernel's own decisions, with their rationale | JSON lines; each line carries `timestamp` and `conversation_type` |
+| `logs/conversations/realtime_<stamp>.jsonl` | server events as they happen: registrations, task requests and assignments, state refreshes | JSON lines; each line carries `timestamp` and `type` |
+| `logs/agent_events/agent_events_<YYYYMMDD>.jsonl` | agent events: registrations, task requests, progress | JSON lines; each line carries `timestamp`, `event_type` and `data` |
 | `costs.db` | the cost ledger, when `MARCUS_DATA_DIR` is set | SQLite; tables `token_events`, `runs`, `model_prices`, `project_names`, `task_names`, `project_budgets`; views `v_event_cost`, `v_event_cost_inclusive` |
 
 **Where the cost ledger is.**
 With `MARCUS_DATA_DIR` set, each instance writes its own `costs.db` inside its data directory.
 With it unset, every instance on the machine shares `~/.marcus/costs.db`.
 A reader watching several instances therefore reads one `costs.db` per configured data directory, and keeps each row tagged with the instance it came from (Cato issue #52).
+
+**Where the logs are.**
+The logs are under `logs/` in the data directory, one file per server start (`<stamp>` is its UTC start time, `YYYYMMDD_HHMMSS`) or, for agent events, one file per UTC day.
+A reader reads every file of a kind and keeps the lines that carry its project's `project_id`; the files are appended to while the server runs.
+A run made with a kernel older than 2.1.0 wrote them into the code checkout (`<checkout>/logs/`) instead.
 
 **Read only.**
 A reader opens these files read-only and never writes them.
@@ -713,7 +724,7 @@ Version 2.0.3 listed one more, closed by 2.0.4 (#1024): on a seeded project, `su
 
 ## Related
 
-- Issue #939 (this document, 1.0.0), issue #1014 (2.0.0), issue #940 (2.0.1 and the contract test suite), issue #1022 (2.0.2), issue #1023 (2.0.3), issue #1024 (2.0.4), epic #938, Track A3 #941, Track A4 #942.
+- Issue #939 (this document, 1.0.0), issue #1014 (2.0.0), issue #940 (2.0.1 and the contract test suite), issue #1022 (2.0.2), issue #1023 (2.0.3), issue #1024 (2.0.4 and 2.1.0), epic #938, Track A3 #941, Track A4 #942.
 - Issues #1022, #1023 and #1024: the gaps the contract test suite found.
 - Issue #742 (cost on task completion), Cato issues #52 and #54 (readers of a data directory), #889 (schema drift guard), PR #919 (the MCP-only write path), PR #867 (the usage-ingestion API).
 - `docs/architecture/extension-contract.md`, `docs/architecture/building-an-extension.md`, `docs/architecture/adr/0013-kernel-and-extensions.md`.

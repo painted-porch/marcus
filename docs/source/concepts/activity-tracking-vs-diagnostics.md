@@ -349,10 +349,10 @@ Don't mix them!
 **Quick Investigation:**
 ```bash
 # Step 1: What failed recently?
-grep 'returned failure' logs/conversations/marcus_*.log | tail -10
+grep 'returned failure' logs/marcus_*.log | tail -10
 
 # Step 2: Lots of request_next_task failures?
-grep 'request_next_task.*failure' logs/conversations/marcus_*.log | wc -l
+grep 'request_next_task.*failure' logs/marcus_*.log | wc -l
 
 # Step 3: Why? Check diagnostics near that time
 grep -A 30 'Diagnostic Report' logs/marcus_*.log | tail -50
