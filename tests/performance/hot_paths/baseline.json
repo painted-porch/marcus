@@ -1,0 +1,97 @@
+{
+  "kernel_commit": "fe668f48b05b9d5c7a28cf563826bfe1cca8d29a",
+  "seconds_measured_on": "",
+  "time_margin": 2.0,
+  "calls": {
+    "request_next_task @ 50 cards": {
+      "calls": 3,
+      "counts": {
+        "git_launches": 6,
+        "other_processes": 0,
+        "full_board_reads": 3,
+        "cards_rebuilt": 159,
+        "inference_requests": 4,
+        "pairwise_inference_runs": 4,
+        "inference_pair_checks": 91800,
+        "conversation_log_scans": 0,
+        "thread_handoffs": 224
+      },
+      "median_seconds": 1.0663
+    },
+    "report_task_progress(completed) @ 50 cards": {
+      "calls": 3,
+      "counts": {
+        "git_launches": 6,
+        "other_processes": 0,
+        "full_board_reads": 9,
+        "cards_rebuilt": 465,
+        "inference_requests": 0,
+        "pairwise_inference_runs": 0,
+        "inference_pair_checks": 0,
+        "conversation_log_scans": 0,
+        "thread_handoffs": 516
+      },
+      "median_seconds": 0.2229
+    },
+    "query_project_history(opinions) @ 50 cards": {
+      "calls": 3,
+      "counts": {
+        "git_launches": 0,
+        "other_processes": 0,
+        "full_board_reads": 0,
+        "cards_rebuilt": 0,
+        "inference_requests": 0,
+        "pairwise_inference_runs": 0,
+        "inference_pair_checks": 0,
+        "conversation_log_scans": 3,
+        "thread_handoffs": 6
+      },
+      "median_seconds": 0.0056
+    },
+    "request_next_task @ 241 cards": {
+      "calls": 5,
+      "counts": {
+        "git_launches": 10,
+        "other_processes": 0,
+        "full_board_reads": 5,
+        "cards_rebuilt": 1220,
+        "inference_requests": 6,
+        "pairwise_inference_runs": 0,
+        "inference_pair_checks": 0,
+        "conversation_log_scans": 0,
+        "thread_handoffs": 1315
+      },
+      "median_seconds": 0.2842
+    },
+    "report_task_progress(completed) @ 241 cards": {
+      "calls": 5,
+      "counts": {
+        "git_launches": 10,
+        "other_processes": 0,
+        "full_board_reads": 15,
+        "cards_rebuilt": 3640,
+        "inference_requests": 0,
+        "pairwise_inference_runs": 0,
+        "inference_pair_checks": 0,
+        "conversation_log_scans": 0,
+        "thread_handoffs": 3725
+      },
+      "median_seconds": 0.5523
+    },
+    "query_project_history(opinions) @ 241 cards": {
+      "calls": 5,
+      "counts": {
+        "git_launches": 0,
+        "other_processes": 0,
+        "full_board_reads": 0,
+        "cards_rebuilt": 0,
+        "inference_requests": 0,
+        "pairwise_inference_runs": 0,
+        "inference_pair_checks": 0,
+        "conversation_log_scans": 5,
+        "thread_handoffs": 10
+      },
+      "median_seconds": 0.0059
+    }
+  }
+}

@@ -1,0 +1,196 @@
+"""
+Unit tests for the hot-path gate (issue #1030).
+
+The gate compares a run's measurements with the recorded baseline. Work
+counts are the same on every machine, so any change in one fails: a rise is
+a regression, and a fall must lower the baseline in the same pull request so
+a fixed path cannot creep back (a ratchet). Wall time varies by machine, so
+it fails only on a rise past the margin, and only where it is enforced.
+"""
+
+from typing import Any, Dict, List
+
+import pytest
+
+from tests.performance.hot_paths.gate import (
+    INFORMATIONAL,
+    Finding,
+    baseline_from,
+    compare,
+    render_report,
+    summarize,
+)
+from tests.performance.hot_paths.probe import COUNTERS
+from tests.performance.hot_paths.workload import Measurement
+
+pytestmark = pytest.mark.unit
+
+PULL_KEY = "request_next_task @ 50 cards"
+
+
+def _counts(**values: int) -> Dict[str, int]:
+    counts = {name: 0 for name in COUNTERS}
+    counts.update(values)
+    return counts
+
+
+def _pulls(*git: int, seconds: float = 1.0) -> List[Measurement]:
+    return [
+        Measurement("50 cards", "request_next_task", seconds, _counts(git_launches=n))
+        for n in git
+    ]
+
+
+def _baseline(git_total: int, median: float = 1.0, calls: int = 3) -> Dict[str, Any]:
+    gated = {k: v for k, v in _counts(git_launches=git_total).items()}
+    for name in INFORMATIONAL:
+        gated.pop(name)
+    return {
+        "kernel_commit": "abc",
+        "time_margin": 2.0,
+        "calls": {
+            PULL_KEY: {"calls": calls, "counts": gated, "median_seconds": median}
+        },
+    }
+
+
+class TestSummarize:
+    """Each measured call kind is totalled over its rounds."""
+
+    def test_summarize_totals_counts_over_the_rounds(self) -> None:
+        """Three pulls of 2, 2 and 3 git launches total 7."""
+        summary = summarize(_pulls(2, 2, 3))
+
+        assert summary[PULL_KEY]["counts"]["git_launches"] == 7
+
+    def test_summarize_takes_the_median_time(self) -> None:
+        """The slow first pull does not move the median."""
+        measurements = _pulls(2, 2, 2)
+        for m, seconds in zip(measurements, (9.0, 1.0, 1.2)):
+            m.seconds = seconds
+
+        summary = summarize(measurements)
+
+        assert summary[PULL_KEY]["median_seconds"] == pytest.approx(1.2)
+
+
+class TestCompareCounts:
+    """A count that changes either way fails, naming the call and both numbers."""
+
+    def test_compare_passes_when_every_count_matches(self) -> None:
+        """The baseline's own numbers pass."""
+        findings = compare(_baseline(6), summarize(_pulls(2, 2, 2)), enforce_time=True)
+
+        assert findings == []
+
+    def test_compare_fails_a_count_that_rose(self) -> None:
+        """One more git launch on one pull fails the pull."""
+        findings = compare(_baseline(6), summarize(_pulls(2, 3, 2)), enforce_time=False)
+
+        assert findings == [Finding(PULL_KEY, "git_launches", 7, 6, "rose")]
+
+    def test_compare_fails_a_count_that_fell_until_the_baseline_is_lowered(
+        self,
+    ) -> None:
+        """A fixed path lowers its baseline in the same change (the ratchet)."""
+        findings = compare(_baseline(6), summarize(_pulls(0, 0, 0)), enforce_time=False)
+
+        assert findings == [Finding(PULL_KEY, "git_launches", 0, 6, "fell")]
+
+    def test_compare_ignores_log_files_opened(self) -> None:
+        """Files opened depends on the checkout's old logs, not on the code."""
+        measured = summarize(_pulls(2, 2, 2))
+        measured[PULL_KEY]["counts"]["conversation_log_files_opened"] = 40
+
+        assert compare(_baseline(6), measured, enforce_time=False) == []
+
+    def test_compare_fails_a_call_with_no_baseline(self) -> None:
+        """A newly measured call needs a recorded baseline."""
+        measured = summarize(_pulls(2, 2, 2))
+        measured["report_task_progress(completed) @ 50 cards"] = measured[PULL_KEY]
+
+        findings = compare(_baseline(6), measured, enforce_time=False)
+
+        assert [f.kind for f in findings] == ["no baseline"]
+
+    def test_compare_fails_a_baseline_call_that_was_not_measured(self) -> None:
+        """A call dropped from the workload cannot pass silently."""
+        findings = compare(_baseline(6), {}, enforce_time=False)
+
+        assert [f.kind for f in findings] == ["not measured"]
+
+    def test_compare_fails_when_the_number_of_rounds_changed(self) -> None:
+        """Totals over a different number of calls are not comparable."""
+        findings = compare(
+            _baseline(6, calls=4), summarize(_pulls(2, 2, 2)), enforce_time=False
+        )
+
+        assert [f.kind for f in findings] == ["rounds changed"]
+
+
+class TestCompareTime:
+    """Time fails only past the margin, and only where it is enforced."""
+
+    def test_compare_passes_a_slower_call_inside_the_margin(self) -> None:
+        """Twice as slow is still inside a margin of 2."""
+        findings = compare(
+            _baseline(6, median=1.0), summarize(_pulls(2, 2, 2, seconds=2.0)), True
+        )
+
+        assert findings == []
+
+    def test_compare_fails_a_call_past_the_margin(self) -> None:
+        """More than twice the baseline median fails."""
+        findings = compare(
+            _baseline(6, median=1.0), summarize(_pulls(2, 2, 2, seconds=2.5)), True
+        )
+
+        assert [(f.counter, f.kind) for f in findings] == [("median_seconds", "slower")]
+
+    def test_compare_reports_but_passes_time_when_not_enforced(self) -> None:
+        """On a developer's machine the CI baseline's times are only a guide."""
+        findings = compare(
+            _baseline(6, median=1.0), summarize(_pulls(2, 2, 2, seconds=9.0)), False
+        )
+
+        assert findings == []
+
+
+class TestBaselineFrom:
+    """Writing a baseline records the counts and keeps or replaces the times."""
+
+    def test_baseline_from_keeps_recorded_times_unless_asked(self) -> None:
+        """Counts move with the code; times are recorded on CI's machine."""
+        measured = summarize(_pulls(0, 0, 0, seconds=0.5))
+
+        written = baseline_from(measured, _baseline(6, median=1.0), "def", False)
+
+        assert written["calls"][PULL_KEY]["median_seconds"] == 1.0
+
+    def test_baseline_from_records_new_times_when_asked(self) -> None:
+        """CI's measured times replace the recorded ones on request."""
+        measured = summarize(_pulls(0, 0, 0, seconds=0.5))
+
+        written = baseline_from(measured, _baseline(6, median=1.0), "def", True)
+
+        assert written["calls"][PULL_KEY]["median_seconds"] == 0.5
+
+    def test_baseline_from_drops_informational_counters(self) -> None:
+        """Files opened is never recorded, so it can never be gated."""
+        written = baseline_from(summarize(_pulls(2, 2, 2)), None, "def", True)
+
+        assert (
+            "conversation_log_files_opened" not in written["calls"][PULL_KEY]["counts"]
+        )
+
+
+class TestRenderReport:
+    """The report names each failing call with both numbers."""
+
+    def test_report_names_the_call_the_counter_and_both_numbers(self) -> None:
+        """The worked example from the issue: launches 7 against 6."""
+        finding = Finding(PULL_KEY, "git_launches", 7, 6, "rose")
+
+        report = render_report(_baseline(6), summarize(_pulls(2, 3, 2)), [finding])
+
+        assert "request_next_task @ 50 cards: git launches 7, baseline 6" in report

@@ -72,6 +72,11 @@ It runs on every push and pull request as the must-pass `Kernel Contract` job.
 Its first run found three kernel defects, filed as #1022 (a fresh server holds no leases, so nothing is fenced or recovered), #1023 (`add_project` drops a SQLite board's name and tags) and #1024 (three history queries disagree with the board); the tests for the first two are strict expected failures naming their issues.
 The contract is now version 2.0.1: `query_project_history`'s reply is specified per `query_type`, the cost receipt is written as named fields, and section 9 lists the three gaps.
 - The nightly allowed-to-fail end-to-end tests may fail only for a named reason (#892): `tests/utils/allowed_failures.py` reads their JUnit report, and a failure for any reason outside `EXPECTED_REASONS` fails the job and names the test.
+- A check on the kernel's hot paths, so the modularization steps cannot quietly make them slower (#1030): `python -m tests.performance.hot_paths` starts a real kernel server with the model off, seeds a 50-card and a 241-card board, and measures each `request_next_task`, `report_task_progress(completed)` and `query_project_history(opinions)` call.
+It counts each call's work (git launches, full board reads, cards rebuilt, dependency inference and its pattern checks, conversation-log scans, thread hand-offs) and compares the counts with `tests/performance/hot_paths/baseline.json`.
+A count that rises fails, naming the call and both numbers; a count that falls fails until the baseline is lowered in the same change.
+It runs in the `Kernel Contract` job in about 20 seconds.
+It fixes nothing: #1026, #1027 and #1028 stay in the backlog until modularization is finished.
 
 ### Fixed
 - A Marcus server start never calls the model provider (#905).
