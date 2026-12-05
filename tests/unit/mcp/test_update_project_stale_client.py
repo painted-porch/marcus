@@ -106,6 +106,8 @@ class TestUpdateProjectStaleClient:
         project_id = await register_sqlite_board(
             project_id="proj-update-2",
             db_path=str(db_path),
+            name="proj-update-2",
+            tags=[],
             registry=registry,
         )
 

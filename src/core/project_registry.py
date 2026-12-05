@@ -631,7 +631,12 @@ class ProjectRegistry:
 
 
 async def register_sqlite_board(
-    project_id: str, db_path: str, registry: Optional["ProjectRegistry"] = None
+    project_id: str,
+    db_path: str,
+    *,
+    name: str,
+    tags: List[str],
+    registry: Optional["ProjectRegistry"] = None,
 ) -> str:
     """Register a directly-seeded SQLite board in the project registry.
 
@@ -644,11 +649,12 @@ async def register_sqlite_board(
 
     Registration is idempotent on ``project_id`` (also the registry
     id, GH-306): re-registering the same project_id against the same
-    db path never duplicates an entry, and ``add_project`` only claims
-    the active slot when no project was active before, so registering
-    never disturbs a running server. Re-registering the same
-    project_id against a *different* db path is refused (see Raises)
-    rather than silently overwritten. A board registered by a
+    db path never duplicates an entry and changes nothing, not even
+    the name or tags (a rename is ``update_project``'s job), and
+    ``add_project`` only claims the active slot when no project was
+    active before, so registering never disturbs a running server.
+    Re-registering the same project_id against a *different* db path
+    is refused (see Raises) rather than silently overwritten. A board registered by a
     pre-GH-306 caller (carrying a generated UUID as its registry id
     instead of project_id) is migrated in place on first
     re-registration: its ``task_type_registrations`` and
@@ -663,6 +669,12 @@ async def register_sqlite_board(
     db_path : str
         SQLite board file; stored absolute so the entry stays valid
         from any working directory.
+    name : str
+        The project's name, as the caller gave it (issue #1023: it was
+        once always ``<project_id> - Main Board``).
+    tags : List[str]
+        The project's tags, as the caller gave them; the registry adds
+        none of its own (it once added the Tow experiment's).
     registry : ProjectRegistry | None
         Injected in tests; defaults to Marcus's file-backed registry
         under the package root.
@@ -742,7 +754,7 @@ async def register_sqlite_board(
         # a registry lookup by id, breaking any per-project K2
         # registration a seeded board declares (issue #830, second half).
         id=project_id,
-        name=f"{project_id} - Main Board",
+        name=name,
         provider="sqlite",
         provider_config={
             "db_path": absolute,
@@ -750,7 +762,7 @@ async def register_sqlite_board(
             "attachments_dir": str(Path(absolute).parent / "attachments"),
             "project_id": project_id,
         },
-        tags=["auto-created", "sqlite", "tow-experiment"],
+        tags=list(tags),
         task_type_registrations=task_type_registrations,
     )
     new_id = await registry.add_project(config)

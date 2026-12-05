@@ -182,15 +182,32 @@ class TestRegisterSqliteBoard:
     ) -> None:
         db = tmp_path / "kanban.db"
 
-        project_id = await register_sqlite_board("my-board", str(db), registry=registry)
+        project_id = await register_sqlite_board(
+            "my-board", str(db), name="my-board", tags=[], registry=registry
+        )
 
         stored = await registry.get_project(project_id)
         assert stored is not None
-        assert stored.name == "my-board - Main Board"
+        assert stored.name == "my-board"
         assert stored.provider == "sqlite"
         assert stored.provider_config["project_name"] == "my-board"
         assert Path(stored.provider_config["db_path"]).is_absolute()
-        assert "auto-created" in stored.tags
+        assert stored.tags == []
+
+    @pytest.mark.asyncio
+    async def test_registers_the_name_and_tags_its_caller_gives(
+        self, tmp_path: Path, registry: Any
+    ) -> None:
+        """Issue #1023: no name or tag of the registry's own invention."""
+        db = tmp_path / "kanban.db"
+
+        project_id = await register_sqlite_board(
+            "my-board", str(db), name="My board", tags=["survey"], registry=registry
+        )
+
+        stored = await registry.get_project(project_id)
+        assert stored is not None
+        assert (stored.name, stored.tags) == ("My board", ["survey"])
 
     @pytest.mark.asyncio
     async def test_registry_id_matches_the_kanban_project_id(
@@ -202,7 +219,9 @@ class TestRegisterSqliteBoard:
         project on lookup."""
         db = tmp_path / "kanban.db"
 
-        project_id = await register_sqlite_board("my-board", str(db), registry=registry)
+        project_id = await register_sqlite_board(
+            "my-board", str(db), name="my-board", tags=[], registry=registry
+        )
 
         assert project_id == "my-board"
 
@@ -212,8 +231,12 @@ class TestRegisterSqliteBoard:
     ) -> None:
         db = str(tmp_path / "kanban.db")
 
-        first = await register_sqlite_board("my-board", db, registry=registry)
-        second = await register_sqlite_board("my-board", db, registry=registry)
+        first = await register_sqlite_board(
+            "my-board", db, name="my-board", tags=[], registry=registry
+        )
+        second = await register_sqlite_board(
+            "my-board", db, name="my-board", tags=[], registry=registry
+        )
 
         assert first == second
         assert len(await registry.list_projects(provider="sqlite")) == 1
@@ -225,10 +248,14 @@ class TestRegisterSqliteBoard:
         first_db = str(tmp_path / "kanban-first.db")
         second_db = str(tmp_path / "kanban-second.db")
 
-        await register_sqlite_board("my-board", first_db, registry=registry)
+        await register_sqlite_board(
+            "my-board", first_db, name="my-board", tags=[], registry=registry
+        )
 
         with pytest.raises(StateConflictError):
-            await register_sqlite_board("my-board", second_db, registry=registry)
+            await register_sqlite_board(
+                "my-board", second_db, name="my-board", tags=[], registry=registry
+            )
 
         stored = await registry.get_project("my-board")
         assert stored is not None
@@ -267,7 +294,9 @@ class TestRegisterSqliteBoard:
         await registry.add_project(legacy)
         await registry.set_active_project(legacy_id)
 
-        new_id = await register_sqlite_board("my-board", db, registry=registry)
+        new_id = await register_sqlite_board(
+            "my-board", db, name="my-board", tags=[], registry=registry
+        )
 
         assert new_id == "my-board"
         boards = await registry.list_projects(provider="sqlite")
