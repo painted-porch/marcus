@@ -2,3 +2,4 @@ painted-porch/no-hand-on-the-table
 584646a647887df3bb53e3323953dc02b257757a
 copied from site/ on main, 2026-11-16T17:43Z
 This directory is a copy. Edit site/ in that repository and copy again; do not edit here.
+board.html and turns.html: copied from site/ on main at 92355e08b8702cb4cd05c320161b9458e40f77e0, 2026-12-05T02:16Z. Rebuild them with present/walkthrough/public.py in that repository.
