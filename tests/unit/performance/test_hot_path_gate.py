@@ -342,6 +342,29 @@ class TestRatchet:
         """CI's medians move by run; re-recording them is normal."""
         assert check_ratchet(_baseline(6, median=1.0), _baseline(6, median=1.5)) == []
 
+    def test_ratchet_fails_a_time_removed_from_the_baseline(self) -> None:
+        """A null median would switch time enforcement off for that call."""
+        new = _baseline(6, median=1.0)
+        new["calls"][PULL_KEY]["median_seconds"] = None
+
+        findings = check_ratchet(_baseline(6, median=1.0), new)
+
+        assert [(f.counter, f.kind) for f in findings] == [("median_seconds", "raised")]
+
+    def test_report_says_a_removed_time_switches_its_check_off(self) -> None:
+        """The message names what removing a time does."""
+        finding = Finding(PULL_KEY, "median_seconds", 0.0, 1.0, "raised")
+
+        report = render_report(_baseline(6), summarize(_pulls(2, 2, 2)), [finding])
+
+        assert "baseline time removed, which switches its time check off" in report
+
+    def test_ratchet_allows_a_fast_call_to_move_inside_the_floor(self) -> None:
+        """A 3 ms read re-recorded at 7 ms is noise, as the gate itself says."""
+        assert (
+            check_ratchet(_baseline(6, median=0.003), _baseline(6, median=0.007)) == []
+        )
+
     def test_ratchet_passes_with_no_base_baseline(self) -> None:
         """The change that adds the check has nothing to ratchet against."""
         assert check_ratchet(None, _baseline(6)) == []

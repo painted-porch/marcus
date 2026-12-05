@@ -259,6 +259,7 @@ def _raises(
         if now > then:
             add("(baseline)", setting, then, now, "raised")
     margin = float(base.get("time_margin", DEFAULT_TIME_MARGIN))
+    floor = float(base.get("time_floor_seconds", DEFAULT_TIME_FLOOR_SECONDS))
     new_calls: Dict[str, Any] = new.get("calls", {})
     for key, old in base.get("calls", {}).items():
         entry = new_calls.get(key)
@@ -273,8 +274,15 @@ def _raises(
             if now * old_rounds > then * new_rounds:
                 add(key, name, then, now, "raised")
         then_s, now_s = old.get("median_seconds"), entry.get("median_seconds")
-        if then_s and now_s and float(now_s) > margin * float(then_s):
-            add(key, "median_seconds", float(then_s), float(now_s), "raised")
+        if then_s:
+            # The gate's own rule: past the margin and past the floor. A time
+            # removed (null or zero) switches enforcement off, so it counts
+            # as a raise, recorded as 0.
+            then_f = float(then_s)
+            if not now_s:
+                add(key, "median_seconds", then_f, 0.0, "raised")
+            elif float(now_s) > max(margin * then_f, then_f + floor):
+                add(key, "median_seconds", then_f, float(now_s), "raised")
     return raises
 
 
@@ -413,6 +421,17 @@ def _describe(finding: Finding) -> str:
         return (
             f"{key}: measured over {finding.measured:g} calls, baseline over "
             f"{finding.baseline:g}; the workload changed, rewrite the baseline"
+        )
+    if finding.kind == "raised" and finding.counter == "median_seconds":
+        if not finding.measured:
+            return (
+                f"{key}: baseline time removed, which switches its time check "
+                "off, with no accepted increase new in this change"
+            )
+        return (
+            f"{key}: baseline median raised from {finding.baseline * 1000:.0f} ms "
+            f"to {finding.measured * 1000:.0f} ms, past the margin, with no "
+            "accepted increase new in this change"
         )
     if finding.kind == "raised":
         return (
