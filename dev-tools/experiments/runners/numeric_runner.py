@@ -378,9 +378,8 @@ async def register_board(
     carries that id and the kernel finds a card's declaration by it;
     registering again changes nothing; and a board this runner
     registered before under a generated UUID is migrated to that id,
-    keeping its active status, instead of being registered twice. The
-    declaration is then written onto the entry if it is not there yet
-    (issue #941).
+    keeping its active status, instead of being registered twice; and
+    the declaration lands on the entry in every case (issue #941).
 
     Parameters
     ----------
@@ -403,22 +402,14 @@ async def register_board(
     StateConflictError
         ``project_id`` is already registered to a different board file.
     """
-    registry = registry or ProjectRegistry()
-    registry_id = await register_sqlite_board(
+    return await register_sqlite_board(
         project_id,
         db_path,
         name=f"{project_id} - Main Board",
         tags=["auto-created", "sqlite", "numeric-verifier"],
         registry=registry,
+        task_type_registrations=TASK_TYPE_REGISTRATIONS,
     )
-    project = await registry.get_project(registry_id)
-    if project is not None and (
-        project.task_type_registrations != TASK_TYPE_REGISTRATIONS
-    ):
-        await registry.update_project(
-            registry_id, {"task_type_registrations": TASK_TYPE_REGISTRATIONS}
-        )
-    return registry_id
 
 
 def build_parser() -> argparse.ArgumentParser:
