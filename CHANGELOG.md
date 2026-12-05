@@ -202,7 +202,7 @@ The resolver is `src/marcus_mcp/coordinator/caller_project.py`; the contract cha
 
 - The kernel writes its conversation logs and its agent-event log under its data directory, and section 8 of the kernel contract names them, with the keys a reader may rely on (#1024, kernel contract 2.1.0).
 They were written into the code checkout (`<checkout>/logs/conversations/` and `<checkout>/logs/agent_events/`), outside the data directory a run is meant to own (#792), so one run's logs were read by the next run on the same checkout, and Cato, the dashboard, had to know where the code was to read them.
-They are now `<data dir>/logs/conversations/` (`conversations_*`, `decisions_*`, `realtime_*`) and `<data dir>/logs/agent_events/`, resolved by `marcus_logs_dir()` in `src/core/paths.py`; every writer and reader goes through it, and a source scan in `tests/unit/core/test_data_dir_isolation.py` fails on a new hard-coded path.
+They are now `<data dir>/logs/conversations/` (`conversations_*`, `decisions_*`, `realtime_*`) and `<data dir>/logs/agent_events/`, resolved by `marcus_logs_dir()` in `src/core/paths.py`; every writer and reader goes through it, including the conversation debugger (`dev-tools/conversation-debugger/app.py`) and the default of `scripts/monitor_false_positives.py --logs-dir`, and a source scan in `tests/unit/core/test_data_dir_isolation.py` fails on a new hard-coded path.
 Logs from earlier runs stay where they were written.
 The `docs/source` pages that named the old paths are corrected, including the server's own `logs/marcus_*.log`, which several of them placed under `logs/conversations/`.
 ### Removed

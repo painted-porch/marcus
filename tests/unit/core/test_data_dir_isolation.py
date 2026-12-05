@@ -25,6 +25,7 @@ documented.
 """
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -878,4 +879,46 @@ class TestTheLogsFollowTheDataDir:
         assert not offenders, (
             "these build a log directory from a hardcoded root instead of "
             f"src.core.paths.marcus_logs_dir(): {offenders}"
+        )
+
+
+class TestTheRepositorysOwnLogReadersFollowTheDataDir:
+    """The debugger and the monitoring script read where the kernel writes.
+
+    Codex on PR #1036: after the writers moved, these two still read only
+    ``<checkout>/logs/conversations``, so they could not show a new run.
+    """
+
+    @staticmethod
+    def _load(relative: str) -> Any:
+        import importlib.util
+
+        path = Path(__file__).parents[3] / relative
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_the_monitoring_script_defaults_to_the_data_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``--logs-dir`` defaults to ``<data dir>/logs/conversations``."""
+        monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
+        script = self._load("scripts/monitor_false_positives.py")
+
+        assert script.default_logs_dir() == (
+            tmp_path / "state" / "logs" / "conversations"
+        )
+
+    def test_the_debugger_reads_the_data_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The conversation debugger reads ``<data dir>/logs/conversations``."""
+        pytest.importorskip("flask")
+        monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
+        app = self._load("dev-tools/conversation-debugger/app.py")
+
+        assert app.get_log_directory() == (
+            tmp_path / "state" / "logs" / "conversations"
         )

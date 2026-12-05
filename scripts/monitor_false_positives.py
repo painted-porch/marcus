@@ -307,6 +307,24 @@ class FalsePositiveMonitor:
         }
 
 
+def default_logs_dir() -> Path:
+    """Return the conversation log directory the kernel writes to.
+
+    ``<data dir>/logs/conversations``, where the data directory is
+    ``$MARCUS_DATA_DIR`` or ``<checkout>/data`` (issue #1024, kernel
+    contract section 8). Resolved through the kernel's own resolver, so the
+    script reads exactly where the server writes.
+    """
+    import sys
+
+    checkout = Path(__file__).resolve().parent.parent
+    if str(checkout) not in sys.path:
+        sys.path.insert(0, str(checkout))
+    from src.core.paths import marcus_logs_dir
+
+    return marcus_logs_dir() / "conversations"
+
+
 def main() -> int:
     """Run false positive monitoring and generate report."""
     parser = argparse.ArgumentParser(
@@ -315,8 +333,11 @@ def main() -> int:
     parser.add_argument(
         "--logs-dir",
         type=Path,
-        default=Path("logs/conversations"),
-        help="Path to conversation logs directory (default: logs/conversations)",
+        default=None,
+        help=(
+            "Path to conversation logs directory (default: "
+            "<data dir>/logs/conversations, where the server writes them)"
+        ),
     )
     parser.add_argument(
         "--days",
@@ -331,6 +352,8 @@ def main() -> int:
     )
 
     args = parser.parse_args()
+    if args.logs_dir is None:
+        args.logs_dir = default_logs_dir()
 
     # Verify logs directory exists
     if not args.logs_dir.exists():
