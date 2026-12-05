@@ -72,6 +72,11 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _head() -> str:
+    # On a pull request, CI checks out a temporary merge commit that does not
+    # last; the workflow names the pull request's own head instead.
+    named = os.environ.get("HOT_PATHS_COMMIT")
+    if named:
+        return named
     result = subprocess.run(  # nosec B603 B607 - fixed argv
         ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
     )

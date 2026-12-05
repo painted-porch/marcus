@@ -129,6 +129,8 @@ jobs:
       # the measurement is kept so CI's own times can be recorded.
       - name: Check the kernel's hot paths
         if: always()
+        env:
+          HOT_PATHS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python -m tests.performance.hot_paths --out hot-paths.json
         timeout-minutes: 5
