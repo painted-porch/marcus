@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.4.0] - 2026-12-06
 
 The first kernel release.
-It implements **kernel contract 2.2.0** (`docs/architecture/kernel-contract.md`), the written description of everything an extension may rely on: the MCP tools and their reply shapes, the seed spec, the task-type declaration, and the evidence, handoff and eligibility rules.
+It implements **kernel contract 2.2.1** (`docs/architecture/kernel-contract.md`), the written description of everything an extension may rely on: the MCP tools and their reply shapes, the seed spec, the task-type declaration, and the evidence, handoff and eligibility rules.
 From this release on, an extension pins a kernel release, not a commit, and upgrades by changing one pin.
 It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
 
@@ -23,6 +23,7 @@ Contract versions since 0.3.10, and who had to change:
 | 2.0.1 to 2.0.4 | PATCH | The contract corrected to match the kernel; the lease system built on a seeded server; `add_project` keeps a SQLite board's name and tags; `query_project_history` reads the board (#940, #1022, #1023, #1024). | none |
 | 2.1.0 | MINOR | The conversation logs are written under the data directory and joined the contract (#1024). | Cato reads them through the contract (painted-porch/cato#55); termite-mound's test reads the new path (painted-porch/termite-mound#5) |
 | 2.2.0 | MINOR | The kernel knows no extension's task-type names; every card-type rule follows the project's declaration (#941). | the numerical verifier's runner and the system-of-record rehearsal declare their types (both in this repository, PR #1037) |
+| 2.2.1 | PATCH | `add_project` resolves a relative `db_path` against the data directory, where the SQLite board opens it (#942). | none: a caller that passed a relative path was registering the wrong file |
 
 ### Added
 - The ADR-0012 D11 fence, enforced at the resource (epic #706 Milestone B).
@@ -183,6 +184,10 @@ The contract suite checks the three answers against the board file.
 - The End-to-End job's allowed-to-fail check (#892, `tests/utils/allowed_failures.py`) no longer reads numbered lines in a printed docstring as failure causes.
   With `--tb=long`, pytest prints `get_config`'s source, whose docstring lists "1. Checks if config is already loaded"; the check took that for a new cause and failed the job although every failure was the expected missing AI key.
   A cause now counts only on a traceback `E` line or at the start of a line of the report's message.
+- `add_project`, and the seeders that register a SQLite board directly (`register_sqlite_board`), resolve a relative `db_path` against the Marcus data directory, as the SQLite board itself does (kernel contract 2.2.1).
+  Resolved against the working directory instead, the registry pointed at a different, empty file: a project registered as `scratch/board.db` showed 0 cards where the board held 2 (live check in `~/marcus-experiments/release-942/registry-path-check/`).
+  The numerical verifier's manifest records the file the board opened, by the same rule.
+  Found by Codex on the release merge, PR #1041.
 
 ### Changed
 - The rescue sweep lands one task's work, not a whole session branch (#796, ADR-0012 D2).

@@ -288,6 +288,16 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
                 "is_active": None,
             },
         },
+        "relative": {
+            "success": {"$value": True},
+            "project": {
+                "id": None,
+                "name": None,
+                "provider": None,
+                "tags": None,
+                "is_active": None,
+            },
+        },
     },
     "export_case": {
         "default": {

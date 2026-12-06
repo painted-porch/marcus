@@ -605,3 +605,74 @@ class TestInjectedChecksAreValidatedAtRegistration:
                     }
                 },
             )
+
+
+class TestRegisterSqliteBoardResolvesLikeTheBoard:
+    """A relative ``db_path`` is registered where the board itself opens it.
+
+    ``SQLiteKanban`` resolves a relative path against the Marcus data
+    directory (``resolve_data_path``), never the working directory. The
+    registry used to resolve the same argument against the working
+    directory, so ``add_project`` or a seeder given ``scratch/board.db``
+    registered one file while the board wrote another, and opening the
+    registered project showed an empty board (Codex P2 on #1041).
+    """
+
+    @pytest.fixture
+    def registry(self, tmp_path: Path) -> Any:
+        """File-backed registry in a temporary directory."""
+        backend = FilePersistence(storage_dir=tmp_path / "state")
+        return ProjectRegistry(persistence=Persistence(backend=backend))
+
+    @pytest.fixture
+    def elsewhere(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """A data directory, and a working directory that is not it."""
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.setenv("MARCUS_DATA_DIR", str(data_dir))
+        monkeypatch.chdir(cwd)
+        return data_dir
+
+    @pytest.mark.asyncio
+    async def test_a_relative_path_is_registered_where_the_board_opens_it(
+        self, elsewhere: Path, registry: Any
+    ) -> None:
+        """The registered ``db_path`` is the file ``SQLiteKanban`` opens."""
+        from src.integrations.providers.sqlite_kanban import SQLiteKanban
+
+        await register_sqlite_board(
+            "rel-board",
+            "scratch/board.db",
+            name="rel-board",
+            tags=[],
+            registry=registry,
+        )
+
+        stored = await registry.get_project("rel-board")
+        board = SQLiteKanban({"db_path": "scratch/board.db", "project_id": "rel-board"})
+        assert stored.provider_config["db_path"] == str(Path(board.db_path).resolve())
+
+    @pytest.mark.asyncio
+    async def test_the_relative_and_absolute_forms_are_one_board(
+        self, elsewhere: Path, registry: Any
+    ) -> None:
+        """Registering the same file by either spelling is the same project."""
+        await register_sqlite_board(
+            "rel-board",
+            "scratch/board.db",
+            name="rel-board",
+            tags=[],
+            registry=registry,
+        )
+
+        again = await register_sqlite_board(
+            "rel-board",
+            str(elsewhere / "scratch" / "board.db"),
+            name="rel-board",
+            tags=[],
+            registry=registry,
+        )
+
+        assert again == "rel-board"

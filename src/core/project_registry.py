@@ -18,6 +18,7 @@ from src.core.error_framework import (
     InvalidConfigurationError,
     StateConflictError,
 )
+from src.core.paths import resolve_data_path
 from src.core.persistence import Persistence
 
 logger = logging.getLogger(__name__)
@@ -709,7 +710,12 @@ async def register_sqlite_board(
     """
     if task_type_registrations is not None:
         validate_task_type_registrations(task_type_registrations)
-    absolute = str(Path(db_path).resolve())
+    # The same rule SQLiteKanban opens the board by: a relative path is
+    # resolved against the Marcus data directory, never the working
+    # directory, so the registered file is the file the board writes
+    # (Codex P2 on #1041). An absolute path is unchanged, so boards
+    # registered before keep matching their records.
+    absolute = str(resolve_data_path(db_path, "kanban.db").resolve())
     registry = registry or ProjectRegistry()
     await registry.initialize()
 

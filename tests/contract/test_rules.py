@@ -297,6 +297,23 @@ class TestRegisteringAnExistingBoard:
 
         assert (project["name"], project["tags"]) == ("contract-existing", [])
 
+    def test_a_relative_db_path_names_the_file_in_the_data_directory(
+        self, record: Record
+    ) -> None:
+        """``db_path`` relative to the data directory names the same board.
+
+        The board was registered by its absolute path; registering it again
+        as ``existing.db`` is the same file, so nothing changes and the reply
+        is that project. Resolved against the server's working directory
+        instead, it was a different file, refused as a different board.
+        """
+        reply = record.replies[("add_project", "relative")]
+
+        assert (reply["success"], reply["project"]["id"]) == (
+            True,
+            "contract-existing-board",
+        )
+
 
 class TestHistoryAgreesWithTheBoard:
     """Section 3: ``summary``, ``tasks`` and ``agent_history`` answer from the board.

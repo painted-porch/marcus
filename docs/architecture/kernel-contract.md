@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.2.0**
+**Contract version: 2.2.1**
 
 ## What this is, briefly
 
@@ -20,6 +20,7 @@ Version 2.0.3 (issue #1023) closes another: `add_project` registers a SQLite boa
 Version 2.0.4 (issue #1024) closes the last of them: `query_project_history` answers `summary`, `tasks` and `agent_history` from the project's board and its registered agents.
 Version 2.1.0 (issue #1024) adds the conversation logs and the agent-event log to what a reader may read from a data directory (section 8); they are now written there instead of into the code checkout.
 Version 2.2.0 (issue #941) removes the kernel's built-in task-type names: every rule a card's type selects now follows the project's declaration and nothing else (sections 5 and 6).
+Version 2.2.1 (issue #942) writes down where `add_project` finds a SQLite board named by a relative `db_path`: in the data directory, where the board itself opens it (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -80,6 +81,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.2.1 | #942 | PATCH. `add_project` resolves a relative `db_path` against the server's data directory, the rule the SQLite board itself opens a relative path by; it resolved it against the server's working directory, so it could register a different, empty file than the board the extension had written, and refuse the same board named both ways as two boards. An absolute `db_path` is unchanged. Found by Codex on the first release's merge (PR #1041). |
 | 2.2.0 | #941 | MINOR. The kernel no longer recognises `find`, `verify` and `synthesize` by name. A type the project does not declare is an ordinary card: no evidence gate, no self-check exclusion, and its evidence is neither recorded nor handed off (sections 5 and 6). A card whose declared type verifies another gets its own `inputs` alone from `get_task_context`, whatever the type is called; the kernel already did this for a type named `verify`, which is what every extension's verifier is called, and section 3 now says so. `export_case`'s `summary.answer` is the `answer` a case's card reported, whatever its type, where before only a card named `synthesize` counted. Known gap 4 of 2.1.0 is closed and removed (section 9). |
 | 2.1.0 | #1024 | MINOR. Section 8 names `logs/conversations/` and `logs/agent_events/` and the keys a reader may rely on in them. The kernel writes them under its data directory; before 2.1.0 it wrote them into the code checkout (`<checkout>/logs/`), and a run made with an older kernel keeps them there. |
 | 2.0.4 | #1024 | PATCH. `query_project_history` answers `summary`, `tasks`, `blocked_tasks` and `agent_history` from the project's own board and the agents registered to it, as section 3 now says: a task is a card, with the board's status words, and `agent_history` finds an agent registered to the project. `agent_history`'s reply is one object, like `summary`'s. Known gap 5 of 2.0.3 is closed and removed (section 9). |
@@ -421,6 +423,7 @@ A refusal carries `success: false`, an `error` naming the tool, a `hint` and an 
 **Rules.**
 It registers a board that already exists.
 For `provider: "sqlite"`, `config` must carry `project_id` and `db_path`, and may carry `project_root`.
+A relative `db_path` names a file in the server's data directory (`MARCUS_DATA_DIR`), never in the server's working directory; an absolute one names itself.
 The board is registered under `config.project_id`, with the `name` and `tags` the call gives.
 The reply is the project as registered: `name` and `tags` as stored, and `is_active` true when it is the server's active project.
 Registering a board already registered, under the same `config.project_id` and `db_path`, changes nothing, and the reply is the project as first registered.
@@ -702,7 +705,7 @@ A reader opens these files read-only and never writes them.
 Every other file under the data directory (`assignments/`, `audit_logs/`, `backups/`, `cache/`, `server.pid`) is kernel-internal and outside the door.
 Column and key names inside these files are part of the door only where this table names them; adding a column is a MINOR change and removing one is a MAJOR change.
 
-## 9. Known gaps in version 2.2.0
+## 9. Known gaps in version 2.2.1
 
 Writing this contract against a live server found the following.
 Each is a real limit of the door today, and each has a follow-up.
@@ -732,7 +735,7 @@ Version 2.1.0 listed one more, closed by 2.2.0 (#941): a project with no declara
 
 ## Related
 
-- Issue #939 (this document, 1.0.0), issue #1014 (2.0.0), issue #940 (2.0.1 and the contract test suite), issue #1022 (2.0.2), issue #1023 (2.0.3), issue #1024 (2.0.4 and 2.1.0), Track A3 #941 (2.2.0), epic #938, Track A4 #942.
+- Issue #939 (this document, 1.0.0), issue #1014 (2.0.0), issue #940 (2.0.1 and the contract test suite), issue #1022 (2.0.2), issue #1023 (2.0.3), issue #1024 (2.0.4 and 2.1.0), Track A3 #941 (2.2.0), epic #938, Track A4 #942 (2.2.1).
 - Issues #1022, #1023 and #1024: the gaps the contract test suite found.
 - Issue #742 (cost on task completion), Cato issues #52 and #54 (readers of a data directory), #889 (schema drift guard), PR #919 (the MCP-only write path), PR #867 (the usage-ingestion API).
 - `docs/architecture/extension-contract.md`, `docs/architecture/building-an-extension.md`, `docs/architecture/adr/0013-kernel-and-extensions.md`.
