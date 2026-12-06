@@ -32,8 +32,12 @@ EXPECTED_REASONS: Dict[str, Pattern[str]] = {
 
 #: The header of a configuration failure, which lists every cause it found.
 _AGGREGATED = "Configuration validation failed"
-#: One numbered cause of an aggregated failure, as pytest prints it.
-_NUMBERED_CAUSE = re.compile(r"^(?:E\s+)?\s*(\d+\.\s+\S.*?)\"?$", re.MULTILINE)
+#: One numbered cause of an aggregated failure, as pytest prints it: on an
+#: ``E`` line of the traceback, or at the start of a line of the report's
+#: message. ``--tb=long`` also prints each frame's source, always indented,
+#: and a docstring there can hold numbered lines ("1. Checks if config is
+#: already loaded"); an indented line with no ``E`` is never a cause.
+_NUMBERED_CAUSE = re.compile(r"^(?:E\s+)?(\d+\.\s+\S.*?)\"?$", re.MULTILINE)
 
 
 class Outcome(NamedTuple):

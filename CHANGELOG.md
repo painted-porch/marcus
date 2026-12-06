@@ -158,6 +158,14 @@ On a seeded project, the way every extension creates one, `summary` counted 1 ta
 `ProjectHistoryAggregator` in `src/analysis/aggregator.py` now takes a board reader and a roster reader; with a board, its cards are the tasks, with the board's status words (`todo`, `in_progress`, `done`, `blocked`, `declined`), and decisions, artifacts and outcomes are attached to them.
 Without a board it builds tasks as before, and a successful one reads `done` there too.
 The contract suite checks the three answers against the board file.
+- The nightly End-to-End job is green on `develop` again.
+  Two blocker-reporting tests in `tests/integration/e2e/test_marcus_workflows.py` reported a blocker on a task the agent had never claimed.
+  Since #1022 the test server builds its lease manager, so the kernel rightly refused the report (no lease, no report, ADR-0012 D3).
+  The tests now grant the lease that `request_next_task` would have created; the kernel is unchanged.
+  Pull-request CI does not run the End-to-End job, so this showed only in the nightly run of 2026-12-05.
+- The End-to-End job's allowed-to-fail check (#892, `tests/utils/allowed_failures.py`) no longer reads numbered lines in a printed docstring as failure causes.
+  With `--tb=long`, pytest prints `get_config`'s source, whose docstring lists "1. Checks if config is already loaded"; the check took that for a new cause and failed the job although every failure was the expected missing AI key.
+  A cause now counts only on a traceback `E` line or at the start of a line of the report's message.
 
 ### Changed
 - The rescue sweep lands one task's work, not a whole session branch (#796, ADR-0012 D2).

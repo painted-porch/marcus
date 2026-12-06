@@ -515,6 +515,33 @@ class TestBlockerReportingAndResolution(BaseTestCase):
         super().setup_method()
         reset_all_counters()
 
+    async def _grant_lease(
+        self, server: MarcusServer, task: Any, agent_id: str
+    ) -> None:
+        """Give ``agent_id`` the lease on ``task`` that a claim would give.
+
+        A real agent holds a task only after ``request_next_task`` hands
+        it over, and that hand-over creates a lease. ``report_blocker``
+        refuses a give-up from an agent with no live lease (issue #769,
+        ADR-0012 D3: no lease, no report). These tests build the assigned
+        task directly on the mocked board, so they grant the lease the
+        claim would have created. Without it the server rightly answers
+        ``lease_recovered``; issue #1022 made a server build its lease
+        manager on first use, which is when these tests began to see it.
+
+        Parameters
+        ----------
+        server : MarcusServer
+            The test server, after an agent has registered (registration
+            builds the lease manager).
+        task : Task
+            The task the agent is working on.
+        agent_id : str
+            The agent that holds it.
+        """
+        assert server.lease_manager is not None, "registration builds it"
+        await server.lease_manager.create_lease(task.id, agent_id, task)
+
     @pytest.mark.anyio
     @pytest.mark.parametrize("anyio_backend", ["asyncio"])
     async def test_blocker_reporting_with_ai_suggestions(self) -> None:
@@ -551,6 +578,7 @@ class TestBlockerReportingAndResolution(BaseTestCase):
 
         mock_kanban = cast(AsyncMock, server.kanban_client)
         mock_kanban.get_task_by_id.return_value = task
+        await self._grant_lease(server, task, agent_id)
 
         # Mock AI blocker analysis
         mock_ai = cast(AsyncMock, server.ai_engine)
@@ -666,6 +694,7 @@ class TestBlockerReportingAndResolution(BaseTestCase):
 
         mock_kanban = cast(AsyncMock, server.kanban_client)
         mock_kanban.get_task_by_id.return_value = task
+        await self._grant_lease(server, task, agent_id)
 
         # Mock critical blocker analysis
         mock_ai = cast(AsyncMock, server.ai_engine)
