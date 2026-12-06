@@ -1,5 +1,5 @@
 painted-porch/termite-mound (private)
-bd95a7b6e727e05b1b3140be6468688e7b84e647
-copied from site/the-first-pellet/ on branch first-pellet-site (not yet merged to main), 2026-12-05T18:25Z
+924cc6a2dbf1d3c3ab2b9bffc31f2616b7cf51b2
+copied from site/the-first-pellet/ on branch main, 2026-12-06T10:15Z
 This directory is a copy. Edit site/ in that repository, rebuild with site/build.py and copy again; do not edit here.
 The front page's card for this file is site/front-page-card.html in the same repository.
