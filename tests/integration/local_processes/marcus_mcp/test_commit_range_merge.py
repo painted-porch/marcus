@@ -938,6 +938,59 @@ class TestFoundInReviewOfPR1041:
         # Assert
         assert (tmp_path / "b.txt").read_bytes() == b"b\n"
 
+    @pytest.mark.asyncio
+    async def test_an_untracked_file_in_the_way_of_a_tasks_path_comes_back(
+        self, session: _Session
+    ) -> None:
+        """Codex P1, third pass on PR #1041: a file where a directory must go.
+
+        The main checkout holds an untracked file ``output``; the task adds
+        ``output/report.json``. Copying the task's files replaces the file
+        with a directory, the landing commit then fails, and the rollback
+        must put the file ``output`` back, since only the footprint's own
+        paths were recorded before.
+        """
+        # Arrange
+        baseline = _git(session.worktree, "rev-parse", "HEAD")
+        (session.worktree / "output").mkdir()
+        _commit(session.worktree, "output/report.json", "{}\n", "card C")
+        blocker = session.repo / "output"
+        blocker.write_text("an operator's file\n")
+        hook = session.repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+
+        # Act
+        result = await _merge_agent_branch_to_main(
+            session.agent_id, "card-c", session.state, baseline_commit=baseline
+        )
+
+        # Assert
+        assert result is not None and result["success"] is False
+        assert blocker.is_file() and blocker.read_text() == "an operator's file\n"
+
+    @pytest.mark.asyncio
+    async def test_an_untracked_file_in_the_way_survives_a_three_way_refusal(
+        self, session: _Session
+    ) -> None:
+        """The same collision when main moved on and the apply is three-way."""
+        # Arrange
+        baseline = _git(session.worktree, "rev-parse", "HEAD")
+        _commit(session.repo, "other.txt", "main moved on\n", "main moved on")
+        (session.worktree / "output").mkdir()
+        _commit(session.worktree, "output/report.json", "{}\n", "card C")
+        blocker = session.repo / "output"
+        blocker.write_text("an operator's file\n")
+
+        # Act
+        result = await _merge_agent_branch_to_main(
+            session.agent_id, "card-c", session.state, baseline_commit=baseline
+        )
+
+        # Assert
+        assert result is not None and result["success"] is False
+        assert blocker.is_file() and blocker.read_text() == "an operator's file\n"
+
 
 class TestTheDeletionSweepIsNarrow:
     """Absence from the tip is not by itself a deletion (Codex P1, #790)."""
