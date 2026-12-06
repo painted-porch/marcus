@@ -5706,7 +5706,8 @@ def _snapshot_untracked(
     rollback put such a file back exactly, whichever git step touched it.
 
     Ignored files are included: ``git checkout`` writes over an ignored
-    file as readily as over any other.
+    file as readily as over any other. So is an untracked file or link
+    sitting where one of the task's directories has to go.
 
     Parameters
     ----------
@@ -5721,8 +5722,26 @@ def _snapshot_untracked(
         Relative path to its recorded state, empty when nothing untracked
         sits at those paths, or None when git could not list them.
     """
+    # A file or link where one of the task's directories has to go is in
+    # the way too: copying ``output/report.json`` replaces an untracked
+    # file ``output`` with a directory (Codex P1, third pass on PR #1041).
+    # Only ancestors that exist as something other than a real directory
+    # are added; a real directory needs nothing recorded, and listing one
+    # would sweep in every untracked file beneath it.
+    candidates = list(paths)
+    seen = set(paths)
+    for path in paths:
+        parent = os.path.dirname(path)
+        while parent and parent not in seen:
+            seen.add(parent)
+            full = os.path.join(str(repo), parent)
+            if os.path.islink(full) or (
+                os.path.lexists(full) and not os.path.isdir(full)
+            ):
+                candidates.append(parent)
+            parent = os.path.dirname(parent)
     listed = subprocess.run(
-        ["git", "ls-files", "--others", "-z", "--", *paths],
+        ["git", "ls-files", "--others", "-z", "--", *candidates],
         cwd=repo,
         capture_output=True,
     )
