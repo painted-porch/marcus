@@ -4,11 +4,86 @@ Base test classes with common utilities for Marcus tests.
 
 import os
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Union, cast
-from unittest.mock import AsyncMock, Mock
+from typing import Any, Dict, Iterator, List, Optional, cast
+from unittest.mock import AsyncMock, Mock, patch
 
 from src.core.models import Priority, Task, TaskStatus, WorkerStatus
+
+
+@contextmanager
+def installed_config(config: Any) -> Iterator[Any]:
+    """Make ``config`` the process-wide Marcus config inside a ``with`` block.
+
+    ``get_config()`` returns the module-global ``_config`` in
+    ``src.config.marcus_config`` once it is set, so installing the config
+    there reaches every caller, including modules that imported
+    ``get_config`` under their own name.
+    Patching ``get_config`` in one module misses the others: that is how the
+    nightly end-to-end test came to read a local ``config_marcus.json``
+    through ``ProjectContextManager`` (#1017).
+
+    Parameters
+    ----------
+    config : MarcusConfig
+        The config every ``get_config()`` call returns inside the block.
+
+    Yields
+    ------
+    MarcusConfig
+        The same ``config``.
+
+    Examples
+    --------
+    >>> with installed_config(self.create_mock_config()) as config:
+    ...     server = MarcusServer()
+    """
+    with patch("src.config.marcus_config._config", config):
+        yield config
+
+
+def mock_marcus_config() -> Any:
+    """Build the model-off MarcusConfig the test suite runs on.
+
+    The model is off, so ``validate()`` needs no AI key and no test reaches a
+    model provider.
+
+    Returns
+    -------
+    MarcusConfig
+        A config with AI disabled, Planka as the board, the events, context
+        and memory systems off, and single-project mode on.
+    """
+    from src.config.marcus_config import (
+        AISettings,
+        FeaturesSettings,
+        KanbanSettings,
+        MarcusConfig,
+        MCPSettings,
+        MemorySettings,
+        TaskLeaseSettings,
+        TransportSettings,
+    )
+
+    return MarcusConfig(
+        mcp=MCPSettings(),
+        ai=AISettings(
+            provider="anthropic",
+            model="claude-3-haiku-20240307",
+            enabled=False,  # Disable AI in tests by default
+        ),
+        kanban=KanbanSettings(
+            provider="planka",
+            board_name="Test Board",
+        ),
+        features=FeaturesSettings(events=False, context=False, memory=False),
+        memory=MemorySettings(),
+        transport=TransportSettings(type="stdio"),
+        task_lease=TaskLeaseSettings(),
+        single_project_mode=True,
+        log_level="ERROR",  # Reduce log noise in tests
+    )
 
 
 class BaseTestCase:
@@ -174,36 +249,14 @@ class BaseTestCase:
     # Mock creation helpers
 
     def create_mock_config(self) -> Any:
-        """Create a properly configured mock MarcusConfig object."""
-        from src.config.marcus_config import (
-            AISettings,
-            FeaturesSettings,
-            KanbanSettings,
-            MarcusConfig,
-            MCPSettings,
-            MemorySettings,
-            TaskLeaseSettings,
-            TransportSettings,
-        )
+        """Create a properly configured mock MarcusConfig object.
 
-        return MarcusConfig(
-            mcp=MCPSettings(),
-            ai=AISettings(
-                provider="anthropic",
-                model="claude-3-haiku-20240307",
-                enabled=False,  # Disable AI in tests by default
-            ),
-            kanban=KanbanSettings(
-                provider="planka",
-                board_name="Test Board",
-            ),
-            features=FeaturesSettings(events=False, context=False, memory=False),
-            memory=MemorySettings(),
-            transport=TransportSettings(type="stdio"),
-            task_lease=TaskLeaseSettings(),
-            single_project_mode=True,
-            log_level="ERROR",  # Reduce log noise in tests
-        )
+        Returns
+        -------
+        MarcusConfig
+            See :func:`mock_marcus_config`.
+        """
+        return mock_marcus_config()
 
     def create_mock_kanban_client(self) -> AsyncMock:
         """Create a properly configured mock kanban client."""
@@ -223,6 +276,27 @@ class BaseTestCase:
             }
         )
         client.update_task_progress = AsyncMock()
+        # Issue #884 group B: the real _load_workspace_state
+        # (src/integrations/providers/sqlite_kanban.py) is a plain,
+        # synchronous method -- request_next_task calls it with no
+        # await. The base AsyncMock() this client is built from
+        # returns a coroutine for any attribute not explicitly
+        # overridden, so an unawaited call here raised "argument of
+        # type 'coroutine' is not iterable" instead of reading a
+        # workspace state dict. A plain Mock matches the real,
+        # synchronous call shape.
+        client._load_workspace_state = Mock(return_value=None)
+        # Issue #884 group C: refresh_project_state reads
+        # self.kanban_client.board_id as a plain attribute
+        # (src/marcus_mcp/server.py, getattr(..., "board_id",
+        # "unknown")) and logs it via json.dumps. Several callers of
+        # this helper never set board_id afterward, so it stayed an
+        # auto-created AsyncMock attribute -- a Mock object, not a
+        # string -- and broke that json.dumps with "Object of type
+        # AsyncMock is not JSON serializable" the moment any tool
+        # call triggered a state refresh. A plain string default,
+        # overridable per test same as before.
+        client.board_id = "test-board-123"
         return client
 
     def create_mock_ai_engine(self) -> AsyncMock:

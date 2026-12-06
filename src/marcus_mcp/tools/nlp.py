@@ -6,20 +6,23 @@ This module contains tools for natural language project/task creation:
 """
 
 import asyncio
+import inspect
 import logging
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from src.core.event_loop_utils import EventLoopLockManager
+from src.core.paths import marcus_db_path
 from src.integrations.nlp_tools import add_feature_natural_language
+from src.marcus_mcp.coordinator.caller_project import resolve_caller_project
 
 logger = logging.getLogger(__name__)
 
 # Serializes concurrent kanban_client initialization in create_project.
-# Without this, simultaneous batch-experiment calls all evaluate
-# need_new_client=True and race to overwrite state.kanban_client, leaving
+# Without this, simultaneous batch-experiment calls race to overwrite
+# state.kanban_client with their own freshly-built client, leaving
 # earlier callers with orphaned connections and triggering the dedup-guard
 # loop (~720s stall).
 #
@@ -204,7 +207,8 @@ async def _store_config_snapshot(
         from src.core.persistence import SQLitePersistence
 
         cfg = get_config()
-        snap_db = Path(cfg.data_dir).expanduser() / "marcus.db"
+        # Issue #792: see server.py — cfg.data_dir is cwd-relative.
+        snap_db = marcus_db_path(cfg.data_dir)
         snap_persistence = SQLitePersistence(db_path=snap_db)
 
         # Discover available AI providers
@@ -262,6 +266,126 @@ async def _store_config_snapshot(
 _recent_create_project_calls: Dict[str, tuple[float, Optional[Dict[str, Any]]]] = {}
 
 
+def _validate_project_root_option(
+    options: Optional[Dict[str, Any]], project_name: str
+) -> Optional[Dict[str, Any]]:
+    """Enforce ``options.project_root`` for the sqlite provider (issue #588).
+
+    ``project_root`` is where agents write code and where Marcus runs the
+    integration smoke gate. It was documented as REQUIRED and never
+    checked: a project created without it carried ``project_root: null``
+    in the registry, its design artifacts went to a default under
+    ``~/.marcus``, and the first consumer that could not proceed was the
+    smoke gate on the final task, a failure the agent cannot repair. The
+    check runs before any state is touched. Providers other than sqlite
+    keep their legacy behaviour and only log a warning.
+
+    Parameters
+    ----------
+    options : Optional[Dict[str, Any]]
+        The ``create_project`` options.
+    project_name : str
+        For the log line.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        A rejection response, or None when creation may proceed. A valid
+        absolute path that does not exist yet is created, which is what
+        the experiment runner does for its ``implementation`` directory.
+    """
+    from src.config.marcus_config import get_config
+    from src.core.error_framework import InvalidConfigurationError
+
+    cfg_provider = get_config().kanban.provider or "sqlite"
+    provider = options.get("provider", cfg_provider) if options else cfg_provider
+    raw_root = options.get("project_root") if options else None
+
+    def _reject(detail: str) -> Dict[str, Any]:
+        error = InvalidConfigurationError(
+            config_key="options.project_root",
+            expected_format="absolute path to the directory where agents write code",
+        )
+        logger.error(
+            f"[create_project] rejected '{project_name}': {detail} "
+            "(options.project_root is required for the sqlite provider, #588)"
+        )
+        return {
+            "success": False,
+            "error": f"{error.message}. {detail}",
+            "error_code": "project_root_required",
+            "error_type": "InvalidConfigurationError",
+            "usage": {
+                "options": {
+                    "project_root": (
+                        "/absolute/path/to/project/implementation (required: "
+                        "agents write code here and the smoke gate runs here)"
+                    )
+                }
+            },
+        }
+
+    if provider != "sqlite":
+        if not raw_root:
+            logger.warning(
+                f"[create_project] '{project_name}' on provider {provider!r} has "
+                "no options.project_root; the smoke gate and design artifacts "
+                "need one (#588)."
+            )
+        return None
+    if not raw_root or not isinstance(raw_root, str) or not raw_root.strip():
+        return _reject("options.project_root is missing.")
+    root = Path(raw_root)
+    if not root.is_absolute():
+        return _reject(f"options.project_root {raw_root!r} is not an absolute path.")
+    if root.exists() and not root.is_dir():
+        return _reject(
+            f"options.project_root {raw_root!r} exists but is not a directory."
+        )
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return _reject(f"options.project_root {raw_root!r} cannot be created: {error}.")
+    return None
+
+
+def default_sqlite_provider_paths(
+    db_path: Optional[str] = None,
+    attachments_dir: Optional[str] = None,
+) -> Dict[str, str]:
+    """Build the sqlite provider's paths, absolute, for the registry.
+
+    The registry persists this config, so a relative path here is a path
+    that resolves against whatever directory the server happens to start
+    in next time. That is how a project created at runtime became
+    unreadable immediately afterwards: creation wrote through the
+    startup client, and the client rebuilt from the registry read a
+    different file (issue #792).
+
+    Parameters
+    ----------
+    db_path : Optional[str]
+        Configured board path, if any.
+    attachments_dir : Optional[str]
+        Configured attachments directory, if any.
+
+    Returns
+    -------
+    Dict[str, str]
+        ``db_path`` and ``attachments_dir``, both absolute.
+    """
+    from src.integrations.providers.sqlite_kanban import _resolve_board_path
+
+    # No .resolve() here: _resolve_board_path already returns an absolute
+    # path, and resolving again would rewrite symlinks, so the registry
+    # would record a different string from the one the startup client is
+    # already using for the same file.
+    return {
+        "db_path": str(_resolve_board_path(db_path, "kanban.db")),
+        "attachments_dir": str(_resolve_board_path(attachments_dir, "attachments")),
+    }
+
+
 async def create_project(
     description: str, project_name: str, options: Optional[Dict[str, Any]], state: Any
 ) -> Dict[str, Any]:
@@ -298,8 +422,8 @@ async def create_project(
     Reads ``options.get("path", "direct")`` to label which entry
     point produced this run. Allowed values: ``"direct"`` (a human
     MCP user — the default), ``"marcus"`` (``/marcus`` meta-runner),
-    ``"posidonius"`` (Posidonius automated trial). ``spawn_agents.py``
-    sets the value in its YAML-driven config; Direct MCP callers
+    ``"posidonius"`` (Posidonius automated trial). The session launcher
+    sends ``"marcus"`` unless the config names another; direct MCP callers
     don't need to do anything and get ``"direct"`` for free.
 
     Why the run_id is generated at entry rather than rebound later:
@@ -479,6 +603,332 @@ async def create_project(
     return result
 
 
+def _validate_tasks_option(
+    options: Optional[Dict[str, Any]],
+    project_name: str,
+    existing_tasks: Optional[List[Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Reject a malformed ``options.tasks`` (a seeded board) before any state.
+
+    ``tasks`` is the explicit task list of a seeded board. A malformed list
+    must fail here with every problem named, not inside the pipeline after
+    the registry entry and the workspace state already exist.
+
+    Parameters
+    ----------
+    options : Optional[Dict[str, Any]]
+        The ``create_project`` options.
+    project_name : str
+        For the log line.
+    existing_tasks : Optional[List[Any]]
+        The caller's project's existing board tasks, for resolving a
+        ``depends_on`` entry the batch itself does not name (issue
+        #841, ``create_tasks`` only -- ``create_project`` always
+        mints a brand new board with nothing existing to depend on).
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        A rejection response with ``error_code: "tasks_invalid"``, or None
+        when there is no ``tasks`` option or it is valid.
+    """
+    if not isinstance(options, dict) or "tasks" not in options:
+        return None
+    from src.integrations.seeded_tasks import validate_seed_specs
+
+    problems = validate_seed_specs(options.get("tasks"), existing_tasks)
+    if not problems:
+        return None
+    logger.warning(
+        f"create_project for {project_name!r} rejected: invalid tasks option: "
+        + "; ".join(problems)
+    )
+    return {
+        "success": False,
+        "error": "options.tasks is not a valid seeded task list: "
+        + "; ".join(problems),
+        "error_code": "tasks_invalid",
+        "error_type": "InvalidConfigurationError",
+        "problems": problems,
+    }
+
+
+async def _reject_seed_ids_already_on_the_board(
+    kanban_client: Any, options: Optional[Dict[str, Any]], project_name: str
+) -> Optional[Dict[str, Any]]:
+    """Refuse a seeded list whose caller-supplied ``id`` is already a card.
+
+    ``validate_seed_specs`` checks an ``id`` against the caller's own
+    project's tasks, but the SQLite board file is shared by every
+    project on the server and ``create_project`` mints a project with
+    no tasks to pass (Codex P2 on PR #919). Without this the insert of
+    that one card failed, the batch went on without it, and the reply
+    said success for a board missing a card and the edges into it. So
+    each supplied id is looked up on the board itself, before any card
+    is created.
+
+    Parameters
+    ----------
+    kanban_client : Any
+        The board the cards would be created on; must offer
+        ``get_task_by_id``.
+    options : Optional[Dict[str, Any]]
+        The tool options; only ``tasks`` entries carrying an ``id`` are
+        looked up.
+    project_name : str
+        For the log line.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        A rejection with ``error_code: "tasks_invalid"`` naming every
+        taken id, or None when no supplied id is on the board.
+    """
+    specs = options.get("tasks") if isinstance(options, dict) else None
+    lookup = getattr(kanban_client, "get_task_by_id", None)
+    if not isinstance(specs, list) or lookup is None:
+        return None
+    problems: List[str] = []
+    for index, spec in enumerate(specs):
+        task_id = spec.get("id") if isinstance(spec, dict) else None
+        if not task_id:
+            continue
+        existing = lookup(str(task_id))
+        if inspect.isawaitable(existing):
+            existing = await existing
+        if existing is not None:
+            problems.append(
+                f"tasks[{index}].id {task_id!r} already identifies a board task"
+            )
+    if not problems:
+        return None
+    logger.warning(
+        f"seeded tasks for {project_name!r} rejected: id(s) already on the board: "
+        + "; ".join(problems)
+    )
+    return {
+        "success": False,
+        "error": "options.tasks is not a valid seeded task list: "
+        + "; ".join(problems),
+        "error_code": "tasks_invalid",
+        "error_type": "InvalidConfigurationError",
+        "problems": problems,
+    }
+
+
+#: The subject slug every project's objective primer is filed under.
+OBJECTIVE_SUBJECT = "project.objective"
+#: The ``Decision.kind`` of the primer; distinct from ``"assessment"`` so the
+#: opinions read never counts it as agent corroboration.
+OBJECTIVE_KIND = "objective"
+#: Who the relayed primer is attributed to on the board. The text is the
+#: project author's; Marcus only carries it.
+OBJECTIVE_AUTHOR = "marcus"
+_OBJECTIVE_MAX_CHARS = 4000
+
+
+def _validate_task_type_registrations_option(
+    options: Optional[Dict[str, Any]], project_name: str
+) -> Optional[Dict[str, Any]]:
+    """Reject a malformed ``options.task_type_registrations`` before any state.
+
+    Issue #911 (ADR-0013 K2): an extension seeding a typed chain over
+    MCP declares its task types in the same ``create_project`` call
+    that mints the project record, and the declaration is stamped on
+    that record (``ProjectConfig.task_type_registrations``). The
+    kernel's own rule for what a declaration may say lives in
+    ``src/core/project_registry.py``; it is applied here, up front, so
+    the refusal arrives before a board exists rather than as a warning
+    in the server log after the cards are already on it.
+
+    Parameters
+    ----------
+    options : Optional[Dict[str, Any]]
+        The ``create_project`` options.
+    project_name : str
+        For the log line.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        A rejection response with ``error_code:
+        "task_type_registrations_invalid"``, or None when there is no
+        ``task_type_registrations`` option or it is valid.
+    """
+    if not isinstance(options, dict) or "task_type_registrations" not in options:
+        return None
+    from src.core.error_framework import InvalidConfigurationError
+    from src.core.project_registry import validate_task_type_registrations
+
+    try:
+        validate_task_type_registrations(options.get("task_type_registrations"))
+    except InvalidConfigurationError as exc:
+        problem = str(exc)
+        logger.warning(
+            f"create_project for {project_name!r} rejected: invalid "
+            f"task_type_registrations option: {problem}"
+        )
+        return {
+            "success": False,
+            "error": (
+                "options.task_type_registrations is not a valid task-type "
+                f"declaration: {problem}"
+            ),
+            "error_code": "task_type_registrations_invalid",
+            "error_type": "InvalidConfigurationError",
+        }
+    return None
+
+
+def _validate_objective_option(
+    options: Optional[Dict[str, Any]], project_name: str
+) -> Optional[Dict[str, Any]]:
+    """Reject a malformed ``options.objective`` before any state is touched.
+
+    The objective is the stigmergy primer (Simon 390438ee): the project
+    author's statement of what the crew is building and why, relayed to
+    the board at creation so every agent can read it before its first
+    pick. It must be a non-blank string; Marcus never fills one in.
+
+    Parameters
+    ----------
+    options : Optional[Dict[str, Any]]
+        The ``create_project`` options.
+    project_name : str
+        For the log line.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        A rejection response with ``error_code: "objective_invalid"``, or
+        None when there is no ``objective`` option or it is valid.
+    """
+    if not isinstance(options, dict) or "objective" not in options:
+        return None
+    objective = options.get("objective")
+    problem: Optional[str] = None
+    if not isinstance(objective, str):
+        problem = f"objective must be a string, got {type(objective).__name__}"
+    elif not objective.strip():
+        problem = "objective must not be blank"
+    elif len(objective) > _OBJECTIVE_MAX_CHARS:
+        problem = f"objective is longer than {_OBJECTIVE_MAX_CHARS} characters"
+    if problem is None:
+        return None
+    logger.warning(
+        f"create_project for {project_name!r} rejected: invalid objective option: "
+        f"{problem}"
+    )
+    return {
+        "success": False,
+        "error": f"options.objective is not a valid project objective: {problem}",
+        "error_code": "objective_invalid",
+        "error_type": "InvalidConfigurationError",
+        "problems": [problem],
+    }
+
+
+async def _record_project_objective(
+    state: Any, project_id: str, project_name: str, objective: str
+) -> bool:
+    """Relay the author's objective to the board as the project's primer.
+
+    Writes one project-level ``Decision`` (``task_id=None``,
+    ``kind="objective"``, subject ``project.objective``) stamped with
+    ``project_id``, persists it to project history so
+    ``query_project_history(project_id, "opinions", kind="objective")``
+    returns it, and leaves a comment on the board's About card for a human
+    watching. The text is recorded verbatim (stripped), never rewritten:
+    Marcus says what and why only when the author did (Invariant 2 v2).
+
+    Best-effort by design: a failure here is logged and reported as
+    ``False``; it never fails ``create_project``.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state, after the new project is registered and active.
+    project_id : str
+        The Marcus project id the primer belongs to.
+    project_name : str
+        Used to find the About card for the board comment.
+    objective : str
+        The author's objective, as given in ``options.objective``.
+
+    Returns
+    -------
+    bool
+        True when the Decision was recorded, else False.
+    """
+    from src.marcus_mcp.tools.context import (
+        _about_card_id,
+        _persist_decision_to_history,
+    )
+
+    context = getattr(state, "context", None)
+    if not context:
+        logger.warning(
+            f"[create_project] Context system not enabled; objective for "
+            f"{project_name!r} not recorded"
+        )
+        return False
+    try:
+        decision = await context.log_decision(
+            agent_id=OBJECTIVE_AUTHOR,
+            task_id=None,
+            what=objective.strip(),
+            why="stated by the project's author at create_project",
+            impact="Not specified",
+            subject=OBJECTIVE_SUBJECT,
+            kind=OBJECTIVE_KIND,
+            project_id=project_id,
+        )
+        await _persist_decision_to_history(decision, state, project_id=project_id)
+    except Exception as e:  # noqa: BLE001 - the primer never blocks project creation
+        logger.warning(
+            f"[create_project] Could not record objective for {project_name!r}: {e}"
+        )
+        return False
+
+    # "Recorded" means readable where the agents read. Both writes above
+    # tolerate a failed persistence silently (Codex P2 on PR #820), so the
+    # primer is read back from the history store query_project_history
+    # serves from before success is claimed.
+    history = getattr(state, "project_history_persistence", None)
+    try:
+        stored = await history.load_decisions(project_id) if history else []
+        readable = any(
+            getattr(d, "kind", None) == OBJECTIVE_KIND
+            and getattr(d, "subject", None) == OBJECTIVE_SUBJECT
+            for d in stored
+        )
+    except Exception as e:  # noqa: BLE001 - an unreadable store is a failed record
+        logger.warning(f"[create_project] Could not read the objective back: {e}")
+        readable = False
+    if not readable:
+        logger.warning(
+            f"[create_project] Objective for {project_name!r} was not found in "
+            "project history after writing it; reporting objective_recorded=False"
+        )
+        return False
+
+    board_client = getattr(state, "kanban_client", None)
+    target_id = _about_card_id(
+        list(getattr(state, "project_tasks", None) or []), project_name
+    )
+    if board_client and target_id:
+        try:
+            await board_client.add_comment(
+                target_id,
+                f"🎯 OBJECTIVE (stated by the project's author)\n{objective.strip()}",
+            )
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 - the comment is a courtesy, the record is the primer
+            logger.warning(f"Failed to add kanban comment for objective: {e}")
+    return True
+
+
 def _resolve_project_info_path(options: Dict[str, Any]) -> Optional[str]:
     """Resolve where Marcus writes ``project_info.json`` for the runner.
 
@@ -557,6 +1007,9 @@ async def _create_project_inner(
           where implementation files will be created
           Example: "/Users/username/experiments/myproject/implementation"
           This is critical for the validation system to locate source files.
+          Validated up front for the sqlite provider (#588): missing,
+          relative, or not-a-directory values are rejected before any
+          state changes; an absolute path that does not exist is created.
         - complexity (str): "prototype", "standard" (default), "enterprise"
         - deployment (str): "none" (default), "internal", "production"
         - team_size (int): Team size 1-20 for estimation (default: 1)
@@ -575,6 +1028,15 @@ async def _create_project_inner(
               ``contract_first`` is selected but ``project_root`` is
               absent or contract generation fails.
           Overrides the ``MARCUS_DECOMPOSER`` environment variable.
+
+        Stigmergy primer:
+        - objective (str): The project author's statement of what the crew
+          is building and why. Relayed verbatim to the board at creation as
+          a project-level Decision (``task_id=None``, ``kind="objective"``,
+          subject ``project.objective``) so every agent can read it before
+          its first pick via ``query_project_history(project_id,
+          "opinions", kind="objective")``. Marcus never writes one itself.
+          The result carries ``objective_recorded`` (bool).
 
         Runner Integration:
         - project_info_path (str): Absolute path where Marcus should write
@@ -860,6 +1322,32 @@ async def _create_project_inner(
         # Create project using natural language processing
         from src.integrations.nlp_tools import NaturalLanguageProjectCreator
 
+        # Issue #588: project_root is validated before anything is touched.
+        _root_rejection = _validate_project_root_option(options, project_name)
+        if _root_rejection is not None:
+            _recent_create_project_calls.pop(dedup_key, None)
+            return _root_rejection
+
+        # Seeded boards: a malformed explicit task list is refused here too.
+        _tasks_rejection = _validate_tasks_option(options, project_name)
+        if _tasks_rejection is not None:
+            _recent_create_project_calls.pop(dedup_key, None)
+            return _tasks_rejection
+
+        # The stigmergy primer: a malformed objective is refused here too.
+        _objective_rejection = _validate_objective_option(options, project_name)
+        if _objective_rejection is not None:
+            _recent_create_project_calls.pop(dedup_key, None)
+            return _objective_rejection
+
+        # Issue #911: a malformed K2 task-type declaration is refused here too.
+        _registrations_rejection = _validate_task_type_registrations_option(
+            options, project_name
+        )
+        if _registrations_rejection is not None:
+            _recent_create_project_calls.pop(dedup_key, None)
+            return _registrations_rejection
+
         # Log before calling the function
         state.log_event("create_project_calling", {"project_name": project_name})
 
@@ -882,11 +1370,26 @@ async def _create_project_inner(
             options.get("provider", cfg_provider) if options else cfg_provider
         )
 
-        # Check if current client matches requested provider — serialize under
-        # the per-loop kanban init lock so concurrent create_project calls
+        # Always build a brand-new client for this project, under the
+        # per-loop kanban init lock so concurrent create_project calls
         # don't race to overwrite state.kanban_client with partially-
         # initialized instances. Resolved at call time so each event loop
         # gets its own lock (HTTP transport may use multiple loops).
+        #
+        # Issue #856 Codex P1: this used to reuse ``state.kanban_client``
+        # whenever the requested provider matched the currently-active
+        # one, clearing only ``project_id``/``board_id`` in place. That
+        # object is frequently the SAME instance ProjectContextManager
+        # has cached for the active project (project.py stamps
+        # ``state.kanban_client = await project_manager.get_kanban_client()``).
+        # Mutating it in place to point at a brand-new project/board
+        # corrupted that cache entry: selecting the old project again
+        # returned a client now wired to the new project's board, still
+        # stamping its tasks with the OLD project's registry id (#854),
+        # so the old project's agents could see and claim the new
+        # project's work. A fresh, unshared instance can never alias a
+        # cached context, so there is nothing to corrupt and nothing to
+        # evict.
         async with _kanban_init_lock_manager.get_lock():
             current_provider = None
             if state.kanban_client and hasattr(state.kanban_client, "provider"):
@@ -896,46 +1399,37 @@ async def _create_project_inner(
                     else str(state.kanban_client.provider)
                 )
 
-            need_new_client = (
-                not state.kanban_client or current_provider != requested_provider
-            )
+            try:
+                state.kanban_client = KanbanFactory.create(requested_provider)
+                if hasattr(state.kanban_client, "connect"):
+                    await state.kanban_client.connect()
+                logger.info(
+                    f"Initialized kanban client "
+                    f"(provider={requested_provider}, "
+                    f"was={current_provider}) "
+                    f"for new project '{project_name}'"
+                )
+            except Exception as e:
+                logger.error(f"Failed to initialize kanban client: {e}")
+                return {
+                    "success": False,
+                    "error": (
+                        f"Failed to initialize kanban provider "
+                        f"'{requested_provider}': {e}"
+                    ),
+                }
 
-            if need_new_client:
-                try:
-                    state.kanban_client = KanbanFactory.create(requested_provider)
-                    if hasattr(state.kanban_client, "connect"):
-                        await state.kanban_client.connect()
-                    logger.info(
-                        f"Initialized kanban client "
-                        f"(provider={requested_provider}, "
-                        f"was={current_provider}) "
-                        f"for new project '{project_name}'"
-                    )
-                except Exception as e:
-                    logger.error(f"Failed to initialize kanban client: {e}")
-                    return {
-                        "success": False,
-                        "error": (
-                            f"Failed to initialize kanban provider "
-                            f"'{requested_provider}': {e}"
-                        ),
-                    }
+        # Codex P2 on PR #919: a seeded card's id already held by another
+        # project's card on the shared board is refused here, before the
+        # creator runs, not discovered as one failed insert mid-batch.
+        _collision = await _reject_seed_ids_already_on_the_board(
+            state.kanban_client, options, project_name
+        )
+        if _collision is not None:
+            _recent_create_project_calls.pop(dedup_key, None)
+            return _collision
 
-        # Clear stale project/board IDs to force new project creation
-        # Restored from deleted pipeline_tracked_nlp.py
-        # The creator checks if these are set and skips creation if they are
-        # CRITICAL: This affects task and subtask creation ordering
-        # NOTE: SQLite provider doesn't have project_id/board_id attributes
-        if state.kanban_client:
-            if hasattr(state.kanban_client, "client"):
-                state.kanban_client.client.project_id = None
-                state.kanban_client.client.board_id = None
-            elif hasattr(state.kanban_client, "project_id"):
-                state.kanban_client.project_id = None
-                state.kanban_client.board_id = None
-            logger.info(
-                f"Creating NEW project '{project_name}' (complexity={complexity})"
-            )
+        logger.info(f"Creating NEW project '{project_name}' (complexity={complexity})")
 
         # Initialize project creator
         creator = NaturalLanguageProjectCreator(
@@ -1016,12 +1510,14 @@ async def _create_project_inner(
                 # Build provider_config based on provider type
                 if provider == "sqlite":
                     kanban_config = get_config().kanban
+                    paths = default_sqlite_provider_paths(
+                        db_path=kanban_config.sqlite_db_path,
+                        attachments_dir=kanban_config.sqlite_attachments_dir,
+                    )
                     prov_config: Dict[str, Any] = {
-                        "db_path": (kanban_config.sqlite_db_path or "./data/kanban.db"),
+                        "db_path": paths["db_path"],
                         "project_name": provider_project_name,
-                        "attachments_dir": (
-                            kanban_config.sqlite_attachments_dir or "./data/attachments"
-                        ),
+                        "attachments_dir": paths["attachments_dir"],
                     }
                     # Include project/board IDs and project_root from
                     # the client so project scoping and workspace state
@@ -1058,6 +1554,12 @@ async def _create_project_inner(
                         "project_id",
                         getattr(state.kanban_client, "project_id", ""),
                     )
+                    # Issue #911 (ADR-0013 K2): the caller's task-type
+                    # declaration, validated before any state was
+                    # touched, is stamped on the record it belongs to.
+                    declared_types: Dict[str, Dict[str, Any]] = dict(
+                        (options or {}).get("task_type_registrations") or {}
+                    )
                     project_config = ProjectConfig(
                         id=str(kanban_project_id) if kanban_project_id else "",
                         name=f"{provider_project_name} - {provider_board_name}",
@@ -1066,6 +1568,7 @@ async def _create_project_inner(
                         created_at=datetime.now(timezone.utc),
                         last_used=datetime.now(timezone.utc),
                         tags=["auto-created", provider],
+                        task_type_registrations=declared_types,
                     )
 
                     # Register with Marcus registry
@@ -1110,7 +1613,7 @@ async def _create_project_inner(
                             from src.core.persistence import SQLitePersistence
 
                             cfg = get_config()
-                            db_path = Path(cfg.data_dir).expanduser() / "marcus.db"
+                            db_path = marcus_db_path(cfg.data_dir)
                             persistence = SQLitePersistence(db_path=db_path)
                             task_ids = result.get("task_ids", [])
                             if not task_ids:
@@ -1298,6 +1801,20 @@ async def _create_project_inner(
                         f"{_write_err}"
                     )
 
+        # The stigmergy primer: relay the author's objective to the board as
+        # a project-level Decision the agents read before their first pick.
+        # Recorded after the project exists and is active, so the Decision
+        # is stamped with the real project id; never fails the creation.
+        if (
+            result.get("success")
+            and isinstance(options, dict)
+            and isinstance(options.get("objective"), str)
+            and result.get("project_id")
+        ):
+            result["objective_recorded"] = await _record_project_objective(
+                state, str(result["project_id"]), project_name, options["objective"]
+            )
+
         # Record dedup entry AFTER successful creation so failed attempts
         # don't poison the cache and block legitimate retries.
         # Store the result so retries (e.g. from MCP timeouts) get the
@@ -1357,6 +1874,8 @@ async def create_tasks(
     project_name: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,
     state: Any = None,
+    project_id: Optional[str] = None,
+    agent_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Create tasks on an existing project and board using natural language.
@@ -1364,15 +1883,22 @@ async def create_tasks(
     This tool is similar to create_project but works on existing projects.
     It can either use an existing board or create a new board within the project.
 
+    The caller names the project (issue #1014, ADR-0013 K6) with any of
+    ``project_id``, ``agent_id`` or ``project_name``; every one given must
+    agree, and a call that names none is refused rather than sent to the
+    server's active project. The server's active project is never changed.
+
     Parameters
     ----------
     task_description : str
         Natural language description of the tasks to create
     board_name : Optional[str]
-        Board name to use. If not provided, uses the active project's board.
+        Board name to use. If not provided, uses the project's own board.
         If the board doesn't exist, it will be created.
     project_name : Optional[str]
-        Project name to use. If not provided, uses the active project.
+        The name ``create_project`` replied with, or the registered name
+        ``list_projects`` shows. A name more than one project carries is
+        refused; pass ``project_id``.
     options : Optional[Dict[str, Any]]
         Optional configuration:
         - complexity: "prototype", "standard" (default), "enterprise"
@@ -1380,6 +1906,10 @@ async def create_tasks(
         - create_board: bool - Force create new board (default: False)
     state : Any
         Marcus server state instance
+    project_id : Optional[str]
+        The registry id ``create_project`` replied with.
+    agent_id : Optional[str]
+        A registered agent; the cards go to the project it registered to.
 
     Returns
     -------
@@ -1403,9 +1933,10 @@ async def create_tasks(
 
     Examples
     --------
-    Create tasks on active project's active board:
+    Create tasks on the project an agent is registered to:
         >>> create_tasks(
-        ...     task_description="Add user authentication with OAuth2"
+        ...     task_description="Add user authentication with OAuth2",
+        ...     agent_id="planner-1",
         ... )
 
     Create tasks on specific project and board:
@@ -1437,43 +1968,80 @@ async def create_tasks(
     if "decomposer" not in options and "project_root" not in options:
         options = {**options, "decomposer": "feature_based"}
 
-    # Get or validate project
-    if project_name:
-        # Select the specified project
-        from .project_management import select_project
+    # Issue #1014, ADR-0013 K6: the project is the one the caller names.
+    # It used to be the server's active project (whichever was created or
+    # switched to last), and a call by name *switched* the active project
+    # for every caller; on a server holding several projects a card meant
+    # for one landed on another with a success reply.
+    found = await resolve_caller_project(
+        state,
+        tool="create_tasks",
+        require=True,
+        project_id=project_id,
+        agent_id=agent_id,
+        project_name=project_name,
+    )
+    if found.error is not None:
+        return found.error
+    current_project = found.project
+    assert current_project is not None  # resolved, since require=True
 
-        select_result = await select_project(
-            state, {"name": project_name, "board_name": board_name}
-        )
-        if not select_result.get("success"):
-            return select_result
-    else:
-        # Use active project
-        active_project = await state.project_registry.get_active_project()
-        if not active_project:
-            return {
-                "success": False,
-                "error": "No active project. Please select a project first.",
-                "hint": "Use select_project or provide name parameter",
-            }
-
-    # Get current project info
-    current_project = await state.project_registry.get_active_project()
-    if not current_project:
+    # The project's own board, opened without switching to it.
+    board = await state.project_manager.get_project_board(current_project.id)
+    if board is None:
         return {
             "success": False,
-            "error": "Failed to get current project",
+            "error": (
+                f"create_tasks: the board of project {current_project.id!r} "
+                "could not be opened"
+            ),
+            "error_code": "board_unavailable",
         }
+    kanban_client = board[0]
+    active_project = await state.project_registry.get_active_project()
+    target_is_active = (
+        active_project is not None and active_project.id == current_project.id
+    )
 
-    # Handle board selection/creation
-    kanban_client = await state.project_manager.get_kanban_client()
-    if not kanban_client:
-        return {
-            "success": False,
-            "error": "No kanban client available",
-        }
+    # A seeded list (the runner-side curator's one task per corroborated
+    # subject) must reach the board as written or be refused whole, the
+    # same way create_project treats options.tasks. Issue #841: a
+    # depends_on may also name a task already on this project's board,
+    # so the existing tasks are fetched before validating, not after --
+    # only when a seeded list is actually present, so an ordinary
+    # natural-language call never pays for a board fetch it has no use
+    # for.
+    existing_tasks: List[Any] = []
+    if isinstance(options.get("tasks"), list):
+        # Issue #854: a plain project_id equality check is sufficient
+        # for every provider now, not just SQLite (GH-306). Planka
+        # and Linear used to stamp a task's project_id from the
+        # PROVIDER's own id, which needed a second-chance match
+        # against provider_config["project_id"]
+        # (task_belongs_to_project, PR #855); #854 retired that
+        # bridge by making every kanban client carry its owning
+        # ProjectConfig's registry id down at construction, so a
+        # task's project_id is always a registry key directly.
+        all_board_tasks = await kanban_client.get_all_tasks()
+        existing_tasks = [
+            t
+            for t in all_board_tasks
+            if getattr(t, "project_id", None) == current_project.id
+        ]
+    _tasks_rejection = _validate_tasks_option(
+        options, current_project.name, existing_tasks=existing_tasks
+    )
+    if _tasks_rejection is not None:
+        return _tasks_rejection
+    # Codex P2 on PR #919: the board is shared across projects, so a
+    # supplied id is also checked against cards outside this project.
+    _collision = await _reject_seed_ids_already_on_the_board(
+        kanban_client, options, current_project.name
+    )
+    if _collision is not None:
+        return _collision
 
-    project_id = current_project.provider_config.get("project_id")
+    provider_project_id = current_project.provider_config.get("project_id")
     board_id = current_project.provider_config.get("board_id")
     current_board_name = current_project.provider_config.get("board_name")
 
@@ -1484,7 +2052,7 @@ async def create_tasks(
             # Create new board
             try:
                 new_board = await kanban_client.create_board(
-                    project_id=project_id, name=board_name
+                    project_id=provider_project_id, name=board_name
                 )
                 board_id = new_board.get("id")
             except Exception as e:
@@ -1495,7 +2063,7 @@ async def create_tasks(
         else:
             # Try to find existing board by name
             try:
-                boards = await kanban_client.list_boards(project_id=project_id)
+                boards = await kanban_client.list_boards(project_id=provider_project_id)
                 matching_board = next(
                     (b for b in boards if b.get("name") == board_name), None
                 )
@@ -1541,6 +2109,68 @@ async def create_tasks(
             state=state,
         )
 
+        # A seeded list goes straight onto the current board: no
+        # decomposition, no new project scope, no About card. The full
+        # creator path (create_project_from_description) mints a fresh
+        # sqlite project scope and an About card every time, so a task
+        # created through it landed where the agents registered to this
+        # project could never see it (live check, 2026-11-05).
+        seed_specs = options.get("tasks")
+        if isinstance(seed_specs, list):
+            from src.integrations.seeded_tasks import build_seeded_tasks
+
+            # Issue #841, ADR-0013 K10 accepted narrowly 2026-11-06: a
+            # depends_on the batch itself does not name may resolve
+            # against the project's own existing board tasks (fetched
+            # above, before validation, and scoped there to this
+            # project), add-only and never touching a leased one.
+            seeded = build_seeded_tasks(
+                seed_specs,
+                current_project.name or "project",
+                existing_tasks=existing_tasks,
+            )
+            # task_metadata is stamped with the registry id the agents are
+            # registered to, the same id create_project backfills.
+            creator.active_project_id = current_project.id
+            created = await creator.create_tasks_on_board(seeded)
+            # The server's in-memory state belongs to the active project;
+            # a card on another project is read from that project's own
+            # board when it is asked about, so only the active one is
+            # refreshed here.
+            if target_is_active and hasattr(state, "refresh_project_state"):
+                try:
+                    await state.refresh_project_state()
+                # The tasks are on the board either way; a failed refresh is
+                # only a stale count until the next one.
+                except Exception as refresh_err:  # noqa: BLE001
+                    logger.warning(
+                        f"create_tasks: refresh after seeding failed: {refresh_err}"
+                    )
+            response: Dict[str, Any] = {
+                "success": True,
+                "tasks_created": len(created),
+                "board": {
+                    "project_id": provider_project_id,
+                    "board_id": board_id,
+                    "board_name": board_name or current_board_name,
+                },
+                "tasks": [
+                    {"id": str(getattr(t, "id", "")), "name": getattr(t, "name", "")}
+                    for t in created
+                ],
+                "seeded": True,
+            }
+            # Codex P2, round 3 on PR #855: a dependency dropped
+            # because its in-batch target failed creation means the
+            # caller's graph is not what it asked for. Named here
+            # rather than only in a log line, so a caller that cares
+            # (a planner retrying, a human reviewing the result) can
+            # see exactly which edge was lost and why.
+            dropped = getattr(creator, "dependencies_dropped", None)
+            if dropped:
+                response["dependencies_dropped"] = dropped
+            return response
+
         # Use the creator to parse tasks from description
         result = await creator.create_project_from_description(
             description=task_description,
@@ -1555,7 +2185,7 @@ async def create_tasks(
             "success": True,
             "tasks_created": result.get("tasks_created", 0),
             "board": {
-                "project_id": project_id,
+                "project_id": provider_project_id,
                 "board_id": board_id,
                 "board_name": board_name or current_board_name,
             },

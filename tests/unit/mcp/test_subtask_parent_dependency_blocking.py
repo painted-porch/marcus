@@ -11,6 +11,8 @@ import pytest
 
 from src.core.models import Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestSubtaskParentDependencyBlocking:
     """Test suite for parent dependency checking in subtask assignment"""

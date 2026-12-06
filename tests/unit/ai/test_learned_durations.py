@@ -12,6 +12,8 @@ import pytest
 from src.ai.advanced.prd.advanced_parser import AdvancedPRDParser
 from src.core.memory import TaskPattern
 
+pytestmark = pytest.mark.unit
+
 
 class TestLearnedDurations:
     """Test suite for learned task duration functionality."""

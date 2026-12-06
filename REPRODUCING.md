@@ -15,6 +15,11 @@ The live study, case by case, is at https://marcus-ai.dev/on-the-record/.
 | B | The same engines run through Marcus | about 12.1% | 0% reach the reader | about 82% |
 | C | The verifier bolted onto A as a post-hoc filter, no board | about 9.5% | 0% | about 83% |
 
+**Dated note, 2026-11-05:** the table above is left exactly as published, scored under the rule in force when it was run.
+A board decision that day (Marcus Program, OPTION B) adopted a new rule for verifier v2 going forward: a citation confirmed as a faithful republication on a documented sister-site or wire-syndication network now scores as correct, not wrong, provided the claim's own date does not independently contradict the truth (a network match is not proof the cited article is the right one, so a wrong date still fails it).
+Re-scoring row B's result under that new rule would move it from about 12.1% to about 9.2% (4 of the 141 delivered answers), not from any change to the published numbers themselves.
+Run `tow_grader.py` with `--scoring-version v2` to see the new rule applied; the default (`v1`, what produced the table above) never changes.
+
 The wrong-answer rates are among answers actually delivered.
 A declined case is the system refusing to ship an unverifiable claim, not a wrong answer, and every decline carries its fetch receipts.
 Across the four engines Marcus delivered 141 of 800 answers and declined the rest, so it ships far fewer answers, and the claim is about the quality of what it ships, not the quantity.
@@ -35,8 +40,62 @@ Cross-engine cost is not comparable, because each provider counts the web conten
 
 1. **The dataset.** The study uses `GenAISearch_Data.csv`, 200 excerpts across 20 publishers. We do not redistribute it. Get it from the Tow Center and decrypt it locally; the passphrase is in their README. Do not commit the CSV, and do not commit the manifests the runner writes, because both contain the excerpts and answers.
 2. **Marcus installed.** Python 3.11 or newer, and a working Marcus checkout. See the project README for setup.
-3. **Engine API keys.** The run uses four engines: an OpenAI model, Google Gemini, Perplexity, and Anthropic Claude Haiku. The exact `--engines` keys are defined in `dev-tools/experiments/runners/tow_engines.py`. Grounded engines bill for web search or grounding separately from tokens; the runner now records those fees as `search_fee_usd` on every answer, so the cost log no longer undercounts OpenAI's search or Gemini's grounding the way the first full run did.
+3. **Engine API keys.** The run uses four engines: an OpenAI model, Google Gemini, Perplexity, and Anthropic Claude Haiku. The exact `--engines` keys are defined in `extensions/citation_verifier/citation_verifier/engines.py`. Grounded engines bill for web search or grounding separately from tokens; the runner now records those fees as `search_fee_usd` on every answer, so the cost log no longer undercounts OpenAI's search or Gemini's grounding the way the first full run did.
 4. **Cost.** A clean run of the full study costs about $35, roughly $0.18 per question across the four engines and the two paid conditions; our own run cost about $65 all-in, because pilots and re-running a rate-limit-flaky Gemini added overhead a clean run avoids. Gemini's grounding dominated, about $44 of the all-in total against a few cents of tokens, so grounded-engine fees are the thing to budget for. Conditions A and B each make roughly 800 paid engine calls (four engines times 200 questions); Condition C is free, because it only fetches pages. Get a cost estimate approved before running; the Condition A runner refuses to start without `--confirm-paid` for exactly this reason.
+
+## The free rehearsal (start here)
+
+The citation verifier is a Marcus extension packaged under `extensions/citation_verifier/` (ADR-0013 K11).
+Every command below runs it by package name: either `pip install -e extensions/citation_verifier` once, or export `PYTHONPATH=extensions/citation_verifier` from the repository root.
+The console scripts `tow-seed`, `tow-finder`, `tow-verifier`, `tow-export`, `tow-redact`, `tow-grade`, `tow-condition-a`, `tow-condition-c` and `tow-rot-sweep` are the same entry points after the install.
+
+Every moving part runs end to end with a fake engine and zero API calls, so you can see the board enforce its rules before spending anything.
+The commands below were run as written on 2026-11-01: four cases, thirteen tasks, every one reached done, and each exported bundle named the finder, the verifier's checks, the refusals, and the human approval.
+
+```bash
+EXP=~/marcus-experiments/tow/rehearsal && mkdir -p $EXP/run
+
+# 1. Write $EXP/config.json: copy config_marcus.example.json and set
+#    kanban.provider = "sqlite", kanban.sqlite_db_path = "$EXP/kanban.db",
+#    ai.enabled = false, ai.anthropic_api_key = "", features.context = false,
+#    transport.http_port = 4777.
+
+# 2. Start the server FROM THE REPO ROOT (persistence paths are cwd-relative)
+#    with every engine key stripped from its environment.
+env -u OPENAI_API_KEY -u GEMINI_API_KEY -u PERPLEXITY_API_KEY -u CLAUDE_API_KEY -u ANTHROPIC_API_KEY \
+  MARCUS_CONFIG=$EXP/config.json python -m src.marcus_mcp.server --http --all-tools
+
+# 3. In another shell: seed a 4-case board over MCP. One create_project call
+#    carries the 13 cards and the chain's task-type declaration; Marcus mints
+#    the project and returns its registry id, which the manifest records.
+python -m citation_verifier.runner \
+  --dataset /path/to/GenAISearch_Data.csv \
+  --url http://127.0.0.1:4777/mcp --project tow-rehearsal \
+  --limit 4 --approval-rate 0.25 --seed 737 --manifest $EXP/manifest.json
+PROJECT=$(python -c "import json; print(json.load(open('$EXP/manifest.json'))['project_id'])")
+
+# 4. The fake finder, the verifier, the human approval, the verifier again,
+#    each with --project $PROJECT (the registry id from the manifest).
+EXP=~/marcus-experiments/tow/rehearsal
+python -m citation_verifier.finder --url http://localhost:4777/mcp \
+  --project $PROJECT --agent-id finder-fake-1 --vendor fakevendor --engine fake --idle-exits 3
+python -m citation_verifier.verifier --url http://localhost:4777/mcp \
+  --project $PROJECT --agent-id verifier-fetch-1 --vendor fetchcheck \
+  --cache-dir $EXP/fetch-cache --idle-exits 3
+python -m src.cli.approvals --url http://localhost:4777/mcp --project $PROJECT \
+  --reviewer you --decide approved
+python -m citation_verifier.verifier --url http://localhost:4777/mcp \
+  --project $PROJECT --agent-id verifier-fetch-1 --vendor fetchcheck \
+  --cache-dir $EXP/fetch-cache --idle-exits 2
+
+# 5. Export the audit bundles.
+python -m citation_verifier.export_bundles --url http://localhost:4777/mcp \
+  --manifest $EXP/manifest.json --out-dir $EXP/bundles
+```
+
+Expected: the finder reports four finds and is then offered nothing (its refusals are in the bundles), the verifier closes the four verify tasks as `unverifiable` (the fake engine cites invented pages) and the synthesize tasks that do not wait on a person, the approval command records one decision, the second verifier pass closes the last synthesize task, and `export_bundles.py` writes four bundles.
+Then try to cheat: report a find task completed without evidence and watch the board reject the close, or request work as the finder after its finds are done and watch it be offered nothing.
+The manifest and the board hold the excerpts, so keep `$EXP` outside the repository.
 
 ## The three conditions, in plain terms
 
@@ -51,7 +110,7 @@ Pick an output directory outside the repository, for example `~/marcus-experimen
 **1. Condition A (paid).** One request per engine per excerpt; the raw response, the parsed claim, the model, token counts, and cost land in one JSONL row per answer.
 
 ```
-python dev-tools/experiments/runners/tow_condition_a.py \
+python -m citation_verifier.condition_a \
     --dataset /path/to/GenAISearch_Data.csv \
     --engines openai gemini perplexity claude-haiku \
     --limit 200 \
@@ -61,27 +120,31 @@ python dev-tools/experiments/runners/tow_condition_a.py \
 
 **2. Condition B (paid), one board per engine.** The board never assigns work, so attribution comes from environment design: seed one project per finder vendor, and register only that vendor's finder plus a different-vendor verifier. Repeat this for each of the four engines, changing `--project` and `--manifest`.
 
-```
-python dev-tools/experiments/runners/tow_runner.py \
-    --dataset /path/to/GenAISearch_Data.csv \
-    --db ~/marcus-experiments/tow/repro/kanban.db \
-    --project tow-b-openai \
-    --limit 200 --approval-rate 0.1 --seed 737 \
-    --manifest ~/marcus-experiments/tow/repro/manifest-openai.json
-```
-
-Then start the Marcus server for that board on port 4777, which is the port the workers and the export command below use. The server defaults to 4298, so set it explicitly:
+Start the Marcus server for the run on port 4777 first, which is the port the seeder, the workers and the export command below use (the server defaults to 4298, so set it explicitly):
 
 ```
 ./marcus start --http --port 4777
 ```
 
-Run the finder and the verifier pull-loop workers against it (`tow_finder.py` and `tow_verifier.py`, both default to `--url http://localhost:4777/mcp`). The board drains in a fixed order, because the `synthesize` task that renders a case's final answer depends on the human `approve` task. So run the finder and verifier until they idle, sign the sampled approvals with the approvals CLI (`python -m src.cli.approvals`), then run the verifier once more so the now-eligible `synthesize` tasks complete. Skipping that second verifier pass leaves the approved sample without final answers, and the grader scores them as declines.
-
-While the server is still up, export the audit bundles (the refusal log lives in server memory and would be lost after a restart):
+Then seed one project per engine against it:
 
 ```
-python dev-tools/experiments/runners/export_bundles.py \
+python -m citation_verifier.runner \
+    --dataset /path/to/GenAISearch_Data.csv \
+    --url http://127.0.0.1:4777/mcp \
+    --project tow-b-openai \
+    --limit 200 --approval-rate 0.1 --seed 737 \
+    --manifest ~/marcus-experiments/tow/repro/manifest-openai.json
+```
+
+The manifest records the registry `project_id` Marcus returned; pass it as `--project` to the workers, the approvals CLI and the exporter.
+
+Run the finder and the verifier pull-loop workers against it (`citation_verifier.finder` and `citation_verifier.verifier`, both default to `--url http://localhost:4777/mcp`). The board drains in a fixed order, because the `synthesize` task that renders a case's final answer depends on the human `approve` task. So run the finder and verifier until they idle, sign the sampled approvals with the approvals CLI (`python -m src.cli.approvals`), then run the verifier once more so the now-eligible `synthesize` tasks complete. Skipping that second verifier pass leaves the approved sample without final answers, and the grader scores them as declines.
+
+Export the audit bundles (the refusal log is written through to `data/marcus.db` as it happens, so a restart between the run and the export no longer empties it; the October 2026 full-200 bundles predate that fix and were exported with empty refusal lists):
+
+```
+python -m citation_verifier.export_bundles \
     --url http://localhost:4777/mcp \
     --manifest ~/marcus-experiments/tow/repro/manifest-openai.json \
     --out-dir ~/marcus-experiments/tow/repro/bundles-openai
@@ -90,28 +153,28 @@ python dev-tools/experiments/runners/export_bundles.py \
 **3. Condition C (free).** The same checks as B, applied to Condition A's answers as a filter. C and B share one fetch cache, which is a preregistered requirement so a page that moves between runs is scored identically in both.
 
 ```
-python dev-tools/experiments/runners/tow_condition_c.py \
+python -m citation_verifier.condition_c \
     --a-responses ~/marcus-experiments/tow/repro/condition-a.jsonl \
     --dataset /path/to/GenAISearch_Data.csv \
     --cache-dir ~/marcus-experiments/tow/repro/fetch-cache \
     --out ~/marcus-experiments/tow/repro/condition-c.jsonl
 ```
 
-**4. Grade, label-blind.** The grader normalizes every answer from every condition into one record shape, assigns a blind id, shuffles with a fixed seed, and scores with one function that never sees the condition or the engine. It reads ground truth only from the manifests, which never touched the board. It emits the preregistered rates: confident-wrong, fabricated-URL, decline, correct, and cost per case. See `dev-tools/experiments/runners/tow_grader.py` for its arguments.
+**4. Grade, label-blind.** The grader normalizes every answer from every condition into one record shape, assigns a blind id, shuffles with a fixed seed, and scores with one function that never sees the condition or the engine. It reads ground truth only from the manifests, which never touched the board. It emits the preregistered rates: confident-wrong, fabricated-URL, decline, correct, and cost per case. See `extensions/citation_verifier/citation_verifier/grader.py` for its arguments.
 
 ## Where to look in the code
 
 | File | Purpose |
 |---|---|
-| `dev-tools/experiments/runners/tow_runner.py` | Seeds Condition B cases onto a Marcus board, writes the ground-truth manifest |
-| `dev-tools/experiments/runners/tow_condition_a.py` | Condition A: each engine alone |
-| `dev-tools/experiments/runners/tow_condition_c.py` | Condition C: verifier-only control |
-| `dev-tools/experiments/runners/tow_checks.py` | The five deterministic checks (`decide_verdict`) |
-| `dev-tools/experiments/runners/tow_grader.py` | Label-blind grader, emits the preregistered rates |
-| `dev-tools/experiments/runners/tow_engines.py` | Engine adapters and the `--engines` keys |
-| `dev-tools/experiments/runners/tow_fetch.py` | The shared fetch cache used by B and C |
-| `dev-tools/experiments/runners/export_bundles.py` | Exports one audit bundle per case |
-| `dev-tools/experiments/runners/tow_finder.py`, `tow_verifier.py` | The finder and verifier pull-loop workers |
+| `extensions/citation_verifier/citation_verifier/runner.py` | Seeds Condition B cases onto a Marcus board over MCP, writes the ground-truth manifest |
+| `extensions/citation_verifier/citation_verifier/condition_a.py` | Condition A: each engine alone |
+| `extensions/citation_verifier/citation_verifier/condition_c.py` | Condition C: verifier-only control |
+| `extensions/citation_verifier/citation_verifier/checks.py` | The five deterministic checks (`decide_verdict`) |
+| `extensions/citation_verifier/citation_verifier/grader.py` | Label-blind grader, emits the preregistered rates |
+| `extensions/citation_verifier/citation_verifier/engines.py` | Engine adapters and the `--engines` keys |
+| `extensions/citation_verifier/citation_verifier/fetch.py` | The shared fetch cache used by B and C |
+| `extensions/citation_verifier/citation_verifier/export_bundles.py` | Exports one audit bundle per case |
+| `extensions/citation_verifier/citation_verifier/finder.py`, `tow_verifier.py` | The finder and verifier pull-loop workers |
 | `python -m src.cli.approvals` | The approvals CLI a human uses to sign the sampled cases |
 
 ## The rules that keep it honest
@@ -129,6 +192,9 @@ python dev-tools/experiments/runners/tow_condition_c.py \
 ## Glossary
 
 - **Case:** one excerpt and the chain of tasks that answers it (find, verify, approve, synthesize).
+- **Decline reason:** every verify verdict records `decline_reason` in its checks: `opaque_redirect` (a search-grounding redirect wrapper whose robots policy forbids every agent), `robots_blocked`, `no_url` (the engine cited nothing), `address_blocked` (a URL the fetcher refuses on policy: non-http scheme, private or loopback address), `publisher_blocked` (HTTP 401, 403, 429, 451), `dead_link` (404, 410), `http_error`, `fetch_error` (no response), `empty_page` (a 2xx with no body), `excerpt_missing`, `syndicated_copy`, `publisher_mismatch`, `date_mismatch`, or `None` when verified.
+  Read declines net of `publisher_blocked`, `dead_link`, `opaque_redirect`, `no_url` and `address_blocked` when you want the verifier's own error rate rather than the web's or the engine's.
+- **Excerpt coverage:** the verify checks also record `excerpt_coverage` (share of the excerpt's words found on the page, in order) and `excerpt_longest_run`; the excerpt counts as present at coverage 0.85 with a run of eight words (half the excerpt when shorter), measured inside windows around the quoted run with punctuation ignored.
 - **Finder:** the agent that answers a question with a citation.
 - **Verifier:** the deterministic script that fetches the cited page and runs the five checks.
 - **Manifest:** the file the runner writes holding each case's ground truth and task ids, read only by the grader.
@@ -138,6 +204,9 @@ python dev-tools/experiments/runners/tow_condition_c.py \
 ## Data handling
 
 The dataset CSV, the manifests, and the raw audit bundles all contain the Tow excerpts and raw engine output. Never commit any of them. Keep every output under `~/marcus-experiments/`, never inside the repository. If you publish bundles, strip the excerpt text and raw engine prose first.
+The same rule covers test fixtures, documents, and web pages: not even a fragment of an excerpt, and not a ground-truth URL, because an agent that reads the source can decode anything a page encodes.
+Before committing, run `python dev-tools/experiments/runners/dataset_leak_scan.py` against your local dataset; it scans for excerpt fragments, encoded payloads, split URLs, and headlines, and reports file names only.
+The pre-commit hook `tow-dataset-leak-scan` runs it automatically whenever the dataset is present on your machine.
 
 ## Related
 

@@ -28,6 +28,8 @@ from src.core.error_framework import (
 from src.core.models import Priority, Task, TaskStatus
 from src.integrations.kanban_client_with_create import KanbanClientWithCreate
 
+pytestmark = pytest.mark.unit
+
 
 class TestKanbanClientWithCreate:
     """

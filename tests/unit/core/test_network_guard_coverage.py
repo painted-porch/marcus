@@ -25,6 +25,8 @@ import socket
 
 import pytest
 
+pytestmark = pytest.mark.unit
+
 
 def test_external_connection_is_blocked_without_a_unit_marker() -> None:
     """An unmarked test under tests/unit must still be guarded."""

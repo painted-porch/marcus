@@ -12,6 +12,8 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.integrations.nlp_task_utils import SafetyChecker, TaskType
 
+pytestmark = pytest.mark.unit
+
 
 def create_test_task(
     task_id: str,

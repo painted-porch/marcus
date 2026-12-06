@@ -8,6 +8,8 @@ from src.ai.validation.task_completeness_validator import TaskCompletenessValida
 from src.core.error_framework import BusinessLogicError, ErrorContext
 from src.core.models import Task
 
+pytestmark = pytest.mark.unit
+
 
 class TestTaskCompletenessValidator:
     """Test suite for TaskCompletenessValidator."""

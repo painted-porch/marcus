@@ -10,6 +10,8 @@ import pytest
 
 from src.config.marcus_config import MarcusConfig
 
+pytestmark = pytest.mark.unit
+
 
 class TestMarcusConfigEnvOverrides:
     """Test suite for environment variable overrides."""
@@ -403,3 +405,96 @@ class TestMarcusConfigEnvOverrides:
         # Should fall back to default port
         assert config.transport.http_port == 4298
         assert isinstance(config.transport.http_port, int)
+
+
+class TestAiEnabledOverride:
+    """``MARCUS_AI_ENABLED`` is the documented switch for ``ai.enabled``.
+
+    ``docs/source/reference/configuration-options.md`` names it, and a $0
+    check (the release checklist's Minecraft rehearsal, #942) relies on it to
+    start a server from a config whose ``ai.enabled`` is true and whose key
+    has been removed from the environment. The server's own config path
+    ignored it, so validation demanded the key and the server would not
+    start.
+    """
+
+    @pytest.fixture
+    def enabled_config(self, tmp_path: Path) -> Path:
+        """A config with AI on and its key read from an unset variable."""
+        path = tmp_path / "config_marcus.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "ai": {
+                        "provider": "anthropic",
+                        "enabled": True,
+                        "anthropic_api_key": "${UNSET_KEY_FOR_THIS_TEST}",
+                    }
+                }
+            )
+        )
+        return path
+
+    @pytest.mark.parametrize("value", ["false", "0", "no", "off", "FALSE"])
+    def test_a_false_value_turns_ai_off(
+        self, enabled_config: Path, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        """Every spelling of false turns AI off over the file's true."""
+        monkeypatch.setenv("MARCUS_AI_ENABLED", value)
+
+        config = MarcusConfig.from_file(str(enabled_config))
+
+        assert config.ai.enabled is False
+
+    def test_ai_off_by_environment_passes_validation_without_a_key(
+        self, enabled_config: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The server starts with AI off and no key, as the switch promises."""
+        monkeypatch.delenv("UNSET_KEY_FOR_THIS_TEST", raising=False)
+        monkeypatch.setenv("MARCUS_AI_ENABLED", "false")
+
+        config = MarcusConfig.from_file(str(enabled_config))
+
+        config.validate()
+
+    @pytest.mark.parametrize("value", ["true", "1", "yes", "on"])
+    def test_a_true_value_turns_ai_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        """Every spelling of true turns AI on over the file's false."""
+        path = tmp_path / "config_marcus.json"
+        path.write_text(json.dumps({"ai": {"enabled": False}}))
+        monkeypatch.setenv("MARCUS_AI_ENABLED", value)
+
+        config = MarcusConfig.from_file(str(path))
+
+        assert config.ai.enabled is True
+
+    def test_an_unknown_value_is_refused_by_name(
+        self, enabled_config: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A mistyped switch is an error, not a guess in either direction."""
+        monkeypatch.setenv("MARCUS_AI_ENABLED", "flase")
+
+        with pytest.raises(ValueError, match="MARCUS_AI_ENABLED"):
+            MarcusConfig.from_file(str(enabled_config))
+
+    def test_the_switch_applies_when_there_is_no_config_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The defaults a missing file falls back to obey the switch too."""
+        monkeypatch.setenv("MARCUS_AI_ENABLED", "false")
+
+        config = MarcusConfig.from_file(str(tmp_path / "absent.json"))
+
+        assert config.ai.enabled is False
+
+    def test_unset_leaves_the_file_in_charge(
+        self, enabled_config: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without the variable the file's value stands."""
+        monkeypatch.delenv("MARCUS_AI_ENABLED", raising=False)
+
+        config = MarcusConfig.from_file(str(enabled_config))
+
+        assert config.ai.enabled is True

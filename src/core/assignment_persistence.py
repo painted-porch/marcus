@@ -10,11 +10,12 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import aiofiles
 
 from src.core.event_loop_utils import EventLoopLockManager
+from src.core.paths import marcus_state_dir
 
 logger = logging.getLogger(__name__)
 
@@ -30,12 +31,15 @@ class AssignmentPersistence:
         ----------
             storage_dir
                 Directory for storing assignment data.
-                        Defaults to ./data/assignments/
+                        Defaults to ``$MARCUS_DATA_DIR/assignments``.
         """
         if storage_dir is None:
-            # Use absolute path to ensure it works regardless of working directory
-            marcus_root = Path(__file__).parent.parent.parent
-            storage_dir = marcus_root / "data" / "assignments"
+            # Beside the rest of Marcus's state, so two instances with
+            # different data directories do not share a worker roster.
+            # Resolving against the code checkout meant ADR-0012 O1's
+            # rehydration could hand one instance the other's
+            # registrations (issue #792).
+            storage_dir = marcus_state_dir() / "assignments"
         self.storage_dir = storage_dir
         self.storage_dir.mkdir(parents=True, exist_ok=True)
 
@@ -45,6 +49,33 @@ class AssignmentPersistence:
         # agent so they survive the assignment removal that recovery
         # performs.
         self.task_epochs_file = self.storage_dir / "task_epochs.json"
+        # Issue #730 baselines, keyed by TASK and agent so they survive the
+        # assignment removal that a completion performs. The merge of a
+        # task's commit range needs the baseline again on a retry, and by
+        # then the assignment row is gone.
+        self.task_baselines_file = self.storage_dir / "task_baselines.json"
+        # ADR-0012 D11 refused completions, keyed by TASK. Kept in
+        # Marcus's own state rather than on the board: only the sqlite
+        # provider round-trips ``source_context``, and a board refresh
+        # replaces cached task objects, so a board-only record is lost
+        # on Planka, GitHub and Linear (Codex P2 on PR #794).
+        self.refused_attempts_file = self.storage_dir / "refused_attempts.json"
+        # Issue #803 handoff provenance: which keys each upstream task
+        # contributed to each dependent's inputs. Kept here rather than
+        # on the board for the same reason as the refused attempts: the
+        # board row holds the merged inputs and nothing about who wrote
+        # which key, and a refresh replaces the cached task objects.
+        self.input_provenance_file = self.storage_dir / "input_provenance.json"
+        # Codex P2 on PR #807: Planka, GitHub and Linear never round-trip
+        # a task's ``inputs`` at all (their converters drop the field on
+        # both create and update), so treating ``get_task_by_id`` as the
+        # merge basis for the handoff silently discards everything on
+        # those providers — board-seeded inputs and every prior
+        # contribution alike. Same shape as ``refused_attempts_file``
+        # above, same fix: Marcus keeps its own durable record of the
+        # last inputs it committed for each dependent, independent of
+        # whether the board can echo it back.
+        self.committed_inputs_file = self.storage_dir / "committed_inputs.json"
 
         # In-memory cache
         self._assignments_cache: Dict[str, Dict[str, Any]] = {}
@@ -54,6 +85,14 @@ class AssignmentPersistence:
         # single mark happens to be in memory, destroying every other
         # task's high-water mark and re-opening the fence for all of them.
         self._task_epochs_loaded: bool = False
+        self._task_baselines_cache: Dict[str, Dict[str, str]] = {}
+        self._task_baselines_loaded: bool = False
+        self._refused_attempts_cache: Dict[str, List[Dict[str, Any]]] = {}
+        self._refused_attempts_loaded: bool = False
+        self._input_provenance_cache: Dict[str, Dict[str, List[str]]] = {}
+        self._input_provenance_loaded: bool = False
+        self._committed_inputs_cache: Dict[str, Dict[str, Any]] = {}
+        self._committed_inputs_loaded: bool = False
         self._lock_manager = EventLoopLockManager()
 
     @property
@@ -286,6 +325,438 @@ class AssignmentPersistence:
         async with aiofiles.open(tmp_path, "w") as f:
             await f.write(json.dumps(self._task_epochs_cache, indent=2))
         tmp_path.replace(self.task_epochs_file)
+
+    async def record_task_baseline(
+        self, task_id: str, worker_id: str, baseline_commit: str
+    ) -> None:
+        """
+        Record the commit a worker's task started from (issue #730).
+
+        Stored in ``task_baselines.json``, **deliberately separate from
+        the assignment rows**, for the same reason the epoch marks are:
+        a completion deletes the assignment row before the merge runs, so
+        a worker that is sent back to resolve a merge conflict and then
+        reports again would find no baseline and Marcus would fall back
+        to merging its whole branch — carrying work from a task whose
+        completion it had refused.
+
+        Keyed by task and then by worker, so two workers that held the
+        same task (a recovery) each keep their own starting point.
+
+        Parameters
+        ----------
+            task_id
+                The task the baseline belongs to.
+            worker_id
+                The worker that claimed it.
+            baseline_commit
+                The worker's branch tip at claim time.
+        """
+        async with self.lock:
+            self._ensure_task_baselines_loaded()
+            for_task = dict(self._task_baselines_cache.get(task_id) or {})
+            for_task[worker_id] = baseline_commit
+            self._task_baselines_cache[task_id] = for_task
+            await self._write_task_baselines()
+
+    async def get_task_baseline(self, task_id: str, worker_id: str) -> Optional[str]:
+        """
+        Read the commit a worker's task started from (issue #730).
+
+        Parameters
+        ----------
+            task_id
+                The task to look up.
+            worker_id
+                The worker whose starting point is wanted.
+
+        Returns
+        -------
+            The baseline commit, or None when none was recorded.
+        """
+        async with self.lock:
+            self._ensure_task_baselines_loaded()
+            baseline = (self._task_baselines_cache.get(task_id) or {}).get(worker_id)
+            return str(baseline) if baseline else None
+
+    def _ensure_task_baselines_loaded(self) -> None:
+        """Read the baseline store into the cache once. Caller holds the lock.
+
+        Synchronous for the same reason as the epoch store's loader: it
+        runs inside the lock on the write path and the file is small. A
+        corrupt store degrades to "no baseline", which merges the whole
+        branch — logged loudly, because that is the behaviour issue #730
+        exists to avoid.
+        """
+        if self._task_baselines_loaded:
+            return
+        self._task_baselines_loaded = True
+        if not self.task_baselines_file.exists():
+            return
+        try:
+            content = self.task_baselines_file.read_text()
+            loaded = json.loads(content) if content else {}
+            if isinstance(loaded, dict):
+                merged: Dict[str, Dict[str, str]] = {
+                    task: dict(agents)
+                    for task, agents in loaded.items()
+                    if isinstance(agents, dict)
+                }
+                for task, agents in self._task_baselines_cache.items():
+                    merged.setdefault(task, {}).update(agents)
+                self._task_baselines_cache = merged
+        except (json.JSONDecodeError, IOError, OSError) as e:
+            logger.error(
+                f"Failed to read task baselines from "
+                f"{self.task_baselines_file}: {e}. A completion that needs "
+                "its baseline will merge the whole branch instead of the "
+                "task's commit range (issue #730)."
+            )
+
+    async def _write_task_baselines(self) -> None:
+        """Persist the baselines. Caller holds the lock.
+
+        Temp file plus atomic rename, matching the other two stores: an
+        interrupted in-place write leaves a truncated file, and an empty
+        baseline store silently widens every later merge.
+        """
+        tmp_path = self.task_baselines_file.with_suffix(".json.tmp")
+        async with aiofiles.open(tmp_path, "w") as f:
+            await f.write(json.dumps(self._task_baselines_cache, indent=2))
+        tmp_path.replace(self.task_baselines_file)
+
+    async def record_input_provenance(
+        self, dependent_id: str, upstream_task_id: str, keys: List[str]
+    ) -> None:
+        """
+        Record which keys an upstream task contributed to a dependent.
+
+        Issue #803. The evidence handoff replaces the whole set of keys
+        attributed to the closing task, so a task closed twice cannot
+        leave a key from its first attempt standing in a dependent's
+        inputs. Which keys those are is the only part that needs
+        remembering, and the board cannot remember it: the row holds the
+        merged inputs and nothing about who wrote which key.
+
+        Keyed by dependent and then by upstream task, so two upstream
+        tasks feeding one dependent never clear each other's keys.
+
+        Parameters
+        ----------
+            dependent_id
+                The task whose inputs were written.
+            upstream_task_id
+                The task that closed and contributed the keys.
+            keys
+                The keys it contributed on this close.
+        """
+        async with self.lock:
+            self._ensure_input_provenance_loaded()
+            for_dependent = dict(self._input_provenance_cache.get(dependent_id) or {})
+            for_dependent[upstream_task_id] = sorted(set(keys))
+            self._input_provenance_cache[dependent_id] = for_dependent
+            await self._write_input_provenance()
+
+    async def get_input_provenance(
+        self, dependent_id: str, upstream_task_id: str
+    ) -> List[str]:
+        """
+        Read the keys an upstream task last contributed to a dependent.
+
+        Parameters
+        ----------
+            dependent_id
+                The task whose inputs to look up.
+            upstream_task_id
+                The upstream task whose contribution is wanted.
+
+        Returns
+        -------
+            The keys it contributed last time, or an empty list when
+            nothing was recorded. Empty makes the handoff behave exactly
+            as it did before issue #803, which is the right degradation:
+            it adds keys and clears nothing.
+        """
+        async with self.lock:
+            self._ensure_input_provenance_loaded()
+            recorded = (self._input_provenance_cache.get(dependent_id) or {}).get(
+                upstream_task_id
+            )
+            return [str(k) for k in recorded] if recorded else []
+
+    def _ensure_input_provenance_loaded(self) -> None:
+        """Read the provenance store into the cache once. Caller holds the lock.
+
+        A corrupt store degrades to "nothing recorded", which makes the
+        handoff additive again and lets a stale key survive a redo. That
+        is the #803 behaviour, so the failure is logged loudly rather
+        than passed over.
+        """
+        if self._input_provenance_loaded:
+            return
+        self._input_provenance_loaded = True
+        if not self.input_provenance_file.exists():
+            return
+        try:
+            content = self.input_provenance_file.read_text()
+            loaded = json.loads(content) if content else {}
+            if isinstance(loaded, dict):
+                merged: Dict[str, Dict[str, List[str]]] = {
+                    dependent: {
+                        upstream: [str(k) for k in keys]
+                        for upstream, keys in contributions.items()
+                        if isinstance(keys, list)
+                    }
+                    for dependent, contributions in loaded.items()
+                    if isinstance(contributions, dict)
+                }
+                for dependent, contributions in self._input_provenance_cache.items():
+                    merged.setdefault(dependent, {}).update(contributions)
+                self._input_provenance_cache = merged
+        except (json.JSONDecodeError, IOError, OSError) as e:
+            logger.error(
+                f"Failed to read handoff provenance from "
+                f"{self.input_provenance_file}: {e}. A task closed twice "
+                "may leave a key from its first attempt standing in a "
+                "dependent's inputs (issue #803)."
+            )
+
+    async def _write_input_provenance(self) -> None:
+        """Persist the provenance. Caller holds the lock.
+
+        Temp file plus atomic rename, matching the other three stores.
+        """
+        tmp_path = self.input_provenance_file.with_suffix(".json.tmp")
+        async with aiofiles.open(tmp_path, "w") as f:
+            await f.write(json.dumps(self._input_provenance_cache, indent=2))
+        tmp_path.replace(self.input_provenance_file)
+
+    async def record_committed_inputs(
+        self, dependent_id: str, inputs: Dict[str, Any]
+    ) -> None:
+        """
+        Record the full inputs a handoff just committed for a dependent.
+
+        Codex P2 on PR #807. Reading ``get_task_by_id`` as the handoff's
+        merge basis is correct on sqlite, which round-trips ``inputs``,
+        but Planka, GitHub and Linear never store the field at all — a
+        read always comes back empty on those providers, so using the
+        board alone would make every handoff after the first one
+        overwrite, rather than merge into, a dependent's inputs. This
+        durable snapshot is the provider-independent fallback: whatever
+        Marcus itself last wrote survives regardless of what the board
+        can echo back.
+
+        Parameters
+        ----------
+            dependent_id
+                The task whose inputs were written.
+            inputs
+                The complete merged inputs just written to that task.
+        """
+        async with self.lock:
+            self._ensure_committed_inputs_loaded()
+            self._committed_inputs_cache[dependent_id] = dict(inputs)
+            await self._write_committed_inputs()
+
+    async def get_committed_inputs(self, dependent_id: str) -> Dict[str, Any]:
+        """
+        Read the last inputs Marcus itself committed for a dependent.
+
+        Parameters
+        ----------
+            dependent_id
+                The task whose last committed inputs are wanted.
+
+        Returns
+        -------
+            The last full inputs dict a handoff wrote, or an empty dict
+            when nothing was recorded — the right degradation, since the
+            caller merges this with whatever the board returns and an
+            empty dict contributes nothing extra.
+        """
+        async with self.lock:
+            self._ensure_committed_inputs_loaded()
+            recorded = self._committed_inputs_cache.get(dependent_id)
+            return dict(recorded) if recorded else {}
+
+    def _ensure_committed_inputs_loaded(self) -> None:
+        """Read the committed-inputs store into the cache once.
+
+        Caller holds the lock. A corrupt store degrades to "nothing
+        committed," which falls back to the board alone — the #807
+        pre-fix behaviour for providers that round-trip ``inputs``, and
+        no worse than before this store existed for ones that don't.
+        """
+        if self._committed_inputs_loaded:
+            return
+        self._committed_inputs_loaded = True
+        if not self.committed_inputs_file.exists():
+            return
+        try:
+            content = self.committed_inputs_file.read_text()
+            loaded = json.loads(content) if content else {}
+            if isinstance(loaded, dict):
+                merged: Dict[str, Dict[str, Any]] = {
+                    dependent: dict(inputs)
+                    for dependent, inputs in loaded.items()
+                    if isinstance(inputs, dict)
+                }
+                for dependent, inputs in self._committed_inputs_cache.items():
+                    merged[dependent] = inputs
+                self._committed_inputs_cache = merged
+        except (json.JSONDecodeError, IOError, OSError) as e:
+            logger.error(
+                f"Failed to read committed handoff inputs from "
+                f"{self.committed_inputs_file}: {e}. On a provider that "
+                "does not round-trip 'inputs' (Planka, GitHub, Linear) "
+                "this may lose data this close contributed (issue #807)."
+            )
+
+    async def _write_committed_inputs(self) -> None:
+        """Persist the committed-inputs snapshot. Caller holds the lock.
+
+        Temp file plus atomic rename, matching the other stores.
+        """
+        tmp_path = self.committed_inputs_file.with_suffix(".json.tmp")
+        async with aiofiles.open(tmp_path, "w") as f:
+            await f.write(json.dumps(self._committed_inputs_cache, indent=2))
+        tmp_path.replace(self.committed_inputs_file)
+
+    async def record_refused_attempt(
+        self, task_id: str, attempt: Dict[str, Any]
+    ) -> List[Dict[str, Any]]:
+        """
+        Record a completion the ADR-0012 D11 fence refused.
+
+        Kept here, in Marcus's own state, because the board cannot be
+        relied on to hold it: only the sqlite provider round-trips
+        ``source_context``, and ``refresh_project_state`` replaces
+        cached task objects with freshly hydrated ones, so a board-only
+        record disappears on the next refresh. The reconciliation card
+        is opened from this record when a completion is finally
+        accepted, which can be much later.
+
+        Deduplicated by ``(agent_id, lease_epoch)``, so a displaced
+        session repeating its report adds nothing while a second
+        displaced session is kept.
+
+        Parameters
+        ----------
+            task_id
+                The contested task.
+            attempt
+                The refusal: agent id, branch, lease epoch, timestamp.
+
+        Returns
+        -------
+            Every refused attempt recorded for this task, oldest first.
+        """
+        async with self.lock:
+            self._ensure_refused_attempts_loaded()
+            recorded = [dict(a) for a in self._refused_attempts_cache.get(task_id, [])]
+            key = (attempt.get("agent_id"), attempt.get("lease_epoch"))
+            if not any(
+                (a.get("agent_id"), a.get("lease_epoch")) == key for a in recorded
+            ):
+                recorded.append(dict(attempt))
+            self._refused_attempts_cache[task_id] = recorded
+            await self._write_refused_attempts()
+            return [dict(a) for a in recorded]
+
+    async def mark_refused_attempts_reconciled(
+        self, task_id: str, card_id: str, attempts: List[Dict[str, Any]]
+    ) -> None:
+        """
+        Note which refused completions a reconciliation card covers.
+
+        Without this, a displaced session repeating its report after its
+        card has been completed opens a second card for the same
+        refusal, re-litigating a settled decision and possibly replacing
+        its outcome. A genuinely new refusal is still uncovered, so it
+        still gets a card.
+
+        Parameters
+        ----------
+            task_id
+                The contested task.
+            card_id
+                The reconciliation card now covering these attempts.
+            attempts
+                The attempts the card names, matched on agent and epoch.
+        """
+        covered = {(a.get("agent_id"), a.get("lease_epoch")) for a in attempts}
+        async with self.lock:
+            self._ensure_refused_attempts_loaded()
+            stored = self._refused_attempts_cache.get(task_id)
+            if not stored:
+                return
+            for record in stored:
+                if (record.get("agent_id"), record.get("lease_epoch")) in covered:
+                    record["reconciled_by"] = card_id
+            await self._write_refused_attempts()
+
+    async def get_refused_attempts(self, task_id: str) -> List[Dict[str, Any]]:
+        """
+        Read the completions the fence refused for a task.
+
+        Parameters
+        ----------
+            task_id
+                The task to look up.
+
+        Returns
+        -------
+            Every refused attempt, oldest first; empty when there were
+            none.
+        """
+        async with self.lock:
+            self._ensure_refused_attempts_loaded()
+            return [dict(a) for a in self._refused_attempts_cache.get(task_id, [])]
+
+    def _ensure_refused_attempts_loaded(self) -> None:
+        """Read the refusal store into the cache once. Caller holds the lock.
+
+        Synchronous for the same reason as the other two stores: it runs
+        inside the lock on the write path and the file is small. A
+        corrupt store degrades to "no refusals", which means a
+        reconciliation card is not opened — logged loudly, because the
+        refused work would then sit on its branch unmentioned.
+        """
+        if self._refused_attempts_loaded:
+            return
+        self._refused_attempts_loaded = True
+        if not self.refused_attempts_file.exists():
+            return
+        try:
+            content = self.refused_attempts_file.read_text()
+            loaded = json.loads(content) if content else {}
+            if isinstance(loaded, dict):
+                merged: Dict[str, List[Dict[str, Any]]] = {
+                    task: [dict(a) for a in attempts]
+                    for task, attempts in loaded.items()
+                    if isinstance(attempts, list)
+                }
+                for task, attempts in self._refused_attempts_cache.items():
+                    merged.setdefault(task, []).extend(attempts)
+                self._refused_attempts_cache = merged
+        except (json.JSONDecodeError, IOError, OSError) as e:
+            logger.error(
+                f"Failed to read refused completions from "
+                f"{self.refused_attempts_file}: {e}. A contested task may "
+                "complete without a reconciliation card, leaving the "
+                "refused work on its branch unmentioned (ADR-0012 D11)."
+            )
+
+    async def _write_refused_attempts(self) -> None:
+        """Persist the refusals. Caller holds the lock.
+
+        Temp file plus atomic rename, matching the other stores.
+        """
+        tmp_path = self.refused_attempts_file.with_suffix(".json.tmp")
+        async with aiofiles.open(tmp_path, "w") as f:
+            await f.write(json.dumps(self._refused_attempts_cache, indent=2))
+        tmp_path.replace(self.refused_attempts_file)
 
     async def remove_assignment(self, worker_id: str) -> None:
         """

@@ -15,7 +15,9 @@ Two subcommands:
 ``seed``
     Create the four tasks directly on a SQLite board file, wired with
     dependencies, typed with ``task_type``, ``inputs``, and
-    ``output_schema``. No decomposer, no planner model.
+    ``output_schema``, and register the board with its task-type
+    declaration (issue #941). No decomposer, no planner model. Run it
+    before starting the server, with the server's ``MARCUS_DATA_DIR``.
 
 ``drive``
     Register the four principals over HTTP MCP and walk the case end
@@ -43,8 +45,29 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT))
 
 from src.core.models import TaskStatus  # noqa: E402
+from src.core.project_registry import (  # noqa: E402
+    ProjectRegistry,
+    register_sqlite_board,
+)
 from src.integrations.providers.sqlite_kanban import SQLiteKanban  # noqa: E402
 from src.worker.inspector import Inspector  # noqa: E402
+
+#: The board's ADR-0013 K2 task-type declaration (issue #941).
+#:
+#: The kernel applies the evidence gate, the handoff and the self-check
+#: exclusion only to the card types the project declares; it used to apply
+#: them to ``find``, ``verify`` and ``synthesize`` by name, which this
+#: rehearsal relied on. Each card's own ``output_schema`` names its required
+#: fields, so ``required`` is empty here. ``approve`` stays undeclared: the
+#: approval rule is the kernel's own and never gated evidence.
+TASK_TYPE_REGISTRATIONS: Dict[str, Dict[str, Any]] = {
+    "find": {"evidence_schema": {"type": "object", "required": []}},
+    "verify": {
+        "evidence_schema": {"type": "object", "required": []},
+        "verifies_task_type": "find",
+    },
+    "synthesize": {"evidence_schema": {"type": "object", "required": []}},
+}
 
 EXCERPT = (
     "Collectively, they provided incorrect answers to more than "
@@ -109,8 +132,16 @@ class Checker:
             self.failures.append(name)
 
 
-async def seed(db_path: str, project_id: str) -> Dict[str, str]:
-    """Seed the four-task case onto a SQLite board.
+async def seed(
+    db_path: str, project_id: str, registry: "ProjectRegistry | None" = None
+) -> Dict[str, str]:
+    """Seed the four-task case onto a SQLite board and register it.
+
+    The board is registered under ``project_id`` with
+    :data:`TASK_TYPE_REGISTRATIONS`, through the kernel's own
+    ``register_sqlite_board``, so the kernel applies the rules ``drive``
+    checks. The registry is the one under ``MARCUS_DATA_DIR``: seed
+    before starting the server, with the same data directory.
 
     Parameters
     ----------
@@ -119,6 +150,8 @@ async def seed(db_path: str, project_id: str) -> Dict[str, str]:
     project_id : str
         Project id every task carries; agents register with the same
         id so GH-388 scoping admits them.
+    registry : ProjectRegistry | None
+        Injected in tests; defaults to Marcus's file-backed registry.
 
     Returns
     -------
@@ -205,6 +238,14 @@ async def seed(db_path: str, project_id: str) -> Dict[str, str]:
         }
     )
     await board.disconnect()
+    await register_sqlite_board(
+        project_id,
+        db_path,
+        name="SOR Rehearsal",
+        tags=["sor-rehearsal"],
+        registry=registry,
+        task_type_registrations=TASK_TYPE_REGISTRATIONS,
+    )
 
     ids = {
         "find": find.id,

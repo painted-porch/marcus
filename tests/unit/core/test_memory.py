@@ -14,6 +14,8 @@ from src.core.memory import AgentProfile, Memory, TaskOutcome, TaskPattern
 from src.core.models import Priority, Task, TaskStatus
 from src.core.persistence import Persistence, SQLitePersistence
 
+pytestmark = pytest.mark.unit
+
 
 class TestTaskOutcome:
     """Test suite for TaskOutcome dataclass"""

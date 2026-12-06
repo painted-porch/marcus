@@ -12,12 +12,50 @@ enabling agents to:
 """
 
 import logging
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from src.analysis.aggregator import ProjectHistoryAggregator
 from src.analysis.query_api import ProjectHistoryQuery
 
+if TYPE_CHECKING:
+    from src.core.models import Task
+
 logger = logging.getLogger(__name__)
+
+
+def _board_reader(state: Any) -> Any:
+    """Read a project's cards from that project's own board (issue #1024).
+
+    The project need not be the server's active one: the per-project
+    client is the one the lease system uses for the same reason.
+    """
+
+    async def read(project_id: str) -> Optional[List["Task"]]:
+        manager = getattr(state, "project_manager", None)
+        resolve = getattr(manager, "get_kanban_client_for_project", None)
+        if resolve is None:
+            return None
+        client = await resolve(project_id)
+        if client is None:
+            return None
+        cards: List["Task"] = await client.get_all_tasks()
+        return [
+            card
+            for card in cards
+            if getattr(card, "project_id", None) in (None, "", project_id)
+        ]
+
+    return read
+
+
+def _roster_reader(state: Any) -> Any:
+    """Read the ids of the agents registered to a project (issue #1024)."""
+
+    def read(project_id: str) -> List[str]:
+        mapping = getattr(state, "agent_project_map", None) or {}
+        return [agent for agent, project in mapping.items() if project == project_id]
+
+    return read
 
 
 async def query_project_history(
@@ -43,7 +81,10 @@ async def query_project_history(
         - "tasks": Find tasks (filters: status, agent_id, start_time, end_time)
         - "blocked_tasks": Find tasks with blockers
         - "task_dependencies": Get dependency chain (requires: task_id)
-        - "decisions": Find decisions (filters: task_id, agent_id, affecting_task_id)  # noqa: E501
+        - "decisions": Find decisions (filters: task_id, agent_id, affecting_task_id,
+          kind; ``kind="decision"`` leaves opinions and the primer out)
+        - "opinions": Opinions grouped by subject with the distinct-agent count
+          (filters: subject, kind, since); pagination is over subjects
         - "artifacts": Find artifacts (filters: task_id, artifact_type, agent_id)
         - "agent_history": Get agent history (requires: agent_id)
         - "agent_metrics": Get agent performance metrics (requires: agent_id)
@@ -68,8 +109,9 @@ async def query_project_history(
     Get project summary:
     >>> await query_project_history("proj123", "summary", state)
 
-    Find completed tasks:
-    >>> await query_project_history("proj123", "tasks", state, status="completed")
+    Find done tasks (``status`` is a board status: ``todo``,
+    ``in_progress``, ``done``, ``blocked`` or ``declined``):
+    >>> await query_project_history("proj123", "tasks", state, status="done")
 
     Find decisions by agent with pagination:
     >>> await query_project_history("proj123", "decisions", state, agent_id="agent1", limit=100, offset=0)  # noqa: E501
@@ -98,7 +140,11 @@ async def query_project_history(
         limit = min(limit, 10000)
 
         # Initialize aggregator and query API
-        aggregator = ProjectHistoryAggregator()
+        # The board and the roster are the truth for which tasks and agents
+        # a project has (issue #1024); the other sources are attached.
+        aggregator = ProjectHistoryAggregator(
+            board=_board_reader(state), roster=_roster_reader(state)
+        )
         query_api = ProjectHistoryQuery(aggregator)
 
         # Route to appropriate query method
@@ -178,25 +224,52 @@ async def query_project_history(
             }
 
         elif query_type == "decisions":
+            # Opinions and the project primer are decision rows too
+            # (``kind="assessment"`` and ``kind="objective"``), so a reader
+            # that wants the crew's decisions alone asks for
+            # ``kind="decision"`` (#880). Rows written before ``kind``
+            # existed are decisions, the field's default. No ``kind``
+            # keeps the mixed listing.
+            wanted_kind = filters.get("kind")
+
+            def _of_wanted_kind(rows: list[Any]) -> list[Any]:
+                if wanted_kind is None:
+                    return rows
+                return [
+                    r for r in rows if getattr(r, "kind", "decision") == wanted_kind
+                ]
+
             # Check which filter is provided
             if "task_id" in filters:
-                decisions = await query_api.find_decisions_by_task(
-                    project_id, filters["task_id"]
+                decisions = _of_wanted_kind(
+                    await query_api.find_decisions_by_task(
+                        project_id, filters["task_id"]
+                    )
                 )
             elif "agent_id" in filters:
-                decisions = await query_api.find_decisions_by_agent(
-                    project_id, filters["agent_id"]
+                decisions = _of_wanted_kind(
+                    await query_api.find_decisions_by_agent(
+                        project_id, filters["agent_id"]
+                    )
                 )
             elif "affecting_task_id" in filters:
-                decisions = await query_api.find_decisions_affecting_task(
-                    project_id, filters["affecting_task_id"]
+                decisions = _of_wanted_kind(
+                    await query_api.find_decisions_affecting_task(
+                        project_id, filters["affecting_task_id"]
+                    )
                 )
             else:
-                # No filter - get all decisions with pagination
+                # No row filter: the store pages, and when a kind is asked
+                # for it filters in the query so the page is cut from
+                # MATCHING rows. Filtering the returned page would not
+                # work: ``limit`` is a page limit, so a decision behind
+                # more opinions than a page holds would be permanently
+                # invisible at every offset (Codex on PR #881).
                 history = await query_api.get_project_history(
                     project_id,
                     decision_limit=limit,
                     decision_offset=offset,
+                    decision_kind=wanted_kind,
                 )
                 decisions = history.decisions
 
@@ -204,6 +277,26 @@ async def query_project_history(
                 "success": True,
                 "data": [d.to_dict() for d in decisions],
                 "count": len(decisions),
+                "pagination": {"limit": limit, "offset": offset},
+            }
+
+        elif query_type == "opinions":
+            # Deliberation layer B2: one entry per subject, counted by
+            # distinct agents, most corroborated first. Pagination pages
+            # over subjects, the unit a caller acts on.
+            entries = await query_api.summarize_subjects(
+                project_id,
+                subject=filters.get("subject"),
+                kind=filters.get("kind", "assessment"),
+                since=filters.get("since"),
+                window_minutes=filters.get("window_minutes"),
+            )
+            page = entries[offset : offset + limit]
+            return {
+                "success": True,
+                "data": page,
+                "count": len(page),
+                "total_subjects": len(entries),
                 "pagination": {"limit": limit, "offset": offset},
             }
 

@@ -49,6 +49,11 @@ Sessions pull `main` before starting each new card.
   all; gate cannot evaluate one session's work); clone-per-session (heavyweight;
   its real payoff is *remote* sessions — documented as the future for distributed
   pools).
+- **Implemented 2026-11-03.** The session script keeps one worktree and branch at
+`worktrees/<agent_id>` for the session's life and pulls `main` before each new card.
+"A new card" means the previous chore ended holding no task; a chore that ended still holding its task resumes on the tree as it stands, because pulling `main` under a half-finished card is the agent's decision.
+A pull that conflicts is aborted and left for the agent, which merges `main` itself as its contract says: the mechanical path never resolves (D2).
+This depends on the merge unit being one card (#730); without that, a branch spanning many cards is exactly how refused work reaches `main`.
 
 ### D2 — Merge home: hybrid — mechanical when clean, integrator card when not
 
@@ -62,6 +67,41 @@ spawns a board-visible integrator card** claimed by an intelligent session.
   need intelligence, it stops and escalates. Every merge is audited.
 - **Hard rule:** the mechanical path never resolves, rebases, or recovers. No
   intelligence in the dumb path, ever.
+- **Merge unit — one card, never one branch** *(added 2026-11-03, issue #730)*.
+D1 scopes the branch to the session, so "merge it" has to say what *it* is.
+The unit is the card: the changes between the branch tip captured when the card was claimed (its **baseline**) and the branch tip at completion.
+Marcus merges that range into `main` as a single commit and leaves the agent's individual commits on the session branch, named in the landing commit's message.
+- **Why the unit matters:** merging the whole branch would carry work Marcus
+  explicitly refused.
+A card whose completion the D11 fence rejects leaves its commits on the branch; the session's next accepted card would then land them in `main`, with nobody deciding that and the reconciliation card still open.
+Per-card merging keeps the accept/reject decision and the contents of `main` in agreement.
+- **The unit in practice is the card's footprint:** the files it changed between the baseline and its branch tip.
+Working from files rather than from commits is what makes an agent's own conflict resolution survive, because the content of its tree is taken as it stands and no intermediate state is reapplied.
+- **Two cases, decided by integration.** When the agent has already integrated the current `main` — the normal case, since the harness pulls before each card and the contract asks the agent to as well — its tree is strictly newer for everything it touched, so Marcus takes its version of the footprint with no merge and no possibility of conflict.
+When `main` has moved since that integration, the footprint is merged three-way against the common ancestor, with a binary-capable patch so an image in the footprint transfers.
+- **What counts as touched:** the paths every commit in the range touched, with rename detection off, plus the endpoint difference.
+The per-commit union catches a file the agent deliberately reverted to its claim-time content after integrating `main`, which an endpoint diff reads as untouched; rename detection off keeps both ends of a rename, or the source survives on `main`.
+A footprint path the agent's tree no longer has is deleted on `main`, because a three-way patch whose ancestor predates the file cannot express that — but only when the path existed at the baseline, so a path the task created and removed inside its own range never deletes another session's concurrent addition, and only when `main` has not changed it since, because a delete-versus-edit is a judgement call rather than a sweep.
+- **Rollback:** a conflicted landing restores `main` to exactly where it stood and hands the card back.
+Cleanup is restricted to the footprint: a repository-wide `git clean -fd` would delete untracked files that were already there and have nothing to do with the card.
+The agent's own `git merge main` then moves it into the first case, so a conflict is recoverable rather than a dead end.
+Marcus still never resolves.
+- **Named residual:** when a refused card and the current card changed the **same file**, the two are inseparable in that file's content — there is no version of the file holding this card's work without the earlier change. Marcus lands it rather than guessing, and D11's reconciliation card is where the refused card's fate is decided. A refused card's changes to *other* files stay out.
+- **Rejected:** branch-per-card (contradicts D1); replaying each commit
+  individually (reapplies intermediate states a later commit in the same range
+  already fixed, so a resolved card conflicts on its own history); building a
+  merge base from the baseline plus the agent's integrated `main` (those two
+  snapshots can conflict with each other, which reconstructs a conflicted
+  ancestor and rejects a resolution the agent had already made — found in
+  review of PR #790); quarantining rejected commits (Marcus rewriting an
+  agent's history is exactly the intelligence this path forbids).
+- **Conflict policy decided 2026-11-03: BLOCKED and re-report, not an integrator card.**
+This decision's own wording said "any conflict spawns a board-visible integrator card", and that is **not** what ships.
+A conflicted completion keeps marking the task BLOCKED with the conflict recorded, and the same agent resolves it and reports again (bug #651, PR #653).
+The reason is what the board claims: accepting the completion and deferring the merge to a card means the board says DONE while `main` lacks the work, and a downstream task can be claimed against a `main` that is missing its dependency.
+Marcus's value is that the board does not lie about `main`, so the gap is not reopened for convenience.
+The real weakness of BLOCKED is that the task depends on its original agent still being alive, and that is addressed by making the automatic rescue task-scoped (issue #796) rather than by loosening the board.
+- **Merge home, in practice:** one landing mechanism with two callers, the completion path and the recovery sweep, rather than merge code relocated into a separate home. That is what the epic's "remove merge execution from `report_task_progress`" item amounts to once #796 routes recovery through the same landing: the mechanical path exists once, is called twice, and never resolves in either.
 - **Rejected:** launcher-executes-all (a dumb ops layer inherits conflict
   resolution → rebuilds #700 elsewhere); integrator-card-always (every trivial
   merge waits for a session and burns tokens).
@@ -141,11 +181,29 @@ documented fleet future.
 
 ### D8 — Partial-work recovery: resume-by-instruction + checkpoint duty
 
-Keep the existing recovery handoff (next claimant merges the dead session's branch,
-reads progress notes and decisions, continues) — it survives D1 cleanly. Add a
+Keep the existing recovery handoff (next claimant picks up the dead session's
+committed work, reads progress notes and decisions, continues). Add a
 **checkpoint obligation** to the session contract: commit + log a decision at each
 meaningful unit, at minimum **every 20 minutes** (default; paired with D3's
 45-min silence timeout to satisfy the D11 ≥ 2× invariant).
+
+**Implemented 2026-11-03.** The duty reaches the agent in Marcus's own
+configured numbers, as an instruction layer on every task: commit at least
+every `checkpoint_cadence_minutes`, and know that `silence_timeout_minutes`
+of quiet is read as death and that only committed work can be handed over.
+The recovery handoff states the same cadence, so a claimant that finds no
+commits in the dead session's range knows the worker stopped before its
+first checkpoint rather than wondering what it missed.
+Compliance is **measured, never gated**, following D4: when a task lands,
+Marcus records how many commits its range held and the longest gap between
+them.
+A gate on self-reported virtue invites compliance theatre; the cadence is
+enforced by the D3 silence timeout, which cannot be gamed retroactively.
+
+**What is handed forward** *(corrected 2026-11-03, issue #730)*: the dead
+session's **commit range for this card**, not its branch.
+This decision originally said "merges the dead session's branch", which was true while one agent held one card and wrong under D1, where that branch also carries the session's other in-flight cards.
+The handoff names `<baseline>..marcus/<agent_id>` and tells the claimant to take that range; when no baseline was recorded it says so and asks the claimant to read the branch rather than swallow it.
 
 - **Why:** at coarse granularity, non-resumable death wastes hours. The checkpoint
   duty makes resumability a property of the work rather than luck — and it *is*
@@ -173,6 +231,11 @@ Shape-B gate, coordination experiments) keep full run semantics.
 
 - **Why:** the product vision is continuous operation; the research instrument
   needs runs. This split serves both without compromise.
+- **Landed 2026-11-03:** the `LiveExperimentMonitor`, the `start_experiment` /
+  `end_experiment` / `get_experiment_status` tools, the MLflow tracker and the
+  `EXPERIMENT_COMPLETE` response are deleted; `mlflow` is no longer a core
+  dependency. The board's drain verdict closes the cost-store run, and
+  `get_project_status` names the unfinished tasks for the launcher's report.
 
 ### D11 — False-recovery fencing: the two-robots-one-chore rule *(added 2026-07-06)*
 
@@ -305,6 +368,57 @@ actually happens — which is what the eventual design should be sized against.
 Kaia architecture review: Simon `f9c511c8`.
 Stop-rule record: Simon `07f37159`.
 
+#### D11 resolution (2026-11-03): the fence, at the resource
+
+The three gaps the amendment named are closed, in the order it required.
+
+**The contradiction is gone.** D3's liveness retune deleted the re-grant
+compensation, so "the agent's next report recreates the lease" no longer
+competes with "this agent is displaced".
+O1 also landed, so in-memory ownership is rehydrated on restart rather than
+being a fourth authority that starts empty.
+
+**The enforcement point is named: the resources.**
+The fence runs inside the completion path before the board's DONE write and
+before the merge into `main`, and it decides from the **durable epoch
+high-water mark** (`task_epochs.json`), not from in-memory ownership.
+A report carrying no epoch cannot be fenced by token and falls through to the
+ownership guard, which is the pre-D11 behaviour.
+
+**The merge resource is protected from the other end too**, by issue #730:
+a completion merges one task's commit range rather than the whole branch, so a
+fenced session's commits cannot ride into `main` on its next accepted task.
+The amendment called #730 "this one, observed from the other end"; both ends
+are now closed.
+
+**Nothing is discarded.** A fenced completion is recorded on the task
+(`source_context.refused_attempts`: the agent, its branch, its epoch and the
+time), and a board-visible reconciliation card at URGENT priority with no
+dependencies names every refused attempt alongside what is on `main`, leaving
+three outcomes open: keep what is on `main`, take a refused branch's work, or
+combine them. The card asks for a `log_decision` recording what was kept and
+why. That is what closes obligation **O3**.
+
+**The card is a decision task, not an implementation task.** It carries
+only a `reconciliation` label, and the commit gate skips it: one permitted
+outcome is keeping the work already on `main`, which changes no files, so a
+gate demanding commits would make the valid answer unreachable without
+manufacturing one.
+
+**The card waits for the replacement to finish.** It is opened when the fence
+fires on an already-finished task, and otherwise at the moment a completion
+for that task is accepted. Opened while the replacement is still working, it
+would send an agent — immediately, since it has no dependencies — to
+reconcile against an implementation that is not on `main` yet, and the
+replacement could then land and overwrite the recorded decision. A task
+recovered more than once displaces several sessions, and each refusal updates
+the card so no branch goes unmentioned.
+
+**Sizing.** Milestone A's acceptance run measured **0** collisions, so the
+fence is not responding to a measured rate: it closes a path that is rare by
+construction (the pinned dials) but not impossible, and whose failure is
+silent and expensive when it happens.
+
 ---
 
 ## Inherited obligations (review-found gaps — not choices)
@@ -314,7 +428,7 @@ only *after* going session-based. Each is assigned a home by this ADR:
 
 | # | Obligation | Lands in |
 |---|---|---|
-| O1 | `agent_status` / `agent_project_map` are never rehydrated on restart (leases are) — a restart would orphan every registered session (`server.py:200-201`; the raise is `task.py:5817`, not the cited `5150-5155`, and it is swallowed by `request_next_task`'s `except` at `task.py:3015` — so it surfaces as an ordinary failed poll that a long-lived session retries forever) | Phase 3 registration work (with D7's 1:1 scoping) |
+| O1 | `agent_status` / `agent_project_map` are never rehydrated on restart (leases are) — a restart would orphan every registered session (`server.py:200-201`; the raise is `task.py:5817`, not the cited `5150-5155`, and it is swallowed by `request_next_task`'s `except` at `task.py:3015` — so it surfaces as an ordinary failed poll that a long-lived session retries forever) | **Landed 2026-11-02** (epic #706 Milestone A): `registrations.json` beside the assignment store, rehydrated on the lazy path by `rehydrate_on_tool_call` on both transports and by `request_next_task`; `last_seen` TTL eviction (24h) that never evicts a live-lease holder; idempotent re-registration |
 | O2 | Cost attribution is keyed to the spawn-registry file + per-agent cwd — both deleted. Re-home the `(session → agent/run/project)` binding at register/claim time (`worker_ingester.py:24-27` and `:299-304`). **The spawn-registry half of this obligation does not exist** — no registry file is written anywhere, and `resolve_binding` has no in-repo implementation. The live consumer is **Cato** (`cato/backend/cost_ingest.py`), which requires the path shape `<experiment_dir>/worktrees/<agent_id>` and silently drops events otherwise. `task_id` is derived in-stream and is already session-safe; `run_id` is already `"unassigned"` on worker rows | Phase 3, per D9 |
 | O3 | The stale-completion guard assumes agents die on recovery; a falsely-recovered *live* session would have its coarse-task output discarded (`task.py:3865-3960`) | **Closed by D11** (epoch fencing + board-mediated reconciliation) |
 | O4 | ~~`max_renewals=10` / `stuck_task_threshold_renewals=5` flag healthy long tasks as stuck~~ — **premise false.** `stuck_task_threshold_renewals` is read by nothing; `max_renewals` only logs a warning and renews anyway. Deleting both is free and changes nothing about premature recovery — the mechanism that actually reclaims healthy long tasks is the progressive-timeout curve (`assignment_lease.py:1573-1594`) plus a second renewal curve at `:129-176` | **Deleted** — replaced by D3's budget ceiling |

@@ -37,6 +37,8 @@ from src.core.models import (
 )
 from src.marcus_mcp.server import MarcusServer
 
+pytestmark = pytest.mark.unit
+
 
 def selective_path_exists_for_config(return_value=False):
     """

@@ -19,6 +19,12 @@ from unittest.mock import Mock
 import pytest
 
 from src.core.models import Priority, Task, TaskStatus, WorkerStatus
+from src.core.persistence import MemoryPersistence, Persistence
+from src.marcus_mcp.coordinator.eligibility import (
+    LEGACY_REFUSALS_COLLECTION,
+    refusal_key,
+    refusals_collection,
+)
 from src.marcus_mcp.tools.audit_tools import export_case
 
 pytestmark = pytest.mark.unit
@@ -274,3 +280,174 @@ class TestExportCase:
         assert cost["agent_id"] == "finder-pplx-1"
         assert cost["task_id"] == "t-find"
         assert cost["input_tokens"] == 120
+
+    @pytest.mark.asyncio
+    async def test_a_reported_cost_carries_its_provenance(self, tmp_path: Path) -> None:
+        """Testimony is labelled as testimony in the bundle (#742).
+
+        A cost a worker reported with its progress is attested, not
+        metered, and the bundle must say so beside the numbers, along with
+        who relayed it and the worker's own price.
+        """
+        from types import SimpleNamespace
+
+        from src.cost_tracking.cost_store import CostStore
+        from src.cost_tracking.report_cost import record_report_cost
+
+        state = _closed_case_state()
+        store = CostStore(db_path=tmp_path / "costs.db")
+        record_report_cost(
+            SimpleNamespace(cost_store=store, agent_project_map={"finder-1": "p"}),
+            "finder-1",
+            "t-find",
+            [
+                {
+                    "seq": 1,
+                    "at": "2026-10-04T12:00:00Z",
+                    "provider": "anthropic",
+                    "model": "claude-haiku-4-5",
+                    "input_tokens": 120,
+                    "usd": 0.0382,
+                }
+            ],
+            accepted=True,
+        )
+        state.cost_store = store
+
+        bundle = await export_case(CASE, state)
+
+        cost = bundle["costs"][0]
+        assert (cost["basis"], cost["reported_by"], cost["reported_usd"]) == (
+            "attested",
+            "agent",
+            0.0382,
+        )
+
+
+def _verify_task_id(state: Mock) -> str:
+    """The case's verify task id, read from the fixture rather than assumed."""
+    return next(
+        t.id
+        for t in state.project_tasks
+        if t.task_type == "verify" and f"case:{CASE}" in (t.labels or [])
+    )
+
+
+def _persisted(agent_id: str, task_id: str, reason: str, count: int) -> Dict[str, Any]:
+    """One refusal record as the persistence layer would hold it."""
+    return {
+        "agent_id": agent_id,
+        "task_id": task_id,
+        "task_type": "verify",
+        "reason": reason,
+        "count": count,
+        "first_refused_at": "2026-10-14T01:00:00+00:00",
+        "last_refused_at": "2026-10-14T01:30:00+00:00",
+    }
+
+
+class TestRefusalsSurviveRestart:
+    """Test suite for refusals read back from persistence (issue #740).
+
+    The October 2026 full run exported 200 bundles with empty refusal
+    lists because the export ran after a server restart. A bundle must
+    carry persisted refusals when memory is empty, and a live server
+    must export the same list it does today.
+    """
+
+    @pytest.mark.asyncio
+    async def test_persisted_refusals_appear_when_memory_is_empty(self) -> None:
+        """After a restart the bundle still names who was refused and why."""
+        state = _closed_case_state()
+        state.eligibility_refusals = []
+        verify_id = _verify_task_id(state)
+        persistence = Persistence(backend=MemoryPersistence())
+        reason = "author of the claim under check"
+        await persistence.store(
+            refusals_collection(verify_id),
+            refusal_key("finder-pplx-1", verify_id, reason),
+            _persisted("finder-pplx-1", verify_id, reason, count=7),
+        )
+        await persistence.store(
+            refusals_collection("verify-other-case"),
+            refusal_key("finder-pplx-1", "verify-other-case", reason),
+            _persisted("finder-pplx-1", "verify-other-case", reason, count=2),
+        )
+        state.persistence = persistence
+
+        bundle = await export_case(CASE, state)
+
+        assert len(bundle["refusals"]) == 1
+        refusal = bundle["refusals"][0]
+        assert refusal["agent_id"] == "finder-pplx-1"
+        assert refusal["task_id"] == verify_id
+        assert refusal["count"] == 7
+        assert "_key" not in refusal
+
+    @pytest.mark.asyncio
+    async def test_live_and_persisted_refusals_merge_without_duplicates(self) -> None:
+        """The same refusal held in memory and on disk is one entry, highest count."""
+        state = _closed_case_state()
+        verify_id = _verify_task_id(state)
+        reason = "author of the claim under check"
+        state.eligibility_refusals = [
+            {
+                "agent_id": "finder-pplx-1",
+                "task_id": verify_id,
+                "task_type": "verify",
+                "reason": reason,
+                "count": 2,
+                "first_refused_at": "2026-10-14T01:10:00+00:00",
+                "last_refused_at": "2026-10-14T01:40:00+00:00",
+            }
+        ]
+        persistence = Persistence(backend=MemoryPersistence())
+        await persistence.store(
+            refusals_collection(verify_id),
+            refusal_key("finder-pplx-1", verify_id, reason),
+            _persisted("finder-pplx-1", verify_id, reason, count=5),
+        )
+        state.persistence = persistence
+
+        bundle = await export_case(CASE, state)
+
+        assert len(bundle["refusals"]) == 1
+        refusal = bundle["refusals"][0]
+        assert refusal["count"] == 5
+        assert refusal["first_refused_at"] == "2026-10-14T01:00:00+00:00"
+        assert refusal["last_refused_at"] == "2026-10-14T01:40:00+00:00"
+
+    @pytest.mark.asyncio
+    async def test_legacy_flat_collection_rows_are_exported_too(self) -> None:
+        """Refusals persisted by the first version (one flat collection) still export."""
+        state = _closed_case_state()
+        state.eligibility_refusals = []
+        verify_id = _verify_task_id(state)
+        reason = "author of the claim under check"
+        persistence = Persistence(backend=MemoryPersistence())
+        await persistence.store(
+            LEGACY_REFUSALS_COLLECTION,
+            refusal_key("finder-pplx-1", verify_id, reason),
+            _persisted("finder-pplx-1", verify_id, reason, count=4),
+        )
+        await persistence.store(
+            LEGACY_REFUSALS_COLLECTION,
+            refusal_key("finder-pplx-1", "verify-other-case", reason),
+            _persisted("finder-pplx-1", "verify-other-case", reason, count=1),
+        )
+        state.persistence = persistence
+
+        bundle = await export_case(CASE, state)
+
+        assert len(bundle["refusals"]) == 1
+        assert bundle["refusals"][0]["count"] == 4
+
+    @pytest.mark.asyncio
+    async def test_state_without_persistence_exports_memory_only(self) -> None:
+        """A server with no persistence layer behaves exactly as before."""
+        state = _closed_case_state()
+        state.persistence = None
+
+        bundle = await export_case(CASE, state)
+
+        assert len(bundle["refusals"]) == 1

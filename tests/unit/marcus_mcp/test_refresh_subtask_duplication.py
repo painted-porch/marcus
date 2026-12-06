@@ -16,6 +16,8 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.marcus_mcp.coordinator.subtask_manager import SubtaskManager
 
+pytestmark = pytest.mark.unit
+
 
 class TestRefreshSubtaskDuplication:
     """Test suite for subtask duplication fix."""

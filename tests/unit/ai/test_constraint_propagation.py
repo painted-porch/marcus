@@ -14,6 +14,8 @@ import pytest
 
 from src.ai.advanced.prd.advanced_parser import AdvancedPRDParser, PRDAnalysis
 
+pytestmark = pytest.mark.unit
+
 
 class TestConstraintPropagationToTaskDescriptions:
     """Test that constraints appear in generated task descriptions."""

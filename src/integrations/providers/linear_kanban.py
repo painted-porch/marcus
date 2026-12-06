@@ -4,11 +4,14 @@ Linear implementation of KanbanInterface.
 Uses Linear MCP Server to manage tasks and projects
 """
 
+import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from src.core.models import Priority, Task, TaskStatus
 from src.integrations.kanban_interface import KanbanInterface, KanbanProvider
+
+logger = logging.getLogger(__name__)
 
 
 class LinearKanban(KanbanInterface):
@@ -36,6 +39,14 @@ class LinearKanban(KanbanInterface):
         self.mcp_caller: Callable[..., Any] = mcp_func
         self.team_id: Optional[str] = config.get("team_id")
         self.project_id: Optional[str] = config.get("project_id")
+        # Issue #854: the registered ProjectConfig's own registry id,
+        # when this client was constructed from one (set by
+        # project_context_manager._build_provider_config). Takes
+        # priority over project_id (Linear's own id) when stamping a
+        # task's project_id -- see _linear_issue_to_task. None for a
+        # client built outside that path, which falls back to
+        # project_id exactly as before this existed.
+        self.registry_project_id: Optional[str] = config.get("registry_project_id")
 
     async def connect(self) -> bool:
         """Connect to Linear MCP Server."""
@@ -131,11 +142,18 @@ class LinearKanban(KanbanInterface):
                 for label in labels
             ]
 
-        # Map Linear state to TaskStatus
+        # Map Linear state to TaskStatus. Linear's own "type" is one of
+        # five fixed categories (backlog/unstarted/started/completed/
+        # canceled) and carries no information about which named state
+        # within that category an issue is in, so it alone cannot
+        # distinguish "Blocked" or "Declined" from an ordinary state in
+        # the same category. The state's own name is checked first for
+        # those two (#835); any other name falls back to the type map,
+        # unchanged from before.
         state = issue.get("state", {})
-        state_type = (
-            state.get("type", "backlog") if isinstance(state, dict) else "backlog"
-        )
+        state_name = (
+            (state.get("name") or "") if isinstance(state, dict) else ""
+        ).lower()
         status_map = {
             "backlog": TaskStatus.TODO,
             "unstarted": TaskStatus.TODO,
@@ -143,6 +161,20 @@ class LinearKanban(KanbanInterface):
             "completed": TaskStatus.DONE,
             "canceled": TaskStatus.DONE,
         }
+        # Exact match, not substring (Codex P2, round 1 on PR #839): a
+        # team's own state named e.g. "Unblocked" contains "blocked"
+        # as a substring, which previously misread an unstarted issue
+        # as BLOCKED -- and since task selection only considers TODO,
+        # that work became unclaimable.
+        if state_name == "declined":
+            status = TaskStatus.DECLINED
+        elif state_name == "blocked":
+            status = TaskStatus.BLOCKED
+        else:
+            state_type = (
+                state.get("type", "backlog") if isinstance(state, dict) else "backlog"
+            )
+            status = status_map.get(state_type, TaskStatus.TODO)
 
         # Parse dates
         created_at = issue.get("createdAt", "")
@@ -162,7 +194,7 @@ class LinearKanban(KanbanInterface):
             id=issue.get("id", ""),
             name=issue.get("title", "Untitled"),
             description=issue.get("description", ""),
-            status=status_map.get(state_type, TaskStatus.TODO),
+            status=status,
             priority=priority_map.get(linear_priority, Priority.MEDIUM),
             labels=labels,
             estimated_hours=issue.get("estimate", 0) or 8,
@@ -173,6 +205,15 @@ class LinearKanban(KanbanInterface):
             created_at=created_at,
             updated_at=updated_at,
             due_date=None,
+            # Codex P1, round 1 on PR #842: an issue carries no project
+            # id of its own in the fields this provider reads -- the
+            # client already scopes its own queries by self.project_id
+            # (the configured project). Issue #854: prefer the
+            # registered ProjectConfig's own registry id over
+            # Linear's own project_id when one was carried down at
+            # construction, since every K2-keyed lookup needs the
+            # registry one.
+            project_id=self.registry_project_id or self.project_id,
         )
 
     async def get_task_by_id(self, task_id: str) -> Optional[Task]:
@@ -236,6 +277,18 @@ class LinearKanban(KanbanInterface):
             }
             update_data["priority"] = priority_map.get(updates["priority"], "3")
 
+        # update_task never touched status at all (#835): DONE and
+        # IN_PROGRESS get their own workflow-state move through
+        # update_task_progress, but a terminal-failure status
+        # (BLOCKED, DECLINED) can only ever reach the board through
+        # this call, so it is included here directly rather than as a
+        # second round-trip through move_task_to_column.
+        status = updates.get("status")
+        if status == TaskStatus.BLOCKED:
+            update_data["status"] = "Blocked"
+        elif status == TaskStatus.DECLINED:
+            update_data["status"] = "Declined"
+
         result = await self.mcp_caller("linear.update_issue", update_data)
 
         if not result.get("issue"):
@@ -264,9 +317,23 @@ class LinearKanban(KanbanInterface):
             "done": "Done",
             "completed": "Done",
             "blocked": "Blocked",
+            "declined": "Declined",
         }
 
-        status_name = state_map.get(column_name.lower(), column_name)
+        status_name = state_map.get(column_name.lower())
+        if status_name is None:
+            # A column this provider has no mapping for must not
+            # silently report success by sending Linear a status name
+            # it will not recognize either. The caller trusts this
+            # return value to decide whether the status actually
+            # persisted.
+            logger.warning(
+                "[LinearKanban] move_task_to_column: no mapping for "
+                "column '%s' on issue %s; status was not persisted",
+                column_name,
+                task_id,
+            )
+            return False
 
         # Update issue with new status
         result = await self.mcp_caller(

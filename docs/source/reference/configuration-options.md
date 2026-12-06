@@ -42,7 +42,7 @@ Marcus searches for `config_marcus.json` in the following order (highest priorit
 | `project_name` | string | - | - | Project name (legacy) |
 | `board_name` | string | - | - | Board name (legacy) |
 | `auto_find_board` | boolean | false | - | Auto-discover board by name |
-| `single_project_mode` | boolean | true | - | Legacy single-project mode |
+| `single_project_mode` | boolean | true | - | Do not auto-discover or auto-create projects. The registry's active project is still the board served; the provider default is used only when the registry has no active project (#766) |
 
 ---
 
@@ -134,7 +134,7 @@ The simplest way to get started. No Docker, no external services.
 | Option | Type | Default | Env Override | Description |
 |--------|------|---------|--------------|-------------|
 | `ai.provider` | string | "openai" | `MARCUS_LLM_PROVIDER` | Provider: openai, anthropic, or local |
-| `ai.enabled` | boolean | true | `MARCUS_AI_ENABLED` | Enable/disable AI features globally |
+| `ai.enabled` | boolean | true | `MARCUS_AI_ENABLED` | Enable/disable AI features globally. When false the server builds no provider client and makes no provider call, including at startup; the startup log line `AI engine: enabled=... config=...` states the resolved file and key presence |
 | `ai.model` | string | - | `MARCUS_AI_MODEL` | Default model name |
 | `ai.anthropic_api_key` | string | - | `MARCUS_AI_ANTHROPIC_API_KEY` | Anthropic API key |
 | `ai.openai_api_key` | string | - | `MARCUS_AI_OPENAI_API_KEY` | OpenAI API key |
@@ -196,6 +196,8 @@ Features can be configured as boolean (simple) or object (advanced):
 | `hybrid_inference.cache_ttl_hours` | integer | 24 | ≥0 | Cache duration for AI results |
 | `hybrid_inference.require_component_match` | boolean | true | - | Require shared component for patterns |
 | `hybrid_inference.max_dependency_chain_length` | integer | 10 | ≥1 | Max dependency chain depth |
+| `hybrid_inference.max_tasks_for_inference` | integer | 200 | ≥1 | Largest task list implicit inference runs on; above it only explicit dependencies are used and a warning is logged |
+| `hybrid_inference.inference_time_budget_seconds` | float | 20.0 | >0 | Wall-clock budget for the CPU phases of inference (which run in a worker thread); when exceeded, explicit dependencies only |
 
 ### Presets
 
@@ -214,15 +216,16 @@ Use preset configurations:
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `task_lease.default_hours` | float | 2.0 | Default lease duration in hours |
-| `task_lease.max_renewals` | integer | 10 | Maximum times a lease can be renewed |
-| `task_lease.warning_hours` | float | 0.5 | Hours before expiry to show warning |
-| `task_lease.grace_period_minutes` | integer | 30 | Grace period after expiry |
-| `task_lease.renewal_decay_factor` | float | 0.9 | Lease duration multiplier per renewal |
-| `task_lease.min_lease_hours` | float | 1.0 | Minimum lease duration |
-| `task_lease.max_lease_hours` | float | 24.0 | Maximum lease duration |
-| `task_lease.stuck_threshold_renewals` | integer | 5 | Renewals before task considered stuck |
-| `task_lease.enable_adaptive` | boolean | true | Enable adaptive lease duration |
+| `task_lease.silence_timeout_minutes` | float | 45.0 | Minutes of MCP silence after which the agent is presumed dead (ADR-0012 D3) |
+| `task_lease.budget_multiplier` | float | 3.0 | Budget ceiling as a multiple of the task's estimate |
+| `task_lease.checkpoint_cadence_minutes` | float | 20.0 | Checkpoint interval; the silence timeout must be at least twice it |
+| `task_lease.default_hours` | float | 4.0 | Estimate used for the budget when a task has none |
+| `task_lease.warning_hours` | float | 0.0167 | Hours before expiry to show warning |
+| `task_lease.grace_period_minutes` | float | 1.0 | Grace period after expiry |
+| `task_lease.min_lease_hours` | float | 0.0 | Lower bound on the budget |
+| `task_lease.max_lease_hours` | float | 24.0 | Upper bound on the budget |
+| `task_lease.enable_adaptive` | boolean | true | Scale the budget by estimate, priority and complexity |
+| `task_lease.max_renewals`, `stuck_threshold_renewals`, `renewal_decay_factor`, `silence_multiplier` | | | Pre-D3 keys; accepted and ignored |
 
 ### Priority Multipliers
 
@@ -245,6 +248,18 @@ Adjust lease duration based on task complexity:
 | `task_lease.complexity_multipliers.complex` | 1.5 | 1.5× longer lease |
 | `task_lease.complexity_multipliers.research` | 2.0 | 2× longer lease |
 | `task_lease.complexity_multipliers.epic` | 3.0 | 3× longer lease |
+
+---
+
+## Registration
+
+**Keep the worker roster across restarts and bounded (ADR-0012 O1).**
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `registration.ttl_hours` | float | 24.0 | Hours of silence after which a worker's registration is evicted (never while it holds a live lease) |
+| `registration.sweep_interval_seconds` | float | 3600.0 | How often, at most, the eviction sweep runs |
+| `registration.touch_write_interval_seconds` | float | 60.0 | Minimum spacing between disk writes of `last_seen` per worker; every tool call is a touch |
 
 ---
 

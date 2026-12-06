@@ -23,9 +23,15 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 
 
 def get_log_directory() -> Path:
-    """Get the conversation log directory."""
-    # Use the same path as ConversationLogger
-    return MARCUS_ROOT / "logs" / "conversations"
+    """Get the conversation log directory.
+
+    The one the kernel writes to: ``<data dir>/logs/conversations``, where
+    the data directory is ``$MARCUS_DATA_DIR`` or ``<checkout>/data``
+    (issue #1024, kernel contract section 8).
+    """
+    from src.core.paths import marcus_logs_dir
+
+    return marcus_logs_dir() / "conversations"
 
 
 def get_projects() -> List[Dict[str, str]]:

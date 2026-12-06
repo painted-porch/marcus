@@ -9,6 +9,8 @@ import pytest
 
 from src.ttt2.board import Board, CellState, coords_to_position, position_to_coords
 
+pytestmark = pytest.mark.unit
+
 
 class TestCellState:
     """Test suite for CellState enum."""

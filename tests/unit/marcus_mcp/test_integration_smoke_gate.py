@@ -16,6 +16,7 @@ from __future__ import annotations
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -160,6 +161,32 @@ class TestProductSmokeGate:
 
 class TestReportTaskProgressIntegration:
     """End-to-end: report_task_progress forwards declared commands to the gate."""
+
+    @pytest.fixture(autouse=True)
+    def no_git_repository(self) -> Iterator[None]:
+        """Answer the git checks as git does for a folder that is not a repository.
+
+        ``tmp_path`` is not a repository, so the commit check returns None
+        (skip) and the merge returns None (nothing to merge). Stubbing them
+        keeps these tests from starting ``git`` (#1020); the git behaviour
+        itself is covered in ``tests/integration/marcus_mcp/``.
+
+        Yields
+        ------
+        None
+        """
+        with (
+            patch(
+                "src.marcus_mcp.tools.task._verify_agent_has_commits",
+                return_value=None,
+            ),
+            patch(
+                "src.marcus_mcp.tools.task._merge_agent_branch_to_main",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+        ):
+            yield
 
     @pytest.mark.asyncio
     async def test_non_integration_task_ignores_start_command(

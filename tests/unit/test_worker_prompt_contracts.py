@@ -1,19 +1,16 @@
 """
-Contract tests for the worker prompt files (Codex P1 on PR #720).
+Contract tests for the worker prompt (Codex P1 on PR #720).
 
-Marcus ships more than one worker prompt:
-
-* ``prompts/Agent_prompt.md`` — the CANONICAL, user-facing spec. The
-  README tells operators to copy this into every project directory, so
-  this is the prompt real users' agents run with.
-* ``dev-tools/experiments/templates/agent_prompt.md`` — the prompt the
-  experiment runner embeds for spawned agents.
-
-They drift silently: #719's severity contract was added to the
-experiment template only, so agents launched via the documented setup
-would still send the default ``medium`` for an impossible blocker and
-unexpectedly keep the task. These tests pin the behaviour-defining
-contracts in BOTH files so a future change to one surfaces the other.
+``prompts/Agent_prompt.md`` is the canonical, user-facing worker spec: the
+README tells operators to copy it into every project directory, so it is
+the prompt real users' agents run with. The experiment runner's one-task
+copy (``dev-tools/experiments/templates/agent_prompt.md``) drifted from it
+silently (#719's severity contract was added to one file only) and was
+deleted with the spawn-per-task runner (epic #706); the session launcher's
+sheet is ``dev-tools/experiments/templates/session_prompt.md``, pinned by
+``tests/unit/experiments/test_session_launcher.py``. These tests pin the
+behaviour-defining contracts of the canonical prompt, and the list below
+is where a second sheet goes if one is ever held to the same contract.
 """
 
 from pathlib import Path
@@ -24,11 +21,22 @@ pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CANONICAL_PROMPT = REPO_ROOT / "prompts" / "Agent_prompt.md"
-EXPERIMENT_PROMPT = (
+DELETED_ONE_TASK_PROMPT = (
     REPO_ROOT / "dev-tools" / "experiments" / "templates" / "agent_prompt.md"
 )
 
-ALL_PROMPTS = [CANONICAL_PROMPT, EXPERIMENT_PROMPT]
+ALL_PROMPTS = [CANONICAL_PROMPT]
+
+
+class TestOneTaskCopyStaysDeleted:
+    """The "EXACTLY ONE task then exit" sheet must not come back."""
+
+    def test_experiment_one_task_prompt_is_gone(self) -> None:
+        """Nothing reads it, and a second sheet is how contracts drift."""
+        assert not DELETED_ONE_TASK_PROMPT.exists(), (
+            "the one-task worker prompt was deleted with the spawn loop; "
+            "extend ALL_PROMPTS instead of reviving it"
+        )
 
 
 @pytest.mark.parametrize("prompt_path", ALL_PROMPTS, ids=lambda p: p.name)
@@ -131,3 +139,131 @@ class TestLeaseEpochContract:
         text = prompt_path.read_text().lower()
         assert "stale_epoch" not in text
         assert "reconciliation card" not in text
+
+
+class TestDrainSignalContract:
+    """Epic #706: the server's BOARD_DRAINED verdict is the only exit rule.
+
+    The canonical loop prompt must teach the worker to stop on the drain
+    signal and never on its own reading of the board.
+    """
+
+    def test_names_the_drain_signal(self) -> None:
+        """The prompt names BOARD_DRAINED and should_exit."""
+        text = CANONICAL_PROMPT.read_text()
+        assert "BOARD_DRAINED" in text
+        assert "should_exit" in text
+
+    def test_drain_means_exit_without_retry(self) -> None:
+        """On the signal the worker exits and does not request again."""
+        text = " ".join(CANONICAL_PROMPT.read_text().lower().split())
+        assert "do not retry" in text
+        assert "exit your work loop" in text
+
+    def test_worker_does_not_self_declare_completion(self) -> None:
+        """The old 'total == completed means done' rule is gone."""
+        text = " ".join(CANONICAL_PROMPT.read_text().lower().split())
+        assert "total_tasks == completed" not in text
+        assert "only the board_drained signal ends your loop" in text
+
+
+class TestGateUnavailableContract:
+    """A gate Marcus cannot run is Marcus's fault; the worker must not file a blocker."""
+
+    def test_names_the_parked_status(self) -> None:
+        """The canonical prompt names smoke_gate_unavailable."""
+        assert "smoke_gate_unavailable" in CANONICAL_PROMPT.read_text()
+
+    def test_says_wait_and_re_report_not_blocker(self) -> None:
+        """The instruction is to keep the task, wait, and re-report."""
+        text = " ".join(CANONICAL_PROMPT.read_text().lower().split())
+        assert "never file a blocker" in text
+        assert "re-report" in text
+
+
+SESSION_HEADER = (
+    REPO_ROOT / "dev-tools" / "experiments" / "templates" / "session_prompt.md"
+)
+
+
+class TestLoopContract:
+    """Epic #706: the canonical sheet is the one worker contract.
+
+    The deleted runner copy carried clauses the canonical sheet lacked; a
+    worker started by the documented setup never saw them. They live here
+    now, and the launcher's header only points at this file.
+    """
+
+    def test_registration_is_idempotent_and_repeated(self) -> None:
+        """Re-registering with the same agent_id is expected on every fresh start."""
+        text = " ".join(CANONICAL_PROMPT.read_text().lower().split())
+        assert (
+            "registering again with the same agent_id is expected and harmless" in text
+        )
+
+    def test_already_assigned_task_is_resumed(self) -> None:
+        """A worker that stopped mid-task continues it instead of asking anew."""
+        text = CANONICAL_PROMPT.read_text()
+        assert "ALREADY have a task assigned" in text
+
+    def test_redo_tool_is_on_the_allowlist(self) -> None:
+        """request_task_redo is a tool every worker may use."""
+        text = CANONICAL_PROMPT.read_text()
+        allow = text[text.index("You can only use these Marcus tools") :]
+        allow = allow[: allow.index("- You CANNOT")]
+        assert "request_task_redo" in allow
+
+    def test_redo_guidance_draws_the_glue_line(self) -> None:
+        """Redo is for another agent's wrong DONE task; glue is your own work."""
+        text = CANONICAL_PROMPT.read_text()
+        assert "REDO VS BLOCKER VS FIX-IN-PLACE" in text
+        assert "request_task_redo(agent_id, task_id, reason)" in text
+        assert "composition work, not a redo" in text
+        assert "fix it in place" in text
+
+    def test_redone_work_is_merged_before_reverification(self) -> None:
+        """Marcus merges the redo into main; the waiter must pull main first."""
+        text = " ".join(CANONICAL_PROMPT.read_text().split())
+        redo = text[text.index("REDO VS BLOCKER") :]
+        assert "git merge main --no-edit" in redo[: redo.index("Mechanical GLUE")]
+        assert "BEFORE you re-verify" in redo
+
+    def test_tdd_is_a_project_standard_not_a_how(self) -> None:
+        """Tests first, watched to fail, framework left to the agent."""
+        text = CANONICAL_PROMPT.read_text()
+        assert "PROJECT STANDARD: TDD" in text
+        assert "Write the tests FIRST" in text
+        assert "WATCH THEM FAIL" in text
+        assert "you pick the framework" in text
+
+    def test_both_harness_modes_are_named(self) -> None:
+        """The sheet works for a self-looping worker and a one-chore harness."""
+        text = CANONICAL_PROMPT.read_text()
+        assert "HARNESS MODES" in text
+        assert "ONE CHORE" in text
+        assert "request next task (go to a)" in text
+
+
+class TestSessionHeaderDefersToContract:
+    """The launcher's sheet is a header, not a second contract."""
+
+    def test_header_points_at_the_contract_files(self) -> None:
+        """Workers are told the contract is the instruction file in their cwd."""
+        text = SESSION_HEADER.read_text()
+        assert "CLAUDE.md" in text and "AGENTS.md" in text and "GEMINI.md" in text
+        assert "YOUR CONTRACT" in text
+
+    def test_header_does_not_restate_the_blocker_contract(self) -> None:
+        """Severity semantics live in one place; a copy here would drift again."""
+        text = SESSION_HEADER.read_text()
+        assert "ADVISORY" not in text
+        assert "TERMINAL" not in text
+        assert "fresh agent" not in text.lower()
+
+    def test_header_keeps_only_the_chore_mechanics(self) -> None:
+        """Identity, one chore, the two markers, and the exit rules."""
+        text = SESSION_HEADER.read_text()
+        assert "ONE CHORE" in text
+        assert ".marcus_session_done" in text
+        assert ".marcus_chore_done" in text
+        assert "{agent_id}" in text and "{workspace}" in text

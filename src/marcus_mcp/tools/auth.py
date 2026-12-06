@@ -73,6 +73,7 @@ ROLE_TOOLS = {
         "switch_project",  # Change active project
         "add_project",  # Add existing project
         "update_project",  # Modify project config
+        "unassign_task",  # Release a stranded or stuck assignment (#900)
         # Task context (read-only)
         "get_task_context",  # View task details
     ],
@@ -86,18 +87,18 @@ ROLE_TOOLS = {
         "report_task_progress",  # Update progress
         "report_blocker",  # Report issues
         "request_task_redo",  # Send failed completed work back (issue #627)
+        "request_task_decline",  # Terminal declined outcome (ADR-0013 K5)
         # Context and collaboration
         "get_task_context",  # Full task context
         "log_decision",  # Document choices
+        "give_opinion",  # Post an assessment to the board (deliberation layer)
         "log_artifact",  # Store outputs
+        "get_project_status",  # Read-only board status (worker contract)
+        "get_agent_status",  # Read-only own status (worker contract)
         # Project creation
         "create_project",  # NLP project creation
         # Scheduling and resource planning
         "get_optimal_agent_count",  # Calculate optimal agent count using CPM
-        # Experiment tracking
-        "start_experiment",  # Start live experiments
-        "end_experiment",  # Stop and finalize experiments
-        "get_experiment_status",  # Check experiment status
     ],
     "admin": [
         # Admins get all tools

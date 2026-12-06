@@ -8,17 +8,32 @@ This module contains tools for task operations in the Marcus system:
 - unassign_task: Manually unassign a task from an agent
 """
 
+import asyncio
+import inspect
 import json
 import logging
 import os
+import secrets
+import shutil
 import subprocess
 import threading
 import time
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.core.ai_powered_task_assignment import find_optimal_task_for_agent_ai_powered
+
+# Issue #629: claimability rules live in src/core/task_claimability.py so
+# the availability filter here and the gridlock detector share one rule
+# and cannot drift. Aliased to the module-local names used throughout
+# this file.
+from src.core.lease_invariants import (
+    DEFAULT_CHECKPOINT_CADENCE_MINUTES,
+    DEFAULT_SILENCE_TIMEOUT_MINUTES,
+)
 from src.core.models import (
+    DefectType,
     Priority,
     RecoveryInfo,
     Task,
@@ -26,15 +41,12 @@ from src.core.models import (
     TaskStatus,
     WorkerStatus,
 )
-
-# Issue #629: claimability rules live in src/core/task_claimability.py so
-# the availability filter here and the gridlock detector share one rule
-# and cannot drift. Aliased to the module-local names used throughout
-# this file.
+from src.core.task_claimability import COORDINATOR_ASSIGNEE, build_slug_to_id
 from src.core.task_claimability import deps_allow_claim as _deps_allow_claim
 from src.core.task_claimability import is_integration_task as _is_integration_task
 from src.core.task_claimability import phase_satisfied_by
 from src.core.task_classification import get_task_type
+from src.cost_tracking.report_cost import record_report_cost, resolve_report_run
 from src.integrations.behavior_evidence import (
     behavior_evidence_contract,
     has_behavior_contract,
@@ -42,7 +54,15 @@ from src.integrations.behavior_evidence import (
 )
 from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
-from src.marcus_mcp.utils import serialize_for_mcp
+from src.marcus_mcp.coordinator.agent_project import project_for_agent
+from src.marcus_mcp.coordinator.drain import compute_board_drain
+from src.marcus_mcp.coordinator.task_type_registration import (
+    injected_checks_for_task_type,
+    project_has_commit_based_recovery,
+    task_type_registration,
+)
+from src.marcus_mcp.tools.context import give_opinion
+from src.marcus_mcp.utils import safe_serialize_task, serialize_for_mcp
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +82,12 @@ _retry_tracker: Optional[Any] = None
 # in kanban and reintroduced the workflow stall the ceiling was
 # meant to prevent.
 MAX_VALIDATION_RETRIES = 3
+
+# Seconds an agent waits before re-reporting a completion that the smoke
+# gate could not evaluate because of a Marcus-side misconfiguration (the
+# task is parked, not rejected). Long enough for an operator to act, short
+# enough that every re-report keeps the lease alive under ADR-0012 D3.
+GATE_UNAVAILABLE_RETRY_SECONDS = 300
 _singleton_lock = threading.Lock()  # Thread-safe initialization
 
 
@@ -133,6 +159,34 @@ ADVISORY_SEVERITIES = frozenset({"low", "medium"})
 # would let a task ping-pong between TODO and blocked forever.
 MAX_BLOCKER_REPAIR_ATTEMPTS = 2
 _blocker_repair_agents: Dict[str, Set[str]] = {}
+# Issue #769: the distinct-agent ceiling above can never be reached when
+# the pool is smaller than it (one persistent agent is handed the same
+# task back forever, at an instruction-generation call and a blocker-
+# analysis call per loop). This is the second, agent-blind bound: the
+# total number of times a task may be re-offered after a give-up,
+# whoever gives up. It is deliberately NOT a snapshot of who is
+# registered right now, because the spawn-per-task runner also shows a
+# single agent at give-up time and a snapshot rule would kill lanes that
+# the next spawned agent would have repaired (#722).
+MAX_BLOCKER_REPAIR_REQUEUES = 3
+_blocker_repair_requeues: Dict[str, int] = {}
+# The lease epoch (ADR-0012 D11 fencing token) whose terminal give-up has
+# already been accepted, per task. A terminal report is accepted once per
+# assignment: concurrent duplicates of the same give-up all pass the live-
+# lease check (the lease is released only after the board write), so
+# without this four overlapping reports could spend the whole budget on one
+# real give-up (Codex P2 on PR #770).
+_blocker_repair_consumed_epoch: Dict[str, int] = {}
+
+# Tasks whose completed report is currently inside the validation gate.
+# The MCP transport can re-send a slow report_task_progress(completed)
+# call after a reconnect, so two reports for the same task reach the gate
+# concurrently -- before the first marks the task DONE. The DONE guard in
+# the completed branch only catches duplicates that arrive AFTER
+# completion; this set catches the ones that OVERLAP an in-progress
+# validation. asyncio is single-threaded, so the check-and-add in
+# report_task_progress is atomic as long as no await separates them.
+_completion_in_flight: Set[str] = set()
 
 
 def _record_repair_attempt(task_id: str, agent_id: str) -> int:
@@ -175,6 +229,26 @@ def clear_repair_attempts(task_id: str) -> None:
         The task whose repair record should be reset.
     """
     _blocker_repair_agents.pop(task_id, None)
+    _blocker_repair_requeues.pop(task_id, None)
+    _blocker_repair_consumed_epoch.pop(task_id, None)
+
+
+def _record_repair_requeue(task_id: str) -> int:
+    """Count one more re-offer of ``task_id`` after a give-up; return the total.
+
+    Parameters
+    ----------
+    task_id : str
+        The task being requeued for repair.
+
+    Returns
+    -------
+    int
+        Total requeues so far for this task, across all agents.
+    """
+    total = _blocker_repair_requeues.get(task_id, 0) + 1
+    _blocker_repair_requeues[task_id] = total
+    return total
 
 
 async def _release_task_file_locks(state: Any, task_id: str, context: str) -> None:
@@ -213,6 +287,79 @@ async def _release_task_file_locks(state: Any, task_id: str, context: str) -> No
             context,
             release_err,
         )
+
+
+def _not_current_assignment_reply(
+    agent_id: str, task_id: str, verb: str
+) -> Dict[str, Any]:
+    """Build the reply for a stale/duplicate status report.
+
+    Issue #858, Codex P2: a report_task_progress("blocked") or
+    ("completed") call used to release coordination state
+    unconditionally on a lease-manager-level check alone -- which
+    passes for a task whose lease was already released (e.g. the SAME
+    task, reported again after the agent moved on). The release code
+    then cleared whatever the agent CURRENTLY holds, not the task
+    being reported: block A, claim B, re-report A blocked, and B's
+    hold got wiped by a report that was never about B. The fix is
+    this guard, checked before any release happens: the reported
+    task_id must be in the agent's current_tasks, or nothing is
+    released and this reply is returned instead.
+    """
+    return {
+        "success": False,
+        "status": "not_current_assignment",
+        "message": (
+            f"Task {task_id} is not {agent_id}'s current assignment "
+            f"anymore -- this looks like a stale or duplicate {verb} "
+            "report. No coordination state was changed."
+        ),
+    }
+
+
+def _agent_still_holds_task(state: Any, agent_id: str, task_id: str) -> bool:
+    """Check whether ``task_id`` is in ``agent_id``'s current_tasks.
+
+    False both when the agent holds a DIFFERENT task (the #858 bug)
+    and when the agent is not registered at all. Callers that want to
+    skip the check entirely for an unregistered agent check
+    ``agent_id in state.agent_status`` themselves first.
+    """
+    agent = state.agent_status.get(agent_id)
+    if agent is None:
+        return False
+    return any(t.id == task_id for t in agent.current_tasks)
+
+
+def _agent_holds_live_lease(state: Any, agent_id: str, task_id: str) -> bool:
+    """Check whether the lease manager confirms ``agent_id`` currently
+
+    holds ``task_id``, independent of ``current_tasks``.
+
+    Issue #858, Codex P2 round 3: ``current_tasks`` starts empty for a
+    worker restored after a server restart (``worker_from_record``;
+    ``MarcusServer._reconcile_registrations_with_leases`` can only
+    repopulate it from ``project_tasks``, which itself starts empty
+    until ``refresh_project_state`` runs). The lease manager, by
+    contrast, IS rebuilt from persistence on startup, which makes it
+    the authoritative source across a restart -- the same cold-cache
+    fallback the "completed" branch's own stale-completion guard
+    already uses (``report_task_progress``, the ``lease_holder_matches``
+    check). Without this, a legitimate first post-restart blocked
+    report from the real lease holder was rejected as a stale/duplicate
+    report by Guard 3.
+    """
+    if not (hasattr(state, "lease_manager") and state.lease_manager is not None):
+        return False
+    try:
+        lease = state.lease_manager.active_leases.get(task_id)
+        return lease is not None and getattr(lease, "agent_id", None) == agent_id
+    except Exception as lease_err:  # noqa: BLE001 - fail closed to the caller's guard
+        logger.warning(
+            f"Cold-cache lease lookup failed for {task_id}/{agent_id}: "
+            f"{lease_err}. Falling through to the current_tasks check."
+        )
+        return False
 
 
 def _repair_instructions(
@@ -288,26 +435,244 @@ def clear_blocker_attempts(task_id: str) -> None:
     _advisory_blocker_attempts.pop(task_id, None)
 
 
-def _capture_baseline_commit(assignment: "TaskAssignment", project_root: str) -> None:
-    """Snapshot the current git HEAD into the assignment for validation scoping.
+# Stamped into a reconciliation card's description so the fence can find
+# the card it already opened for a task (ADR-0012 D11).
+_RECONCILIATION_MARKER = "<!-- marcus:reconciles task {task_id} -->"
 
-    Stored on TaskAssignment.baseline_commit so that WorkAnalyzer can later
-    run ``git diff <baseline>..HEAD --name-only`` to collect only the files
-    this agent changed, rather than the entire merged worktree (issue #696).
+#: Label that identifies a reconciliation card. Its deliverable is a
+#: recorded decision rather than code, so the commit gate skips it.
+_RECONCILIATION_LABEL = "reconciliation"
+
+#: One lock per contested task around "find a card, else create one".
+#: Two overlapping refusals, or a refusal overlapping the replacement's
+#: acceptance hook, would otherwise both find nothing and both create a
+#: card, leaving two claimable cards deciding the same thing (Codex P2 on
+#: PR #794).
+_RECONCILIATION_LOCKS: Dict[str, asyncio.Lock] = {}
+_RECONCILIATION_LOCKS_GUARD = threading.Lock()
+
+#: One lock per DEPENDENT around the whole handoff sequence: read the
+#: provenance, replace the inputs, write the board or roll back, record
+#: the provenance. Without it the replacement is visible in shared
+#: memory while the board write is still in flight, so a second upstream
+#: closing concurrently can see a key the first has removed but not yet
+#: committed, claim it, and leave both owning it (Codex P2 on PR #807).
+_HANDOFF_LOCKS: Dict[str, asyncio.Lock] = {}
+_HANDOFF_LOCKS_GUARD = threading.Lock()
+
+
+def _handoff_lock(dependent_id: str) -> asyncio.Lock:
+    """Return the lock that serialises handoffs into one dependent.
+
+    Parameters
+    ----------
+    dependent_id : str
+        The task whose inputs are being written.
+
+    Returns
+    -------
+    asyncio.Lock
+        A lock unique to this dependent for the life of the process.
+    """
+    with _HANDOFF_LOCKS_GUARD:
+        lock = _HANDOFF_LOCKS.get(dependent_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            _HANDOFF_LOCKS[dependent_id] = lock
+        return lock
+
+
+def _reconciliation_lock(task_id: str) -> asyncio.Lock:
+    """Return the lock that serialises card creation for one task.
+
+    Parameters
+    ----------
+    task_id : str
+        The contested task.
+
+    Returns
+    -------
+    asyncio.Lock
+        A lock unique to this task for the life of the process.
+    """
+    with _RECONCILIATION_LOCKS_GUARD:
+        lock = _RECONCILIATION_LOCKS.get(task_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            _RECONCILIATION_LOCKS[task_id] = lock
+        return lock
+
+
+def _worktree_path_for_branch(repo_root: str, branch: str) -> Optional[str]:
+    """Find the worktree that currently has ``branch`` checked out.
+
+    The session's worktree path is a launcher convention, so asking git
+    is more reliable than rebuilding the path. ``git worktree list
+    --porcelain`` prints one block per worktree, with a ``branch
+    refs/heads/<name>`` line for any worktree that is not detached.
+
+    Parameters
+    ----------
+    repo_root : str
+        Any directory inside the repository.
+    branch : str
+        Branch name without the ``refs/heads/`` prefix.
+
+    Returns
+    -------
+    Optional[str]
+        Filesystem path of the worktree holding ``branch``, or None when
+        no worktree has it checked out (or git is unavailable).
+    """
+    try:
+        listing = subprocess.run(
+            ["git", "worktree", "list", "--porcelain"],
+            capture_output=True,
+            text=True,
+            cwd=repo_root,
+            timeout=5,
+        )
+        if listing.returncode != 0:
+            return None
+        current: Optional[str] = None
+        for line in listing.stdout.splitlines():
+            if line.startswith("worktree "):
+                current = line[len("worktree ") :].strip()
+            elif line.startswith("branch "):
+                ref = line[len("branch ") :].strip()
+                if ref == f"refs/heads/{branch}" and current:
+                    return current
+        return None
+    except Exception as exc:  # noqa: BLE001 - never fail a claim over this
+        logger.debug(f"Could not list worktrees in {repo_root}: {exc}")
+        return None
+
+
+def _commit_exists(repo: Any, rev: str) -> bool:
+    """Report whether ``rev`` resolves to a commit in ``repo``.
+
+    Used before scoping anything to a baseline: a sha that git cannot
+    resolve (a stale record, a rewritten branch) must degrade to
+    branch-level behaviour rather than silently matching nothing.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path) to run git in.
+    rev : str
+        Revision to resolve.
+
+    Returns
+    -------
+    bool
+        True when ``rev`` names a commit object in this repository.
+    """
+    try:
+        probe = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return probe.returncode == 0 and bool(probe.stdout.strip())
+    except Exception:  # noqa: BLE001 - treat git trouble as "unknown"
+        return False
+
+
+def _card_commit_range(
+    repo: Any, branch: str, baseline_commit: str
+) -> Optional[List[str]]:
+    """List the commits this card added to ``branch``, oldest first.
+
+    The range is "reachable from the branch, but from neither the
+    baseline nor ``main``". Excluding ``main`` keeps already-merged work
+    out of the replay; excluding the baseline keeps every card the
+    session worked on **before** this one out of it, which is the whole
+    point of issue #730.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path) to run git in.
+    branch : str
+        The session's branch, ``marcus/{agent_id}``.
+    baseline_commit : str
+        Branch tip captured when the card was claimed.
+
+    Returns
+    -------
+    Optional[List[str]]
+        Commit shas in apply order, possibly empty. None means the range
+        could not be computed (unresolvable baseline or a git failure),
+        so the caller should fall back to a branch-level merge.
+    """
+    if not _commit_exists(repo, baseline_commit):
+        return None
+    try:
+        listing = subprocess.run(
+            [
+                "git",
+                "rev-list",
+                "--reverse",
+                "--topo-order",
+                branch,
+                "--not",
+                baseline_commit,
+                "main",
+            ],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if listing.returncode != 0:
+            return None
+        return listing.stdout.split()
+    except Exception:  # noqa: BLE001 - caller falls back
+        return None
+
+
+def _capture_baseline_commit(
+    assignment: "TaskAssignment",
+    project_root: str,
+    agent_id: Optional[str] = None,
+) -> None:
+    """Snapshot the session's branch tip into the assignment.
+
+    The baseline marks where this card's work starts. It scopes two
+    things: the ``git diff <baseline>..HEAD`` delta ``WorkAnalyzer``
+    validates (issue #696) and, since issue #730, the commit range
+    Marcus merges into ``main`` on completion.
+
+    The snapshot is taken **in the agent's own worktree** when one
+    exists. ``main`` moves whenever another session's card merges, so a
+    baseline read from the main repo can point at a commit that is not
+    on this agent's branch at all — which would make the card's merge
+    range include other sessions' work or nothing at all.
 
     Parameters
     ----------
     assignment : TaskAssignment
-        The assignment object to update in-place
+        The assignment object to update in-place.
     project_root : str
-        Any directory inside the git repo to run git commands from
+        Any directory inside the git repo to run git commands from.
+    agent_id : Optional[str]
+        Agent claiming the task. Its branch is ``marcus/{agent_id}``;
+        when that branch is checked out in a worktree, HEAD is read
+        there instead of in ``project_root``.
     """
+    baseline_cwd = project_root
+    if agent_id:
+        worktree = _worktree_path_for_branch(project_root, f"marcus/{agent_id}")
+        if worktree:
+            baseline_cwd = worktree
     try:
         result = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
-            cwd=project_root,
+            cwd=baseline_cwd,
             timeout=5,
         )
         if result.returncode == 0:
@@ -325,6 +690,72 @@ def _capture_baseline_commit(assignment: "TaskAssignment", project_root: str) ->
         logger.warning(
             f"Could not capture baseline commit for task {assignment.task_id}: {exc}"
         )
+
+
+async def _baseline_commit_for_task(
+    state: Any,
+    agent_id: str,
+    task_id: str,
+) -> Optional[str]:
+    """Recover the baseline commit captured when this card was claimed.
+
+    Three sources, in order of authority:
+
+    1. the in-memory assignment, while it exists;
+    2. the persisted assignment row, which survives a Marcus restart;
+    3. the per-task baseline store, which survives the **assignment
+       release** a completion performs before it merges. Without this
+       third source, an agent sent back to resolve a merge conflict
+       would report again with no baseline and have its whole branch
+       merged — the very thing issue #730 closes (Codex P1 on PR #790).
+
+    A record pointing at a different task is ignored: a baseline from
+    another card would merge the wrong range.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    agent_id : str
+        Agent reporting completion.
+    task_id : str
+        The card being completed.
+
+    Returns
+    -------
+    Optional[str]
+        The baseline commit sha, or None when it cannot be recovered —
+        in which case callers fall back to branch-level behaviour.
+    """
+    assignment = getattr(state, "agent_tasks", {}).get(agent_id)
+    if assignment is not None and getattr(assignment, "task_id", None) == task_id:
+        baseline = getattr(assignment, "baseline_commit", None)
+        if baseline:
+            return str(baseline)
+
+    persistence = getattr(state, "assignment_persistence", None)
+    if persistence is None:
+        return None
+    try:
+        record = await persistence.get_assignment(agent_id)
+    except Exception as exc:  # noqa: BLE001 - never fail a completion
+        logger.debug(f"Could not read persisted assignment for {agent_id}: {exc}")
+        record = None
+    if record and record.get("task_id") == task_id:
+        baseline = (record.get("task_data") or {}).get("baseline_commit")
+        if baseline:
+            return str(baseline)
+
+    # The per-task store, which outlives the assignment row.
+    get_task_baseline = getattr(persistence, "get_task_baseline", None)
+    if get_task_baseline is None:
+        return None
+    try:
+        recorded = await get_task_baseline(task_id, agent_id)
+    except Exception as exc:  # noqa: BLE001 - never fail a completion
+        logger.debug(f"Could not read the baseline for task {task_id}: {exc}")
+        return None
+    return str(recorded) if recorded else None
 
 
 def _record_missing_verification_attempt(task_id: str) -> int:
@@ -396,6 +827,10 @@ def _escalate_missing_verifications_response(
         A new dict tagged terminal/escalated, remediation fields intact.
     """
     escalated = dict(smoke_response)
+    # Set success explicitly rather than inheriting it from the copied
+    # input: an escalation is always a refusal, and a caller that passes
+    # a payload lacking ``success`` must still get an explicit flag.
+    escalated["success"] = False
     escalated["status"] = "smoke_verification_escalated"
     escalated["error"] = "verifications_required_escalated"
     escalated["terminal"] = True
@@ -436,6 +871,10 @@ def _escalate_behavior_evidence_response(
         A new dict tagged terminal/escalated, remediation fields intact.
     """
     escalated = dict(smoke_response)
+    # Set success explicitly rather than inheriting it from the copied
+    # input: an escalation is always a refusal, and a caller that passes
+    # a payload lacking ``success`` must still get an explicit flag.
+    escalated["success"] = False
     escalated["status"] = "smoke_verification_escalated"
     escalated["error"] = "behavior_evidence_escalated"
     escalated["terminal"] = True
@@ -451,10 +890,36 @@ def _escalate_behavior_evidence_response(
     return escalated
 
 
-# Task types whose completion requires typed evidence (issue #737).
-# The implement type is deliberately absent: it stays on the existing
-# smoke gate and behavior-evidence machinery above.
-EVIDENCE_REQUIRED_TASK_TYPES = frozenset({"find", "verify", "synthesize"})
+def _task_type_requires_typed_evidence(
+    task_type: str, state: Any, project_id: Optional[str]
+) -> bool:
+    """Decide whether a task type's completion must carry typed evidence.
+
+    True for any task type the project's ADR-0013 K2 declaration names:
+    a declaration entry existing is itself the statement "this type's
+    completion is evidence-gated", whatever the project calls it.
+    Issue #941 removed the kernel's built-in ``find``/``verify``/
+    ``synthesize`` fallback, so a type the project does not declare is
+    never gated, and the kernel knows no extension's type names.
+
+    Parameters
+    ----------
+    task_type : str
+        The candidate task's type.
+    state : Any
+        Marcus server state, passed through to the registration lookup.
+    project_id : Optional[str]
+        The candidate task's own project id (``task.project_id``), so
+        the registration resolved is that project's, matching
+        eligibility.py's identical fix for this same shape (#830).
+
+    Returns
+    -------
+    bool
+        True when the type is evidence-gated.
+    """
+    return task_type_registration(task_type, state, project_id) is not None
+
 
 # The one evidence field the board never hands to dependents: the
 # upstream agent's raw output. The audit bundle keeps it; the
@@ -471,8 +936,8 @@ def _typed_evidence_rejection(
 ) -> Dict[str, Any]:
     """Build the rejection for a typed completion without valid evidence.
 
-    Issue #737: a find, verify, or synthesize task cannot close
-    without the typed payload its ``output_schema`` requires. This is
+    Issue #737: a card of a declared task type cannot close without
+    the typed payload its schema requires. This is
     the structured refusal the agent receives, naming exactly the
     fields that are missing so the correction is mechanical.
 
@@ -548,6 +1013,10 @@ def _escalate_typed_evidence_response(
         A new dict tagged terminal/escalated, remediation intact.
     """
     escalated = dict(rejection)
+    # Set success explicitly rather than inheriting it from the copied
+    # input: an escalation is always a refusal, and a caller that passes
+    # a payload lacking ``success`` must still get an explicit flag.
+    escalated["success"] = False
     escalated["status"] = "evidence_rejection_escalated"
     escalated["error"] = "typed_evidence_escalated"
     escalated["terminal"] = True
@@ -571,10 +1040,11 @@ async def _apply_typed_evidence_gate(
 ) -> Optional[Dict[str, Any]]:
     """Refuse a typed completion whose evidence fails its contract.
 
-    Issue #737, step 4: when a find, verify, or synthesize task
-    reports ``completed``, its ``evidence`` must contain every field
-    the task's ``output_schema`` requires (with no schema, any
-    non-empty dict passes). The rejection names the missing fields.
+    Issue #737, step 4: when a card of a declared task type reports
+    ``completed``, its ``evidence`` must contain every field the card's
+    ``output_schema`` (or else the declaration's ``evidence_schema``)
+    requires; with neither, any non-empty dict passes. The rejection
+    names the missing fields.
     Repeated failure reuses the #677 retry ceiling
     (:func:`_record_behavior_evidence_attempt`): after
     ``MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS`` rejections the next one
@@ -597,10 +1067,27 @@ async def _apply_typed_evidence_gate(
         None when the completion may proceed; otherwise the rejection
         or terminal escalation dict to return to the agent.
     """
-    if task.task_type not in EVIDENCE_REQUIRED_TASK_TYPES:
+    project_id = getattr(task, "project_id", None)
+    if not _task_type_requires_typed_evidence(task.task_type, state, project_id):
         return None
 
-    required = list((task.output_schema or {}).get("required", []))
+    # The task's own output_schema (set at creation time) takes
+    # priority; a project's K2 registration's evidence_schema is the
+    # type-wide default for a registered type with no per-task schema
+    # of its own.
+    registration = task_type_registration(task.task_type, state, project_id)
+    schema = task.output_schema or ((registration or {}).get("evidence_schema") or {})
+    required = list(schema.get("required", []))
+    # ADR-0013 K4 (issue #847): a declared injected check is enforced
+    # here too, exactly as an output_schema's required field is -- the
+    # worker's evidence must carry a (non-empty) value under the
+    # check's own name, or the completion is rejected the same way a
+    # missing schema field already is. This is deliberately the ONLY
+    # enforcement point; no second gate exists for injected checks.
+    required += [
+        check["name"]
+        for check in injected_checks_for_task_type(task.task_type, state, project_id)
+    ]
     evidence_missing = not evidence
     if evidence_missing:
         missing = required
@@ -642,11 +1129,39 @@ async def _apply_typed_evidence_gate(
 
 APPROVE_TASK_TYPE = "approve"
 
-# Task types whose accepted evidence is written to the record (the
-# audit bundle reads it from the completed task's source_context).
 # Approve is recorded but not evidence-gated: the human's decision is
-# the approval; a payload is kept when provided.
-EVIDENCE_RECORDED_TASK_TYPES = EVIDENCE_REQUIRED_TASK_TYPES | {APPROVE_TASK_TYPE}
+# the approval; a payload is kept when provided. It is the one task type
+# the kernel names, because the approval rule is the kernel's own
+# (only a human principal may close one).
+
+
+def _task_type_is_evidence_recorded(
+    task_type: str, state: Any, project_id: Optional[str]
+) -> bool:
+    """Decide whether a task type's accepted evidence hands off to dependents.
+
+    True for an approval card, or for any task type the project's
+    ADR-0013 K2 declaration names -- the same rule as
+    :func:`_task_type_requires_typed_evidence`, kept as a separate check
+    because ``approve`` is recorded without being evidence-gated.
+
+    Parameters
+    ----------
+    task_type : str
+        The candidate task's type.
+    state : Any
+        Marcus server state, passed through to the registration lookup.
+    project_id : Optional[str]
+        The candidate task's own project id (``task.project_id``).
+
+    Returns
+    -------
+    bool
+        True when accepted evidence for this type is handed off.
+    """
+    if task_type == APPROVE_TASK_TYPE:
+        return True
+    return task_type_registration(task_type, state, project_id) is not None
 
 
 def _apply_approval_gate(
@@ -748,27 +1263,217 @@ async def _handoff_evidence_to_dependents(
         for k, v in {**(task.inputs or {}), **evidence}.items()
         if k != RAW_EVIDENCE_FIELD
     }
+    persistence = getattr(state, "assignment_persistence", None)
     for dependent in getattr(state, "project_tasks", None) or []:
         if task.id not in (dependent.dependencies or []):
             continue
+        # SET REPLACEMENT, not a per-key merge (issue #803).
+        #
         # Existing keys win (Codex P1 on PR #739): a dependent's
         # board-seeded inputs must never be overwritten by a claim
-        # author's evidence, or a finder could ship its own excerpt
-        # and the verifier would check the attacker's text against
-        # the page. First write wins thereafter; legitimate chain
-        # keys never collide by construction.
-        dependent.inputs = {**payload, **(dependent.inputs or {})}
-        try:
-            await state.kanban_client.update_task(
-                dependent.id, {"inputs": dependent.inputs}
+        # author's evidence, or a finder could ship its own excerpt and
+        # the verifier would check the attacker's text against the page.
+        # That rule stands, and everything below preserves it.
+        #
+        # What it rested on does not: its comment said "legitimate chain
+        # keys never collide by construction", which holds only while a
+        # task closes once. ``request_task_redo`` re-opens a DONE task
+        # and clears nothing downstream, so a second close collides with
+        # the first by construction, first-write-wins keeps the
+        # superseded claim, and the verifier passes a value the author
+        # already corrected.
+        #
+        # So this close clears the keys THIS task contributed last time
+        # and writes its new set. Keys attributed to nobody (the
+        # board-seeded set) and keys another upstream task contributed
+        # are untouched, which is what keeps the security property
+        # exact. Replacing the set rather than overwriting key by key is
+        # what makes it correct when the evidence shape varies between
+        # rounds: a key present in the first close and absent from the
+        # second is removed rather than left standing, and the schema
+        # only pins the REQUIRED fields, so that case is reachable.
+        # Everything from here to the provenance write is one critical
+        # section per dependent (Codex P2 on PR #807). The steps are not
+        # individually unsafe; what is unsafe is another handoff
+        # observing the gap between the in-memory replacement and the
+        # board write that commits it.
+        async with _handoff_lock(dependent.id):
+            await _apply_handoff_to_dependent(
+                task, dependent, payload, persistence, state
             )
-        except Exception as handoff_err:  # noqa: BLE001 - keep memory copy
+
+
+async def _apply_handoff_to_dependent(
+    task: Task,
+    dependent: Task,
+    payload: Dict[str, Any],
+    persistence: Any,
+    state: Any,
+) -> None:
+    """Replace one dependent's keys from a closing task's payload.
+
+    Held under that dependent's handoff lock by the only caller.
+
+    REDESIGNED (Codex P2 on PR #807, fourth round). Three earlier rounds
+    kept the merge basis — the dependent's "before" inputs — on the
+    ``dependent`` object the caller passed in, which is captured from
+    ``state.project_tasks`` BEFORE this lock is ever acquired.
+    ``refresh_project_state`` (server.py, run on every
+    ``request_next_task`` poll) can swap that whole list with fresh
+    objects at any ``await`` point, including while this lock is held —
+    it has no idea the lock exists. A second handoff can then acquire
+    the very same lock, correctly, and still merge against a stale
+    pre-write snapshot of the dependent, because the object it was given
+    was fixed before the lock was ever requested. The lock serialised
+    *order*, not *data freshness*.
+
+    The fix is to never trust the in-memory object for the merge basis
+    at all. The dependent's current ``inputs`` are read fresh from the
+    kanban board itself, inside the lock, immediately before computing
+    and writing the replacement. ``refresh_project_state`` only ever
+    reads the board and never writes ``inputs``, so once the merge basis
+    is the board rather than an object a caller might be holding stale,
+    there is nothing left for a second, uncoordinated writer to race
+    against: the lock now owns the one thing both this function and a
+    concurrent refresh actually touch.
+
+    One consequence worth naming: there is no longer anything to roll
+    back on a failed write, because nothing is written to the in-memory
+    object speculatively before the board write succeeds. A failure
+    simply means the attempted change never reached the board; nothing
+    is mutated, and — matching every other handoff failure path in this
+    codebase (#737, #667 Fix 2) — it is logged and swallowed rather than
+    raised, so it can never strand or eject the agent whose completion
+    triggered it.
+
+    Codex P2, fifth round: treating the board as the ONLY merge basis
+    broke on Planka, GitHub and Linear, none of which round-trip
+    ``inputs`` at all — their converters drop the field on both create
+    and update, so ``get_task_by_id`` always comes back empty on those
+    providers. The merge basis is therefore the union of the board's
+    current row (authoritative on sqlite, and the only source of
+    board-seeded inputs anywhere) and Marcus's own durable
+    ``committed_inputs`` snapshot (authoritative regardless of provider,
+    since nothing else in the codebase ever writes a dependent's
+    ``inputs``). The snapshot wins on a key both sources have, since the
+    board's agreement with it is no guarantee on these three providers.
+
+    Parameters
+    ----------
+    task : Task
+        The task that just closed.
+    dependent : Task
+        The task whose inputs are being written. Used only for its
+        ``id``; its ``.inputs`` is never read, which is the point.
+    payload : Dict[str, Any]
+        The closing task's inputs and evidence, minus ``raw``.
+    persistence : Any
+        The provenance store, or ``None`` when the caller has none.
+    state : Any
+        Marcus server state, for the kanban client.
+    """
+    prior_keys: List[str] = []
+    if persistence is not None:
+        try:
+            prior_keys = await persistence.get_input_provenance(dependent.id, task.id)
+        except Exception as prov_err:  # noqa: BLE001 - degrade to additive
             logger.warning(
-                "[#737] Claim handoff: kanban write failed for dependent "
-                "%s (%s); the in-memory copy is applied and the next "
-                "refresh may lose it.",
+                "[#803] Handoff provenance unreadable for dependent %s "
+                "(%s); this close adds keys and clears none, so a "
+                "superseded value may survive.",
                 dependent.id,
-                handoff_err,
+                prov_err,
+            )
+
+    # The merge basis: the board's CURRENT row, fetched now, inside the
+    # lock — never the ``dependent`` object the caller captured before
+    # acquiring it. A missing board row degrades to "nothing to keep,"
+    # which is the behaviour an empty dependent would have given anyway.
+    try:
+        current = await state.kanban_client.get_task_by_id(dependent.id)
+        board_inputs = dict((current.inputs if current else {}) or {})
+    except Exception as read_err:  # noqa: BLE001 - never fail a close
+        logger.warning(
+            "[#807] Could not read dependent %s from the board (%s); "
+            "this close is skipped for it rather than risking a write "
+            "against an unknown prior state.",
+            dependent.id,
+            read_err,
+        )
+        return
+
+    # Codex P2, fifth round: the board alone is not authoritative on
+    # Planka, GitHub or Linear (see the docstring). Marcus's own durable
+    # snapshot of what it last committed fills that gap and wins ties,
+    # since those three providers can echo back nothing to disagree with.
+    committed_inputs: Dict[str, Any] = {}
+    if persistence is not None:
+        try:
+            committed_inputs = await persistence.get_committed_inputs(dependent.id)
+        except Exception as snap_err:  # noqa: BLE001 - degrade to board-only
+            logger.warning(
+                "[#807] Committed-inputs snapshot unreadable for "
+                "dependent %s (%s); falling back to the board alone, "
+                "which loses prior contributions on providers that "
+                "don't round-trip inputs.",
+                dependent.id,
+                snap_err,
+            )
+
+    before = {**board_inputs, **committed_inputs}
+    kept = {k: v for k, v in before.items() if k not in prior_keys}
+    new_inputs = {**payload, **kept}
+    # Record what this close actually WROTE, not what it offered. A
+    # key the board seeded, or another upstream task contributed,
+    # beats this payload and stays in ``kept``; attributing it here
+    # would let the next close of this task clear a value it never
+    # owned, which would turn the #803 fix into a way around the
+    # very rule it preserves.
+    contributed = [k for k in payload if k not in kept]
+
+    try:
+        await state.kanban_client.update_task(dependent.id, {"inputs": new_inputs})
+    except Exception as handoff_err:  # noqa: BLE001 - never fail a close
+        logger.warning(
+            "[#737] Claim handoff: kanban write failed for dependent "
+            "%s (%s); nothing was written, so the board and the "
+            "in-memory copy stay in agreement.",
+            dependent.id,
+            handoff_err,
+        )
+        return
+
+    # The in-memory copy is refreshed as a courtesy for anything in
+    # THIS request that reads it synchronously afterward. It is no
+    # longer load-bearing for correctness: the next handoff into this
+    # dependent re-reads the board under the lock regardless of what
+    # this object says by then.
+    dependent.inputs = new_inputs
+
+    if persistence is not None:
+        try:
+            await persistence.record_input_provenance(
+                dependent.id, task.id, contributed
+            )
+        except Exception as prov_err:  # noqa: BLE001 - never fail a close
+            logger.warning(
+                "[#803] Handoff provenance write failed for dependent "
+                "%s (%s); a later re-close of %s may leave one of "
+                "these keys standing.",
+                dependent.id,
+                prov_err,
+                task.id,
+            )
+        try:
+            await persistence.record_committed_inputs(dependent.id, new_inputs)
+        except Exception as snap_err:  # noqa: BLE001 - never fail a close
+            logger.warning(
+                "[#807] Committed-inputs snapshot write failed for "
+                "dependent %s (%s); a provider that doesn't round-trip "
+                "inputs may lose this close's contribution on the next "
+                "handoff into this dependent.",
+                dependent.id,
+                snap_err,
             )
 
 
@@ -866,14 +1571,25 @@ def clear_validation_retry(task_id: str) -> None:
     clear_blocker_attempts(task_id)
 
 
-async def get_project_board_context(state: Any) -> Dict[str, Optional[str]]:
+async def get_project_board_context(
+    state: Any, agent_id: Optional[str] = None
+) -> Dict[str, Optional[str]]:
     """
-    Extract project and board context from state.
+    Extract project and board context for a conversation-log entry.
 
     Parameters
     ----------
     state : Any
         Marcus server state instance
+    agent_id : Optional[str]
+        The agent this context is being stamped for (ADR-0013 K6: the
+        agent's registration is the only source of the project for any
+        write; the server's active project -- whichever project a
+        human last switched to -- must never be a fallback, or an
+        agent's own log lines can be filed under a different project
+        on a multi-project server, the same defect #805 found in
+        ``log_decision``). ``None`` keeps the pre-K6 active-project
+        behavior, for callers with no agent in scope.
 
     Returns
     -------
@@ -889,25 +1605,31 @@ async def get_project_board_context(state: Any) -> Dict[str, Optional[str]]:
     }
 
     try:
-        # Get active project from registry
-        if hasattr(state, "project_registry") and state.project_registry:
-            active_project = await state.project_registry.get_active_project()
-            if active_project:
-                context["project_id"] = active_project.id
-                context["project_name"] = active_project.name
+        registry = getattr(state, "project_registry", None)
+        if registry:
+            project = None
+            if agent_id is not None:
+                owning_project_id = project_for_agent(agent_id, state)
+                if owning_project_id is not None:
+                    project = await registry.get_project(owning_project_id)
+            else:
+                project = await registry.get_active_project()
+            if project:
+                context["project_id"] = project.id
+                context["project_name"] = project.name
 
                 # Extract board_id from provider_config
-                provider_config = active_project.provider_config or {}
+                provider_config = project.provider_config or {}
 
-                if active_project.provider == "planka":
+                if project.provider == "planka":
                     context["board_id"] = provider_config.get("board_id")
                     # Board name might not be available, we could fetch it
                     # from kanban client if needed
-                elif active_project.provider == "github":
+                elif project.provider == "github":
                     # GitHub uses repo as the "board"
                     context["board_id"] = provider_config.get("repo")
                     context["board_name"] = provider_config.get("repo")
-                elif active_project.provider == "linear":
+                elif project.provider == "linear":
                     # Linear uses team_id and project_id
                     context["board_id"] = provider_config.get("team_id")
                     context["board_name"] = provider_config.get("team_id")
@@ -916,6 +1638,159 @@ async def get_project_board_context(state: Any) -> Dict[str, Optional[str]]:
         logger.debug(f"Error extracting project/board context: {e}")
 
     return context
+
+
+async def _response_project_for_task(task: Task, state: Any) -> Optional[Any]:
+    """Resolve the project a ``request_next_task`` response attributes to a task.
+
+    ADR-0013 K6 (issue #849): resolved from the TASK's own
+    ``project_id``, never the server's active project -- the same
+    shape #845 fixed for conversation-log context, a different field
+    in the same response block that PR left untouched. A legacy task
+    with no ``project_id`` at all falls back to the active project,
+    matching every other K2-keyed lookup's rule.
+
+    Issue #854: a plain ``get_project(task_project_id)`` lookup is
+    sufficient for every provider now, not just SQLite (GH-306).
+    Planka and Linear used to stamp ``Task.project_id`` from the
+    PROVIDER's own project id, which an earlier version of this
+    function bridged with a second lookup
+    (``get_project_by_provider_id``, PR #853); #854 retired that
+    bridge by making every kanban client carry its owning
+    ``ProjectConfig``'s registry id down at construction
+    (``project_context_manager._build_provider_config`` ->
+    ``registry_project_id`` -> ``KanbanClient``/``LinearKanban``), so
+    a task's ``project_id`` is always a registry key directly, the
+    same guarantee GH-306 already gave SQLite.
+
+    Parameters
+    ----------
+    task : Task
+        The task about to be offered to an agent.
+    state : Any
+        Marcus server state; only a real ``project_registry`` is
+        consulted.
+
+    Returns
+    -------
+    Optional[Any]
+        The owning ``ProjectConfig``, or ``None`` when there is no
+        project registry or nothing resolves.
+    """
+    if not (hasattr(state, "project_registry") and state.project_registry):
+        return None
+    task_project_id = getattr(task, "project_id", None)
+    if not task_project_id:
+        return await state.project_registry.get_active_project()
+
+    return await state.project_registry.get_project(task_project_id)
+
+
+async def _planner_cost_context(
+    state: Any,
+    *,
+    task: Optional[Task] = None,
+    agent_id: Optional[str] = None,
+) -> AbstractContextManager[Any]:
+    """Build a cost-attribution context for a run-time planner LLM call (#768).
+
+    Marcus makes several AI calls *while a project is running* -- it
+    generates a task's instructions when an agent requests work, analyzes
+    a reported blocker, and validates completed work. Each of those calls
+    spends tokens that must appear on the Cato cost dashboard attributed
+    to the right project and run. The attribution is carried by a
+    :class:`~src.cost_tracking.cost_recorder.PlannerContext`, which the
+    recorder reads when it writes a ``token_events`` row. This helper
+    resolves that context and returns it ready to use in a ``with``
+    block; the three run-time call sites wrap their AI call in it.
+
+    The project id is resolved by
+    :func:`src.marcus_mcp.handlers._resolve_project_for_cost`, the same
+    resolver the MCP request path uses, so a run-time call can never
+    attribute to a different project than its handler does. It checks, in
+    order, the task's own ``project_id``, the agent's registered project
+    (``state.agent_project_map``), then the server's selected / active
+    project.
+
+    The run id is the project's open setup run -- the row
+    ``create_project`` opened in the ``runs`` table and left open for the
+    duration of the project (see
+    :meth:`~src.cost_tracking.cost_store.CostStore.get_latest_open_run_for_project`).
+    Using that run means run-time spend lands on the same run as the
+    setup/decomposition spend, which is what Cato groups by. If a project
+    is resolvable but its open run is not (an edge case, e.g. the run was
+    already closed), the call is still attributed to the project with the
+    run id ``"unassigned"`` so the project total stays correct.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state. Supplies ``cost_store`` and the fields the
+        shared cost resolver reads (``agent_project_map`` and the
+        selected / active project).
+    task : Optional[Task]
+        The task the AI call is about, if any. Its ``project_id`` and
+        ``id`` seed the attribution.
+    agent_id : Optional[str]
+        The agent the call is being made on behalf of, if any.
+
+    Returns
+    -------
+    contextlib.AbstractContextManager
+        A context manager that pushes the resolved ``PlannerContext`` for
+        the duration of the ``with`` block, or a no-op
+        :func:`contextlib.nullcontext` when no project can be resolved
+        (the call then falls through to the ``'unassigned'`` bucket,
+        which is the honest default).
+    """
+    from src.cost_tracking.cost_recorder import PlannerContext, get_recorder
+
+    # 1. Resolve the project id. Reuse the one cost-attribution resolver the
+    #    MCP handler uses (explicit project_id -> agent_project_map ->
+    #    selected/active project) so this run-time context cannot drift from
+    #    the handler's (#768 review). Imported here, not at module scope,
+    #    to avoid a circular import: handlers imports this module's tools.
+    from src.marcus_mcp.handlers import _resolve_project_for_cost
+
+    project_id: Optional[str] = _resolve_project_for_cost(
+        {
+            "project_id": (
+                getattr(task, "project_id", None) if task is not None else None
+            ),
+            "agent_id": agent_id,
+        },
+        state,
+    )
+    if not project_id:
+        # No project to attribute against -- fall through to 'unassigned'
+        # so the attribution gap stays visible rather than being
+        # silently misassigned.
+        return nullcontext()
+
+    # 2. Resolve the run id -- the project's open setup run.
+    run_id = "unassigned"
+    cost_store = getattr(state, "cost_store", None)
+    if cost_store is not None:
+        try:
+            resolved_run = cost_store.get_latest_open_run_for_project(str(project_id))
+        except Exception:  # pragma: no cover - defensive, never break caller
+            resolved_run = None
+        if resolved_run:
+            run_id = resolved_run
+
+    # PlannerContext normalizes project_id to the canonical dashless form
+    # on construction, matching how the decomposition path records.
+    return get_recorder().planner_context(
+        PlannerContext(
+            run_id=run_id,
+            project_id=str(project_id),
+            # PlannerContext.agent_id is non-optional and defaults to
+            # 'planner' (Marcus's own LLM calls); keep that default when
+            # no agent is in scope.
+            agent_id=agent_id or "planner",
+            task_id=getattr(task, "id", None) if task is not None else None,
+        )
+    )
 
 
 def _get_task_type(task: Task) -> str:
@@ -1467,7 +2342,11 @@ async def _run_product_smoke_gate(
         ``None`` if verification passed. A rejection dict with
         ``success=False``, ``status="smoke_verification_failed"``,
         and a ``blocker`` payload if verification failed or both
-        ``verifications`` and ``start_command`` were missing.
+        ``verifications`` and ``start_command`` were missing. When the
+        gate itself cannot run (no usable ``project_root``), a parked
+        response with ``status="smoke_gate_unavailable"``,
+        ``operator_needed=True`` and ``retry_after_seconds``: the task
+        stays with the agent and an operator is alerted.
 
     Notes
     -----
@@ -1487,29 +2366,87 @@ async def _run_product_smoke_gate(
     # This is the same source of truth used by
     # ``_merge_agent_branch_to_main`` so the smoke gate sees the
     # same project root that the agent's git operations target.
-    # Helper: build a rejection dict for smoke-gate infrastructure failures.
-    # Integration tasks MUST be verifiable — "cannot run the gate" is a
-    # hard rejection, not a pass.  The caller's log-and-continue except
-    # clause is intentionally reserved for exceptions (programmer errors in
-    # the verification system), not for resolvable configuration failures
-    # such as a missing or misconfigured workspace state.
-    def _gate_unavailable(reason: str) -> Dict[str, Any]:
+    # Helper: PARK the task when the gate itself cannot run. Integration
+    # tasks MUST be verifiable, so "cannot run the gate" is never a pass
+    # (Codex P2-2), but it is not the agent's failure either: under
+    # Invariant #2 (v2) verification is Marcus's job, and a gate Marcus
+    # cannot run is Marcus's misconfiguration. The old response told the
+    # agent to "fix the workspace state" (it cannot) and the per-task
+    # instructions told it to file a blocker, so in the 2026-11-02
+    # calculator run two high blockers spent two of the lane's three repair
+    # requeues on a missing project_root. Now: the completion is refused
+    # with its own status, the task stays IN_PROGRESS with the lease
+    # intact, the agent is told to wait and re-report, and an operator is
+    # alerted with the exact key to fix. The caller's log-and-continue
+    # except clause stays reserved for exceptions (programmer errors in the
+    # verification system), not for resolvable configuration failures.
+    async def _gate_unavailable(reason: str) -> Dict[str, Any]:
+        project_id = getattr(getattr(state, "kanban_client", None), "project_id", None)
+        # Hold the lease outside the D3 budget while the operator acts:
+        # the wait is Marcus's time, not the agent's (Codex P2 on PR #775).
+        lease_manager = getattr(state, "lease_manager", None)
+        if lease_manager is not None:
+            try:
+                parked = lease_manager.park_for_operator(
+                    task.id, window_seconds=2 * GATE_UNAVAILABLE_RETRY_SECONDS
+                )
+                if inspect.isawaitable(parked):
+                    await parked
+            except Exception as park_error:  # noqa: BLE001 - never break the reply
+                logger.warning(
+                    f"Could not park the lease for {task.id} while the gate is "
+                    f"unavailable: {park_error}"
+                )
+        operator_action = (
+            f"Set provider_config.project_root for project {project_id or '?'} "
+            "in the project registry (data/marcus_state/projects.json, or the "
+            "project_root option of create_project) to the absolute path of "
+            "the workspace, then restart or re-select the project. Until then "
+            f"task {task.id} is parked with agent {agent_id}."
+        )
+        logger.error(
+            f"OPERATOR NEEDED: smoke gate unavailable for task {task.id} "
+            f"({reason}). {operator_action}"
+        )
+        log_event = getattr(state, "log_event", None)
+        if callable(log_event):
+            try:
+                log_event(
+                    "operator_needed",
+                    {
+                        "task_id": task.id,
+                        "agent_id": agent_id,
+                        "project_id": project_id,
+                        "reason": reason,
+                        "operator_action": operator_action,
+                        "source": "smoke_gate",
+                    },
+                )
+            except Exception:  # noqa: BLE001 - an alert must not break the reply
+                pass
         return {
             "success": False,
-            "status": "smoke_verification_failed",
+            "status": "smoke_gate_unavailable",
             "error": "smoke_gate_unavailable",
+            "operator_needed": True,
+            "retry_after_seconds": GATE_UNAVAILABLE_RETRY_SECONDS,
             "agent_id": agent_id,
             "task_id": task.id,
             "failure_summary": reason,
+            "operator_action": operator_action,
             "blocker": (
                 f"Marcus could not run the product smoke gate: {reason}. "
-                "Ensure the experiment runner has written workspace state "
-                "with a valid project_root before the integration task runs."
+                "This is a Marcus-side misconfiguration, not a defect in the "
+                "deliverable. " + operator_action
             ),
             "message": (
-                f"Marcus rejected this integration-task completion because "
-                f"the smoke gate could not be initialised: {reason}. "
-                "Fix the workspace state and re-report completion."
+                "Marcus could not run its own verification gate for this "
+                f"integration task: {reason}. This is NOT a problem with your "
+                "work and there is nothing in the workspace for you to fix. "
+                "Do NOT file a blocker and do NOT give the task up. Keep the "
+                f"task, wait {GATE_UNAVAILABLE_RETRY_SECONDS} seconds, and "
+                "re-report completion with the same evidence; an operator has "
+                "been alerted to fix the configuration."
             ),
         }
 
@@ -1524,14 +2461,14 @@ async def _run_product_smoke_gate(
                 f"PRODUCT SMOKE GATE: Failed to load workspace state "
                 f"for {task.id}: {ws_err}. Rejecting completion."
             )
-            return _gate_unavailable(f"workspace state load failed: {ws_err}")
+            return await _gate_unavailable(f"workspace state load failed: {ws_err}")
 
     if not project_root:
         logger.warning(
             f"PRODUCT SMOKE GATE: No project_root resolved for "
             f"{task.id}. Rejecting completion."
         )
-        return _gate_unavailable("project_root not found in workspace state")
+        return await _gate_unavailable("project_root not found in workspace state")
 
     project_root_path = _Path(project_root)
     if not project_root_path.is_dir():
@@ -1539,7 +2476,9 @@ async def _run_product_smoke_gate(
             f"PRODUCT SMOKE GATE: project_root {project_root!r} is "
             f"not a directory. Rejecting completion for {task.id}."
         )
-        return _gate_unavailable(f"project_root {project_root!r} is not a directory")
+        return await _gate_unavailable(
+            f"project_root {project_root!r} is not a directory"
+        )
 
     # ---- Self-verify-mode gate (issue #677 rework) ----
     # Marcus is NOT a tool-using agent harness — its only executor is this
@@ -1790,6 +2729,67 @@ def _resolve_scaffold_path(task: Task) -> str:
     return raw
 
 
+def _build_checkpoint_duty_prompt(
+    state: Optional[Any], project_id: Optional[str] = None
+) -> str:
+    """State the ADR-0012 D8 checkpoint duty in Marcus's configured numbers.
+
+    The duty is what makes a dead worker's partial work salvageable: the
+    recovery handoff can only pass on commits, so work that was never
+    committed dies with the worker. Marcus therefore names the cadence it
+    expects and the silence it reads as death, rather than leaving an
+    agent to guess from a static prompt file.
+
+    This is a project-wide discipline, not an implementation decision:
+    it says *when* to commit, never what to write.
+
+    The numbers come from the live lease manager so a deployment that
+    retunes them retunes the contract too. Without one, the ADR defaults
+    are used.
+
+    ADR-0013 K8 consequence 2 (issue #868): a project may declare it
+    has no commit-based recovery story at all (no git branch, e.g. a
+    Minecraft build), in which case this returns an empty string
+    rather than instructions the agent cannot act on and must
+    separately be told to ignore.
+
+    Parameters
+    ----------
+    state : Optional[Any]
+        Marcus server state. Read for ``lease_manager`` and, via
+        ``project_has_commit_based_recovery``, the project registry.
+    project_id : Optional[str]
+        The task's own project id, so the right project's declaration
+        is read rather than the server's active project.
+
+    Returns
+    -------
+    str
+        The instruction layer, ready to append, or an empty string
+        when the project has declared it has no commit-based recovery.
+    """
+    if state is not None and not project_has_commit_based_recovery(state, project_id):
+        return ""
+    cadence = DEFAULT_CHECKPOINT_CADENCE_MINUTES
+    silence = DEFAULT_SILENCE_TIMEOUT_MINUTES
+    lease_manager = getattr(state, "lease_manager", None) if state else None
+    if lease_manager is not None:
+        cadence = getattr(lease_manager, "checkpoint_cadence_minutes", None) or cadence
+        silence = getattr(lease_manager, "silence_timeout_minutes", None) or silence
+    return (
+        "\n\n🕐 CHECKPOINT DUTY\n\n"
+        f"Commit your work at least every {cadence:.0f} minutes, and log a "
+        f"decision or artifact as you go.\n"
+        f"Marcus reads {silence:.0f} minutes with no tool call from you as a "
+        f"dead worker and hands this task to another agent.\n"
+        "Only committed work can be handed over. Anything uncommitted dies "
+        "with you, and the next agent starts again from nothing.\n"
+        "A checkpoint is an ordinary commit on your branch; when Marcus "
+        "accepts your completion it merges only the commits you made for "
+        "THIS task."
+    )
+
+
 def build_tiered_instructions(
     base_instructions: str,
     task: Task,
@@ -1829,6 +2829,7 @@ def build_tiered_instructions(
     -----
     Instruction layers:
     0. Mandatory workflow (ONLY for implementation tasks - Issue #168)
+    0.2. Checkpoint duty (always included — ADR-0012 D8)
     1. Base instructions (always included)
     1.1. Recovery handoff (if task was recovered from another agent)
     1.3. Contract responsibility (contract_first tasks only - GH-320)
@@ -1876,9 +2877,19 @@ def build_tiered_instructions(
             "If the smoke gate cannot be satisfied (e.g. the product is "
             "genuinely broken), call report_blocker instead of retrying "
             "report_task_progress — retrying without fixing the issue will "
-            "cause your lease to expire."
+            "cause your lease to expire.\n\n"
+            "If instead Marcus replies with status 'smoke_gate_unavailable', "
+            "the gate itself could not run (a Marcus-side misconfiguration, "
+            "not your work): do NOT file a blocker, keep the task, wait the "
+            "returned retry_after_seconds and re-report the same completion."
         )
 
+    # Layer 0.2: the ADR-0012 D8 checkpoint duty, in Marcus's own numbers.
+    # Partial work is only salvageable if it was committed, so the cadence
+    # is part of the task contract rather than a hope.
+    instructions_parts.append(
+        _build_checkpoint_duty_prompt(state, getattr(task, "project_id", None))
+    )
     # Layer 1: Base instructions
     instructions_parts.append(base_instructions)
 
@@ -2354,17 +3365,57 @@ def build_tiered_instructions(
 # as they became ready. The blocking task's ETA is still reported for
 # humans; it just does not drive the cadence.
 RETRY_AFTER_SECONDS = 30
+# Spread applied to every retry interval, as a fraction of it. Workers that
+# register together are otherwise all told to wait the same 30 seconds and
+# poll in lockstep for the whole run: N requests arrive in the same second
+# every half minute, and N-1 of them find the task the first one just
+# claimed (the file-lock race below). One jittered wait decorrelates them,
+# and the mean stays at the constant PR #177 chose.
+RETRY_JITTER_FRACTION = 0.33
 
 
-async def calculate_retry_after_seconds(state: Any) -> Dict[str, Any]:
+def jittered_retry_seconds(base: int = RETRY_AFTER_SECONDS) -> int:
+    """Return a retry interval around ``base`` with the jitter spread applied.
+
+    Parameters
+    ----------
+    base : int
+        The interval to spread, in seconds. Defaults to
+        :data:`RETRY_AFTER_SECONDS`.
+
+    Returns
+    -------
+    int
+        A whole number of seconds drawn uniformly from
+        ``base ± base * RETRY_JITTER_FRACTION``, never below one. The
+        distribution is symmetric, so the expected wait is ``base``: this
+        decorrelates pollers without changing the cadence Marcus
+        documents or lengthening the wait of any one worker on average.
+
+    Notes
+    -----
+    The operator-facing waits are deliberately not jittered: a parked
+    task's ``GATE_UNAVAILABLE_RETRY_SECONDS`` is a stated interval an
+    operator reads, not a poll cadence to spread.
+    """
+    spread = base * RETRY_JITTER_FRACTION
+    drawn = secrets.SystemRandom().uniform(base - spread, base + spread)
+    return max(1, round(drawn))
+
+
+async def calculate_retry_after_seconds(
+    state: Any, project_id: Optional[str] = None
+) -> Dict[str, Any]:
     """
     Calculate intelligent wait time before next task request.
 
     Strategy:
     - Prioritizes tasks that unlock parallel work for idle agents, and
       reports the soonest such task as ``blocking_task``
-    - Returns a FIXED wait of ``RETRY_AFTER_SECONDS``. The wait is
-      deliberately not ETA-proportional; see the constant's comment.
+    - Returns a wait of ``RETRY_AFTER_SECONDS`` with jitter applied
+      (:func:`jittered_retry_seconds`). The wait is deliberately not
+      ETA-proportional; see the constant's comment. The jitter keeps
+      workers that registered together from polling in lockstep.
 
     Uses:
     - Current progress of IN_PROGRESS tasks
@@ -2376,15 +3427,45 @@ async def calculate_retry_after_seconds(state: Any) -> Dict[str, Any]:
     ----------
     state : Any
         Marcus server state instance
+    project_id : Optional[str]
+        The calling agent's own registered project (issue #861). Used
+        only to look up that project's own recorded phase hold, if
+        any -- never another project's, even if this call races one.
 
     Returns
     -------
     Dict[str, Any]
         Dictionary with:
-        - retry_after_seconds: int (always ``RETRY_AFTER_SECONDS``)
+        - retry_after_seconds: int (``RETRY_AFTER_SECONDS`` ± the
+          jitter spread; never ETA-derived)
         - reason: str (explanation for the wait time)
         - blocking_task: Optional[Dict] (task that's blocking progress)
     """
+    # Issue #852/#861: if the last apply_board_wide_gates call for THIS
+    # project actually held a task on a declared phase gate, say so --
+    # the agent was being told to wait for an unrelated in-progress
+    # task's ETA while the real reason (a phase gate) went unreported.
+    #
+    # Keyed by project_id (round 1, Codex P2 on PR #861): a single flat
+    # attribute on ``state`` is shared across every concurrent request
+    # the server is handling. A no-work request for project B could
+    # read project A's hold, recorded by a different request that
+    # happened to run first -- B never opted into phase enforcement at
+    # all. Each project's own entry is written only by that project's
+    # own apply_board_wide_gates call and read only here, by id.
+    _holds_by_project = getattr(state, "_last_phase_hold_by_project", None)
+    _phase_hold = (
+        _holds_by_project.get(project_id)
+        if isinstance(_holds_by_project, dict) and project_id is not None
+        else None
+    )
+    if isinstance(_phase_hold, dict) and _phase_hold.get("reason"):
+        return {
+            "retry_after_seconds": jittered_retry_seconds(),
+            "reason": _phase_hold["reason"],
+            "blocking_task": None,
+        }
+
     # Get all IN_PROGRESS tasks with their assignments
     in_progress_tasks = []
     for agent_id, assignment in state.agent_tasks.items():
@@ -2397,7 +3478,7 @@ async def calculate_retry_after_seconds(state: Any) -> Dict[str, Any]:
     # If no tasks in progress, use default wait time
     if not in_progress_tasks:
         return {
-            "retry_after_seconds": RETRY_AFTER_SECONDS,
+            "retry_after_seconds": jittered_retry_seconds(),
             "reason": "No tasks currently in progress - check back soon",
             "blocking_task": None,
         }
@@ -2474,12 +3555,13 @@ async def calculate_retry_after_seconds(state: Any) -> Dict[str, Any]:
     # Get the best task to wait for
     target_task = candidate_tasks[0]
 
-    # The wait is the constant. This previously computed 60% of the ETA,
-    # floored it at 30 and then ceilinged it at 30 — arithmetically the
-    # constant, with the ETA discarded. The dead arithmetic read as though
-    # the wait scaled with the task, which is the opposite of the PR #177
-    # decision it implemented.
-    retry_after = RETRY_AFTER_SECONDS
+    # The wait is the constant plus jitter. It previously computed 60% of
+    # the ETA, floored it at 30 and then ceilinged it at 30 —
+    # arithmetically the constant, with the ETA discarded. The dead
+    # arithmetic read as though the wait scaled with the task, which is
+    # the opposite of the PR #177 decision it implemented. The jitter
+    # spreads pollers; it does not reintroduce ETA scaling.
+    retry_after = jittered_retry_seconds()
 
     # Format reason
     eta_minutes = int(target_task["eta_seconds"] / 60)
@@ -2502,6 +3584,272 @@ async def calculate_retry_after_seconds(state: Any) -> Dict[str, Any]:
             "progress": target_task["progress"],
             "eta_seconds": int(target_task["eta_seconds"]),
         },
+    }
+
+
+def _close_run_on_drain(project_id: Optional[str], verdict: Any) -> Optional[str]:
+    """Close the project's current cost-store run when the board drains.
+
+    The ``runs`` table (``src/cost_tracking/cost_store.py``) opens a row per
+    ``create_project`` and used to close it only when a model called the
+    ``end_experiment`` tool. That tool is gone (ADR-0012 D10: a run is not a
+    core concept), so the board's own verdict closes the row: the first
+    drained ``request_next_task`` for a project stamps ``ended_at`` and the
+    final counts, and emits the ``project_cost_summary`` telemetry event
+    that used to ride on ``end_experiment``. Every later drain for the same
+    project is a no-op, because the close targets the *current* run and
+    refuses an already-closed one (so older unclosed rows are never
+    touched). Best effort: a cost-store failure never blocks the drain
+    response.
+
+    Parameters
+    ----------
+    project_id : Optional[str]
+        The agent's project.
+    verdict : Any
+        The :class:`DrainVerdict` that ended the run.
+
+    Returns
+    -------
+    Optional[str]
+        The closed ``run_id``, or None when nothing was open or the store
+        was unavailable.
+    """
+    if not project_id:
+        return None
+    try:
+        from src.cost_tracking.cost_recorder import get_recorder
+
+        store = get_recorder().store
+        closed = store.close_current_run_for_project(
+            project_id=project_id,
+            ended_at=datetime.now(timezone.utc),
+            total_tasks=verdict.tasks_total,
+            completed_tasks=verdict.tasks_done,
+            blocked_tasks=verdict.tasks_blocked,
+        )
+    except Exception as exc:  # noqa: BLE001 - never fail the drain on bookkeeping
+        logger.warning("Could not close the run for project %s: %s", project_id, exc)
+        return None
+    if not closed:
+        return None
+    logger.info(
+        "Closed run %s for project %s on BOARD_DRAINED (%s)",
+        closed,
+        project_id,
+        verdict.reason,
+    )
+    _fire_cost_summary_for_project(project_id, store)
+    return str(closed)
+
+
+def _fire_cost_summary_for_project(project_id: str, store: Any) -> None:
+    """Emit ``project_cost_summary`` once for a run that just closed.
+
+    ``CostAggregator.project_summary`` returns a nested object (totals under
+    ``summary``, cost in dollars); the telemetry helper wants a flat dict
+    with ``cost_usd_cents`` and ``task_count``, so it is flattened here.
+    Best effort; telemetry never affects the drain.
+
+    Parameters
+    ----------
+    project_id : str
+        The project whose run closed.
+    store : Any
+        The cost store the aggregator reads.
+    """
+    try:
+        from src.cost_tracking.cost_aggregator import CostAggregator
+        from src.telemetry.events import fire_project_cost_summary
+
+        summary = CostAggregator(store).project_summary(project_id)
+        if not summary:
+            return
+        totals = summary.get("summary") or {}
+        cost_usd = totals.get("total_cost_usd") or 0
+        fire_project_cost_summary(
+            {
+                "input_tokens": totals.get("input_tokens") or 0,
+                "output_tokens": totals.get("output_tokens") or 0,
+                "cache_read_tokens": totals.get("cache_read_tokens") or 0,
+                "cache_creation_tokens": totals.get("cache_creation_tokens") or 0,
+                "cost_usd_cents": round(cost_usd * 100),
+                "task_count": len(summary.get("by_task") or []),
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("project_cost_summary not emitted for %s: %s", project_id, exc)
+
+
+def _warn_stranded_once(state: Any, task: Task) -> None:
+    """
+    Warn once per card that a stranded assignment is being reclaimed (#900).
+
+    Agents poll every 30 seconds, so a per-poll warning would be noise; the
+    card id is remembered on the server state for the process lifetime. The
+    durable record is the ``stranded_assignment`` stamp the assignment
+    write puts on the card (``reclaim_stamp``); this line is the heads-up.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state; ``_stranded_warned`` is created on it lazily.
+    task : Task
+        The stranded card about to be offered.
+    """
+    warned = getattr(state, "_stranded_warned", None)
+    if not isinstance(warned, set):
+        warned = set()
+        try:
+            state._stranded_warned = warned
+        except Exception:  # noqa: BLE001 - a read-only state still gets the line
+            pass
+    if task.id in warned:
+        return
+    warned.add(task.id)
+    logger.warning(
+        f"[#900] Stranded assignment reclaimed: task {task.id} '{task.name}' is "
+        f"TODO but names '{task.assigned_to}' with no live lease, reservation or "
+        "persisted assignment; it is claimable again and the stale assignee is "
+        "replaced on assignment."
+    )
+
+
+def reclaim_stamp(task: Task, agent_id: str, now: datetime) -> Optional[Dict[str, Any]]:
+    """
+    Return the card's record with a reclaim stamp, or None if nothing was reclaimed.
+
+    Issue #900. When a stranded card (TODO, named to someone, held by
+    nothing) is handed to ``agent_id``, the board write that replaces the
+    stale assignee must keep who was holding it, who took it and when;
+    otherwise the only evidence of what went wrong is overwritten by the
+    fix. The stamp is merged into ``source_context`` so every existing key
+    survives.
+
+    Parameters
+    ----------
+    task : Task
+        The card about to be assigned, as read before the write.
+    agent_id : str
+        The agent receiving it.
+    now : datetime
+        Timezone-aware timestamp of the reclaim.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        The merged ``source_context`` to write, or None when the card was
+        not stranded (no assignee, already named to this agent, or not
+        TODO), in which case the record is left untouched.
+    """
+    if (
+        task.status != TaskStatus.TODO
+        or not task.assigned_to
+        or task.assigned_to == agent_id
+    ):
+        return None
+    return {
+        **(task.source_context or {}),
+        "stranded_assignment": {
+            "previous_assignee": task.assigned_to,
+            "reclaimed_by": agent_id,
+            "reclaimed_at": now.isoformat(),
+        },
+    }
+
+
+def assignment_write_payload(
+    task: Task, agent_id: str, now: datetime
+) -> Dict[str, Any]:
+    """
+    Build the one board write that lands an assignment.
+
+    Status and assignee always; and, when the card was stranded (#900), the
+    reclaim stamp in the same payload, so the record of who held the card
+    cannot be lost between two writes or dropped by a failure after the
+    first.
+
+    Parameters
+    ----------
+    task : Task
+        The card about to be assigned, as read before the write.
+    agent_id : str
+        The agent receiving it.
+    now : datetime
+        Timezone-aware timestamp used for the stamp.
+
+    Returns
+    -------
+    Dict[str, Any]
+        ``{"status": IN_PROGRESS, "assigned_to": agent_id}`` plus
+        ``"source_context"`` when ``reclaim_stamp`` produced one.
+    """
+    payload: Dict[str, Any] = {
+        "status": TaskStatus.IN_PROGRESS,
+        "assigned_to": agent_id,
+    }
+    stamped = reclaim_stamp(task, agent_id, now)
+    if stamped is not None:
+        payload["source_context"] = stamped
+    return payload
+
+
+async def _frontier_for_agent(agent_id: str, state: Any) -> Optional[Dict[str, int]]:
+    """Report the board's claimable-work count for the agent's project.
+
+    Issue #804: ``compute_board_drain`` used to run only when
+    ``request_next_task`` had no task to hand out, so the count of
+    claimable tasks — the frontier width, the measure of whether a plan
+    is actually parallel — was discarded exactly when the board is
+    healthy and nobody starves. A consumer could only see it collapse,
+    never see it wide; one session had to sample the board file from
+    outside Marcus and reimplement this function's own rules to get a
+    time series at all.
+
+    This is the single rule both callers share (compute_board_drain
+    itself), so the number here and the one on the no-work path never
+    diverge.
+
+    Resolved from the AGENT's own registration, never the server's
+    active project — the same source ``#805`` established for
+    decisions, and for the same reason: the active project need not be
+    the calling agent's on a multi-project server.
+
+    Parameters
+    ----------
+    agent_id : str
+        The agent whose project scopes the count.
+    state : Any
+        Marcus server state (``agent_project_map`` and whatever
+        ``compute_board_drain`` itself needs).
+
+    Returns
+    -------
+    Optional[Dict[str, int]]
+        ``tasks_claimable``, ``tasks_in_flight`` and ``tasks_stranded``
+        (issue #900), or ``None`` when the agent has no registered project
+        or the count could not be computed. Observational only: a failure
+        here must never affect whether the assignment itself succeeds.
+    """
+    project_id = (
+        state.agent_project_map.get(agent_id, "")
+        if hasattr(state, "agent_project_map")
+        else ""
+    )
+    if not project_id:
+        return None
+    try:
+        verdict = await compute_board_drain(state, project_id)
+    except Exception as error:  # noqa: BLE001 - observational, never blocking
+        logger.warning(
+            f"[#804] Frontier count failed for {agent_id} ({error}); "
+            "the caller proceeds without it."
+        )
+        return None
+    return {
+        "tasks_claimable": verdict.tasks_claimable,
+        "tasks_in_flight": verdict.tasks_in_flight,
+        "tasks_stranded": verdict.tasks_stranded,
     }
 
 
@@ -2531,8 +3879,9 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
     if hasattr(state, "ensure_lease_monitor_running"):
         await state.ensure_lease_monitor_running()
 
-    # Get project/board context
-    project_context = await get_project_board_context(state)
+    # Get project/board context, stamped from the agent's own
+    # registration, not the server's active project (ADR-0013 K6).
+    project_context = await get_project_board_context(state, agent_id)
 
     # Log task request
     conversation_logger.log_worker_message(
@@ -2568,6 +3917,16 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
         # Get current project state
         await state.refresh_project_state()
         _mark("state_refresh")
+
+        # ADR-0012 O1: the first poll after a restart rebuilds the worker
+        # roster from disk, and every poll reconciles a rehydrated worker's
+        # current task with the live leases. This runs AFTER
+        # refresh_project_state on purpose: the reconciliation needs the
+        # board's tasks, and the one-task-per-agent check below needs the
+        # reconciliation (Codex P1 on PR #772).
+        from src.marcus_mcp.heartbeat import rehydrate_on_tool_call
+
+        await rehydrate_on_tool_call(state, {"agent_id": agent_id})
 
         # Log thinking about finding task
         agent = state.agent_status.get(agent_id)
@@ -2671,10 +4030,14 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                             optimal_task.id, previous_implementations
                         )
 
-                    # Analyze dependencies for this project
+                    # Analyze dependencies for THIS project only. Dependencies
+                    # never cross projects, and on a shared board the whole
+                    # file was 834 tasks where the project had 10 (Simon
+                    # 25f0bcc3); the cache key is the task list, so scoping
+                    # also keeps the cache stable per project.
                     if state.project_tasks:
                         dep_map = await state.context.analyze_dependencies(
-                            state.project_tasks
+                            _tasks_for_dependency_analysis(state, agent_id)
                         )
                         if optimal_task.id in dep_map:
                             # Add dependent tasks to context
@@ -2778,13 +4141,19 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
 
                 _mark("memory_predictions")
 
-                # Generate detailed instructions with AI
+                # Generate detailed instructions with AI. Attribute the
+                # planner LLM cost to the task's project and open run so it
+                # reaches Cato instead of 'unassigned' (#768).
                 try:
-                    base_instructions = (
-                        await state.ai_engine.generate_task_instructions(
-                            optimal_task, state.agent_status.get(agent_id)
-                        )
+                    _instr_cost_ctx = await _planner_cost_context(
+                        state, task=optimal_task, agent_id=agent_id
                     )
+                    with _instr_cost_ctx:
+                        base_instructions = (
+                            await state.ai_engine.generate_task_instructions(
+                                optimal_task, state.agent_status.get(agent_id)
+                            )
+                        )
 
                     # Build tiered instructions based on context
                     instructions = build_tiered_instructions(
@@ -2904,18 +4273,23 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                                     "Task was claimed by another agent — "
                                     "retry shortly."
                                 ),
-                                "retry_after_seconds": 30,
+                                "retry_after_seconds": jittered_retry_seconds(),
                                 "retry_reason": "file_lock_race",
                             }
 
+                # Issue #900: a stranded card (TODO, named to a vanished
+                # holder, held by nothing) is reclaimed here. The same
+                # write that replaces the stale assignee stamps who held
+                # it, who took it and when onto the card's record, so the
+                # transition is on the board and not only in a log line.
+                _assignment_update = assignment_write_payload(
+                    optimal_task, agent_id, datetime.now(timezone.utc)
+                )
+                _reclaimed_context = _assignment_update.get("source_context")
                 # Update kanban FIRST (fail fast if kanban is down)
                 try:
                     await state.kanban_client.update_task(
-                        optimal_task.id,
-                        {
-                            "status": TaskStatus.IN_PROGRESS,
-                            "assigned_to": agent_id,
-                        },
+                        optimal_task.id, _assignment_update
                     )
                 except Exception:
                     # Kanban write failed AFTER we acquired file locks.
@@ -2926,6 +4300,26 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                     raise
 
                 _mark("kanban_update")
+
+                # Codex P2 on PR #814: the board write above lands the
+                # assignment, but nothing synced this task's own in-memory
+                # object in ``state.project_tasks`` — it kept reading TODO,
+                # unassigned, until the next ``refresh_project_state``. The
+                # frontier this very request reports (``#804``, below) walks
+                # ``state.project_tasks`` through ``apply_board_wide_gates``,
+                # so a sibling task gated on "is an implementation task for
+                # this feature in progress" could be miscounted as claimable
+                # using THIS task's stale pre-assignment status. Same
+                # staleness shape fixed for completion (#816) and the
+                # handoff (#807) this session; the fix here is the same one
+                # ``request_task_redo`` already uses: the in-memory object
+                # is the source of truth going forward, so set it directly
+                # rather than waiting for a refresh that may not come before
+                # this reply is built.
+                optimal_task.status = TaskStatus.IN_PROGRESS
+                optimal_task.assigned_to = agent_id
+                if _reclaimed_context is not None:
+                    optimal_task.source_context = _reclaimed_context
 
                 # Sync subtask manager's assigned_to so Cato/analytics
                 # see attribution immediately on pickup, not only at
@@ -2966,12 +4360,20 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                         or None
                     )
                 if _project_root_for_baseline:
-                    _capture_baseline_commit(assignment, _project_root_for_baseline)
+                    _capture_baseline_commit(
+                        assignment, _project_root_for_baseline, agent_id=agent_id
+                    )
 
                 agent = state.agent_status[agent_id]
                 agent.current_tasks = [optimal_task]
 
-                # Persist assignment
+                # Persist assignment. ``baseline_commit`` rides along
+                # (issue #730) because the completion path merges only
+                # ``baseline..HEAD`` for this card. A Marcus restart
+                # mid-card clears ``state.agent_tasks``, and without the
+                # persisted copy the merge would silently widen back to
+                # the whole session branch — carrying any card this
+                # session had refused into ``main``.
                 await state.assignment_persistence.save_assignment(
                     agent_id,
                     optimal_task.id,
@@ -2979,8 +4381,24 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                         "name": optimal_task.name,
                         "priority": optimal_task.priority.value,
                         "estimated_hours": optimal_task.estimated_hours,
+                        "baseline_commit": assignment.baseline_commit,
+                        # Issue #856 round 4: without this, the assignment
+                        # monitor's reversion check can't tell "this task
+                        # isn't on the CURRENTLY bound board" from "this
+                        # task is genuinely gone" once the active project
+                        # changes after the assignment was made.
+                        "project_id": getattr(optimal_task, "project_id", None),
                     },
                 )
+                # And again keyed by TASK, in a store the completion does
+                # not delete. A completion releases the assignment before
+                # it merges, so an agent sent back to resolve a merge
+                # conflict would otherwise report again with no baseline
+                # and have its whole branch merged (Codex P1 on PR #790).
+                if assignment.baseline_commit:
+                    await state.assignment_persistence.record_task_baseline(
+                        optimal_task.id, agent_id, assignment.baseline_commit
+                    )
 
                 # ADR-0012 D11 fencing token. 0 means "no epoch" and never
                 # compares equal to a real claim, so a deployment without a
@@ -2988,6 +4406,15 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 assigned_lease_epoch = 0
 
                 # Create lease for this assignment if lease manager available
+                if not (hasattr(state, "lease_manager") and state.lease_manager):
+                    # Issue #763: a deployment without a lease manager
+                    # cannot recover a dead agent's task. Say so, once per
+                    # assignment, instead of failing silently.
+                    logger.warning(
+                        f"No lease manager: task {optimal_task.id} assigned to "
+                        f"{agent_id} without a lease; if this agent dies its "
+                        f"task will not be recovered (issue #763)."
+                    )
                 if hasattr(state, "lease_manager") and state.lease_manager:
                     lease = await state.lease_manager.create_lease(
                         optimal_task.id, agent_id, optimal_task
@@ -3039,10 +4466,9 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                     },
                 )
 
-                # Add project context if available
-                active_project = None
-                if hasattr(state, "project_registry") and state.project_registry:
-                    active_project = await state.project_registry.get_active_project()
+                # Add project context if available (ADR-0013 K6, issue
+                # #849) -- see _response_project_for_task's own docstring.
+                response_project = await _response_project_for_task(optimal_task, state)
 
                 # Serialize the response properly
                 response: Dict[str, Any] = {
@@ -3057,8 +4483,12 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                         "instructions": instructions,
                         "priority": optimal_task.priority.value,
                         "implementation_context": previous_implementations,
-                        "project_id": active_project.id if active_project else None,
-                        "project_name": active_project.name if active_project else None,
+                        "project_id": (
+                            response_project.id if response_project else None
+                        ),
+                        "project_name": (
+                            response_project.name if response_project else None
+                        ),
                         "labels": (
                             optimal_task.labels
                             if hasattr(optimal_task, "labels")
@@ -3087,8 +4517,30 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                         "task_type": getattr(optimal_task, "task_type", "implement"),
                         "inputs": dict(getattr(optimal_task, "inputs", {}) or {}),
                         "output_schema": getattr(optimal_task, "output_schema", None),
+                        # ADR-0013 K4 (issue #847): a required check the
+                        # worker did not author, declared under the
+                        # project's K2 registration. Delivered here as an
+                        # obligation to satisfy and show evidence for --
+                        # never a command, since the kernel never calls
+                        # into extension code (K2's "dispatch is pull,
+                        # not call"). Resolved against the task's OWN
+                        # project_id, not the server's active project
+                        # (ADR-0013 K6; see issue #849 for the same gap
+                        # still open elsewhere in this response).
+                        "injected_checks": injected_checks_for_task_type(
+                            getattr(optimal_task, "task_type", "implement"),
+                            state,
+                            getattr(optimal_task, "project_id", None),
+                        ),
                     },
                 }
+
+                # Frontier width on every reply, not only the no-work one
+                # (#804): see ``_frontier_for_agent``.
+                _frontier = await _frontier_for_agent(agent_id, state)
+                if _frontier is not None:
+                    response["frontier"] = _frontier
+                _mark("frontier")
 
                 # Add enhanced context if available
                 if dependency_awareness:
@@ -3206,6 +4658,86 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 return {"success": False, "error": f"Failed to assign task: {str(e)}"}
 
         else:
+            # The drain signal (epic #706, launcher design piece 4): decided
+            # by the server from the board, not by a model calling a tool.
+            # A project with no claimable task and no work in flight tells
+            # the worker to go home; anything else falls through to the
+            # retry below. A failure here must neither strand nor eject a
+            # worker, so it degrades to the retry.
+            _drain_project_id = (
+                state.agent_project_map.get(agent_id, "")
+                if hasattr(state, "agent_project_map")
+                else ""
+            )
+            _drain_verdict = None
+            if _drain_project_id:
+                try:
+                    _drain_verdict = await compute_board_drain(state, _drain_project_id)
+                except Exception as _drain_error:  # noqa: BLE001 - degrade to retry
+                    logger.error(f"Drain verdict failed for {agent_id}: {_drain_error}")
+            if _drain_verdict is not None and _drain_verdict.drained:
+                sep = "=" * 70
+                if _drain_verdict.reason == "complete":
+                    headline = "BOARD DRAINED: all tasks are done."
+                    detail = (
+                        f"All {_drain_verdict.tasks_total} tasks in your project "
+                        "are complete and no work is in flight."
+                    )
+                else:
+                    remaining = _drain_verdict.tasks_total - _drain_verdict.tasks_done
+                    headline = "BOARD DRAINED: the remaining work cannot proceed."
+                    detail = (
+                        f"{_drain_verdict.tasks_done} of {_drain_verdict.tasks_total} "
+                        f"tasks are done; {remaining} remain but none can be "
+                        f"claimed ({_drain_verdict.tasks_blocked} blocked, "
+                        f"{_drain_verdict.tasks_unclaimable} waiting on blocked "
+                        "work) and nothing is in flight. An operator must "
+                        "intervene; there is nothing more for you to do."
+                    )
+                    if _drain_verdict.tasks_stranded:
+                        # Issue #900: name the cards and who the board
+                        # still says holds them, so the operator knows
+                        # what is stuck and what releasing it would mean.
+                        _by_id = {t.id: t for t in (state.project_tasks or [])}
+                        _named = ", ".join(
+                            f"{tid} (named to "
+                            f"{getattr(_by_id.get(tid), 'assigned_to', None)})"
+                            for tid in _drain_verdict.stranded_task_ids[:10]
+                        )
+                        detail += (
+                            f" {_drain_verdict.tasks_stranded} task(s) are "
+                            "stranded: TODO on the board, still named to an "
+                            f"assignee, held by no live lease: {_named}. A card "
+                            f"named to {COORDINATOR_ASSIGNEE} is coordinator-owned "
+                            "and never offered to agents; an operator can "
+                            "release any stranded card with "
+                            "unassign_task(task_id)."
+                        )
+                logger.info(
+                    f"BOARD DRAINED for {agent_id} (project {_drain_project_id}): "
+                    f"{_drain_verdict.to_dict()}"
+                )
+                conversation_logger.log_worker_message(
+                    agent_id,
+                    "from_pm",
+                    headline,
+                    {"drain": _drain_verdict.to_dict(), **project_context},
+                )
+                _close_run_on_drain(_drain_project_id, _drain_verdict)
+                return {
+                    "success": False,
+                    "status": "BOARD_DRAINED",
+                    "should_exit": True,
+                    "drain": _drain_verdict.to_dict(),
+                    "message": (
+                        f"\n\n{sep}\n{headline}\n{sep}\n\n{detail}\n\n"
+                        "REQUIRED ACTION:\n"
+                        "1. Print a brief summary of your contributions\n"
+                        "2. Exit. Do NOT retry or request more tasks.\n\n"
+                        f"{sep}\n"
+                    ),
+                }
+
             # Record no-task response for gridlock detection
             if hasattr(state, "gridlock_detector") and state.gridlock_detector:
                 state.gridlock_detector.record_no_task_response(agent_id)
@@ -3229,54 +4761,6 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                             "diagnosis": gridlock_result["diagnosis"],
                         },
                     )
-
-            # Check if the experiment has ended — return terminal signal so
-            # agents exit cleanly instead of retrying indefinitely.
-            #
-            # Guard: match the monitor's project_id to the agent's registered
-            # project.  Without this, a stale monitor from a previous
-            # experiment (auto-stopped, set_active_monitor not yet cleared)
-            # would fire EXPERIMENT_COMPLETE for agents of a new experiment
-            # that starts before the Marcus server is restarted.
-            from src.experiments.live_experiment_monitor import get_active_monitor
-
-            _monitor = get_active_monitor()
-            _agent_project_id = (
-                state.agent_project_map.get(agent_id, "")
-                if hasattr(state, "agent_project_map")
-                else ""
-            )
-            # Only fire if the agent's project is known AND matches the monitor.
-            # An empty _agent_project_id means the agent hasn't registered yet;
-            # treat that as "no match" so unregistered agents are never
-            # incorrectly terminated by a stale/finished monitor.
-            _project_id_matches = bool(_agent_project_id) and (
-                _monitor is not None
-                and hasattr(_monitor, "project_id")
-                and _monitor.project_id == _agent_project_id
-            )
-            if (
-                _monitor is not None
-                and _monitor.was_started
-                and not _monitor.is_running
-                and _project_id_matches
-            ):
-                sep = "=" * 70
-                return {
-                    "success": False,
-                    "status": "EXPERIMENT_COMPLETE",
-                    "message": (
-                        f"\n\n{sep}\n"
-                        "EXPERIMENT COMPLETE\n"
-                        f"{sep}\n\n"
-                        "The experiment has ended. All project work is done.\n\n"
-                        "REQUIRED ACTION:\n"
-                        "1. Print a brief summary of your contributions\n"
-                        "2. Exit — do NOT retry or request more tasks\n\n"
-                        f"{sep}\n"
-                    ),
-                    "should_exit": True,
-                }
 
             # Check if there are any TODO tasks remaining
             # Only run diagnostics for LOGGING if tasks exist but can't be assigned
@@ -3324,7 +4808,9 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 logger.info("No TODO tasks remaining - project may be complete")
 
             # Calculate intelligent retry time
-            retry_info = await calculate_retry_after_seconds(state)
+            retry_info = await calculate_retry_after_seconds(
+                state, project_id=_drain_project_id or None
+            )
 
             conversation_logger.log_worker_message(
                 agent_id,
@@ -3367,6 +4853,9 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 "retry_after_seconds": retry_seconds,
                 "retry_reason": retry_info["reason"],
             }
+            if _drain_verdict is not None:
+                # Why the board is not drained yet, for the harness and logs.
+                response["drain"] = _drain_verdict.to_dict()
 
             return response
 
@@ -3408,9 +4897,18 @@ async def _validate_task_completion(task: Task, agent_id: str, state: Any) -> An
     # Pass agent_id explicitly so worktree resolution uses the authoritative
     # caller ID rather than task.assigned_to, which names the recovering agent
     # after task recovery and would point to the wrong worktree.
-    validation_result = await _work_analyzer.validate_implementation_task(
-        task, state, agent_id=agent_id
+    #
+    # Attribute the validation LLM cost to the task's project and open run
+    # so it reaches Cato instead of 'unassigned' (#768). WorkAnalyzer calls
+    # the model through LLMAbstraction, which already records a
+    # token_events row; this context is what gives that row a project/run.
+    _validate_cost_ctx = await _planner_cost_context(
+        state, task=task, agent_id=agent_id
     )
+    with _validate_cost_ctx:
+        validation_result = await _work_analyzer.validate_implementation_task(
+            task, state, agent_id=agent_id
+        )
 
     return validation_result
 
@@ -3544,14 +5042,28 @@ def _format_blocker_description(validation_result: Any) -> str:
 def _verify_agent_has_commits(
     agent_id: str,
     project_root: str,
+    baseline_commit: Optional[str] = None,
 ) -> Optional[bool]:
     """
-    Check whether the agent's worktree branch has commits ahead of main.
+    Check whether the agent committed code for the card it is completing.
 
     Used to detect false task completions where an agent calls
     report_task_progress(status='completed') without having committed
     any implementation code (dashboard-v88 post-mortem: agent_unicorn_3
     reported two tasks done with zero commits; UD2 had to rescue both).
+
+    With a ``baseline_commit`` the question is per card: did the branch
+    gain commits **of its own** since this card was claimed? Commits the
+    agent merged in from ``main`` are excluded, or an agent could satisfy
+    the gate by integrating another session's work and writing nothing.
+    Without a baseline it falls back to the branch-level question, "is
+    the branch ahead of main".
+
+    That fallback goes vacuous under ADR-0012 D1 (issue #730): one
+    session branch spans many cards, so once any earlier commit is left
+    unmerged the branch stays ahead of main and every later card passes
+    the gate without the agent writing a line. Always pass the baseline
+    when it is known.
 
     Parameters
     ----------
@@ -3559,12 +5071,16 @@ def _verify_agent_has_commits(
         Agent identifier. Branch name is ``marcus/{agent_id}``.
     project_root : str
         Absolute path to the implementation git repository.
+    baseline_commit : Optional[str]
+        The branch tip captured when this card was claimed. When set and
+        resolvable, the check counts commits in ``baseline..branch``.
 
     Returns
     -------
     Optional[bool]
-        True  — branch exists and has commits ahead of main.
-        False — branch exists but has NO commits ahead of main.
+        True  — the agent has commits for this card (or, without a
+                baseline, the branch is ahead of main).
+        False — the branch exists but holds no commits for this card.
         None  — branch does not exist (agent worked on main directly)
                 or git is unavailable; caller should skip the check.
     """
@@ -3595,13 +5111,33 @@ def _verify_agent_has_commits(
         if not branch_check.stdout.strip():
             return None  # no worktree branch — skip check
 
-        # Count commits on branch not yet on main
+        # Count commits for this card when the baseline is known,
+        # otherwise fall back to the branch-level comparison.
+        scoped_args = ["main.." + branch]
+        if baseline_commit and _commit_exists(repo, baseline_commit):
+            # Reachable from the branch but from neither the baseline nor
+            # main. Excluding main matters: an agent that merges main as
+            # its contract asks and then commits nothing of its own would
+            # otherwise pass this gate on main's commits (Codex P2 on PR
+            # #790). It is the same exclusion the footprint's range uses.
+            scoped_args = [branch, "--not", baseline_commit, "main"]
+        elif baseline_commit:
+            logger.warning(
+                "[commit_gate] baseline %s for %s is not a commit in %s; "
+                "falling back to the branch-level check (issue #730)",
+                baseline_commit[:8],
+                branch,
+                repo,
+            )
+
         log_result = _sp.run(
-            ["git", "log", f"main..{branch}", "--oneline"],
+            ["git", "rev-list", *scoped_args],
             cwd=repo,
             capture_output=True,
             text=True,
         )
+        if log_result.returncode != 0:
+            return None
         has_commits = bool(log_result.stdout.strip())
         return has_commits
 
@@ -3731,34 +5267,58 @@ async def _attempt_merge_recovery(
     task: Task,
     state: Any,
 ) -> Optional[Dict[str, Any]]:
-    """Recover a BLOCKED-by-merge-conflict task via worktree rebase.
+    """Retry the per-task landing of a BLOCKED-by-merge-conflict task.
 
-    Bug #651 follow-up.  PR #653 marked tasks BLOCKED on merge fail
-    (closed the kanban/filesystem divergence) but left them
-    unrecoverable.  verify-snake-8 (test71, 2026-05-25) hit one
-    such conflict and the runner spawned 49 ephemeral agents
-    chasing the unclaimed downstream task before the 20-minute
-    stall watchdog gave up — roughly $25-50 of wasted spawn cost.
+    Bug #651 follow-up. PR #653 marked tasks BLOCKED on merge failure,
+    which closed the kanban/filesystem divergence but left them
+    unrecoverable: verify-snake-8 (test71, 2026-05-25) hit one such
+    conflict and the old runner spawned 49 ephemeral agents chasing the
+    unclaimed downstream task before its stall watchdog gave up.
 
-    Most "conflicts" in DAG-based parallel work are stale-base
-    false conflicts: another agent merged main while this agent's
-    worktree was on the old base; the actual code changes don't
-    overlap.  Rebase resolves these mechanically.  Real content
-    conflicts (overlapping line edits) abort the rebase and leave
-    the task BLOCKED for human intervention.
+    **What this does, since issue #796.** It asks the landing again, and
+    nothing else. If the branch has moved on since the failure, the
+    task's work lands and the task goes DONE. If the conflict is still
+    unresolved, the landing fails again and the task stays BLOCKED,
+    which is the honest answer.
+
+    The branch moving on is the expected case rather than a lucky one:
+    the blocker message tells the agent to resolve the conflict in its
+    own worktree and report again, and this sweep rescues the task when
+    the agent did the first part and went home without the second.
+
+    **What it no longer does.** It used to rebase the branch onto
+    ``main`` and fast-forward the whole branch in. That merged every
+    commit on the branch, so a task whose completion Marcus had refused
+    reached ``main`` through the rescue, which is issue #730's defect on
+    a path #730 did not touch. It also broke ADR-0012 D2's rule that the
+    mechanical path never resolves, rebases or recovers. The rebase
+    existed to clear stale-base false conflicts, and the footprint
+    landing (#790) already merges three-way against the common ancestor,
+    which is what those conflicts needed.
+
+    A consequence worth stating: **nothing in the agent's worktree is
+    touched any more**. There is no stash, no reset and no rebase, so
+    this sweep cannot destroy an agent's uncommitted work however it
+    runs. The one guard that remains is to skip a worktree with a merge
+    in progress, because its branch tip is still the commit that failed
+    and retrying would only churn.
 
     Recovery flow:
 
     1. Read ``source_context.merge_conflict`` from the BLOCKED task.
     2. Resolve the worktree path
        (``<project_root>/../worktrees/<agent_id>``, the Marcus
-       convention set by ``spawn_agents.py``).
-    3. Run ``git rebase main`` in the worktree.
-    4. On clean rebase: ``git checkout main`` in the main repo,
-       ``git merge --ff-only <branch>``, transition task to DONE
-       on the kanban, clear ``merge_conflict`` from source_context.
-    5. On rebase conflict: ``git rebase --abort`` to clean state;
-       leave task BLOCKED; return None.
+       convention set by the session launcher), and skip it if a merge
+       is in progress there.
+    3. Recover the task's claim-time baseline and call
+       :func:`_merge_agent_branch_to_main` with it, exactly as the
+       completion path does. Without a baseline, stop: the landing would
+       fall back to merging the whole branch, which is right when an
+       agent is waiting for its work and wrong here, where nobody is.
+    4. On success: transition the task to DONE on the kanban, clear
+       ``merge_conflict`` from ``source_context``, and open any pending
+       reconciliation card (ADR-0012 D11).
+    5. On failure: leave the task BLOCKED; return None.
 
     Parameters
     ----------
@@ -3774,16 +5334,15 @@ async def _attempt_merge_recovery(
     Returns
     -------
     Optional[Dict[str, Any]]
-        Success dict ``{"success": True, "task_id": ...,
-        "method": "rebase"}`` when the task recovered.  ``None`` for
-        any failure path.  Callers treat ``None`` as "task stays
-        BLOCKED."
+        ``{"success": True, "task_id": ..., "branch": ...,
+        "method": "task_scoped_landing"}`` when the task recovered.
+        ``None`` on every failure path, which callers treat as "the task
+        stays BLOCKED".
 
     Notes
     -----
-    Bright-line: Marcus rebasing the agent's branch onto main is
-    environment shaping, not HOW dictation.  Same primitive as
-    ``git pull --rebase`` that any developer runs daily.
+    Best effort and never raises: a task that cannot be landed stays
+    BLOCKED, which is where it already was.
     """
     import subprocess as _sp
     from pathlib import Path as _Path
@@ -3826,40 +5385,22 @@ async def _attempt_merge_recovery(
         )
         return None
 
-    # Bug #700: a failed integration merge or gate-test side effects can
-    # leave the worktree index/working tree dirty, and ``git rebase``
-    # refuses to start on a non-clean state ("Your index contains
-    # uncommitted changes" / "You have unstaged changes"), permanently
-    # wedging a task whose work is safely committed on ``branch``.
-    #
-    # Two hazards must be respected before cleaning it (Codex review, #711):
-    #   P1 — the merge-conflict blocker message asks the agent to resolve
-    #        the conflict *in this same worktree* (``git merge main``;
-    #        edit; ``git add``; ``git commit``).  This recovery sweep runs
-    #        concurrently on any other agent's no-task poll, so it must
-    #        never destroy an in-progress manual resolution.  If a merge is
-    #        underway (``MERGE_HEAD`` present), fence: leave the task
-    #        BLOCKED and let the agent finish.
-    #   P2 — the dirty state may include *untracked* paths that also exist
-    #        on newer ``main`` (e.g. a generated lockfile); those abort the
-    #        rebase too, so untracked files must be set aside as well.
-    #
-    # For the remaining case (dirty, no merge underway) the changes are
-    # gate side-effects / stale artifacts.  Rather than delete them with
-    # ``reset --hard`` (which also cannot identify them as disposable),
-    # stash them — tracked AND untracked — so nothing is ever destroyed:
-    # the committed work still replays via rebase, and the stash remains
-    # recoverable if the set-aside changes turn out to matter.
+    # The blocker message asks the agent to resolve the conflict in this
+    # same worktree (``git merge main``, edit, ``git add``, ``git
+    # commit``). This sweep runs on any other agent's no-task poll, so a
+    # resolution in progress must be left alone: its branch tip is still
+    # the commit that failed, so retrying now would fail again and churn.
     try:
         merge_in_progress = _sp.run(
-            ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+            ["git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
             cwd=worktree,
             capture_output=True,
-            timeout=30,
+            text=True,
+            timeout=15,
         )
     except (_sp.SubprocessError, OSError) as exc:
         logger.warning(
-            "[recovery] %s: could not probe worktree merge state: %s; "
+            "[recovery] %s: could not check for a merge in progress: %s; "
             "skipping auto-recovery to be safe",
             task.id,
             exc,
@@ -3874,93 +5415,67 @@ async def _attempt_merge_recovery(
         )
         return None
 
-    try:
-        _sp.run(
-            [
-                "git",
-                "stash",
-                "push",
-                "--include-untracked",
-                "-m",
-                f"marcus-recovery-{task.id}",
-            ],
-            cwd=worktree,
-            capture_output=True,
-            timeout=30,
-        )
-    except (_sp.SubprocessError, OSError) as exc:
+    # Issue #796: retry the same per-task landing the completion path
+    # uses, and nothing else.
+    #
+    # This used to rebase the branch onto ``main`` and fast-forward the
+    # whole branch in. That merged every commit on the branch, so a task
+    # whose completion Marcus had refused reached ``main`` through the
+    # rescue — issue #730's defect on a path #730 did not touch. It also
+    # broke ADR-0012 D2's rule that the mechanical path never resolves,
+    # rebases or recovers, which a rebase is the clearest case of.
+    #
+    # The rebase existed to clear stale-base false conflicts, and the
+    # footprint landing (#790) already merges three-way against the
+    # common ancestor, which is what those conflicts needed. So the
+    # rescue is now: ask the landing again. It succeeds when the branch
+    # has moved on since the failure, which is exactly what the blocker
+    # message told the agent to do and what it may have done before
+    # going home without re-reporting. A genuine unresolved conflict
+    # fails again and the task stays BLOCKED, which is the honest answer.
+    #
+    # Nothing in the agent's worktree is touched, so there is no stash,
+    # no reset and no state for this sweep to destroy.
+    baseline = await _baseline_commit_for_task(state, agent_id, task.id)
+    if not baseline:
+        # The landing falls back to merging the whole branch when it has
+        # no baseline, which is right on the completion path (an agent is
+        # waiting and its work should not be dropped) and wrong here:
+        # nobody is waiting, and widening is the defect this path exists
+        # to stop. Leave it BLOCKED for an operator instead.
         logger.warning(
-            "[recovery] %s: pre-rebase worktree stash failed: %s; "
-            "continuing to rebase attempt",
+            "[recovery] %s: no baseline recorded for %s, so the landing "
+            "could only be widened to the whole branch; leaving BLOCKED "
+            "(issue #796)",
             task.id,
-            exc,
+            agent_id,
         )
+        return None
 
     logger.info(
-        "[recovery] %s: attempting rebase of %s onto main in %s",
+        "[recovery] %s: retrying the per-task landing of %s from baseline %s",
         task.id,
         branch,
-        worktree,
+        baseline[:8],
     )
-    try:
-        rebase = _sp.run(
-            ["git", "rebase", "main"],
-            cwd=worktree,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    except (_sp.SubprocessError, OSError) as exc:
-        logger.warning("[recovery] %s: rebase subprocess error: %s", task.id, exc)
-        return None
-
-    if rebase.returncode != 0:
-        logger.warning(
-            "[recovery] %s: rebase failed (real content conflict?): %s",
+    landed = await _merge_agent_branch_to_main(
+        agent_id, task.id, state, baseline_commit=baseline
+    )
+    if landed is None:
+        logger.info(
+            "[recovery] %s: nothing to land for %s (no branch or no repo); "
+            "leaving BLOCKED",
             task.id,
-            rebase.stderr.strip() if rebase.stderr else "(no stderr)",
+            branch,
         )
-        try:
-            _sp.run(
-                ["git", "rebase", "--abort"],
-                cwd=worktree,
-                capture_output=True,
-                timeout=30,
-            )
-        except (_sp.SubprocessError, OSError):
-            pass
         return None
-
-    try:
-        _sp.run(
-            ["git", "checkout", "main"],
-            cwd=repo,
-            check=True,
-            capture_output=True,
-            timeout=30,
+    if not landed.get("success"):
+        logger.info(
+            "[recovery] %s: %s still does not land (%s); leaving BLOCKED",
+            task.id,
+            branch,
+            landed.get("error"),
         )
-        _sp.run(
-            ["git", "reset", "--hard", "HEAD"],
-            cwd=repo,
-            capture_output=True,
-            timeout=30,
-        )
-        merge = _sp.run(
-            ["git", "merge", "--ff-only", branch],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        if merge.returncode != 0:
-            logger.warning(
-                "[recovery] %s: post-rebase fast-forward failed: %s",
-                task.id,
-                merge.stderr.strip() if merge.stderr else "(no stderr)",
-            )
-            return None
-    except (_sp.SubprocessError, OSError) as exc:
-        logger.warning("[recovery] %s: post-rebase merge error: %s", task.id, exc)
         return None
 
     new_ctx = dict(ctx)
@@ -3974,22 +5489,27 @@ async def _attempt_merge_recovery(
         await state.kanban_client.update_task(task.id, update_data)
     except Exception as exc:
         logger.warning(
-            "[recovery] %s: kanban update failed after rebase+merge: %s",
+            "[recovery] %s: kanban update failed after landing: %s",
             task.id,
             exc,
         )
         return None
 
     logger.info(
-        "[recovery] %s: recovered via rebase; branch %s merged to main",
+        "[recovery] %s: recovered; this task's work from %s landed on main",
         task.id,
         branch,
     )
+    # ADR-0012 D11: this path marks the task DONE without going through
+    # ``report_task_progress``, so a displaced session's refusal recorded
+    # while this replacement was conflicted would never get its card
+    # (Codex P2 on PR #794). Both implementations exist now.
+    await maybe_open_reconciliation_card(state, task, task.id)
     return {
         "success": True,
         "task_id": task.id,
         "branch": branch,
-        "method": "rebase",
+        "method": "task_scoped_landing",
     }
 
 
@@ -4040,24 +5560,819 @@ async def _sweep_blocked_merge_conflicts(state: Any) -> int:
     return recovered
 
 
+def _is_ancestor(repo: Any, candidate: str, descendant: str) -> bool:
+    """Report whether ``candidate`` is an ancestor of ``descendant``.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path) to run git in.
+    candidate : str
+        The possible ancestor.
+    descendant : str
+        The ref it may be an ancestor of.
+
+    Returns
+    -------
+    bool
+        True only when git confirms the ancestry. A git failure answers
+        False, which takes the cautious branch rather than one Marcus
+        cannot justify.
+    """
+    try:
+        ancestry = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", candidate, descendant],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except Exception as exc:  # noqa: BLE001 - answer "not an ancestor"
+        logger.debug(
+            f"Could not test ancestry of {candidate[:8]} against "
+            f"{descendant} in {repo}: {exc}"
+        )
+        return False
+    return ancestry.returncode == 0
+
+
+def _card_footprint(repo: Any, baseline_commit: str, tip: str) -> Optional[List[str]]:
+    """List the files this task touched, from its baseline to its tip.
+
+    The footprint, not the commit list, is what gets landed. Working from
+    the files rather than replaying commits is what makes a resolution the
+    agent already made survive: the content of the agent's tree is taken
+    as it stands, and no intermediate state is reapplied.
+
+    Two details that an endpoint-to-endpoint diff gets wrong, both found
+    in review of PR #790:
+
+    * **Renames.** Git's rename detection reports only the destination,
+      so ``old.py -> new.py`` would land as two files with the source
+      still present. ``--no-renames`` makes both endpoints appear.
+    * **A deliberate revert.** An agent that integrates ``main``, then
+      decides a file should go back to the content it had at claim time,
+      leaves ``baseline..tip`` empty for that file while ``main`` still
+      holds the content it is reverting. Collecting the paths each commit
+      in the range touched catches it; the endpoint diff cannot.
+
+    Paths that only ``main``'s own merged-in commits touched can come
+    along, which is harmless: taking the tip's version of such a path
+    copies the content the agent already integrated, and in the
+    three-way case the patch for it is empty.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path) to run git in.
+    baseline_commit : str
+        The branch tip captured when the task was claimed.
+    tip : str
+        The branch tip now.
+
+    Returns
+    -------
+    Optional[List[str]]
+        Paths the task touched, possibly empty. None when git could not
+        answer, which the caller treats as a refusal rather than widening
+        the merge.
+    """
+    paths: List[str] = []
+    seen: Set[str] = set()
+    for command in (
+        # Every path any commit in the range touched, which includes a
+        # path reverted to its baseline content.
+        [
+            "git",
+            "log",
+            "--name-only",
+            "--no-renames",
+            "--format=",
+            "-z",
+            f"{baseline_commit}..{tip}",
+        ],
+        # And the endpoint difference, which covers a path changed with
+        # no commit of its own in the range (an amended or squashed tip).
+        [
+            "git",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            f"{baseline_commit}..{tip}",
+        ],
+    ):
+        try:
+            listing = subprocess.run(
+                command,
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except Exception as exc:  # noqa: BLE001 - caller refuses
+            logger.warning("[worktree] Could not read the task's footprint: %s", exc)
+            return None
+        if listing.returncode != 0:
+            logger.warning(
+                "[worktree] Could not read the task's footprint: %s",
+                listing.stderr.strip(),
+            )
+            return None
+        for path in listing.stdout.split("\0"):
+            if path and path not in seen:
+                seen.add(path)
+                paths.append(path)
+    return paths
+
+
+#: One untracked file as it stood before a landing: ``("link", target)``
+#: for a symbolic link, ``("file", (content, mode))`` for anything else.
+_UntrackedEntry = Tuple[str, Any]
+
+
+def _snapshot_untracked(
+    repo: Any, paths: List[str]
+) -> Optional[Dict[str, _UntrackedEntry]]:
+    """Record the untracked files sitting at a landing's paths, by content.
+
+    A landing writes the task's files over the main checkout, and a
+    refused landing rolls back with ``git reset --hard`` and a
+    ``git clean`` restricted to those paths. Neither can tell a file the
+    landing put there from one that was already there untracked, so a
+    refusal that says main was left unchanged could delete, or leave
+    overwritten, a file nobody committed (Codex P1, second pass on PR
+    #1041). Recording the bytes, not just the names, is what lets the
+    rollback put such a file back exactly, whichever git step touched it.
+
+    Ignored files are included: ``git checkout`` writes over an ignored
+    file as readily as over any other. So is an untracked file or link
+    sitting where one of the task's directories has to go.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path), checked out on the merge target.
+    paths : List[str]
+        The task's footprint.
+
+    Returns
+    -------
+    Optional[Dict[str, _UntrackedEntry]]
+        Relative path to its recorded state, empty when nothing untracked
+        sits at those paths, or None when git could not list them.
+    """
+    # A file or link where one of the task's directories has to go is in
+    # the way too: copying ``output/report.json`` replaces an untracked
+    # file ``output`` with a directory (Codex P1, third pass on PR #1041).
+    # Only ancestors that exist as something other than a real directory
+    # are added; a real directory needs nothing recorded, and listing one
+    # would sweep in every untracked file beneath it.
+    candidates = list(paths)
+    seen = set(paths)
+    for path in paths:
+        parent = os.path.dirname(path)
+        while parent and parent not in seen:
+            seen.add(parent)
+            full = os.path.join(str(repo), parent)
+            if os.path.islink(full) or (
+                os.path.lexists(full) and not os.path.isdir(full)
+            ):
+                candidates.append(parent)
+            parent = os.path.dirname(parent)
+    listed = subprocess.run(
+        ["git", "ls-files", "--others", "-z", "--", *candidates],
+        cwd=repo,
+        capture_output=True,
+    )
+    if listed.returncode != 0:
+        return None
+    snapshot: Dict[str, _UntrackedEntry] = {}
+    for raw in listed.stdout.split(b"\0"):
+        if not raw:
+            continue
+        rel = os.fsdecode(raw)
+        full = os.path.join(str(repo), rel)
+        # A file Marcus cannot read (no permission, or removed while
+        # listed) must refuse the landing, not raise: the caller treats
+        # an exception as no merge at all, which would close the card
+        # with nothing landed (Codex P1 on PR #1043).
+        try:
+            if os.path.islink(full):
+                snapshot[rel] = ("link", os.readlink(full))
+            elif os.path.isfile(full):
+                with open(full, "rb") as handle:
+                    content = handle.read()
+                snapshot[rel] = ("file", (content, os.stat(full).st_mode & 0o7777))
+        except OSError as exc:
+            logger.error(
+                "[worktree] Could not record untracked %s before a landing: %s",
+                rel,
+                exc,
+            )
+            return None
+    return snapshot
+
+
+def _restore_untracked(repo: Any, snapshot: Dict[str, _UntrackedEntry]) -> None:
+    """Put each recorded untracked file back exactly as it was.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path), already rolled back.
+    snapshot : Dict[str, _UntrackedEntry]
+        What :func:`_snapshot_untracked` recorded before the landing.
+    """
+    for rel, (kind, value) in snapshot.items():
+        full = os.path.join(str(repo), rel)
+        # Never raise out of a rollback: the caller treats an exception
+        # as no merge at all and would close the card with nothing
+        # landed. A file that cannot be put back is named in the log and
+        # the others are still restored.
+        try:
+            if os.path.islink(full) or os.path.isfile(full):
+                os.unlink(full)
+            elif os.path.isdir(full):
+                shutil.rmtree(full)
+            os.makedirs(os.path.dirname(full) or ".", exist_ok=True)
+            if kind == "link":
+                os.symlink(value, full)
+                continue
+            content, mode = value
+            with open(full, "wb") as handle:
+                handle.write(content)
+            os.chmod(full, mode)
+        except OSError as exc:
+            logger.error(
+                "[worktree] Could not restore untracked %s after a refused "
+                "landing: %s",
+                rel,
+                exc,
+            )
+
+
+def _take_tip_paths(repo: Any, tip: str, paths: List[str]) -> Optional[str]:
+    """Copy ``tip``'s version of ``paths`` into the current tree.
+
+    Used when the agent has already integrated the current ``main``: its
+    tree is then strictly newer for everything it touched, so there is
+    nothing to merge and no conflict to have. A path the task deleted is
+    deleted here too.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path), checked out on the merge target.
+    tip : str
+        The agent's branch tip.
+    paths : List[str]
+        The task's footprint.
+
+    Returns
+    -------
+    Optional[str]
+        None on success, or the first error message.
+    """
+    for path in paths:
+        exists = subprocess.run(
+            ["git", "cat-file", "-e", f"{tip}:{path}"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        )
+        if exists.returncode == 0:
+            taken = subprocess.run(
+                ["git", "checkout", tip, "--", path],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+            )
+            if taken.returncode != 0:
+                return f"could not take {path}: {taken.stderr.strip()}"
+        else:
+            subprocess.run(
+                ["git", "rm", "-q", "--ignore-unmatch", "--", path],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+            )
+    return None
+
+
+def _blob_at(repo: Any, rev: str, path: str) -> Optional[str]:
+    """Return the blob sha of ``path`` at ``rev``, or None when absent.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path) to run git in.
+    rev : str
+        Revision to read.
+    path : str
+        Path inside that tree.
+
+    Returns
+    -------
+    Optional[str]
+        The blob sha, or None when the path does not exist there.
+    """
+    probe = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{rev}:{path}"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    return probe.stdout.strip() or None
+
+
+def _remove_paths_the_task_deleted(
+    repo: Any,
+    baseline_commit: str,
+    tip: str,
+    paths: List[str],
+) -> None:
+    """Delete footprint paths the task removed, and only those.
+
+    A three-way patch cannot always express a deletion: when the common
+    ancestor predates the file, the diff has no hunk for it and the file
+    survives on the merge target. A rename is the ordinary case, where
+    the task removed ``old.py`` and added ``new.py``.
+
+    The deletion has to be established against the **task's baseline**,
+    not merely "absent from the tip". A path the task added and then
+    removed inside its own range is absent from the tip too, and if
+    another session independently added that same path to the merge
+    target meanwhile, treating absence as a deletion wipes their file
+    and commits it as a success (Codex P1 on PR #790).
+
+    A path the task deleted that the target has since **changed** is left
+    in place: removing it would discard a concurrent edit silently, and
+    deciding between a deletion and an edit is a judgement call, not
+    something the mechanical path settles.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path), checked out on the merge target.
+    baseline_commit : str
+        The branch tip captured when the task was claimed.
+    tip : str
+        The agent's branch tip.
+    paths : List[str]
+        The task's footprint.
+    """
+    for path in paths:
+        if _blob_at(repo, tip, path) is not None:
+            continue
+        at_baseline = _blob_at(repo, baseline_commit, path)
+        if at_baseline is None:
+            # The task never started with this path, so its absence from
+            # the tip is not a deletion the task made.
+            continue
+        on_target = _blob_at(repo, "HEAD", path)
+        if on_target is None:
+            continue
+        if on_target != at_baseline:
+            logger.warning(
+                "[worktree] Task deleted %s but the merge target has changed "
+                "it since; leaving it in place rather than discarding that "
+                "change",
+                path,
+            )
+            continue
+        subprocess.run(
+            ["git", "rm", "-q", "--ignore-unmatch", "--", path],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        )
+
+
+def _apply_footprint_three_way(
+    repo: Any, base: str, tip: str, paths: List[str]
+) -> Optional[str]:
+    """Merge ``tip``'s footprint into the current tree against ``base``.
+
+    Used when ``main`` has moved since the agent last integrated it, so
+    there are genuinely concurrent changes. The patch is generated with
+    ``--binary`` so an image or other binary asset in the footprint
+    transfers rather than failing to apply, and it is applied with a
+    three-way merge so a concurrent edit elsewhere in the same file is
+    preserved instead of clobbered.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path), checked out on the merge target.
+    base : str
+        Common ancestor to merge against.
+    tip : str
+        The agent's branch tip.
+    paths : List[str]
+        The task's footprint.
+
+    Returns
+    -------
+    Optional[str]
+        None on success, or the conflict/error detail.
+    """
+    patch = subprocess.run(
+        ["git", "diff", "--binary", "--no-renames", f"{base}..{tip}", "--", *paths],
+        cwd=repo,
+        capture_output=True,
+    )
+    if patch.returncode != 0:
+        return (patch.stderr or b"").decode("utf-8", "replace").strip()
+    if not patch.stdout.strip():
+        return None
+    applied = subprocess.run(
+        ["git", "apply", "--3way", "--index"],
+        cwd=repo,
+        input=patch.stdout,
+        capture_output=True,
+    )
+    if applied.returncode != 0:
+        detail = (applied.stderr or applied.stdout or b"").decode("utf-8", "replace")
+        return detail.strip()
+    return None
+
+
+def _merge_card_range(
+    *,
+    repo: Any,
+    branch: str,
+    agent_id: str,
+    task_id: str,
+    baseline_commit: str,
+    card_commits: List[str],
+    pre_merge_sha: str,
+) -> Dict[str, Any]:
+    """Land one task's changes on the merge target, all or nothing.
+
+    What gets landed is the task's **footprint**: the files it changed
+    between the baseline captured at claim and its branch tip. Working
+    from files rather than replaying commits is deliberate — a replay
+    reapplies intermediate states that a later commit in the same range
+    already fixed, so a task the agent had finished resolving would
+    conflict on its own history.
+
+    Two cases, decided by whether the agent has integrated the current
+    merge target:
+
+    * **It has** (the target is an ancestor of the branch tip, which is
+      the normal case because the harness pulls before each task and the
+      contract asks the agent to as well). The agent's tree is then
+      strictly newer for everything it touched, so its version of the
+      footprint is taken as it stands. No merge, no conflict, and any
+      resolution the agent made is preserved exactly.
+    * **It has not** (the target moved after the agent's last
+      integration). The footprint is merged three-way against their
+      common ancestor, with a binary-capable patch, so a concurrent
+      change elsewhere in the same file survives. A real conflict rolls
+      the target back and hands the task to the agent, whose own
+      ``git merge main`` then moves it into the first case.
+
+    Work from a task whose completion Marcus refused stays out either
+    way, because it is not in this task's footprint — unless it sits in
+    the same file as this task's own changes, in which case the two are
+    inseparable in that file's content. That residual is named in
+    ADR-0012 D2 rather than guessed at.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path), already checked out on the merge
+        target with a clean working tree.
+    branch : str
+        The session branch, ``marcus/{agent_id}``.
+    agent_id : str
+        Completing agent, named in the landing commit and the failure.
+    task_id : str
+        The task being completed.
+    baseline_commit : str
+        Branch tip captured when the task was claimed.
+    card_commits : List[str]
+        The task's commits, oldest first, used for provenance. May be
+        empty.
+    pre_merge_sha : str
+        Where the target stood before this call, used to roll back.
+
+    Returns
+    -------
+    Dict[str, Any]
+        ``{"success": True, "commits_merged": n, ...}`` when the task
+        landed, otherwise a failure dict carrying ``error`` and
+        ``message`` with the target restored to ``pre_merge_sha``.
+    """
+    tip_read = subprocess.run(
+        ["git", "rev-parse", branch],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    tip = tip_read.stdout.strip() if tip_read.returncode == 0 else ""
+    # Untracked files already at the task's paths, recorded before
+    # anything is written so the rollback can put them back.
+    untracked_before: Dict[str, _UntrackedEntry] = {}
+
+    def _rollback(paths: Optional[List[str]] = None) -> None:
+        """Restore the merge target to where it stood before this call.
+
+        Cleanup is restricted to the paths this landing touched. A
+        repository-wide ``git clean -fd`` would delete untracked files
+        that were already there and have nothing to do with the task,
+        while the refusal says main was left unchanged (Codex P1 on PR
+        #790). Untracked files that were already at the task's own paths
+        are then put back byte for byte, since the reset and the clean
+        cannot tell them from the landing's (Codex P1, second pass on PR
+        #1041).
+        """
+        subprocess.run(
+            ["git", "reset", "--hard", pre_merge_sha],
+            cwd=repo,
+            capture_output=True,
+        )
+        if paths:
+            subprocess.run(
+                ["git", "clean", "-qfd", "--", *paths],
+                cwd=repo,
+                capture_output=True,
+            )
+        _restore_untracked(repo, untracked_before)
+
+    def _refuse(
+        error: str,
+        detail: str,
+        message: str,
+        paths: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Roll back and build the refusal."""
+        _rollback(paths)
+        return {
+            "success": False,
+            "error": error,
+            "commits_merged": 0,
+            "detail": detail,
+            "message": message,
+        }
+
+    footprint = _card_footprint(repo, baseline_commit, tip) if tip else None
+    if footprint is None:
+        logger.error(
+            "[worktree] Could not scope task %s on %s; refusing rather than "
+            "widening the merge (issue #730)",
+            task_id,
+            branch,
+        )
+        return _refuse(
+            "range_merge_failed",
+            "footprint unreadable",
+            "Your task passed validation but Marcus could not work out "
+            "which files it changed, so it merged nothing. Main was left "
+            "unchanged. This needs an operator, not another attempt.",
+        )
+
+    if not footprint:
+        logger.info(
+            "[worktree] Task %s changed no files on %s; nothing to merge",
+            task_id,
+            branch,
+        )
+        return {
+            "success": True,
+            "commits_merged": len(card_commits),
+            "paths_landed": 0,
+        }
+
+    snapshot = _snapshot_untracked(repo, footprint)
+    if snapshot is None:
+        return _refuse(
+            "range_merge_failed",
+            "untracked files unreadable",
+            "Your task passed validation but Marcus could not read which "
+            "untracked files sit at its paths on main, so it merged nothing "
+            "rather than risk overwriting one. Main was left unchanged. "
+            "This needs an operator, not another attempt.",
+        )
+    untracked_before.update(snapshot)
+
+    if _is_ancestor(repo, pre_merge_sha, tip):
+        mode = "take-tip"
+        failure = _take_tip_paths(repo, tip, footprint)
+        if failure is not None:
+            logger.error(
+                "[worktree] Could not take task %s's files from %s: %s",
+                task_id,
+                branch,
+                failure,
+            )
+            return _refuse(
+                "range_merge_failed",
+                failure,
+                f"Your task passed validation but Marcus could not copy its "
+                f"files onto main: {failure}. Main was left unchanged.",
+                paths=footprint,
+            )
+    else:
+        mode = "three-way"
+        base_read = subprocess.run(
+            ["git", "merge-base", pre_merge_sha, tip],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        )
+        if base_read.returncode != 0:
+            return _refuse(
+                "range_merge_failed",
+                base_read.stderr.strip(),
+                "Your task passed validation but Marcus could not find a "
+                "common ancestor between your branch and main, so it merged "
+                "nothing. Main was left unchanged.",
+                paths=footprint,
+            )
+        conflict = _apply_footprint_three_way(
+            repo, base_read.stdout.strip(), tip, footprint
+        )
+        if conflict is None:
+            # A deletion the patch could not carry, because the common
+            # ancestor predates the file. A rename is the ordinary case.
+            _remove_paths_the_task_deleted(repo, baseline_commit, tip, footprint)
+        if conflict is not None:
+            logger.warning(
+                "[worktree] Conflict landing task %s from %s: %s",
+                task_id,
+                branch,
+                conflict,
+            )
+            return _refuse(
+                "merge_conflict",
+                conflict,
+                f"Your task passed validation but its changes conflict with "
+                f"main:\n{conflict}\nMain was left unchanged. Please "
+                f"resolve:\n"
+                f"  git merge main\n"
+                f"  (resolve conflicts in your editor)\n"
+                f"  git add . && git commit\n"
+                f"Then report completion again.",
+                paths=footprint,
+            )
+
+    logger.info(
+        "[worktree] Landing %d file(s) for task %s from %s (%s, base %s)",
+        len(footprint),
+        task_id,
+        branch,
+        mode,
+        baseline_commit[:8],
+    )
+
+    subjects = []
+    commit_times: List[int] = []
+    for sha in card_commits:
+        described = subprocess.run(
+            ["git", "log", "-1", "--format=%ct%x00%s", sha],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        when, _, subject = described.partition("\x00")
+        subjects.append(f"- {sha[:8]} {subject}")
+        if when.isdigit():
+            commit_times.append(int(when))
+    body = (
+        f"Range {baseline_commit[:8]}..{tip[:8]} on {branch}, "
+        f"{len(footprint)} file(s), {len(card_commits)} commit(s):\n"
+        + "\n".join(subjects)
+    )
+
+    subprocess.run(
+        ["git", "add", "-A", "--", *footprint], cwd=repo, capture_output=True
+    )
+    commit = subprocess.run(
+        [
+            "git",
+            "commit",
+            "-m",
+            f"Land task {task_id} from {branch} (agent {agent_id})",
+            "-m",
+            body,
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    if commit.returncode != 0:
+        combined = f"{commit.stdout}\n{commit.stderr}"
+        if "nothing to commit" in combined or "no changes added" in combined:
+            # The task's files are already byte-identical on main (another
+            # session landed the same content, or the work was a no-op).
+            logger.info(
+                "[worktree] Task %s brought no net change to main",
+                task_id,
+            )
+            _rollback(footprint)
+            return {
+                "success": True,
+                "commits_merged": len(card_commits),
+                "paths_landed": 0,
+                "net_change": False,
+            }
+        logger.error(
+            "[worktree] Could not commit the landing for task %s: %s",
+            task_id,
+            combined.strip(),
+        )
+        return _refuse(
+            "range_merge_failed",
+            combined.strip(),
+            f"Your task passed validation but Marcus could not commit it "
+            f"onto main: {combined.strip()}. Main was left unchanged.",
+            paths=footprint,
+        )
+
+    # ADR-0012 D8: how well the checkpoint duty was kept on this task.
+    # Measured, never gated — a gate on self-reported virtue invites
+    # compliance theatre (D4). The gap from claim to the first commit is
+    # deliberately not counted here: the silence timeout already answers
+    # that, and the baseline commit's own timestamp can be much older
+    # than the claim.
+    max_gap_minutes: Optional[float] = None
+    if len(commit_times) > 1:
+        ordered = sorted(commit_times)
+        max_gap_minutes = round(
+            max(b - a for a, b in zip(ordered, ordered[1:])) / 60.0, 1
+        )
+    logger.info(
+        "[worktree] Landed %d file(s) for task %s (agent %s) on main; "
+        "longest gap between checkpoints: %s",
+        len(footprint),
+        task_id,
+        agent_id,
+        f"{max_gap_minutes} min" if max_gap_minutes is not None else "n/a",
+    )
+    return {
+        "success": True,
+        "commits_merged": len(card_commits),
+        "paths_landed": len(footprint),
+        "mode": mode,
+        "checkpoint_commits": len(card_commits),
+        "max_checkpoint_gap_minutes": max_gap_minutes,
+    }
+
+
 async def _merge_agent_branch_to_main(
     agent_id: str,
     task_id: str,
     state: Any,
+    baseline_commit: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Merge agent's worktree branch to main after task completion.
+    Land the completing card's commits on main.
 
-    Convention: if branch marcus/{agent_id} exists, the agent used
-    a worktree. Merge it to main so dependent tasks can see the code.
+    Convention: if branch marcus/{agent_id} exists, the agent used a
+    worktree, and its work has to reach ``main`` for dependent tasks to
+    build on it.
 
-    If merge conflicts, abort and return failure — the agent must
-    resolve conflicts and report completion again.
+    **What gets merged (issue #730).** With a ``baseline_commit`` —
+    the branch tip captured when this card was claimed — only the
+    changes this card added are merged, as one commit on ``main``.
+    Without a baseline the whole branch is merged, which is the
+    pre-#730 behaviour.
 
-    Returns None if no merge needed, success dict if merged,
-    or failure dict if conflicts.
+    The difference matters once a branch outlives a single card
+    (ADR-0012 D1). A card whose completion Marcus **refused** leaves
+    its commits on the session branch; a whole-branch merge on the next
+    accepted card would carry that refused work into ``main``, which
+    nobody decided. Merging per card keeps Marcus's accept/reject
+    decision and the contents of ``main`` in agreement.
 
-    See: https://github.com/lwgray/marcus/issues/250
+    If the replay conflicts, ``main`` is restored to exactly where it
+    was and a failure is returned — the agent resolves the conflict and
+    reports completion again.
+
+    Parameters
+    ----------
+    agent_id : str
+        Completing agent. Its branch is ``marcus/{agent_id}``.
+    task_id : str
+        The card being completed, used in the log and commit trailers.
+    state : Any
+        Marcus server state, read for the workspace's ``project_root``.
+    baseline_commit : Optional[str]
+        Branch tip captured at claim time. When absent or unresolvable,
+        the merge falls back to the whole branch.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        None when no merge is needed (no branch, no repo, git
+        unavailable). ``{"success": True, ...}`` when the work landed.
+        ``{"success": False, "error": "merge_conflict", ...}`` when it
+        did not, with ``main`` untouched.
+
+    See: https://github.com/lwgray/marcus/issues/250,
+    https://github.com/lwgray/marcus/issues/730
     """
     import subprocess as _sp
     from pathlib import Path
@@ -4171,7 +6486,50 @@ async def _merge_agent_branch_to_main(
                 reset_err.stderr,
             )
 
-        # Attempt merge
+        # Where main stands before anything is applied. A failed replay
+        # resets here, so a conflict can never leave main half-merged.
+        main_before = _sp.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        )
+        pre_merge_sha = (
+            main_before.stdout.strip() if main_before.returncode == 0 else None
+        )
+
+        # Per-card range (issue #730), when the baseline is known.
+        card_commits: Optional[List[str]] = None
+        if baseline_commit:
+            card_commits = _card_commit_range(repo, branch, baseline_commit)
+            if card_commits is None:
+                logger.warning(
+                    "[worktree] Could not scope task %s to baseline %s on %s; "
+                    "merging the whole branch instead (issue #730)",
+                    task_id,
+                    baseline_commit[:8],
+                    branch,
+                )
+
+        if card_commits is not None and pre_merge_sha and baseline_commit:
+            return _merge_card_range(
+                repo=repo,
+                branch=branch,
+                agent_id=agent_id,
+                task_id=task_id,
+                baseline_commit=baseline_commit,
+                card_commits=card_commits,
+                pre_merge_sha=pre_merge_sha,
+            )
+
+        # Fall back: merge the whole branch. Correct while a branch holds
+        # exactly one card's commits; see #730 for why that stops being
+        # true under session-scoped branches.
+        logger.info(
+            "[worktree] No baseline for task %s; merging all of %s",
+            task_id,
+            branch,
+        )
         merge = _sp.run(
             [
                 "git",
@@ -4291,6 +6649,758 @@ def _should_validate_completion(task: Task, board_tasks: List[Task]) -> bool:
     return should_validate_task(task)
 
 
+EPOCH_COLLISION_COLLECTION = "epoch_collisions"
+# One row per task, holding the epoch pairs already counted for it and
+# their number. The count is read from here, by key, so no read has to
+# scan the detail rows: a scan would truncate, because both persistence
+# backends apply their limit around the filter (Codex P2 on PR #789).
+EPOCH_COLLISION_COUNT_COLLECTION = "epoch_collision_counts"
+# Serializes the read-modify-write of a task's row. Two superseded holders
+# can report the same task at once, and the persistence backends execute
+# each operation independently, so without this both would read the same
+# row and one increment would be lost. The path is rare, so a single lock
+# costs nothing (Codex P2 on PR #789).
+_EPOCH_COLLISION_LOCK = asyncio.Lock()
+
+
+async def _record_epoch_collision(
+    state: Any, task_id: str, agent_id: str, lease_epoch: int, highest: int
+) -> bool:
+    """Record one observed epoch collision against its task.
+
+    The count is what sizes D11's fence (ADR-0012): with D3's liveness
+    dials a collision should be rare, and "rare" has to be a number, not
+    an impression.
+
+    The task's row carries the epoch pairs already counted, so the whole
+    operation is one idempotent read-modify-write of a single row: a pair
+    that is already listed is a no-op, an interrupted attempt leaves the
+    row untouched and the next report repairs it, and the count can never
+    drift from the pairs it is derived from. The detail row is written
+    afterwards and purely for provenance, so losing it cannot lose a
+    count.
+
+    Parameters
+    ----------
+    state : Any
+        Server state, providing ``persistence`` and the board in
+        ``project_tasks``.
+    task_id : str
+        The task whose completion arrived under a superseded epoch.
+    agent_id : str
+        The reporting agent.
+    lease_epoch : int
+        The epoch the agent carried.
+    highest : int
+        The newest epoch for the task.
+
+    Returns
+    -------
+    bool
+        True when this observation was new and has been counted. False
+        when the same epoch pair was already counted, when there is no
+        persistence, or when the write failed; a failure is logged and
+        never propagated, because bookkeeping must not fail a completion.
+    """
+    persistence = getattr(state, "persistence", None)
+    if persistence is None:
+        return False
+    pair = f"{lease_epoch}:{highest}"
+    async with _EPOCH_COLLISION_LOCK:
+        try:
+            row = await persistence.retrieve(EPOCH_COLLISION_COUNT_COLLECTION, task_id)
+            listed = (row or {}).get("pairs")
+            pairs = (
+                [p for p in listed if isinstance(p, str)]
+                if isinstance(listed, list)
+                else []
+            )
+            if pair in pairs:
+                return False
+            pairs.append(pair)
+            await persistence.store(
+                EPOCH_COLLISION_COUNT_COLLECTION,
+                task_id,
+                {
+                    "task_id": task_id,
+                    "pairs": pairs,
+                    "count": len(pairs),
+                    "last_observed_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - never break the report path
+            logger.warning(f"Could not count the epoch collision for {task_id}: {exc}")
+            return False
+    await _store_epoch_collision_detail(
+        state, persistence, task_id, agent_id, lease_epoch, highest, pair
+    )
+    return True
+
+
+async def _store_epoch_collision_detail(
+    state: Any,
+    persistence: Any,
+    task_id: str,
+    agent_id: str,
+    lease_epoch: int,
+    highest: int,
+    pair: str,
+) -> None:
+    """Write the provenance row for a counted collision, best effort.
+
+    Separate from the count so a failure here cannot lose a count, and so
+    the count's critical section stays one row. The project id is
+    provenance taken from the task row, because
+    ``state.active_project_id`` is not always set when a completion
+    arrives (it was None in the live check for PR #789) and a project id
+    comes in two spellings.
+    """
+    task = next(
+        (
+            t
+            for t in getattr(state, "project_tasks", None) or []
+            if getattr(t, "id", None) == task_id
+        ),
+        None,
+    )
+    project_id = getattr(task, "project_id", None) or getattr(
+        state, "active_project_id", None
+    )
+    try:
+        await persistence.store(
+            EPOCH_COLLISION_COLLECTION,
+            f"{task_id}:{pair}",
+            {
+                "task_id": task_id,
+                "agent_id": agent_id,
+                "lease_epoch": lease_epoch,
+                "highest_epoch": highest,
+                "project_id": project_id,
+                "observed_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - provenance only
+        logger.warning(
+            f"Counted the epoch collision for {task_id} but could not record "
+            f"its detail row: {exc}"
+        )
+
+
+async def count_epoch_collisions(state: Any, task_ids: Set[str]) -> int:
+    """Return how many epoch collisions were counted on the given tasks.
+
+    Reads one row per task, by key: counting by task makes the figure
+    right even when a detail row's project stamp is missing, and reading
+    by key means no scan can truncate it.
+
+    Parameters
+    ----------
+    state : Any
+        Server state, providing ``persistence``.
+    task_ids : Set[str]
+        The tasks to count, normally every task on the project's board.
+
+    Returns
+    -------
+    int
+        The number of distinct observations across those tasks, or 0 when
+        there is no persistence. A task whose row cannot be read is
+        skipped with a warning rather than failing the caller.
+    """
+    persistence = getattr(state, "persistence", None)
+    if persistence is None or not task_ids:
+        return 0
+    total = 0
+    for task_id in task_ids:
+        try:
+            row = await persistence.retrieve(EPOCH_COLLISION_COUNT_COLLECTION, task_id)
+        except Exception as exc:  # noqa: BLE001 - a count must never fail a read
+            logger.warning(f"Could not read epoch collisions for {task_id}: {exc}")
+            continue
+        counted = (row or {}).get("count")
+        if isinstance(counted, int):
+            total += counted
+    return total
+
+
+async def _board_tasks_for_fence(state: Any) -> List[Task]:
+    """Read the board's tasks for the fence, tolerating a board failure.
+
+    The fence needs the task only to name it on the reconciliation card,
+    so a board read that fails must not turn into a failed completion.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+
+    Returns
+    -------
+    List[Task]
+        The board's tasks, or an empty list.
+    """
+    kanban_client = getattr(state, "kanban_client", None)
+    if kanban_client is None:
+        return []
+    try:
+        tasks = await kanban_client.get_all_tasks()
+    except Exception as exc:  # noqa: BLE001 - naming the card is optional
+        logger.debug("[fence] could not read the board: %s", exc)
+        return []
+    return list(tasks or [])
+
+
+async def _record_refused_attempt(
+    state: Any,
+    task_id: str,
+    task: Optional[Task],
+    agent_id: str,
+    lease_epoch: Optional[int],
+) -> List[Dict[str, Any]]:
+    """Stamp a refused completion on the task and return every one so far.
+
+    The refusal itself is not the whole of D11 part 2: the work has to
+    stay findable. A fenced session's commits are on its branch, and this
+    record is what tells a later reader the branch exists and why it was
+    refused — including when the task is recovered twice and several
+    sessions are displaced.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task_id : str
+        The contested task.
+    task : Optional[Task]
+        The task object, when resolvable; its ``source_context`` is read
+        so existing records are preserved.
+    agent_id : str
+        The session whose completion was refused.
+    lease_epoch : Optional[int]
+        The epoch it reported under.
+
+    Returns
+    -------
+    List[Dict[str, Any]]
+        Every refused attempt recorded for this task, oldest first.
+    """
+    attempt = {
+        "agent_id": agent_id,
+        "branch": f"marcus/{agent_id}",
+        "lease_epoch": lease_epoch,
+        "refused_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    # Marcus's own store is authoritative. Only the sqlite provider
+    # round-trips ``source_context``, and a board refresh replaces cached
+    # task objects, so a board-only record is lost on Planka, GitHub and
+    # Linear — and the card may be opened much later, when the
+    # replacement finally completes (Codex P2 on PR #794).
+    attempts: List[Dict[str, Any]] = []
+    persistence = getattr(state, "assignment_persistence", None)
+    recorder = getattr(persistence, "record_refused_attempt", None)
+    if recorder is not None:
+        try:
+            attempts = list(await recorder(task_id, attempt))
+        except Exception as exc:  # noqa: BLE001 - fall back to the board stamp
+            logger.error(
+                "[fence] Could not persist the refused attempt for task %s: "
+                "%s. Falling back to the board record, which some providers "
+                "do not keep.",
+                task_id,
+                exc,
+            )
+
+    context = dict(getattr(task, "source_context", None) or {})
+    if not attempts:
+        attempts = [dict(a) for a in (context.get("refused_attempts") or [])]
+        if not any(
+            a.get("agent_id") == agent_id and a.get("lease_epoch") == lease_epoch
+            for a in attempts
+        ):
+            attempts.append(attempt)
+    context["refused_attempts"] = attempts
+    if task is not None:
+        task.source_context = context
+    # And on the cached object, which can be a different instance: a
+    # provider like sqlite hydrates fresh Task objects in
+    # ``get_all_tasks()``, so stamping the board's copy never reaches
+    # ``state.project_tasks`` — and that is the copy the acceptance hook
+    # reads (Codex P2 on PR #794).
+    for cached in getattr(state, "project_tasks", None) or []:
+        if str(getattr(cached, "id", "")) == task_id and cached is not task:
+            cached.source_context = context
+    kanban_client = getattr(state, "kanban_client", None)
+    if kanban_client is not None:
+        try:
+            await kanban_client.update_task(task_id, {"source_context": context})
+        except Exception as exc:  # noqa: BLE001 - the in-memory stamp still holds
+            logger.warning(
+                "[fence] Could not persist the refused attempt for task %s: %s",
+                task_id,
+                exc,
+            )
+    return attempts
+
+
+def _task_is_terminal(task: Optional[Task]) -> bool:
+    """Report whether the replacement attempt has finished.
+
+    The reconciliation card asks an agent to compare two implementations.
+    While the replacement is still working there is only one, and `main`
+    holds nothing for the task — a card opened then would send an agent to
+    reconcile against an implementation that does not exist yet, and the
+    replacement could land afterwards and overwrite the decision (Codex P1
+    on PR #794). So the card waits for the task to reach a terminal state.
+
+    Parameters
+    ----------
+    task : Optional[Task]
+        The contested task.
+
+    Returns
+    -------
+    bool
+        True when the task is DONE.
+    """
+    return getattr(task, "status", None) == TaskStatus.DONE
+
+
+async def _find_reconciliation_card(state: Any, task_id: str) -> Optional[str]:
+    """Return the id of an open reconciliation card for ``task_id``, if any.
+
+    Keeps the fence idempotent: a displaced session can report the same
+    completion repeatedly, and each report must not add another card.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task_id : str
+        The contested task.
+
+    Returns
+    -------
+    Optional[str]
+        The existing card's id, or None when there is none.
+    """
+    marker = _RECONCILIATION_MARKER.format(task_id=task_id)
+    for candidate in getattr(state, "project_tasks", None) or []:
+        if marker in (getattr(candidate, "description", "") or ""):
+            if getattr(candidate, "status", None) != TaskStatus.DONE:
+                return str(getattr(candidate, "id", "")) or None
+    return None
+
+
+async def _open_reconciliation_card(
+    state: Any,
+    task: Optional[Task],
+    task_id: str,
+    attempts: List[Dict[str, Any]],
+) -> Optional[str]:
+    """Put the contested completions on the board instead of discarding them.
+
+    ADR-0012 D11 part 2: a refused completion is **preserved and
+    reconciled**, never thrown away. Two or more sessions have now built
+    the same task, each on its own branch. Deciding which implementation
+    survives is a judgement call, so it belongs to an agent on a board
+    card, not to Marcus (Invariant #2).
+
+    The card states what to compare and what to record, never how to
+    decide. It is created at URGENT priority with no dependencies so it is
+    claimable at once: until it is resolved, ``main`` holds one of several
+    implementations and nobody has looked at the others.
+
+    When a card already exists for this task — a task can be recovered
+    more than once, displacing several sessions — it is **updated** to
+    name the newly refused attempt rather than left as it was, or the
+    reconciling agent would never hear about that branch (Codex P2 on PR
+    #794).
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task : Optional[Task]
+        The contested task, when it could be resolved. Used for its name
+        and the accepted agent's id.
+    task_id : str
+        The contested task's id.
+    attempts : List[Dict[str, Any]]
+        Every refused attempt recorded for this task, oldest first.
+
+    Returns
+    -------
+    Optional[str]
+        The card's id, or None when the board write failed.
+    """
+    task_name = getattr(task, "name", None) or task_id
+    accepted_agent = getattr(task, "assigned_to", None) or "another session"
+    marker = _RECONCILIATION_MARKER.format(task_id=task_id)
+    refused_lines = "\n".join(
+        f"- `{a.get('branch')}` (agent {a.get('agent_id')}, "
+        f"epoch {a.get('lease_epoch')}), refused {a.get('refused_at')}"
+        for a in attempts
+    )
+    first_branch = (attempts[0].get("branch") if attempts else None) or "the branch"
+    description = (
+        f"More than one session completed this task. Decide which work "
+        f"survives.\n\n"
+        f"{marker}\n\n"
+        f"**The task:** {task_name} (`{task_id}`)\n"
+        f"**Accepted:** {accepted_agent}, whose work is already on `main`.\n"
+        f"**Refused, and NOT merged:**\n{refused_lines}\n\n"
+        f"**What to do:**\n"
+        f"1. Read what is on `main` for this task, then read each refused "
+        f"branch: `git log main..<branch>` and `git diff main..<branch>`.\n"
+        f"2. Decide what the task should end up with: keep what is on "
+        f"`main`, take a refused branch's work instead, or combine them.\n"
+        f"3. Leave `main` holding that result, with the tests passing.\n"
+        f"4. Call `log_decision` with what you kept, what you dropped, and "
+        f"why. That record is the point of this card.\n\n"
+        f"Nothing has been deleted. Every branch above is intact "
+        f"(start with `{first_branch}`)."
+    )
+
+    kanban_client = getattr(state, "kanban_client", None)
+    if kanban_client is None:
+        return None
+
+    # Nothing left to decide: every attempt in hand is already covered by
+    # a card. A displaced session repeating its report after that card was
+    # completed must not re-open a settled decision, while a genuinely new
+    # refusal is uncovered and still gets one (Codex P2 on PR #794).
+    pending = [a for a in attempts if not a.get("reconciled_by")]
+    if not pending:
+        previous = next(
+            (
+                a.get("reconciled_by")
+                for a in reversed(attempts)
+                if a.get("reconciled_by")
+            ),
+            None,
+        )
+        logger.info(
+            "[fence] Every refused attempt on task %s is already covered by "
+            "reconciliation card %s; not opening another",
+            task_id,
+            previous,
+        )
+        return str(previous) if previous else None
+
+    async def _mark(card: str) -> None:
+        """Record which attempts this card now covers."""
+        persistence = getattr(state, "assignment_persistence", None)
+        marker = getattr(persistence, "mark_refused_attempts_reconciled", None)
+        if marker is None:
+            return
+        try:
+            await marker(task_id, card, pending)
+        except Exception as exc:  # noqa: BLE001 - the card still exists
+            logger.warning(
+                "[fence] Could not note that card %s covers task %s's "
+                "refused attempts: %s",
+                card,
+                task_id,
+                exc,
+            )
+
+    # One card per contested task: two overlapping refusals, or a refusal
+    # overlapping the replacement's acceptance hook, would otherwise both
+    # find nothing here and both create one.
+    async with _reconciliation_lock(task_id):
+        existing = await _find_reconciliation_card(state, task_id)
+        if existing:
+            try:
+                await kanban_client.update_task(existing, {"description": description})
+            except Exception as exc:  # noqa: BLE001 - never fail a report
+                logger.warning(
+                    "[fence] Could not update reconciliation card %s for "
+                    "task %s: %s",
+                    existing,
+                    task_id,
+                    exc,
+                )
+                return existing
+            for candidate in getattr(state, "project_tasks", None) or []:
+                if str(getattr(candidate, "id", "")) == existing:
+                    candidate.description = description
+            logger.info(
+                "[fence] Updated reconciliation card %s for task %s: %d "
+                "refused attempt(s) now named",
+                existing,
+                task_id,
+                len(attempts),
+            )
+            await _mark(existing)
+            return existing
+
+        try:
+            card = await kanban_client.create_task(
+                {
+                    "name": f"Reconcile two completions of: {task_name}",
+                    "description": description,
+                    "status": "todo",
+                    "priority": "urgent",
+                    # No implementation label: the deliverable is a
+                    # decision, and one permitted outcome is "keep what is
+                    # on main", which changes no files. Labelling it
+                    # implementation would put it in front of the commit
+                    # gate and the validation gate, neither of which it can
+                    # satisfy (Codex P2 on PR #794).
+                    "labels": [_RECONCILIATION_LABEL],
+                    "dependencies": [],
+                    "estimated_hours": 1.0,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - never fail a report
+            logger.error(
+                "[fence] Could not open a reconciliation card for task %s: "
+                "%s. The refused work is still on its branch.",
+                task_id,
+                exc,
+            )
+            return None
+
+        card_id = str(getattr(card, "id", "") or "")
+        # Make it claimable without waiting for the next board refresh.
+        if card_id and isinstance(getattr(state, "project_tasks", None), list):
+            state.project_tasks.append(card)
+        logger.info(
+            "[fence] Opened reconciliation card %s for task %s (%d refused "
+            "attempt(s))",
+            card_id,
+            task_id,
+            len(attempts),
+        )
+        if card_id:
+            await _mark(card_id)
+        return card_id or None
+
+
+async def maybe_open_reconciliation_card(
+    state: Any,
+    task: Optional[Task],
+    task_id: str,
+) -> Optional[str]:
+    """Open the reconciliation card once a completion has been accepted.
+
+    The other half of the fence's timing: a card opened while the
+    replacement was still working would ask an agent to compare against
+    an implementation that was not on ``main`` yet. So when a session is
+    displaced mid-flight the refusal is recorded on the task, and the
+    card is opened here — at the moment a completion for that task is
+    accepted and both implementations exist.
+
+    Does nothing when no attempt was refused, which is every ordinary
+    completion.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task : Optional[Task]
+        The task whose completion was just accepted.
+    task_id : str
+        Its id.
+
+    Returns
+    -------
+    Optional[str]
+        The card's id when one was opened or updated, else None.
+    """
+    attempts = [
+        dict(a)
+        for a in (
+            (getattr(task, "source_context", None) or {}).get("refused_attempts") or []
+        )
+    ]
+    if not attempts:
+        # Marcus's own store, which every provider shares.
+        persistence = getattr(state, "assignment_persistence", None)
+        reader = getattr(persistence, "get_refused_attempts", None)
+        if reader is not None:
+            try:
+                attempts = [dict(a) for a in await reader(task_id)]
+            except Exception as exc:  # noqa: BLE001 - try the board next
+                logger.debug(
+                    "[fence] Could not read refused attempts for task %s: %s",
+                    task_id,
+                    exc,
+                )
+    if not attempts:
+        # The cached task can be a different object from the one the
+        # refusal stamped: a provider like sqlite hydrates fresh Task
+        # objects in ``get_all_tasks()``, and the record is persisted on
+        # the board. Look there before concluding there was no contest
+        # (Codex P2 on PR #794).
+        board_task = next(
+            (
+                candidate
+                for candidate in await _board_tasks_for_fence(state)
+                if str(getattr(candidate, "id", "")) == task_id
+            ),
+            None,
+        )
+        attempts = [
+            dict(a)
+            for a in (
+                (getattr(board_task, "source_context", None) or {}).get(
+                    "refused_attempts"
+                )
+                or []
+            )
+        ]
+        if attempts and board_task is not None:
+            task = board_task
+    if not attempts:
+        return None
+    logger.info(
+        "[fence] Task %s was completed with %d refused attempt(s) on "
+        "record; opening the reconciliation card now",
+        task_id,
+        len(attempts),
+    )
+    return await _open_reconciliation_card(state, task, task_id, attempts)
+
+
+async def _fence_stale_epoch(
+    state: Any,
+    task: Optional[Task],
+    task_id: str,
+    agent_id: str,
+    lease_epoch: Optional[int],
+) -> Optional[Dict[str, Any]]:
+    """Refuse a completion whose claim has been superseded (ADR-0012 D11).
+
+    The fence sits where the resources are: this runs before the board's
+    DONE write and before the merge into ``main``, and it decides from the
+    **durable epoch high-water mark** rather than from in-memory ownership.
+    Marcus's three in-memory ownership buckets have disagreed before
+    (issue #485); the epoch sequence survives release and restart
+    precisely so it can arbitrate.
+
+    A report carrying no epoch cannot be fenced by token — it falls
+    through to the ownership guard, which is the pre-D11 behaviour.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task : Optional[Task]
+        The completing task, when resolvable; used for the card.
+    task_id : str
+        The task being reported complete.
+    agent_id : str
+        The reporting session.
+    lease_epoch : Optional[int]
+        The epoch that session was issued at claim. ``None`` or 0 means
+        the report carried no token.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        None when the report may proceed. Otherwise the refusal to
+        return to the caller, naming the reconciliation card.
+    """
+    if not lease_epoch:
+        return None
+    lease_manager = getattr(state, "lease_manager", None)
+    if lease_manager is None:
+        return None
+    try:
+        highest = await lease_manager.get_highest_epoch(task_id)
+    except Exception as exc:  # noqa: BLE001 - never fail a report over this
+        logger.warning(
+            "[fence] Could not read the epoch high-water mark for task %s: "
+            "%s. Falling through to the ownership guard.",
+            task_id,
+            exc,
+        )
+        return None
+    if not highest or lease_epoch >= highest:
+        return None
+
+    logger.warning(
+        "[fence] Refusing completion of task %s from %s: epoch %s is "
+        "superseded by %s (ADR-0012 D11). The work stays on branch "
+        "marcus/%s.",
+        task_id,
+        agent_id,
+        lease_epoch,
+        highest,
+        agent_id,
+    )
+    attempts = await _record_refused_attempt(
+        state, task_id, task, agent_id, lease_epoch
+    )
+    # The status in hand was read before the epoch lookup was awaited, so
+    # the replacement may have finished in between — and its own
+    # acceptance hook may have run before this refusal was recorded,
+    # finding nothing. Re-read the board, or both reports finish with the
+    # refusal stored and no card scheduled (Codex P2 on PR #794).
+    if not _task_is_terminal(task):
+        fresh = next(
+            (
+                candidate
+                for candidate in await _board_tasks_for_fence(state)
+                if str(getattr(candidate, "id", "")) == task_id
+            ),
+            None,
+        )
+        if fresh is not None and _task_is_terminal(fresh):
+            logger.info(
+                "[fence] Task %s finished while this refusal was being "
+                "recorded; opening the reconciliation card now",
+                task_id,
+            )
+            task = fresh
+    # The card waits for the replacement attempt to finish. Opened while
+    # that session is still working, it would send an agent to reconcile
+    # against an implementation that is not on main yet, and the
+    # replacement could land afterwards and overwrite the decision (Codex
+    # P1 on PR #794). The refused attempt is on record either way, and
+    # ``maybe_open_reconciliation_card`` opens the card at the moment a
+    # completion for this task is accepted.
+    card_id: Optional[str] = None
+    if _task_is_terminal(task):
+        card_id = await _open_reconciliation_card(state, task, task_id, attempts)
+    else:
+        logger.info(
+            "[fence] Task %s is not finished yet (%s); the refused attempt "
+            "from %s is recorded and the reconciliation card opens when a "
+            "completion is accepted.",
+            task_id,
+            getattr(task, "status", None),
+            agent_id,
+        )
+    return {
+        "success": False,
+        "status": "fenced_stale_epoch",
+        "error": "superseded_claim",
+        "task_id": task_id,
+        "agent_id": agent_id,
+        "lease_epoch": lease_epoch,
+        "current_lease_epoch": highest,
+        "reconciliation_task_id": card_id,
+        "message": (
+            f"Cannot complete task {task_id}: your claim (epoch "
+            f"{lease_epoch}) was superseded by a later one (epoch "
+            f"{highest}), so another session has been working this task. "
+            f"Nothing of yours was deleted — your commits are on branch "
+            f"marcus/{agent_id}"
+            + (
+                f", and reconciliation card {card_id} now asks an agent to "
+                f"compare the attempts and keep the better work"
+                if card_id
+                else ", and it is recorded on the task so a reconciliation "
+                "card names it once this task is finished"
+            )
+            + ". Request your next task to continue."
+        ),
+    }
+
+
 async def _observe_epoch_collision(
     state: Any, task_id: str, agent_id: str, lease_epoch: Optional[int]
 ) -> bool:
@@ -4298,19 +7408,12 @@ async def _observe_epoch_collision(
     Record — but do not act on — a superseded-claim completion.
 
     ADR-0012 D11 specifies fencing such completions. That is deliberately
-    NOT implemented here. Marcus already ships a documented compensation
-    for false-positive recovery: the agent's next ``report_task_progress``
-    recreates the lease (see
-    ``docs/source/systems/coordination/34-agent-recovery-system.md``).
-    That mechanism asserts *"recovery may have been wrong, let the agent
-    back in"*; a fence asserts *"recovery happened, this agent is
-    displaced"*. Both cannot be authoritative, and layering the fence on
-    top of the re-grant relocates the contradiction rather than resolving
-    it.
-
-    Resolving it belongs with D3's liveness retune, which is what makes
-    recovery reliable enough to *delete* the re-grant compensation instead
-    of fencing around it.
+    NOT implemented yet. D3 (the two liveness dials) made recovery
+    trustworthy and deleted the re-grant compensation that used to
+    contradict a fence; the fence itself lands in Milestone B of the
+    session-model migration, enforced at the resource (the DONE write
+    and the merge) and sized to the collision rate this function
+    records.
 
     Meanwhile this gives us the number nobody has: how often a completion
     actually arrives under a superseded epoch. Note the failure mode
@@ -4334,6 +7437,16 @@ async def _observe_epoch_collision(
         True when a collision was observed. The caller ignores this; it
         exists so tests can assert on the observation without parsing
         logs.
+
+    Notes
+    -----
+    Each observation is also recorded in the ``epoch_collisions``
+    persistence collection, keyed by task and epoch pair so a repeated
+    report does not inflate the count, and counted into
+    ``state.epoch_collision_count`` for the current process.
+    ``get_project_status`` reports the project's count so the figure that
+    sizes D11's fence can be read off a run instead of grepped out of a
+    log. Recording is best effort: it never breaks the report path.
     """
     lease_manager = getattr(state, "lease_manager", None)
     if lease_manager is None or not lease_epoch:
@@ -4347,14 +7460,19 @@ async def _observe_epoch_collision(
     if not highest or lease_epoch == highest:
         return False
 
+    # Per-process tally beside the durable record. A value that is not an
+    # int (an unset attribute on a stand-in state, a stale write) counts as
+    # absent: this is a diagnostic and must not raise on a completion path.
+    _seen = getattr(state, "epoch_collision_count", 0)
+    state.epoch_collision_count = (_seen if isinstance(_seen, int) else 0) + 1
+    await _record_epoch_collision(state, task_id, agent_id, lease_epoch, highest)
     logger.warning(
-        f"D11 epoch collision (OBSERVED, NOT FENCED): agent {agent_id} "
-        f"completed task {task_id} carrying epoch {lease_epoch} while the "
-        f"newest claim is epoch {highest}. Under spawn-per-task this "
-        f"should be impossible — recovery kills the agent — so this "
-        f"indicates either a session-model deployment or a recovery that "
-        f"did not terminate its agent. The completion was ALLOWED; "
-        f"fencing is deferred to D3 (see ADR-0012 D11)."
+        f"D11 epoch collision: agent {agent_id} completed task {task_id} "
+        f"carrying epoch {lease_epoch} while the newest claim is epoch "
+        f"{highest}. Two workers held this task at once — under "
+        f"spawn-per-task that was impossible, because recovery killed the "
+        f"agent. Recorded here; the fence decides what happens to the "
+        f"completion (ADR-0012 D11)."
     )
     return True
 
@@ -4363,7 +7481,7 @@ def _live_lease_held_by_other(state: Any, task_id: str, agent_id: str) -> bool:
     """
     Report whether a live lease on this task belongs to a different agent.
 
-    Used to gate the ``report_task_progress`` re-grant, which is a second
+    Used by the ``in_progress`` ownership guard, which is a second
     claim site with no holder check of its own. Applies regardless of
     whether the reporter supplied a D11 epoch, so epoch-less agents get
     the same ownership protection as migrated ones.
@@ -4392,6 +7510,116 @@ def _live_lease_held_by_other(state: Any, task_id: str, agent_id: str) -> bool:
 
 
 async def report_task_progress(
+    agent_id: str,
+    task_id: str,
+    status: str,
+    progress: int,
+    message: str,
+    state: Any,
+    start_command: Optional[str] = None,
+    readiness_probe: Optional[str] = None,
+    verifications: Optional[List[Dict[str, Any]]] = None,
+    evidence: Optional[Dict[str, Any]] = None,
+    lease_epoch: Optional[int] = None,
+    subject: Optional[str] = None,
+    observation: Optional[str] = None,
+    cost: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Report progress, and leave a counted marker on the board with it.
+
+    Everything about the progress report itself is unchanged; see
+    :func:`_record_progress`, which this delegates to.
+
+    The marker is the deliberation layer's write path, moved onto the
+    work. In Grasse's stigmergy a termite does not decide to inform
+    anyone: the pellet it deposits IS the stimulus the next termite
+    responds to, so the signal is a byproduct of the work and costs
+    nothing extra. An opinion posted through its own tool is the
+    opposite, a civic act with its own cost, and in 30 agent-minutes of
+    real Minecraft runs agents posted zero of them while writing the
+    same observations into progress messages, where nothing could count
+    them (record: ~/marcus-experiments/minecraft-plumbing/RESULTS.md).
+
+    So ``subject`` names what the observation is about and the message
+    already written becomes the opinion, unless ``observation`` says the
+    crew-relevant part separately. The marker never decides the fate of
+    the report: a report the board rejected records nothing, and a
+    marker that fails or raises is reported beside a progress report
+    that still succeeded.
+
+    Parameters
+    ----------
+    subject : Optional[str]
+        Short slug naming what the observation is about (``wood.scarce``).
+        Marcus normalises it, and opinions on the same subject from
+        different agents are counted together.
+    observation : Optional[str]
+        The crew-relevant observation; defaults to ``message``.
+    cost : Optional[List[Dict[str, Any]]]
+        The model calls this work made, one object per call (issue #742).
+        Recorded in the cost ledger by
+        :func:`~src.cost_tracking.report_cost.record_report_cost` when the
+        board accepts the report; a refused report records nothing.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The progress report's own result, plus ``marker`` when a subject
+        was given and ``cost`` (the recorder's receipt) when a cost list was.
+    """
+    # Read the run before the report can publish DONE: the last completion
+    # can drain the board, and the drain closes the run (Codex P2 on #1013).
+    cost_run_id = resolve_report_run(state, agent_id) if cost is not None else None
+    result = await _record_progress(
+        agent_id=agent_id,
+        task_id=task_id,
+        status=status,
+        progress=progress,
+        message=message,
+        state=state,
+        start_command=start_command,
+        readiness_probe=readiness_probe,
+        verifications=verifications,
+        evidence=evidence,
+        lease_epoch=lease_epoch,
+    )
+    report_accepted = not (isinstance(result, dict) and result.get("success") is False)
+    if cost is not None and isinstance(result, dict):
+        result["cost"] = record_report_cost(
+            state,
+            agent_id,
+            task_id,
+            cost,
+            accepted=report_accepted,
+            run_id=cost_run_id,
+        )
+    if not subject or not str(subject).strip():
+        return result
+    if isinstance(result, dict) and result.get("success") is False:
+        # Nothing is recorded for work the board did not accept.
+        return result
+    what = (observation or message or "").strip()
+    if not what:
+        return result
+    try:
+        marker = await give_opinion(
+            agent_id=agent_id,
+            subject=subject,
+            what=what,
+            state=state,
+            why="",
+            impact="",
+            task_id=task_id,
+        )
+    except Exception as error:  # noqa: BLE001 - the work is the point
+        logger.warning("Marker on %s from %s failed: %s", task_id, agent_id, error)
+        marker = {"success": False, "error": str(error)}
+    if isinstance(result, dict):
+        result["marker"] = marker
+    return result
+
+
+async def _record_progress(
     agent_id: str,
     task_id: str,
     status: str,
@@ -4520,8 +7748,9 @@ async def report_task_progress(
 
     _timer = PhaseTimer()
 
-    # Get project/board context
-    project_context = await get_project_board_context(state)
+    # Get project/board context, stamped from the agent's own
+    # registration, not the server's active project (ADR-0013 K6).
+    project_context = await get_project_board_context(state, agent_id)
     _timer.mark("ctx_setup")
 
     # Log progress update
@@ -4544,22 +7773,6 @@ async def report_task_progress(
         },
     )
 
-    # Record the progress heartbeat in the active experiment monitor so
-    # the runner's spawn-thrash detector sees a claimed task advancing
-    # (report_task_progress at 25/50/75%) as real progress, not only
-    # completions. Counted on every report — a report arriving at all
-    # proves the agent is alive and working its task.
-    from src.experiments.live_experiment_monitor import get_active_monitor
-
-    _progress_monitor = get_active_monitor()
-    if _progress_monitor and _progress_monitor.is_running:
-        _progress_monitor.record_progress(
-            agent_id=agent_id,
-            task_id=task_id,
-            progress=progress,
-            status=status,
-        )
-
     # Escalation flag — set when the retry ceiling is hit during
     # validation. The task is routed through the normal completion
     # path (kanban update, lease cleanup, branch merge) but the
@@ -4568,6 +7781,14 @@ async def report_task_progress(
     # overridden. See MAX_VALIDATION_RETRIES constant above.
     validation_escalated: bool = False
     escalation_payload: Optional[Dict[str, Any]] = None
+
+    # #795: set when the validation gate itself raised. The policy stays
+    # log-and-continue (a gate crash is Marcus's fault, not the agent's,
+    # and parking the task on a programmer error has no resolution path
+    # the agent can act on), but it is no longer silent: every reply the
+    # completion exits through carries the stamp, and an operator_needed
+    # event is logged, the way smoke_gate_unavailable is handled.
+    unavailable_payload: Optional[Dict[str, Any]] = None
 
     # #206 MVP Phase 4 (Kaia review fix): flag-driven release so EVERY
     # early-return path that puts the task in a terminal state (DONE or
@@ -4579,6 +7800,11 @@ async def report_task_progress(
     # normal success) MUST release. The ``finally:`` at the bottom of
     # the function reads this flag and releases under ``asyncio`` safely.
     _release_locks_on_exit: bool = False
+
+    # True once THIS call has registered the task in _completion_in_flight,
+    # so the finally releases the marker only for the call that acquired it
+    # (a rejected duplicate must not clear the in-progress call's marker).
+    _completion_inflight_acquired: bool = False
 
     try:
         # Initialize kanban if needed
@@ -4604,33 +7830,38 @@ async def report_task_progress(
         # at merge time. Dashboard-v70 produced 341 lines of ghost
         # source + 506 lines of ghost tests this way.
         #
-        # The guard fires on ``status == "completed"`` only. Agents
-        # can still report intermediate progress even if their
-        # assignment was cleared — that path recreates the lease
-        # (see "No active lease" fallback below) rather than
-        # producing a persistent kanban mutation. Completions, by
-        # contrast, write DONE to kanban and trigger branch merges
-        # that cannot be undone cleanly.
+        # The guard fires on ``status == "completed"`` only. An
+        # intermediate report with no live lease is refused up front
+        # (ADR-0012 D3, see the in_progress branch). Completions
+        # write DONE to kanban and trigger branch merges that cannot
+        # be undone cleanly, so they get the stricter check here.
         if status == "completed":
-            # ADR-0012 D11 epoch: RECORDED, NOT ENFORCED.
+            # ADR-0012 D11: the epoch is recorded, and then enforced.
             #
-            # The fence was removed deliberately. Marcus already ships a
-            # documented compensation for false-positive recovery — the
-            # agent's next report_task_progress recreates the lease (see
-            # docs/source/systems/coordination/34-agent-recovery-system.md).
-            # That mechanism asserts "recovery may have been wrong, let the
-            # agent back in"; a fence asserts "recovery happened, this agent
-            # is displaced". They have opposite polarity and cannot both be
-            # authoritative, so fencing on top of the re-grant moved the
-            # contradiction around rather than resolving it.
+            # Recording stays: it is how the collision rate is measured
+            # rather than assumed. The fence then refuses a report whose
+            # claim is provably superseded, before either resource this
+            # function touches — the board's DONE write and the merge into
+            # main. It decides from the durable epoch high-water mark, not
+            # from in-memory ownership, because Marcus's in-memory buckets
+            # have disagreed with each other before (issue #485).
             #
-            # Resolving it belongs with D3's liveness retune, which is what
-            # makes recovery reliable enough to DELETE the re-grant rather
-            # than fence around it. Until then we log the collision so the
-            # real rate is measurable instead of assumed — nobody currently
-            # knows how often this fires, and the failure mode cannot occur
-            # at all under spawn-per-task, where recovery kills the agent.
+            # A refused completion is preserved and reconciled on the
+            # board, never discarded (D11 part 2).
             await _observe_epoch_collision(state, task_id, agent_id, lease_epoch)
+            _fenced = await _fence_stale_epoch(
+                state,
+                _resolve_completed_task(
+                    task_id,
+                    await _board_tasks_for_fence(state),
+                    getattr(state, "project_tasks", None) or [],
+                ),
+                task_id,
+                agent_id,
+                lease_epoch,
+            )
+            if _fenced is not None:
+                return _fenced
 
             current_assignment = state.agent_tasks.get(agent_id)
             assignment_task_id = (
@@ -4737,7 +7968,28 @@ async def report_task_progress(
                             state, "tasks_being_assigned", set()
                         )
 
-                        if no_active_lease and no_other_agent and no_in_flight:
+                        # Issue #858, Codex P2: the three signals above
+                        # only ask "is task_id contested by someone
+                        # else" -- none of them ask whether agent_id
+                        # has ITSELF already moved on to a different
+                        # task. assignment_task_id is guaranteed not
+                        # None-equal-to-task_id here (that's how this
+                        # block was entered), so a non-None value means
+                        # this agent currently holds something else.
+                        # Accepting this late completion as
+                        # "uncontested" would then release THAT task's
+                        # coordination state, not task_id's -- the same
+                        # bug Guard 3 closes for the "blocked" branch,
+                        # reached here through the accept path instead
+                        # of a missing guard.
+                        agent_has_moved_on = assignment_task_id is not None
+
+                        if (
+                            no_active_lease
+                            and no_other_agent
+                            and no_in_flight
+                            and not agent_has_moved_on
+                        ):
                             uncontested = True
                     except Exception as race_err:
                         # Defensive: if the uncontested check raises
@@ -4816,6 +8068,11 @@ async def report_task_progress(
 
         # Update task in kanban
         update_data: Dict[str, Any] = {"progress": progress}
+        # Issue #858 round 2, Codex P2: the "blocked" branch writes the
+        # board itself, before the release below, rather than relying
+        # on the shared write further down — set True once that write
+        # has actually succeeded, so the shared write isn't repeated.
+        _blocked_board_write_done = False
 
         # VALIDATION GATE: Check if implementation task needs validation
         if status == "completed":
@@ -4834,9 +8091,122 @@ async def report_task_progress(
                 f"found task object: {task is not None}"
             )
 
-            # TYPED-EVIDENCE GATE (issue #737, step 4). A find, verify,
-            # or synthesize task cannot close without the evidence its
-            # output_schema requires; the rejection names the missing
+            # Guard: an already-DONE *parent* task is refused before the
+            # validation gate. A re-sent completion -- a duplicate report,
+            # or a second agent on a task that already closed -- must not
+            # re-run the typed-evidence, approval, LLM or smoke pipeline
+            # on work that was already accepted. Mirrors the ``blocked``
+            # branch below and report_blocker, which short-circuit a DONE
+            # task the same way.
+            #
+            # Subtasks are excluded: a subtask's status is set to DONE by
+            # update_subtask_status() BEFORE the commit-verification gate
+            # accepts the completion, so a subtask can be DONE in memory
+            # while its completion was rejected (e.g. ``no_commits``).
+            # Refusing here would permanently block the legitimate retry
+            # after the agent commits (Codex P1 on PR #780). The in-flight
+            # guard below still dedupes overlapping subtask retries; making
+            # the subtask DONE mutation reflect acceptance is the deeper
+            # fix, owned by the subtask-completion lifecycle.
+            if (
+                task is not None
+                and not getattr(task, "is_subtask", False)
+                and task.status
+                in {
+                    TaskStatus.DONE,
+                    "done",
+                    "completed",
+                }
+            ):
+                logger.warning(
+                    f"report_task_progress(completed) rejected: agent "
+                    f"{agent_id} reported completion on task {task_id} "
+                    f"which is already {task.status!r}. DONE tasks are "
+                    "immutable; skipping the validation gate."
+                )
+                return {
+                    "success": False,
+                    "status": "task_already_complete",
+                    "message": (
+                        f"Task {task_id} is already complete -- no need to "
+                        "report it again. Request your next task."
+                    ),
+                }
+
+            # Guard: a DECLINED task is terminal (ADR-0013 K5) against a
+            # late or retried completion report the same way a DONE task
+            # already is above -- otherwise request_task_decline's
+            # guarantee that nothing ever reopens a declined task is
+            # false precisely when it matters most: a completion report
+            # for the agent's prior work in flight when the decline
+            # landed. Unlike the DONE guard, subtasks are NOT excluded:
+            # DECLINED is only ever set by request_task_decline itself,
+            # never provisionally by this completion path, so there is
+            # no legitimate retry to protect (Codex P2, round 5 on PR
+            # #834).
+            if task is not None and task.status in {
+                TaskStatus.DECLINED,
+                "declined",
+            }:
+                logger.warning(
+                    f"report_task_progress(completed) rejected: agent "
+                    f"{agent_id} reported completion on task {task_id} "
+                    "which was DECLINED. DECLINED is terminal; a "
+                    "completion report never reopens it."
+                )
+                return {
+                    "success": False,
+                    "status": "task_declined",
+                    "message": (
+                        f"Task {task_id} was declined -- terminal, and "
+                        "not reopened by a completion report. Request "
+                        "your next task."
+                    ),
+                }
+
+            # In-flight guard (transport-retry dedupe). The MCP transport
+            # can re-send this slow completed call after a reconnect, so a
+            # second report for the same task can reach the gate while the
+            # first is still validating -- before the first marks the task
+            # DONE, so the DONE guard above does not catch it. Reject the
+            # overlapping duplicate here. asyncio is single-threaded, so
+            # this check-and-add is atomic (no await between them): only
+            # one of two overlapping calls can pass. The marker is released
+            # in the finally, on every exit path.
+            if task_id in _completion_in_flight:
+                logger.warning(
+                    f"report_task_progress(completed) deferred: a completion "
+                    f"for task {task_id} is already inside the validation "
+                    f"gate (agent {agent_id}). Duplicate from a transport "
+                    "retry; returning a pending, retryable response."
+                )
+                # Do NOT return task_already_complete here: the in-flight
+                # original may still REJECT (no_commits or a validation
+                # failure), so telling this caller to move on would make it
+                # miss that rejection and its remediation, while
+                # request_next_task refuses a new task that is still active
+                # (Codex P2 on PR #780). Return an explicitly pending,
+                # retryable outcome instead; a re-send once the original
+                # settles gets the real result -- DONE (via the DONE guard
+                # above) or the rejection with its remediation steps.
+                return {
+                    "success": False,
+                    "status": "completion_in_progress",
+                    "retryable": True,
+                    "message": (
+                        f"A completion for task {task_id} is already being "
+                        "validated. Do not request a new task; re-send this "
+                        "same completion shortly to receive the final result "
+                        "(it may still be accepted, or rejected with "
+                        "remediation steps)."
+                    ),
+                }
+            _completion_in_flight.add(task_id)
+            _completion_inflight_acquired = True
+
+            # TYPED-EVIDENCE GATE (issue #737, step 4). A card of a
+            # declared task type cannot close without the evidence its
+            # schema requires; the rejection names the missing
             # fields and the #677 ceiling terminalizes a stuck agent.
             # Runs BEFORE the LLM validation and smoke gates: those are
             # the implement type's machinery and never see typed tasks.
@@ -4950,9 +8320,15 @@ async def report_task_progress(
                                 else:
                                     return failure_response
                     except Exception as e:
-                        # Validation system failed - log and allow completion
+                        # Validation system failed: log, alert an operator,
+                        # and allow the completion with the fault stamped
+                        # on it (#795). Before this, a crashed gate was
+                        # indistinguishable from a passed one.
                         logger.error(f"Validation system error: {e}")
                         logger.exception("Validation exception details:")
+                        unavailable_payload = _alert_validation_unavailable(
+                            task, agent_id, e, state
+                        )
                 else:
                     logger.info(
                         f"VALIDATION GATE: Skipping validation for {task_id} "
@@ -5098,7 +8474,9 @@ async def report_task_progress(
             # worker (generalized at the step 7 review, Simon 16c9a4b1).
             if (
                 task is not None
-                and task.task_type in EVIDENCE_RECORDED_TASK_TYPES
+                and _task_type_is_evidence_recorded(
+                    task.task_type, state, getattr(task, "project_id", None)
+                )
                 and evidence
             ):
                 update_data["source_context"] = {"evidence": evidence}
@@ -5149,7 +8527,7 @@ async def report_task_progress(
                             f"after subtask {task_id} completion"
                         )
 
-            # Calculate actual hours for experiment tracking
+            # Calculate actual hours for the memory record below
             task_assignment = state.agent_tasks.get(agent_id)
             if task_assignment:
                 start_time = task_assignment.assigned_at
@@ -5158,21 +8536,8 @@ async def report_task_progress(
                     start_time = start_time.replace(tzinfo=timezone.utc)
                 now_utc = datetime.now(timezone.utc)
                 actual_hours = (now_utc - start_time).total_seconds() / 3600
-                duration_seconds = (now_utc - start_time).total_seconds()
             else:
                 actual_hours = 1.0  # Default if no assignment found
-                duration_seconds = 3600.0  # 1 hour default
-
-            # Record in active experiment if one is running
-            from src.experiments.live_experiment_monitor import get_active_monitor
-
-            monitor = get_active_monitor()
-            if monitor and monitor.is_running:
-                monitor.record_task_completion(
-                    task_id=task_id,
-                    agent_id=agent_id,
-                    duration_seconds=duration_seconds,
-                )
 
             # Memory recording moved to post-merge for #651 honesty
             # (Kaia review on PR #653).  Pre-fix, this block recorded
@@ -5191,18 +8556,43 @@ async def report_task_progress(
             # agent reported done without implementing anything.
             # Only fires when a worktree branch exists (returns None
             # when no branch → agent worked on main → skip check).
+            #
+            # Both the gate and the merge below are scoped to this
+            # card's commit range (issue #730), so the baseline is
+            # resolved once here. It survives a Marcus restart because
+            # the claim persists it with the assignment.
+            _card_baseline = await _baseline_commit_for_task(state, agent_id, task_id)
             _ws_state = None
             if hasattr(state, "kanban_client") and state.kanban_client:
                 _ws_state = state.kanban_client._load_workspace_state()
             _project_root = _ws_state.get("project_root") if _ws_state else None
-            if _project_root:
-                _commit_ok = _verify_agent_has_commits(agent_id, _project_root)
+            _is_reconciliation = _RECONCILIATION_LABEL in (
+                getattr(task, "labels", None) or []
+            )
+            if _is_reconciliation:
+                logger.info(
+                    "[commit_gate] Task %s is a reconciliation card; its "
+                    "deliverable is a recorded decision, and keeping the "
+                    "work already on main is a permitted outcome, so the "
+                    "commit check does not apply (ADR-0012 D11).",
+                    task_id,
+                )
+            if _project_root and not _is_reconciliation:
+                _commit_ok = _verify_agent_has_commits(
+                    agent_id, _project_root, baseline_commit=_card_baseline
+                )
                 if _commit_ok is False:
+                    _scope = (
+                        f"since this task was claimed "
+                        f"(baseline {_card_baseline[:8]})"
+                        if _card_baseline
+                        else "ahead of main"
+                    )
                     logger.warning(
                         f"[commit_gate] {agent_id} reported task "
                         f"{task_id} complete but branch "
-                        f"marcus/{agent_id} has no commits ahead of "
-                        f"main. Rejecting false completion."
+                        f"marcus/{agent_id} has no commits {_scope}. "
+                        f"Rejecting false completion."
                     )
                     return {
                         "success": False,
@@ -5210,7 +8600,7 @@ async def report_task_progress(
                         "message": (
                             f"Task {task_id} completion rejected: "
                             f"branch marcus/{agent_id} has no commits "
-                            f"ahead of main. Commit your implementation "
+                            f"{_scope}. Commit your implementation "
                             f"before reporting task complete."
                         ),
                     }
@@ -5262,7 +8652,9 @@ async def report_task_progress(
             # response is still returned to the caller at the end
             # of the function so the runner sees the merge_conflict
             # error explicitly.
-            merge_result = await _merge_agent_branch_to_main(agent_id, task_id, state)
+            merge_result = await _merge_agent_branch_to_main(
+                agent_id, task_id, state, baseline_commit=_card_baseline
+            )
             if merge_result and not merge_result.get("success"):
                 # Bug #651: don't mark the kanban DONE on merge fail.
                 # Helper flips update_data["status"] from DONE to
@@ -5297,9 +8689,7 @@ async def report_task_progress(
             # after_merge_not_before``).  PR #653's earlier attempt
             # to gate this on merge success violated the existing
             # invariant; restored here.
-            if agent_id in state.agent_status:
-                agent = state.agent_status[agent_id]
-                agent.completed_tasks_count += 1
+            await _record_task_completion(state, agent_id)
 
             # Memory recording, however, DOES reflect merge outcome.
             # Pre-#651, this recorded ``success=True`` regardless of
@@ -5359,6 +8749,32 @@ async def report_task_progress(
                             )
 
         elif status == "in_progress":
+            # ADR-0012 D3: no live lease means this agent's claim was
+            # recovered (or it never held the card). The old branch at
+            # the end of this function re-granted a lease here, Marcus's
+            # apology for false recovery. D3 makes recovery trustworthy,
+            # so the apology is gone: refuse before anything reaches the
+            # board, and tell the agent what to do instead.
+            if (
+                hasattr(state, "lease_manager")
+                and state.lease_manager
+                and state.lease_manager.active_leases.get(task_id) is None
+            ):
+                logger.warning(
+                    f"report_task_progress(in_progress) refused: agent "
+                    f"{agent_id} holds no live lease on {task_id}; the task "
+                    f"was recovered or never claimed by this agent."
+                )
+                return {
+                    "success": False,
+                    "status": "lease_recovered",
+                    "message": (
+                        f"Task {task_id} is no longer yours: its lease was "
+                        "recovered after the silence timeout or budget "
+                        "ceiling passed. Do not continue it. Request your "
+                        "next task with request_next_task."
+                    ),
+                }
             update_data["status"] = TaskStatus.IN_PROGRESS
             # Include assigned_to for Planka provider compatibility.
             #
@@ -5385,9 +8801,28 @@ async def report_task_progress(
         elif status == "blocked":
             # Guard 1: DONE tasks are immutable — cannot revert to BLOCKED.
             # Mirrors the check in report_blocker (same bug vector).
+            # DECLINED joins it (Codex P2, round 5 on PR #834 flagged the
+            # sibling gap in the "completed" branch above; swept here and
+            # in report_blocker's own Guard 1 too): a late or retried
+            # "blocked" report must not revert a terminal decline either.
             _current = await state.kanban_client.get_task_by_id(task_id)
             if _current is not None:
                 _cur_status = _current.status
+                if _cur_status in {TaskStatus.DECLINED, "declined"}:
+                    logger.warning(
+                        f"report_task_progress(blocked) rejected: agent "
+                        f"{agent_id} tried to block task {task_id} which "
+                        f"was DECLINED. DECLINED is terminal."
+                    )
+                    return {
+                        "success": False,
+                        "status": "task_declined",
+                        "message": (
+                            f"Task {task_id} was declined — terminal, and "
+                            "not reopened by a blocker report. Request "
+                            "your next task."
+                        ),
+                    }
                 if _cur_status in {TaskStatus.DONE, "done", "completed"}:
                     logger.warning(
                         f"report_task_progress(blocked) rejected: agent "
@@ -5422,7 +8857,72 @@ async def report_task_progress(
                         ),
                     }
 
+            # Guard 3 (issue #858, Codex P2): Guard 2 only catches a
+            # DIFFERENT agent holding the lease — it passes when this
+            # task's lease was already released (e.g. this very task,
+            # reported blocked a second time after the agent moved on
+            # to a new one). Without this guard, the release below
+            # would clear whatever the agent CURRENTLY holds, not the
+            # task actually being reported.
+            #
+            # Round 3: current_tasks is not the only legitimate source
+            # of truth for "does this agent hold this task" -- a worker
+            # restored after a server restart starts with an empty
+            # current_tasks (see _agent_holds_live_lease's docstring),
+            # so a real lease holder's first post-restart blocked
+            # report must not be rejected as stale just because the
+            # in-memory cache hasn't caught up yet.
+            if (
+                agent_id in state.agent_status
+                and not _agent_still_holds_task(state, agent_id, task_id)
+                and not _agent_holds_live_lease(state, agent_id, task_id)
+            ):
+                logger.warning(
+                    f"report_task_progress(blocked) ignored: agent "
+                    f"{agent_id} no longer holds task {task_id} as its "
+                    f"current assignment (stale or duplicate report)."
+                )
+                return _not_current_assignment_reply(agent_id, task_id, "blocked")
+
             update_data["status"] = TaskStatus.BLOCKED
+            # Unassign on the board too (mirrors report_blocker's own
+            # kanban update): the agent's hold is being released below,
+            # so the card must not still show it as the assignee.
+            update_data["assigned_to"] = None
+
+            # Issue #858 round 2, Codex P2: write the board BEFORE
+            # releasing coordination state, not after. The release used
+            # to run first, relying on the shared update_task call
+            # further down the function to write BLOCKED afterward — so
+            # a transient provider failure on that later write left the
+            # board showing IN_PROGRESS while the assignment and lease
+            # were already gone: the agent's retry of the same blocked
+            # report would then hit Guard 3's not_current_assignment
+            # rejection (current_tasks already empty), and the lease
+            # monitor had nothing left to recover. Writing first and
+            # returning the provider error on failure — leaving the
+            # assignment and lease untouched so the report is retryable
+            # — has no such window; this is the same order
+            # report_blocker's own terminal give-up path already uses.
+            try:
+                await state.kanban_client.update_task(task_id, update_data)
+            except Exception as board_write_err:
+                logger.error(
+                    f"report_task_progress(blocked) board write failed for "
+                    f"task {task_id}, agent {agent_id}: {board_write_err}. "
+                    "Coordination state left untouched; retry the same report."
+                )
+                return {
+                    "success": False,
+                    "status": "board_write_failed",
+                    "error": str(board_write_err),
+                    "message": (
+                        f"Could not record task {task_id} as blocked on the "
+                        "board; your assignment and lease are untouched. "
+                        "Retry the same report."
+                    ),
+                }
+            _blocked_board_write_done = True
 
             # Record blocker in Memory if available
             if hasattr(state, "memory") and state.memory and message:
@@ -5447,8 +8947,63 @@ async def report_task_progress(
                     blockers=[message],
                 )
 
-        # Update Kanban card
-        await state.kanban_client.update_task(task_id, update_data)
+            # Release coordination state — a blocked task is terminal for
+            # the current agent, exactly like DONE/DECLINED (issue #851).
+            # Without this, the agent's current_tasks/agent_tasks entry
+            # and lease all stay held, so request_next_task keeps refusing
+            # it with "You already have a task assigned" even though the
+            # task is sitting unassigned and BLOCKED on the board — until
+            # the agent's run ends and something else cleans it up
+            # externally. Mirrors the "completed" branch's release above.
+            # Only reached once the board write above has succeeded.
+            #
+            # Issue #858, Codex P2 round 4: Guard 3 was checked BEFORE the
+            # await on update_task above, not after. Two overlapping
+            # blocked reports for the same task A can both pass Guard 3;
+            # while the second is suspended in that await, the first
+            # finishes and the agent claims B. When the second resumes,
+            # without this recheck it would release whatever the agent
+            # CURRENTLY holds (B) a second time, deleting B's assignment
+            # and persistence while B's lease stays active -- the exact
+            # race version of round 1's bug. Re-verifying ownership of
+            # task_id specifically, after the await, closes the window
+            # without a new lock: if ownership changed while this call
+            # was suspended, some other report for THIS task already
+            # released it, and there is nothing left for this call to
+            # release.
+            if agent_id in state.agent_status and (
+                _agent_still_holds_task(state, agent_id, task_id)
+                or _agent_holds_live_lease(state, agent_id, task_id)
+            ):
+                agent = state.agent_status[agent_id]
+                agent.current_tasks = [
+                    t for t in agent.current_tasks if t.id != task_id
+                ]
+                if (
+                    agent_id in state.agent_tasks
+                    and getattr(state.agent_tasks[agent_id], "task_id", None) == task_id
+                ):
+                    del state.agent_tasks[agent_id]
+                await state.assignment_persistence.remove_assignment(agent_id)
+                if hasattr(state, "lease_manager") and state.lease_manager:
+                    if task_id in state.lease_manager.active_leases:
+                        await state.lease_manager.release_lease(
+                            task_id, reason="blocked"
+                        )
+                        logger.info(f"Removed lease for blocked task {task_id}")
+            else:
+                logger.info(
+                    f"report_task_progress(blocked) board write for task "
+                    f"{task_id} succeeded, but {agent_id} no longer owns "
+                    "it as of the recheck after the write -- a concurrent "
+                    "report for this same task already released it. "
+                    "Nothing left to release."
+                )
+
+        # Update Kanban card (the "blocked" branch already wrote it above,
+        # before releasing coordination state -- issue #858 round 2).
+        if not _blocked_board_write_done:
+            await state.kanban_client.update_task(task_id, update_data)
         _timer.mark("kanban_update")
 
         # Update task progress (including checklist items).
@@ -5493,8 +9048,7 @@ async def report_task_progress(
         # covers the work it's meant to cover.
         #
         # ``status != "completed"`` — normal progress milestone.
-        # Call ``renew_lease`` which uses the progressive-timeout
-        # curve based on progress%.
+        # ``renew_lease`` resets the D3 silence clock (ADR-0012).
         if (
             hasattr(state, "lease_manager")
             and state.lease_manager
@@ -5509,58 +9063,15 @@ async def report_task_progress(
                     f"(expires: {renewed_lease.lease_expires.isoformat()})"
                 )
             else:
-                # No active lease — check whether the task is already DONE
-                # before recreating.  A stale agent reporting intermediate
-                # progress after another agent completed the task must not
-                # reopen the lease; doing so creates an orphaned watchdog
-                # that expires and turns the finished task into a zombie.
-                task_obj = next(
-                    (t for t in state.project_tasks if t.id == task_id),
-                    None,
+                # ADR-0012 D3: nothing is re-granted. ``renew_lease``
+                # returns None when the lease lapsed past grace (the
+                # monitor owns recovery) or when the caller is not the
+                # holder; a missing lease was already refused above.
+                logger.info(
+                    f"No lease renewed for task {task_id} on report from "
+                    f"{agent_id}: lapsed past grace or not the holder; "
+                    f"recovery belongs to the lease monitor."
                 )
-                # ``TaskStatus`` is a plain Enum, not a str-mixin, so
-                # comparing the member against string literals was always
-                # False and this zombie guard had never executed. Compare
-                # the value.
-                _task_status = getattr(task_obj, "status", None)
-                _status_value = getattr(_task_status, "value", _task_status)
-                if task_obj is not None and _status_value in {
-                    "done",
-                    "completed",
-                }:
-                    logger.warning(
-                        f"Stale agent {agent_id} reported progress on "
-                        f"task {task_id} which is already DONE. "
-                        "Skipping lease recreation to prevent zombie."
-                    )
-                elif _live_lease_held_by_other(state, task_id, agent_id):
-                    # Ownership check that applies to EVERY reporter, not
-                    # just epoch-carrying ones. Adding the holder check to
-                    # renew_lease made this branch reachable for
-                    # non-holders, and the epoch fence deliberately passes
-                    # epoch-less agents — so an un-migrated displaced
-                    # agent could overwrite the live holder's lease
-                    # outright. Leniency means "behaves as before", and
-                    # before D11 a non-holder could not take ownership.
-                    logger.warning(
-                        f"Refusing lease re-grant on task {task_id} to "
-                        f"agent {agent_id}: another agent holds the live "
-                        f"lease. Reporting on a card it does not own."
-                    )
-                else:
-                    # No preserve_epoch. Reissuing a token breaks the
-                    # monotonicity that makes an epoch a fencing token at
-                    # all — it was the mechanism by which an agent that
-                    # was never issued an epoch could present one and take
-                    # a card. Every grant advances the sequence.
-                    new_lease = await state.lease_manager.create_lease(
-                        task_id, agent_id, task_obj
-                    )
-                    logger.info(
-                        f"Recreated lease for task {task_id} "
-                        f"after recovery (expires: "
-                        f"{new_lease.lease_expires.isoformat()})"
-                    )
 
         # Log response
         conversation_logger.log_worker_message(
@@ -5576,6 +9087,26 @@ async def report_task_progress(
         # to revert to TODO. Let refresh happen on next request_next_task
         # instead. NOTE: This may affect README documentation task visibility -
         # monitor for that
+
+        # ADR-0012 D11: if a displaced session's completion was refused
+        # while this one was still working, both implementations exist
+        # only now, so this is when the reconciliation card can honestly
+        # ask for a comparison. It runs here, after the completion is
+        # finalized and before every success return, because validation
+        # escalation and stub warnings return early — and the refused
+        # session has been told to request its next task, so no later
+        # report of its own would open the card for it (Codex P2 on PR
+        # #794). A no-op for every ordinary completion.
+        if status == "completed" and _deferred_merge_failure is None:
+            _task_for_card = next(
+                (
+                    candidate
+                    for candidate in (getattr(state, "project_tasks", None) or [])
+                    if getattr(candidate, "id", None) == task_id
+                ),
+                None,
+            )
+            await maybe_open_reconciliation_card(state, _task_for_card, task_id)
 
         # Return deferred merge conflict now that kanban is finalized (P1 fix).
         # All state updates (kanban DONE, lease cleared, memory recorded) have
@@ -5621,18 +9152,21 @@ async def report_task_progress(
                     # Task is DONE in kanban — warnings are non-blocking.
                     # Release file locks.
                     _release_locks_on_exit = True
-                    return {
-                        "success": True,
-                        "message": "Progress updated successfully",
-                        "stub_warnings": _stub_findings,
-                        "stub_warning_message": (
-                            f"Task completed but "
-                            f"{len(_stub_findings)} output file(s) still "
-                            "contain stub markers (data-stub= or "
-                            "// REPLACE this stub). Replace each placeholder "
-                            "with a real implementation."
-                        ),
-                    }
+                    return _stamp_validation_unavailable(
+                        {
+                            "success": True,
+                            "message": "Progress updated successfully",
+                            "stub_warnings": _stub_findings,
+                            "stub_warning_message": (
+                                f"Task completed but "
+                                f"{len(_stub_findings)} output file(s) still "
+                                "contain stub markers (data-stub= or "
+                                "// REPLACE this stub). Replace each "
+                                "placeholder with a real implementation."
+                            ),
+                        },
+                        unavailable_payload,
+                    )
 
         # Emit task_completed telemetry only when this report was a
         # completion (Marcus #416, Stage 3 of #9).  Look up the task
@@ -5671,7 +9205,10 @@ async def report_task_progress(
             f"total_ms={_timer.total_ms()} "
             f"phases={_timer.to_phase_durations()}"
         )
-        return {"success": True, "message": "Progress updated successfully"}
+        return _stamp_validation_unavailable(
+            {"success": True, "message": "Progress updated successfully"},
+            unavailable_payload,
+        )
 
     except Exception as e:
         # Atomicity guarantee for the escalation path (review of
@@ -5703,8 +9240,16 @@ async def report_task_progress(
                 f"Next completion attempt will re-run the pipeline."
             )
             return _build_escalation_error_response(e, escalation_payload)
-        return {"success": False, "error": str(e)}
+        return _stamp_validation_unavailable(
+            {"success": False, "error": str(e)}, unavailable_payload
+        )
     finally:
+        # Release the transport-dedupe marker for the completed report
+        # this call acquired (see _completion_in_flight). Runs on every
+        # exit -- success, early return, or exception -- so a failed
+        # completion never leaves the task permanently un-completable.
+        if _completion_inflight_acquired:
+            _completion_in_flight.discard(task_id)
         # #206 MVP Phase 4 (Kaia review fix): single release site for
         # ALL exits — normal success, early returns at terminal-state
         # points, and the outer except. ``_release_locks_on_exit`` is
@@ -5725,6 +9270,110 @@ async def report_task_progress(
                     task_id,
                     _release_err,
                 )
+
+
+def _alert_validation_unavailable(
+    task: Any, agent_id: str, error: BaseException, state: Any
+) -> Dict[str, Any]:
+    """Record that the validation gate raised instead of judging (#795).
+
+    Logs an ``OPERATOR NEEDED`` line, fires an ``operator_needed`` event
+    with ``source="validation_gate"`` (the same channel the smoke gate
+    uses when it cannot run), and returns the annotation that
+    ``_stamp_validation_unavailable`` merges into the completion reply.
+    The completion itself still goes through: the fault is Marcus's,
+    the agent cannot fix it, and parking the task on a programmer error
+    would only idle the agent until someone fixed the code.
+
+    Parameters
+    ----------
+    task : Any
+        The task whose completion was being validated.
+    agent_id : str
+        The reporting agent.
+    error : BaseException
+        The exception the gate raised.
+    state : Any
+        Marcus server state; ``log_event`` is used when present.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The annotation to merge into the reply: ``validation_unavailable``,
+        ``operator_needed``, ``validation_error`` and ``operator_action``.
+    """
+    project_id = getattr(getattr(state, "kanban_client", None), "project_id", None)
+    reason = f"{type(error).__name__}: {error}"
+    operator_action = (
+        f"Marcus's validation gate raised while judging task {task.id}; the "
+        "completion was accepted UNVALIDATED. Look for 'Validation exception "
+        "details' in the server log, fix the gate, and review the task's "
+        "output by hand if it matters."
+    )
+    logger.error(
+        f"OPERATOR NEEDED: validation gate unavailable for task {task.id} "
+        f"({reason}). {operator_action}"
+    )
+    log_event = getattr(state, "log_event", None)
+    if callable(log_event):
+        try:
+            log_event(
+                "operator_needed",
+                {
+                    "task_id": task.id,
+                    "agent_id": agent_id,
+                    "project_id": project_id,
+                    "reason": reason,
+                    "operator_action": operator_action,
+                    "source": "validation_gate",
+                },
+            )
+        except Exception:  # noqa: BLE001 - an alert must not break the reply
+            pass
+    return {
+        "validation_unavailable": True,
+        "operator_needed": True,
+        "validation_error": reason,
+        "operator_action": operator_action,
+    }
+
+
+def _stamp_validation_unavailable(
+    response: Dict[str, Any], unavailable_payload: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """Merge the #795 validation-unavailable annotation into a reply.
+
+    Applied at every exit a completion can take after the gate raised
+    (plain success, stub-warning success, pipeline error) so the stamp
+    is never dropped. A successful reply also gets
+    ``status="validation_unavailable"``; an error reply keeps its error
+    as the thing the agent acts on and carries the stamp beside it.
+
+    Parameters
+    ----------
+    response : Dict[str, Any]
+        The reply the completion path built.
+    unavailable_payload : Optional[Dict[str, Any]]
+        The annotation from ``_alert_validation_unavailable``, or
+        ``None`` when the gate ran normally.
+
+    Returns
+    -------
+    Dict[str, Any]
+        ``response`` unchanged when there is nothing to stamp, else a
+        copy with the annotation merged in.
+    """
+    if not unavailable_payload:
+        return response
+    stamped: Dict[str, Any] = {**response, **unavailable_payload}
+    if response.get("success"):
+        stamped["status"] = "validation_unavailable"
+        stamped["message"] = (
+            f"{response.get('message', '')} (validation unavailable: Marcus's "
+            "validation gate raised and the completion was accepted "
+            "unvalidated; an operator was alerted. Nothing for you to do.)"
+        ).strip()
+    return stamped
 
 
 def _build_escalation_error_response(
@@ -5773,6 +9422,7 @@ async def request_task_redo(
     task_id: str,
     reason: str,
     state: Any,
+    defect_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Send a completed task back to the board for a fresh agent to redo.
@@ -5786,6 +9436,14 @@ async def request_task_redo(
     ``request_next_task`` cycle (Invariant #1) and decides HOW to fix it
     (Invariant #2) — reuse the previous worktree or start fresh.
 
+    Issue #809: a rejection can be one of three things (arXiv 2609.12039)
+    — the implementation was wrong, the acceptance criteria were wrong,
+    or the verifier's model of the deployment environment was wrong.
+    This tool only ever performs the first repair (try again, same
+    criteria), but ``defect_type`` now lets the caller record which kind
+    this rejection actually was, so that data exists for a later repair
+    path to route on. It does not change what this call does today.
+
     Parameters
     ----------
     agent_id : str
@@ -5797,16 +9455,23 @@ async def request_task_redo(
         was observed — e.g. the contract clause the output violates).
     state : Any
         Marcus server state instance.
+    defect_type : Optional[str]
+        Which of the three defect kinds this rejection was
+        (``DefectType``: ``"implementation_gap"``, ``"requirement_gap"``,
+        ``"model_gap"``). Defaults to ``"implementation_gap"`` when
+        omitted, matching this tool's only repair today. An unrecognized
+        value is rejected rather than silently stored.
 
     Returns
     -------
     Dict[str, Any]
         ``{"success": True, "task_id", "redo_count", "recovery_info"}``
         on success; ``{"success": False, "error": ...}`` with error codes
-        ``reason_required`` / ``task_not_found`` / ``task_not_done`` /
-        ``caller_not_active`` / ``max_redo_count_exceeded`` otherwise.
-        After ``max_redo_count_exceeded`` the caller's fallback is an
-        in-place fix.
+        ``reason_required`` / ``invalid_defect_type`` / ``task_not_found``
+        / ``task_not_done`` / ``caller_not_active`` /
+        ``max_redo_count_exceeded`` otherwise. After
+        ``max_redo_count_exceeded`` the caller's fallback is an in-place
+        fix.
     """
     if not reason or not reason.strip():
         return {
@@ -5816,6 +9481,18 @@ async def request_task_redo(
                 "A non-empty reason is required — the next agent needs a "
                 "diagnostic to act on. Describe what is wrong and how you "
                 "observed it."
+            ),
+        }
+
+    if defect_type is None:
+        defect_type = DefectType.IMPLEMENTATION_GAP.value
+    elif defect_type not in {dt.value for dt in DefectType}:
+        return {
+            "success": False,
+            "error": "invalid_defect_type",
+            "message": (
+                f"{defect_type!r} is not a recognized defect_type. Use "
+                f"one of: {', '.join(sorted(dt.value for dt in DefectType))}."
             ),
         }
 
@@ -5830,12 +9507,36 @@ async def request_task_redo(
             "message": f"Task {task_id} not found in the current project.",
         }
 
-    if task.status != TaskStatus.DONE:
+    # #816: the in-memory ``task`` pulled from ``state.project_tasks`` above
+    # is only as fresh as the last ``refresh_project_state`` call — nothing
+    # in the completion path (``report_task_progress``) sets this object's
+    # ``.status`` to DONE; it only writes DONE into the board. Checking
+    # ``task.status`` directly can therefore reject a genuinely-completed
+    # task as ``task_not_done`` if no refresh landed between the close and
+    # this call. Read the board fresh instead, mirroring ``report_blocker``'s
+    # Guard 1 a few hundred lines down. A board read failure (or a provider
+    # that returns ``None``) degrades to the in-memory status rather than
+    # blocking the redo outright — stale-but-functional beats broken.
+    board_status: Any = None
+    try:
+        current_task = await state.kanban_client.get_task_by_id(task_id)
+        board_status = (
+            getattr(current_task, "status", None) if current_task is not None else None
+        )
+    except Exception as board_err:  # noqa: BLE001 - degrade to the stale status
+        logger.warning(
+            "request_task_redo: could not read %s from the board (%s); "
+            "falling back to the in-memory status.",
+            task_id,
+            board_err,
+        )
+    effective_status = board_status if board_status is not None else task.status
+    if effective_status not in {TaskStatus.DONE, "done", "completed"}:
         return {
             "success": False,
             "error": "task_not_done",
             "message": (
-                f"Task {task_id} is {task.status.value!r}, not 'done' — only "
+                f"Task {task_id} is {effective_status!r}, not 'done' — only "
                 "completed work can be sent back for redo. For an in-flight "
                 "task, report a blocker instead."
             ),
@@ -5872,7 +9573,22 @@ async def request_task_redo(
     )
     previous_branch = f"marcus/{previous_agent}" if previous_agent else None
 
-    # Best-effort worktree resolution via the spawn_agents.py convention
+    # Issue #730: the previous attempt's commits are a range on that
+    # branch, not the whole branch. The baseline recorded at claim time
+    # is usually gone by now (completion removes the assignment row), in
+    # which case the branch alone is the best reference available.
+    previous_range: Optional[str] = None
+    if previous_agent and previous_branch:
+        previous_baseline = await _baseline_commit_for_task(
+            state, previous_agent, task_id
+        )
+        previous_range = (
+            f"{previous_baseline[:12]}..{previous_branch}"
+            if previous_baseline
+            else previous_branch
+        )
+
+    # Best-effort worktree resolution via the session launcher's convention
     # ``<project_root>/../worktrees/<agent_id>``. The worktree may already
     # be cleaned up — the branch (merged work) is the durable handle.
     previous_worktree_path: Optional[str] = None
@@ -5905,6 +9621,7 @@ async def request_task_redo(
         requested_by=agent_id,
         previous_worktree_path=previous_worktree_path,
         redo_count=redo_count,
+        defect_type=defect_type,
         recovery_expires_at=now + timedelta(hours=24),
         instructions=(
             f"🔁 **REDO REQUEST** — this task was completed by "
@@ -5912,10 +9629,17 @@ async def request_task_redo(
             f"{agent_id} (redo {redo_count}/{MAX_TASK_REDO_COUNT}).\n\n"
             f"**What is wrong (from the requesting agent):**\n{reason}\n\n"
             "**Start from the previous attempt, don't restart:**\n"
+            # The previous attempt completed, so Marcus already landed
+            # its commits on main — the work is in this worktree
+            # already. Issue #730: do NOT tell the claimant to merge
+            # the previous branch. Under ADR-0012 D1 that branch is
+            # scoped to the session and carries its other cards.
+            + "- The previous attempt is already on main; Marcus landed "
+            "it when the task completed. Read it before changing it.\n"
             + (
-                f"- Merge the previous work first: "
-                f"`git merge {previous_branch} --no-edit`\n"
-                if previous_branch
+                f"- Previous attempt's commits, for reference: "
+                f"`git log {previous_range}`\n"
+                if previous_range
                 else ""
             )
             + (
@@ -5978,6 +9702,7 @@ async def request_task_redo(
             "previous_agent": previous_agent,
             "redo_count": redo_count,
             "reason": reason,
+            "defect_type": defect_type,
         },
     )
 
@@ -5993,6 +9718,235 @@ async def request_task_redo(
             "recovery_info."
         ),
     }
+
+
+async def request_task_decline(
+    agent_id: str,
+    task_id: str,
+    reason: str,
+    state: Any,
+) -> Dict[str, Any]:
+    """
+    Mark a task DECLINED: this could not be verified, terminally.
+
+    ADR-0013 K5 (Accepted 2026-11-05): a verifier that concludes a
+    claim cannot be verified needs a way to say so that is distinct
+    from DONE (the check did not pass), from a worker-reported BLOCKED
+    (no worker is stuck; the check concluded), and from the implicit
+    "try again" of ``report_blocker``'s repair-rung requeue, which
+    sends the task back for another attempt on a budget separate from
+    any redo bound — silently defeating it for exactly this case.
+
+    DECLINED is terminal on the board (``deps_allow_claim``'s strict
+    gate for ordinary tasks only ever accepts DONE, so a declined
+    upstream's dependents stay unclaimable forever) and settled for an
+    integration task's best-effort claim, the same way BLOCKED already
+    is (``SETTLED_FOR_BEST_EFFORT``, ``src/core/task_claimability.py``).
+
+    Parameters
+    ----------
+    agent_id : str
+        The declining agent's ID. Must currently hold the task's
+        active lease — the same requirement ``report_blocker``'s
+        Guard 2 places on who may act on a task, so a lease-expired
+        agent cannot decline work the recovery holder has since taken.
+    task_id : str
+        ID of the task to decline.
+    reason : str
+        Non-empty: why this could not be verified.
+    state : Any
+        Marcus server state instance.
+
+    Returns
+    -------
+    Dict[str, Any]
+        ``{"success": True, "task_id", "status": "declined"}`` on
+        success; ``{"success": False, "error": ...}`` with error codes
+        ``reason_required`` / ``task_not_found`` / ``not_task_holder``
+        otherwise.
+    """
+    if not reason or not reason.strip():
+        return {
+            "success": False,
+            "error": "reason_required",
+            "message": (
+                "A non-empty reason is required — the record needs a "
+                "diagnostic for why this could not be verified."
+            ),
+        }
+
+    task = next(
+        (t for t in (getattr(state, "project_tasks", None) or []) if t.id == task_id),
+        None,
+    )
+    if task is None:
+        return {
+            "success": False,
+            "error": "task_not_found",
+            "message": f"Task {task_id} not found in the current project.",
+        }
+
+    # Guard: a decline requires positive ownership of a claimable-held
+    # task (ADR-0013 K12's "no one acts on work they don't hold",
+    # applied to decline -- Codex P1 on PR #834). Only IN_PROGRESS is
+    # claimable-held: an unclaimed TODO has no holder to decline it,
+    # and a DONE/BLOCKED/already-DECLINED task is settled and must not
+    # be overwritten. A lease-manager miss is never a pass-through --
+    # it means no one currently holds this task, not "check assigned_to
+    # instead".
+    if task.status != TaskStatus.IN_PROGRESS:
+        return {
+            "success": False,
+            "error": "task_not_held",
+            "message": (
+                f"Task {task_id} is {task.status.value}, not in progress "
+                "— only a task currently being worked on can be declined."
+            ),
+        }
+
+    if hasattr(state, "lease_manager") and state.lease_manager:
+        active_lease = state.lease_manager.active_leases.get(task_id)
+        if active_lease is None or active_lease.agent_id != agent_id:
+            holder = active_lease.agent_id if active_lease is not None else "no one"
+            return {
+                "success": False,
+                "error": "not_task_holder",
+                "message": (
+                    f"Task {task_id} is held by {holder}, not {agent_id}. "
+                    "Request your next task to continue contributing."
+                ),
+            }
+    elif not task.assigned_to or task.assigned_to != agent_id:
+        return {
+            "success": False,
+            "error": "not_task_holder",
+            "message": (
+                f"Task {task_id} is assigned to "
+                f"{task.assigned_to or 'no one'}, not {agent_id}."
+            ),
+        }
+
+    now = datetime.now(timezone.utc)
+
+    # 1. Task model is the source of truth (mirrors request_task_redo
+    # and lease-expiry recovery).
+    task.status = TaskStatus.DECLINED
+    task.assigned_to = None
+    task.updated_at = now
+
+    # 2. Board dual-write, best-effort: the model update above is what
+    # deps_allow_claim and compute_board_drain read; a kanban miss must
+    # not strand the declining agent. ``_board_persisted`` tracks whether
+    # this agent's own board write can actually be trusted, surfaced in
+    # the reply below (Codex P1, round 4 on PR #834) -- a provider that
+    # cannot represent DECLINED (GitHub, Linear; tracked in #835) must
+    # say so rather than let the caller believe the board agrees with
+    # the in-memory model when it does not.
+    _board_persisted = True
+    try:
+        await state.kanban_client.update_task(
+            task_id,
+            {"status": TaskStatus.DECLINED, "assigned_to": None},
+        )
+    except Exception as e:
+        _board_persisted = False
+        logger.warning(
+            "request_task_decline: kanban update failed for %s: %s", task_id, e
+        )
+    try:
+        await state.kanban_client.add_comment(
+            task_id,
+            f"\N{CROSS MARK} DECLINED by {agent_id}: could not be "
+            f"verified.\n\nReason: {reason}",
+        )
+    except Exception as e:
+        logger.warning(
+            "request_task_decline: kanban comment failed for %s: %s", task_id, e
+        )
+    # Some providers (GitHub, Linear) do not persist a status through
+    # update_task at all -- the same gap report_blocker's lane-death
+    # path already works around with an explicit move, best-effort. A
+    # provider with no mapping for "declined" returns False rather than
+    # silently claiming success (fixed alongside this in
+    # github_kanban.py / linear_kanban.py).
+    if hasattr(state.kanban_client, "move_task_to_column"):
+        try:
+            moved = await state.kanban_client.move_task_to_column(task_id, "declined")
+            if not moved:
+                _board_persisted = False
+        except Exception as move_err:  # noqa: BLE001 - best effort
+            _board_persisted = False
+            logger.warning(
+                "request_task_decline: move_task_to_column('declined') "
+                "failed for %s: %s",
+                task_id,
+                move_err,
+            )
+
+    # 2b. Subtask record (Codex P1, round 3 on PR #834): the board write
+    # above cannot substitute for this. SubtaskManager's store is what
+    # actually persists subtask state -- a migrated subtask may have no
+    # kanban row at all -- and is what request_next_task's own subtask
+    # path reads back. Mirrors report_blocker's lane-death path exactly
+    # (``isinstance(..., dict)`` guard, not just ``hasattr``, since a
+    # bare Mock state would otherwise always look like it has one).
+    _subtasks = getattr(getattr(state, "subtask_manager", None), "subtasks", None)
+    if isinstance(_subtasks, dict) and task_id in _subtasks:
+        state.subtask_manager.update_subtask_status(
+            task_id, TaskStatus.DECLINED, state.project_tasks
+        )
+
+    # 3. Release coordination state -- a declined task is terminal for
+    # the current agent, the same decoupling report_blocker's BLOCKED
+    # path and request_task_redo's TODO path both already apply
+    # (status changes must release coordination state independently of
+    # anything else, Simon decision 011b3fad).
+    if hasattr(state, "agent_status") and agent_id in state.agent_status:
+        agent = state.agent_status[agent_id]
+        agent.current_tasks = []
+        if hasattr(state, "agent_tasks") and agent_id in state.agent_tasks:
+            del state.agent_tasks[agent_id]
+        if hasattr(state, "assignment_persistence"):
+            await state.assignment_persistence.remove_assignment(agent_id)
+        if hasattr(state, "lease_manager") and state.lease_manager:
+            if task_id in state.lease_manager.active_leases:
+                await state.lease_manager.release_lease(task_id, reason="declined")
+
+    # #206 file locks (Codex P1 on PR #834): a decline is terminal the
+    # same way report_blocker's lane-death path is, and must release the
+    # same way -- otherwise another task declaring these files stays
+    # blocked by a holder that will never finish.
+    await _release_task_file_locks(state, task_id, "decline")
+
+    log_agent_event(
+        "task_declined",
+        {
+            "task_id": task_id,
+            "declined_by": agent_id,
+            "reason": reason,
+        },
+    )
+
+    _provider = getattr(getattr(state.kanban_client, "provider", None), "value", None)
+    result: Dict[str, Any] = {
+        "success": True,
+        "task_id": task_id,
+        "status": "declined",
+        "persisted": _board_persisted,
+        "message": (
+            f"Task {task_id} is marked DECLINED — terminal, not "
+            "claimable again. Request your next task to continue "
+            "contributing."
+        ),
+    }
+    if not _board_persisted:
+        result["provider"] = _provider
+        result["message"] += (
+            f" (the {_provider or 'board'} provider could not represent "
+            "this status -- it is recorded in Marcus's own state but "
+            "not visible there)"
+        )
+    return result
 
 
 async def report_blocker(
@@ -6030,8 +9984,9 @@ async def report_blocker(
     Dict[str, Any]
         Dict with AI suggestions and success status
     """
-    # Get project/board context
-    project_context = await get_project_board_context(state)
+    # Get project/board context, stamped from the agent's own
+    # registration, not the server's active project (ADR-0013 K6).
+    project_context = await get_project_board_context(state, agent_id)
 
     # Log blocker report
     conversation_logger.log_worker_message(
@@ -6048,9 +10003,27 @@ async def report_blocker(
         # Guard 1: DONE tasks are immutable — stale agents cannot revert them.
         # This fixes the snake_game-v10 bug where a lease-expired agent called
         # report_blocker after the new holder already completed the task.
+        # DECLINED joins it (Codex P2, round 5 on PR #834, swept to every
+        # sibling guard of this shape): a stale report_blocker call must
+        # not revert a terminal decline either.
         current_task = await state.kanban_client.get_task_by_id(task_id)
         if current_task is not None:
             task_status_val = current_task.status
+            if task_status_val in {TaskStatus.DECLINED, "declined"}:
+                logger.warning(
+                    f"report_blocker rejected: agent {agent_id} tried to "
+                    f"block task {task_id} which was DECLINED. DECLINED is "
+                    "terminal."
+                )
+                return {
+                    "success": False,
+                    "status": "task_declined",
+                    "message": (
+                        f"Task {task_id} was declined — terminal, and not "
+                        "reopened by a blocker report. Request your next "
+                        "task."
+                    ),
+                }
             if task_status_val in {TaskStatus.DONE, "done", "completed"}:
                 logger.warning(
                     f"report_blocker rejected: agent {agent_id} tried to block "
@@ -6105,9 +10078,16 @@ async def report_blocker(
             agent = state.agent_status.get(agent_id)
             task = current_task  # already fetched above
 
-            suggestions = await state.ai_engine.analyze_blocker(
-                task_id, blocker_description, severity, agent, task
+            # Attribute the blocker-analysis LLM cost to the task's
+            # project and open run so it reaches Cato instead of
+            # 'unassigned' (#768).
+            _blocker_cost_ctx = await _planner_cost_context(
+                state, task=task, agent_id=agent_id
             )
+            with _blocker_cost_ctx:
+                suggestions = await state.ai_engine.analyze_blocker(
+                    task_id, blocker_description, severity, agent, task
+                )
 
         # Issue #719: decide advisory vs terminal. ``report_blocker`` is a
         # help channel — the worker prompt's ERROR_RECOVERY contract is
@@ -6146,10 +10126,95 @@ async def report_blocker(
             # attempt it, rather than killing the lane on one agent's word.
             # Only after MAX_BLOCKER_REPAIR_ATTEMPTS independent agents have
             # given up is the lane recorded as genuinely dead.
+            # Issue #769, guard 3: a terminal give-up must come from the
+            # agent that currently holds the task. After a requeue the lease
+            # is gone, so a stale duplicate of the same report (a retry after
+            # a lost response) arrives with no live lease; counting it would
+            # burn the repair budget on a give-up nobody made. Under ADR-0012
+            # D3 "no lease, no report" is the rule everywhere; here it also
+            # keeps the budget honest. Deployments without a lease manager
+            # skip the check, as they do everywhere else.
+            _epoch = 0
+            if hasattr(state, "lease_manager") and state.lease_manager:
+                _live = state.lease_manager.active_leases.get(task_id)
+                if _live is None:
+                    logger.warning(
+                        f"report_blocker ignored: agent {agent_id} holds no live "
+                        f"lease on {task_id}; the task was already requeued or "
+                        f"recovered, so this give-up is not counted."
+                    )
+                    return {
+                        "success": False,
+                        "status": "lease_recovered",
+                        "message": (
+                            f"Task {task_id} is no longer yours: it was already "
+                            "handed back after a give-up or recovered. Request "
+                            "your next task with request_next_task."
+                        ),
+                    }
+                # Accept one terminal give-up per assignment. The mark is
+                # taken here, before the first await, so overlapping
+                # duplicates on the same lease see it and are refused
+                # without touching either bound (Codex P2 on PR #770).
+                _epoch = getattr(_live, "lease_epoch", 0) or 0
+                if _epoch:
+                    if _blocker_repair_consumed_epoch.get(task_id) == _epoch:
+                        logger.warning(
+                            f"report_blocker ignored: duplicate terminal give-up "
+                            f"from {agent_id} on {task_id} (lease epoch {_epoch}) "
+                            f"is already being processed."
+                        )
+                        return {
+                            "success": False,
+                            "status": "lease_recovered",
+                            "duplicate": True,
+                            "message": (
+                                f"Your give-up on task {task_id} was already "
+                                "received and is being handled. Request your "
+                                "next task with request_next_task."
+                            ),
+                        }
+                    _blocker_repair_consumed_epoch[task_id] = _epoch
+
+            # Snapshot the counters so a handoff that never reaches the board
+            # can be undone. If update_task raises, the outer handler returns
+            # an error and the lease stays held; without a rollback the mark
+            # above would refuse the agent's retry as a duplicate and the
+            # counters would show a requeue that never happened (Codex P2 on
+            # PR #770). Only a failed BOARD write rolls back; once the card
+            # says TODO or BLOCKED the give-up has happened.
+            _prior_agents = set(_blocker_repair_agents.get(task_id, set()))
+            _prior_requeues = _blocker_repair_requeues.get(task_id, 0)
+
+            def _rollback_acceptance() -> None:
+                if _epoch and _blocker_repair_consumed_epoch.get(task_id) == _epoch:
+                    _blocker_repair_consumed_epoch.pop(task_id, None)
+                if _prior_agents:
+                    _blocker_repair_agents[task_id] = set(_prior_agents)
+                else:
+                    _blocker_repair_agents.pop(task_id, None)
+                if _prior_requeues:
+                    _blocker_repair_requeues[task_id] = _prior_requeues
+                else:
+                    _blocker_repair_requeues.pop(task_id, None)
+
             repair_attempt = _record_repair_attempt(task_id, agent_id)
-            requeued_for_repair = repair_attempt <= MAX_BLOCKER_REPAIR_ATTEMPTS
+            total_requeues = _blocker_repair_requeues.get(task_id, 0)
+
+            # Two bounds, either ends the lane: enough DISTINCT agents gave
+            # up (the ceiling), or the task has been re-offered enough times
+            # in total, whoever gave up (the budget, issue #769). The budget
+            # is what terminates a single persistent agent's loop; the
+            # ceiling is what a multi-agent board normally hits first; the
+            # spawn-per-task runner, which also looks like one agent at
+            # give-up time, keeps its repair rung (#722) because neither
+            # bound reads who is registered right now.
+            under_ceiling = repair_attempt <= MAX_BLOCKER_REPAIR_ATTEMPTS
+            under_budget = total_requeues < MAX_BLOCKER_REPAIR_REQUEUES
+            requeued_for_repair = under_ceiling and under_budget
 
             if requeued_for_repair:
+                total_requeues = _record_repair_requeue(task_id)
                 now = datetime.now(timezone.utc)
                 recovery_info = RecoveryInfo(
                     recovered_at=now,
@@ -6159,6 +10224,15 @@ async def report_blocker(
                     recovery_reason="blocker_repair",
                     previous_agent_branch=f"marcus/{agent_id}",
                     recovery_expires_at=now + timedelta(hours=24),
+                    # #809: a blocker-repair requeue is always the agent
+                    # itself admitting it got stuck on execution, never a
+                    # verifier disputing the requirement or the
+                    # environment model — so unlike request_task_redo,
+                    # there is no caller-supplied classification to
+                    # thread through here. Tagged for the same reason
+                    # request_task_redo defaults to it: consistency with
+                    # the one repair this tool actually performs.
+                    defect_type=DefectType.IMPLEMENTATION_GAP.value,
                     instructions=_repair_instructions(
                         blocker_description,
                         suggestions,
@@ -6174,18 +10248,30 @@ async def report_blocker(
                     ),
                     None,
                 )
+                _prior_status = task_obj.status if task_obj is not None else None
+                _prior_recovery = (
+                    task_obj.recovery_info if task_obj is not None else None
+                )
                 if task_obj is not None:
                     task_obj.recovery_info = recovery_info
                     task_obj.status = TaskStatus.TODO
                     task_obj.assigned_to = None
-                await state.kanban_client.update_task(
-                    task_id,
-                    {
-                        "status": TaskStatus.TODO,
-                        "assigned_to": None,
-                        "blocker": blocker_description,
-                    },
-                )
+                try:
+                    await state.kanban_client.update_task(
+                        task_id,
+                        {
+                            "status": TaskStatus.TODO,
+                            "assigned_to": None,
+                            "blocker": blocker_description,
+                        },
+                    )
+                except Exception:
+                    _rollback_acceptance()
+                    if task_obj is not None:
+                        task_obj.status = _prior_status
+                        task_obj.assigned_to = agent_id
+                        task_obj.recovery_info = _prior_recovery
+                    raise
                 await _release_task_file_locks(state, task_id, "repair requeue")
                 logger.warning(
                     "REPAIR REQUEUE: task %s returned to the board after "
@@ -6197,17 +10283,79 @@ async def report_blocker(
                     MAX_BLOCKER_REPAIR_ATTEMPTS,
                 )
             else:
-                # Update task status
-                await state.kanban_client.update_task(
-                    task_id,
-                    {"status": TaskStatus.BLOCKED, "blocker": blocker_description},
+                # Lane death. Record which bound ended it so the log and the
+                # agent reply are accurate for both.
+                lane_death_reason = (
+                    f"{MAX_BLOCKER_REPAIR_ATTEMPTS} independent agents gave up on it"
+                    if not under_ceiling
+                    else (
+                        f"it has been re-offered {MAX_BLOCKER_REPAIR_REQUEUES} "
+                        "times after give-ups (#769 repair budget)"
+                    )
                 )
+                # The terminal write has to reach every place the task
+                # lives, or the lane is dead on the board and alive in
+                # memory (ultrareview on PR #770): the in-memory task, the
+                # subtask store (a subtask has no card of its own, so
+                # without this it stays IN_PROGRESS and its dependents
+                # starve, #595), the card, and the provider's blocked
+                # column (GitHub and Linear do not persist BLOCKED through
+                # update_task; the circuit breaker learned this on PR #707).
+                _dead_task = next(
+                    (
+                        t
+                        for t in (getattr(state, "project_tasks", None) or [])
+                        if t.id == task_id
+                    ),
+                    None,
+                )
+                if _dead_task is not None:
+                    _dead_task.status = TaskStatus.BLOCKED
+                    _dead_task.assigned_to = None
+                try:
+                    await state.kanban_client.update_task(
+                        task_id,
+                        {
+                            "status": TaskStatus.BLOCKED,
+                            "assigned_to": None,
+                            "blocker": blocker_description,
+                        },
+                    )
+                except Exception:
+                    _rollback_acceptance()
+                    if _dead_task is not None:
+                        _dead_task.status = TaskStatus.IN_PROGRESS
+                        _dead_task.assigned_to = agent_id
+                    raise
+                # The subtask store persists to disk on write, so it is
+                # updated only after the board write succeeded; otherwise a
+                # failed handoff would leave BLOCKED on disk for the next
+                # reload to resurrect (Codex P2 on PR #770).
+                _subtasks = getattr(
+                    getattr(state, "subtask_manager", None), "subtasks", None
+                )
+                if isinstance(_subtasks, dict) and task_id in _subtasks:
+                    state.subtask_manager.update_subtask_status(
+                        task_id, TaskStatus.BLOCKED, state.project_tasks
+                    )
+                if hasattr(state.kanban_client, "move_task_to_column"):
+                    try:
+                        await state.kanban_client.move_task_to_column(
+                            task_id, "blocked"
+                        )
+                    except Exception as _move_err:  # noqa: BLE001 - best effort
+                        logger.warning(
+                            f"move_task_to_column('blocked') failed for "
+                            f"{task_id}: {_move_err}"
+                        )
                 await _release_task_file_locks(state, task_id, "lane death")
                 logger.warning(
-                    "LANE DEAD: task %s blocked after %d independent agents "
-                    "gave up.",
+                    "LANE DEAD: task %s blocked because %s (distinct give-ups: "
+                    "%d, requeues so far: %d).",
                     task_id,
+                    lane_death_reason,
                     repair_attempt,
+                    total_requeues,
                 )
 
             # Release coordination state — a blocked task is terminal for the
@@ -6241,18 +10389,6 @@ async def report_blocker(
                 task_id,
                 agent_id,
                 severity,
-            )
-
-        # Record in active experiment if one is running
-        from src.experiments.live_experiment_monitor import get_active_monitor
-
-        monitor = get_active_monitor()
-        if monitor and monitor.is_running:
-            monitor.record_blocker(
-                agent_id=agent_id,
-                task_id=task_id,
-                description=blocker_description,
-                severity=severity,
             )
 
         # Add detailed comment. Both kinds are recorded — an advisory
@@ -6308,6 +10444,15 @@ async def report_blocker(
                         "your next task."
                     ),
                 }
+            lane_death_detail = (
+                f"{MAX_BLOCKER_REPAIR_ATTEMPTS + 1} independent agents have now "
+                "given up"
+                if not under_ceiling
+                else (
+                    f"it has already been handed back {MAX_BLOCKER_REPAIR_REQUEUES} "
+                    "times after give-ups"
+                )
+            )
             return {
                 "success": True,
                 "advisory": False,
@@ -6315,8 +10460,7 @@ async def report_blocker(
                 "suggestions": suggestions,
                 "message": (
                     f"Blocker recorded and task {task_id} handed back "
-                    "(status BLOCKED) — independent agents have now given up "
-                    f"{MAX_BLOCKER_REPAIR_ATTEMPTS + 1} times, so the lane is "
+                    f"(status BLOCKED) — {lane_death_detail}, so the lane is "
                     "recorded as dead. You no longer hold it — request your "
                     "next task."
                 ),
@@ -6339,6 +10483,69 @@ async def report_blocker(
 
 
 # Helper functions for task assignment
+
+
+def _tasks_for_dependency_analysis(state: Any, agent_id: str) -> List[Task]:
+    """Return the tasks dependency analysis should see for ``agent_id``.
+
+    The agent's registered project plus legacy tasks with no project
+    (the same scoping the assignment filter applies). An unregistered
+    agent, which has no project to scope by, gets the whole list, as
+    before.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state (``project_tasks``, ``agent_project_map``).
+    agent_id : str
+        The requesting agent.
+
+    Returns
+    -------
+    List[Task]
+        The scoped task list.
+    """
+    tasks: List[Task] = list(getattr(state, "project_tasks", None) or [])
+    project_map = getattr(state, "agent_project_map", None) or {}
+    project_id = project_map.get(agent_id, "") if isinstance(project_map, dict) else ""
+    if not project_id:
+        return tasks
+    return [t for t in tasks if t.project_id is None or t.project_id == project_id]
+
+
+async def _record_task_completion(state: Any, agent_id: str) -> None:
+    """Count one completed task for ``agent_id`` and persist the counter.
+
+    ``completed_tasks_count`` tracks agent work output, not git outcomes,
+    so the caller invokes this after the merge attempt whatever its
+    result. The count is part of the worker's registration record
+    (ADR-0012 O1), so it is written through to the roster file; a write
+    failure is logged and never fails the completion.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    agent_id : str
+        The agent that completed a task.
+    """
+    agent = state.agent_status.get(agent_id) if state.agent_status else None
+    if agent is None:
+        return
+    agent.completed_tasks_count += 1
+    store = getattr(state, "registration_persistence", None)
+    if store is None:
+        return
+    try:
+        pending = store.update_fields(
+            agent_id, completed_tasks_count=agent.completed_tasks_count
+        )
+        if inspect.isawaitable(pending):
+            await pending
+    except Exception as error:  # noqa: BLE001 - best effort by design
+        logger.warning(
+            f"Could not persist completed_tasks_count for {agent_id}: {error}"
+        )
 
 
 def _scope_tasks_to_project(tasks: List[Task], project_id: str) -> List[Task]:
@@ -6458,6 +10665,302 @@ async def find_optimal_task_for_agent(agent_id: str, state: Any) -> Optional[Tas
     )
 
 
+def apply_board_wide_gates(
+    available_tasks: List[Task],
+    scoped_tasks: List[Task],
+    tasks_by_id: Dict[str, Task],
+    state: Any,
+    project_id: Optional[str] = None,
+) -> List[Task]:
+    """Apply the gates that depend on the board, not on the asking agent.
+
+    Two gates run after the dependency filter and before any agent-specific
+    choice: README documentation waits until the project is 90% complete
+    (unless it is the only thing left), and a task may not start while an
+    earlier phase of the same feature has no completed task, or while a
+    same-feature task of an earlier phase is in progress. Because neither
+    gate can be satisfied by choosing a different worker, the drain verdict
+    (``src/marcus_mcp/coordinator/drain.py``) applies exactly this function
+    too; the two must never disagree (Codex P2 on PR #773).
+
+    Parameters
+    ----------
+    available_tasks : List[Task]
+        Tasks that passed status, ownership and dependency filtering.
+    scoped_tasks : List[Task]
+        Every task in the project, for completion and phase bookkeeping.
+    tasks_by_id : Dict[str, Task]
+        ``scoped_tasks`` indexed by id.
+    state : Any
+        Marcus server state; only its classification cache is touched.
+    project_id : Optional[str]
+        The project these tasks are scoped to (issue #852). ``None``
+        falls back to the server's active project when resolving
+        whether phase enforcement applies at all -- see
+        ``project_declares_phase_order``.
+
+    Returns
+    -------
+    List[Task]
+        The subset of ``available_tasks`` the board allows right now.
+    """
+    # Issue #852/#861: the most recent phase hold THIS project's call
+    # recorded, read by calculate_retry_after_seconds so a held agent
+    # is told the real reason instead of an unrelated in-progress
+    # task's ETA. Keyed by project_id, never a flat attribute (round 1,
+    # Codex P2 on PR #861): a flat slot on ``state`` is shared across
+    # every concurrent request the server is handling, so a no-work
+    # request for a DIFFERENT project could read this project's hold.
+    # Reset only THIS project's own entry on every call, so a resolved
+    # hold never lingers into a later retry message for the SAME
+    # project; best-effort, like the classification cache below, so a
+    # test double without this attribute never raises.
+    try:
+        _holds_by_project = getattr(state, "_last_phase_hold_by_project", None)
+        if not isinstance(_holds_by_project, dict):
+            _holds_by_project = {}
+            state._last_phase_hold_by_project = _holds_by_project
+        _holds_by_project.pop(project_id, None)
+    except Exception:
+        pass
+
+    # Special handling for README documentation
+    # Calculate project completion percentage
+    # Exclude README documentation tasks from the calculation since they should only
+    # be assigned after other tasks are complete
+    total_non_doc_tasks = len(
+        [
+            t
+            for t in scoped_tasks
+            if "README" not in t.name
+            and not any(
+                label in (t.labels or [])
+                for label in ["documentation", "final", "verification"]
+            )
+        ]
+    )
+    completed_non_doc_tasks = len(
+        [
+            t
+            for t in scoped_tasks
+            if t.status == TaskStatus.DONE
+            and "README" not in t.name
+            and not any(
+                label in (t.labels or [])
+                for label in ["documentation", "final", "verification"]
+            )
+        ]
+    )
+
+    # Special case: If README documentation is the only task left, make it available
+    readme_doc_tasks = [t for t in available_tasks if "README" in t.name]
+    if readme_doc_tasks and len(available_tasks) == len(readme_doc_tasks):
+        # All available tasks are README documentation tasks, don't filter them
+        logger.debug(
+            "README documentation is the only available task - making it assignable"
+        )
+    elif total_non_doc_tasks > 0:
+        completion_percentage = (completed_non_doc_tasks / total_non_doc_tasks) * 100
+
+        # Filter out README documentation tasks if not nearly complete
+        # Using 90% threshold since some tasks might be blocked
+        if completion_percentage < 90:
+            available_tasks = [t for t in available_tasks if "README" not in t.name]
+            logger.debug(
+                f"Filtering out README documentation tasks - project only "
+                f"{completion_percentage:.1f}% complete"
+            )
+
+    # Apply phase-based task filtering -- but only on a project that
+    # has actually declared it wants phase order enforced (issue #852,
+    # ADR-0013 K1/K3). Phase order (design before implementation before
+    # testing before documentation) is a software-project convention,
+    # not a kernel default; a Minecraft board with no such declaration
+    # held two claimable tasks for 25 minutes because a keyword
+    # classifier, built for software task text, read "document the
+    # target quantity" as a documentation task. Nothing here INFERS a
+    # phase policy from the board's content anymore -- it is read
+    # straight from the project's own K2 registration.
+    from src.marcus_mcp.coordinator.task_type_registration import (
+        project_declares_phase_order,
+    )
+
+    if not project_declares_phase_order(state, project_id):
+        return available_tasks
+
+    from src.core.phase_dependency_enforcer import PhaseDependencyEnforcer
+    from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
+
+    phase_enforcer = PhaseDependencyEnforcer()
+    classifier = EnhancedTaskClassifier()
+
+    # System/metadata labels that Marcus adds internally (e.g. for Cato
+    # visualisation).  These are NOT feature identifiers and must not be
+    # used to group tasks into the same phase-enforcement feature group.
+    # Without this exclusion, all pre-fork foundation tasks (which share
+    # labels=["pre-fork"]) would be treated as one feature and serialised
+    # by the Design→Infrastructure phase rule, preventing second agents
+    # from receiving any foundation tasks.  (GH: v82 swim-lane bug)
+    _SYSTEM_LABELS: frozenset[str] = frozenset(
+        {"pre-fork", "foundation", "pre_fork_synthesis"}
+    )
+
+    # Get in-progress tasks to check phase constraints
+    in_progress_task_ids = {
+        t.id for t in scoped_tasks if t.status == TaskStatus.IN_PROGRESS
+    }
+
+    # Further filter available tasks based on phase constraints.
+    # Classification is memoized per task content across requests
+    # (issue #743): it is a pure function of task text that never
+    # changes after creation, and recomputing it for every task on
+    # every request dominated request latency on large boards.
+    # isinstance(dict) rather than ``is None`` so a test double whose
+    # attribute access auto-creates a Mock still yields a real dict.
+    classify_cache = getattr(state, "_task_type_cache", None)
+    if not isinstance(classify_cache, dict):
+        classify_cache = {}
+        try:
+            state._task_type_cache = classify_cache
+        except Exception:
+            pass
+    phase_eligible_tasks = []
+    for task in available_tasks:
+        task_type = _classify_task_cached(task, classifier, classify_cache)
+        task_phase = phase_enforcer._get_task_phase(task_type)
+
+        # Check if this phase is allowed given current in-progress tasks
+        phase_allowed = True
+
+        # First check against in-progress tasks
+        for ip_task_id in in_progress_task_ids:
+            ip_task = tasks_by_id.get(ip_task_id)
+            if ip_task:
+                ip_type = _classify_task_cached(ip_task, classifier, classify_cache)
+                ip_phase = phase_enforcer._get_task_phase(ip_type)
+
+                # Check if tasks share the same FEATURE (by labels).
+                # Exclude system labels so "pre-fork" and similar internal
+                # tags do not create false feature groupings.
+                if task.labels and ip_task.labels:
+                    task_feature_labels = set(task.labels) - _SYSTEM_LABELS
+                    ip_feature_labels = set(ip_task.labels) - _SYSTEM_LABELS
+                    shared_labels = task_feature_labels & ip_feature_labels
+                    if shared_labels:
+                        # Same feature - check phase order
+                        if phase_enforcer._should_depend_on_phase(task_phase, ip_phase):
+                            # This task's phase should wait for
+                            # in-progress phase
+                            phase_allowed = False
+                            _hold_reason = (
+                                f"Task '{task.name}' ({task_phase.value}) "
+                                f"blocked by in-progress task "
+                                f"'{ip_task.name}' ({ip_phase.value}) in "
+                                "same feature"
+                            )
+                            # Issue #852: this used to be DEBUG-only, so
+                            # the only server-side trace of a phase hold
+                            # was the INFO-level count further down
+                            # ("Phase enforcement filtered tasks: N ->
+                            # M eligible") with no per-task reason next
+                            # to it. INFO here names the task, the
+                            # phase and the in-progress task it waits
+                            # for, matching the required-phase branch
+                            # below.
+                            logger.info(_hold_reason)
+                            try:
+                                state._last_phase_hold_by_project[project_id] = {
+                                    "task_name": task.name,
+                                    "task_phase": task_phase.value,
+                                    "reason": _hold_reason,
+                                }
+                            except Exception:
+                                pass
+                            break
+
+        # Also check if all required earlier phases have been completed
+        if phase_allowed and task.labels:
+            # Only consider non-system labels as feature identifiers
+            task_feature_labels = set(task.labels) - _SYSTEM_LABELS
+            if task_feature_labels:
+                # Get all settled tasks in the same feature. Issue #629
+                # / Codex P1 on PR #718: for the terminal integration
+                # task a BLOCKED earlier-phase task counts as settled,
+                # matching the dependency gate. Counting only DONE here
+                # reintroduced the hang through a second door — the
+                # integration task stayed phase-ineligible forever while
+                # the gridlock detector (sharing deps_allow_claim)
+                # reported no gridlock, so the run hung with the alarm
+                # switched off. Ordinary tasks keep the strict DONE rule.
+                satisfying_statuses = phase_satisfied_by(task)
+                feature_completed_tasks = [
+                    t
+                    for t in scoped_tasks
+                    if t.status in satisfying_statuses
+                    and t.labels
+                    and (set(t.labels) - _SYSTEM_LABELS) & task_feature_labels
+                ]
+
+                # Check which phases have been completed
+                completed_phases = set()
+                for comp_task in feature_completed_tasks:
+                    comp_type = _classify_task_cached(
+                        comp_task, classifier, classify_cache
+                    )
+                    comp_phase = phase_enforcer._get_task_phase(comp_type)
+                    completed_phases.add(comp_phase)
+
+                # Check if all required earlier phases are complete
+                required_phases = [
+                    p for p in phase_enforcer.PHASE_ORDER if p.value < task_phase.value
+                ]
+                for req_phase in required_phases:
+                    if req_phase not in completed_phases:
+                        # Check if there are any tasks of this phase
+                        phase_exists = any(
+                            phase_enforcer._get_task_phase(
+                                _classify_task_cached(t, classifier, classify_cache)
+                            )
+                            == req_phase
+                            for t in scoped_tasks
+                            if t.labels
+                            and (set(t.labels) - _SYSTEM_LABELS) & task_feature_labels
+                        )
+
+                        if phase_exists:
+                            phase_allowed = False
+                            _hold_reason = (
+                                f"Task '{task.name}' ({task_phase.value}) "
+                                f"blocked - waiting for {req_phase.name} "
+                                "phase to complete in same feature. Task "
+                                f"labels: {task.labels}, Required phase: "
+                                f"{req_phase.name}"
+                            )
+                            logger.info(_hold_reason)
+                            try:
+                                state._last_phase_hold_by_project[project_id] = {
+                                    "task_name": task.name,
+                                    "task_phase": task_phase.value,
+                                    "reason": _hold_reason,
+                                }
+                            except Exception:
+                                pass
+                            break
+
+        if phase_allowed:
+            phase_eligible_tasks.append(task)
+
+    # Log filtering results
+    if len(available_tasks) != len(phase_eligible_tasks):
+        logger.info(
+            f"Phase enforcement filtered tasks: {len(available_tasks)} -> "
+            f"{len(phase_eligible_tasks)} eligible"
+        )
+
+    available_tasks = phase_eligible_tasks
+    return available_tasks
+
+
 async def _find_optimal_task_original_logic(
     agent_id: str, state: Any
 ) -> Optional[Task]:
@@ -6523,6 +11026,17 @@ async def _find_optimal_task_original_logic(
         all_assigned_ids = (
             set(assigned_task_ids) | persisted_assigned_ids | state.tasks_being_assigned
         )
+        # Issue #900 (Codex P2 on PR #907): a live lease is a hold too, and
+        # it is the one hold that need not appear in ``agent_tasks`` or the
+        # persisted rows (a restart rehydrates the lease store before the
+        # roster). The drain verdict counts it as held; the filter must
+        # too, or a TODO card under a live lease would be reclaimed from
+        # its holder and the holder's epoch rotated.
+        _live_leases = getattr(
+            getattr(state, "lease_manager", None), "active_leases", None
+        )
+        if isinstance(_live_leases, dict):
+            all_assigned_ids |= set(_live_leases)
 
         # Get completed task IDs for dependency checking
         completed_task_ids = {t.id for t in scoped_tasks if t.status == TaskStatus.DONE}
@@ -6530,37 +11044,9 @@ async def _find_optimal_task_original_logic(
         # settled-but-not-done upstreams (best-effort integration claim).
         tasks_by_id = {t.id: t for t in scoped_tasks}
 
-        # Build slug-to-ID mapping for dependency resolution
-        # Bundled design tasks are created with slug IDs like
-        # "design_productivity_tools" but get replaced with numeric Planka IDs
-        # when synced to the board. Dependencies still reference the slug, so
-        # we need to map slug → numeric ID.
-        slug_to_id: dict[str, str] = {}
-        for t in scoped_tasks:
-            # Look for Design tasks - they have labels like:
-            # ['design', 'architecture', 'productivity tools']
-            if (
-                t.name
-                and "Design" in t.name
-                and hasattr(t, "labels")
-                and t.labels
-                and len(t.labels) >= 3
-            ):
-                # Extract domain from labels
-                # (last non-design/architecture label)
-                domain_labels = [
-                    label
-                    for label in t.labels
-                    if label.lower() not in ["design", "architecture"]
-                ]
-                if domain_labels:
-                    # Create slug from domain label:
-                    # "productivity tools" → "design_productivity_tools"
-                    domain = domain_labels[-1]
-                    slug = f"design_{domain.lower().replace(' ', '_')}"
-                    slug_to_id[slug] = str(t.id)
-                    logger.debug(f"Mapped slug '{slug}' → task ID {t.id} ('{t.name}')")
-
+        # Design slugs resolve to board ids before the dependency gate; the
+        # drain verdict uses the same helper so both see the same graph.
+        slug_to_id = build_slug_to_id(scoped_tasks)
         logger.info(
             f"Built slug-to-ID mapping with {len(slug_to_id)} entries: "
             f"{dict(list(slug_to_id.items())[:5])}"  # Show first 5
@@ -6576,17 +11062,31 @@ async def _find_optimal_task_original_logic(
                 filtering_stats["already_assigned"] += 1
                 continue
 
-            # Skip tasks owned on the board (assigned_to is set).
-            # Design tasks are assigned to "Marcus" and handled
-            # internally. Agent tasks get assigned_to set on
-            # assignment. Recovery clears assigned_to to release
-            # tasks back to the pool.
             if t.assigned_to:
-                filtering_stats["board_assigned"] += 1
-                logger.debug(
-                    f"Skipping '{t.name}' — assigned to " f"'{t.assigned_to}' on board"
+                if t.assigned_to == COORDINATOR_ASSIGNEE:
+                    # Design tasks are assigned to the coordinator itself
+                    # and handled internally; agents are never offered
+                    # one, even when its completion never landed (#619).
+                    filtering_stats["board_assigned"] += 1
+                    logger.debug(
+                        f"Skipping '{t.name}' — assigned to "
+                        f"'{t.assigned_to}' on board"
+                    )
+                    continue
+                # Issue #900: this card is TODO (checked above), still
+                # names an agent, and is held by nothing the kernel knows
+                # (``all_assigned_ids`` above: no live assignment, no
+                # persisted row, no reservation). Every kernel path that
+                # resets a card to TODO also clears its assignee, so the
+                # name is residue, and skipping it here made the card
+                # unofferable, uncompletable, and a permanent block on
+                # its dependents. It is claimable; the assignment write
+                # replaces the stale name and stamps the transition on the
+                # card's record (``assignment_write_payload``).
+                filtering_stats["stranded_reclaimed"] = (
+                    filtering_stats.get("stranded_reclaimed", 0) + 1
                 )
-                continue
+                _warn_stranded_once(state, t)
 
             # GH-XX: Skip parent tasks that have subtasks
             # Parent tasks should not be assigned - only their subtasks
@@ -6728,205 +11228,13 @@ async def _find_optimal_task_original_logic(
 
             available_tasks.append(t)
 
-        # Special handling for README documentation
-        # Calculate project completion percentage
-        # Exclude README documentation tasks from the calculation since they should only
-        # be assigned after other tasks are complete
-        total_non_doc_tasks = len(
-            [
-                t
-                for t in scoped_tasks
-                if "README" not in t.name
-                and not any(
-                    label in (t.labels or [])
-                    for label in ["documentation", "final", "verification"]
-                )
-            ]
+        available_tasks = apply_board_wide_gates(
+            available_tasks,
+            scoped_tasks,
+            tasks_by_id,
+            state,
+            project_id=agent_project_id,
         )
-        completed_non_doc_tasks = len(
-            [
-                t
-                for t in scoped_tasks
-                if t.status == TaskStatus.DONE
-                and "README" not in t.name
-                and not any(
-                    label in (t.labels or [])
-                    for label in ["documentation", "final", "verification"]
-                )
-            ]
-        )
-
-        # Special case: If README documentation is the only task left, make it available
-        readme_doc_tasks = [t for t in available_tasks if "README" in t.name]
-        if readme_doc_tasks and len(available_tasks) == len(readme_doc_tasks):
-            # All available tasks are README documentation tasks, don't filter them
-            logger.debug(
-                "README documentation is the only available task - making it assignable"
-            )
-        elif total_non_doc_tasks > 0:
-            completion_percentage = (
-                completed_non_doc_tasks / total_non_doc_tasks
-            ) * 100
-
-            # Filter out README documentation tasks if not nearly complete
-            # Using 90% threshold since some tasks might be blocked
-            if completion_percentage < 90:
-                available_tasks = [t for t in available_tasks if "README" not in t.name]
-                logger.debug(
-                    f"Filtering out README documentation tasks - project only "
-                    f"{completion_percentage:.1f}% complete"
-                )
-
-        # Apply phase-based task filtering
-        from src.core.phase_dependency_enforcer import PhaseDependencyEnforcer
-        from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
-
-        phase_enforcer = PhaseDependencyEnforcer()
-        classifier = EnhancedTaskClassifier()
-
-        # System/metadata labels that Marcus adds internally (e.g. for Cato
-        # visualisation).  These are NOT feature identifiers and must not be
-        # used to group tasks into the same phase-enforcement feature group.
-        # Without this exclusion, all pre-fork foundation tasks (which share
-        # labels=["pre-fork"]) would be treated as one feature and serialised
-        # by the Design→Infrastructure phase rule, preventing second agents
-        # from receiving any foundation tasks.  (GH: v82 swim-lane bug)
-        _SYSTEM_LABELS: frozenset[str] = frozenset(
-            {"pre-fork", "foundation", "pre_fork_synthesis"}
-        )
-
-        # Get in-progress tasks to check phase constraints
-        in_progress_task_ids = {
-            t.id for t in scoped_tasks if t.status == TaskStatus.IN_PROGRESS
-        }
-
-        # Further filter available tasks based on phase constraints.
-        # Classification is memoized per task content across requests
-        # (issue #743): it is a pure function of task text that never
-        # changes after creation, and recomputing it for every task on
-        # every request dominated request latency on large boards.
-        # isinstance(dict) rather than ``is None`` so a test double whose
-        # attribute access auto-creates a Mock still yields a real dict.
-        classify_cache = getattr(state, "_task_type_cache", None)
-        if not isinstance(classify_cache, dict):
-            classify_cache = {}
-            try:
-                state._task_type_cache = classify_cache
-            except Exception:
-                pass
-        phase_eligible_tasks = []
-        for task in available_tasks:
-            task_type = _classify_task_cached(task, classifier, classify_cache)
-            task_phase = phase_enforcer._get_task_phase(task_type)
-
-            # Check if this phase is allowed given current in-progress tasks
-            phase_allowed = True
-
-            # First check against in-progress tasks
-            for ip_task_id in in_progress_task_ids:
-                ip_task = tasks_by_id.get(ip_task_id)
-                if ip_task:
-                    ip_type = _classify_task_cached(ip_task, classifier, classify_cache)
-                    ip_phase = phase_enforcer._get_task_phase(ip_type)
-
-                    # Check if tasks share the same FEATURE (by labels).
-                    # Exclude system labels so "pre-fork" and similar internal
-                    # tags do not create false feature groupings.
-                    if task.labels and ip_task.labels:
-                        task_feature_labels = set(task.labels) - _SYSTEM_LABELS
-                        ip_feature_labels = set(ip_task.labels) - _SYSTEM_LABELS
-                        shared_labels = task_feature_labels & ip_feature_labels
-                        if shared_labels:
-                            # Same feature - check phase order
-                            if phase_enforcer._should_depend_on_phase(
-                                task_phase, ip_phase
-                            ):
-                                # This task's phase should wait for
-                                # in-progress phase
-                                phase_allowed = False
-                                logger.debug(
-                                    f"Task '{task.name}' "
-                                    f"({task_phase.value}) blocked by "
-                                    f"in-progress task '{ip_task.name}' "
-                                    f"({ip_phase.value}) in same feature"
-                                )
-                                break
-
-            # Also check if all required earlier phases have been completed
-            if phase_allowed and task.labels:
-                # Only consider non-system labels as feature identifiers
-                task_feature_labels = set(task.labels) - _SYSTEM_LABELS
-                if task_feature_labels:
-                    # Get all settled tasks in the same feature. Issue #629
-                    # / Codex P1 on PR #718: for the terminal integration
-                    # task a BLOCKED earlier-phase task counts as settled,
-                    # matching the dependency gate. Counting only DONE here
-                    # reintroduced the hang through a second door — the
-                    # integration task stayed phase-ineligible forever while
-                    # the gridlock detector (sharing deps_allow_claim)
-                    # reported no gridlock, so the run hung with the alarm
-                    # switched off. Ordinary tasks keep the strict DONE rule.
-                    satisfying_statuses = phase_satisfied_by(task)
-                    feature_completed_tasks = [
-                        t
-                        for t in scoped_tasks
-                        if t.status in satisfying_statuses
-                        and t.labels
-                        and (set(t.labels) - _SYSTEM_LABELS) & task_feature_labels
-                    ]
-
-                    # Check which phases have been completed
-                    completed_phases = set()
-                    for comp_task in feature_completed_tasks:
-                        comp_type = _classify_task_cached(
-                            comp_task, classifier, classify_cache
-                        )
-                        comp_phase = phase_enforcer._get_task_phase(comp_type)
-                        completed_phases.add(comp_phase)
-
-                    # Check if all required earlier phases are complete
-                    required_phases = [
-                        p
-                        for p in phase_enforcer.PHASE_ORDER
-                        if p.value < task_phase.value
-                    ]
-                    for req_phase in required_phases:
-                        if req_phase not in completed_phases:
-                            # Check if there are any tasks of this phase
-                            phase_exists = any(
-                                phase_enforcer._get_task_phase(
-                                    _classify_task_cached(t, classifier, classify_cache)
-                                )
-                                == req_phase
-                                for t in scoped_tasks
-                                if t.labels
-                                and (set(t.labels) - _SYSTEM_LABELS)
-                                & task_feature_labels
-                            )
-
-                            if phase_exists:
-                                phase_allowed = False
-                                logger.info(
-                                    f"Task '{task.name}' "
-                                    f"({task_phase.value}) blocked - waiting "
-                                    f"for {req_phase.name} phase to complete "
-                                    f"in same feature. Task labels: "
-                                    f"{task.labels}, Required phase: "
-                                    f"{req_phase.name}"
-                                )
-                                break
-
-            if phase_allowed:
-                phase_eligible_tasks.append(task)
-
-        # Log filtering results
-        if len(available_tasks) != len(phase_eligible_tasks):
-            logger.info(
-                f"Phase enforcement filtered tasks: {len(available_tasks)} -> "
-                f"{len(phase_eligible_tasks)} eligible"
-            )
-
-        available_tasks = phase_eligible_tasks
 
         # Further filter to deprioritize deployment tasks
         # Separate deployment and non-deployment tasks
@@ -7071,39 +11379,45 @@ async def get_all_board_tasks(
     board_id: str, project_id: str, state: Any
 ) -> Dict[str, Any]:
     """
-    Get all tasks from a specific Planka board.
+    Get all tasks from the board.
 
-    This tool fetches all tasks directly from a Planka board,
-    useful for validation and inspection purposes.
+    Reads through ``state.kanban_client``, the provider the running
+    server is actually configured with (issue #840: this used to
+    construct a ``PlankaKanban`` directly with an empty config,
+    hardwiring the tool to Planka regardless of the server's real
+    provider -- a kernel/extension boundary violation, ADR-0013 K1).
+    Optionally scoped to ``project_id`` when one is given, since every
+    provider stamps ``project_id`` on each task.
 
     Parameters
     ----------
     board_id : str
-        The Planka board ID to fetch tasks from
+        Passed through to the reply as-is; not every provider has a
+        notion of a board id distinct from the project.
     project_id : str
-        The Planka project ID
+        When truthy, the reply is filtered to tasks carrying this
+        project id. Empty/``None`` returns every task on the board.
     state : Any
-        Marcus server state instance
+        Marcus server state instance.
 
     Returns
     -------
     Dict[str, Any]
         Dictionary containing:
         - success: bool
-        - tasks: List of task dictionaries from Planka
+        - tasks: List of task dictionaries
         - count: Number of tasks retrieved
     """
     try:
-        from src.integrations.providers.planka_kanban import PlankaKanban
+        await state.initialize_kanban()
 
-        provider = PlankaKanban(config={})
-        await provider.connect()
-
-        tasks = await provider.get_all_tasks()
+        tasks = await state.kanban_client.get_all_tasks()
+        if project_id:
+            tasks = [t for t in tasks if getattr(t, "project_id", None) == project_id]
 
         return {
             "success": True,
-            "tasks": tasks,
+            "tasks": [safe_serialize_task(t) for t in tasks],
             "count": len(tasks),
             "board_id": board_id,
             "project_id": project_id,
@@ -7112,6 +11426,46 @@ async def get_all_board_tasks(
     except Exception as e:
         logger.error(f"Error fetching board tasks: {e}")
         return {"success": False, "error": str(e), "tasks": [], "count": 0}
+
+
+async def _board_assignee(state: Any, task_id: str) -> Optional[str]:
+    """
+    Return the assignee the board itself records for ``task_id``, if any.
+
+    Issue #900. Used by ``unassign_task`` when no in-memory holder exists:
+    a stranded card's only record of who held it is the board row. Reads
+    the cached project tasks first, then the provider, and degrades to
+    ``None`` on any failure so the caller's "not currently assigned" path
+    is unchanged when the board has nothing to say.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state (``project_tasks``, ``kanban_client``).
+    task_id : str
+        The card to look up.
+
+    Returns
+    -------
+    Optional[str]
+        The board's ``assigned_to`` for the card, or ``None``.
+    """
+    tasks = getattr(state, "project_tasks", None)
+    board_task = None
+    if isinstance(tasks, list):
+        board_task = next((t for t in tasks if t.id == task_id), None)
+    # The cache is empty before the first board refresh; ask the provider
+    # through the KanbanInterface method every provider implements
+    # (Codex on PR #907: it is ``get_task_by_id``, not ``get_task``).
+    lookup = getattr(getattr(state, "kanban_client", None), "get_task_by_id", None)
+    if board_task is None and callable(lookup):
+        try:
+            board_task = await lookup(task_id)
+        except Exception as e:  # noqa: BLE001 - absence, not an error, is the answer
+            logger.debug(f"Board lookup for {task_id} failed: {e}")
+            board_task = None
+    assignee = getattr(board_task, "assigned_to", None) if board_task else None
+    return assignee if isinstance(assignee, str) and assignee else None
 
 
 async def unassign_task(
@@ -7141,9 +11495,7 @@ async def unassign_task(
         - agent_id: str (the agent it was unassigned from)
         - task_id: str
     """
-    # Get project/board context
-    project_context = await get_project_board_context(state)
-
+    assignee_source = "memory" if agent_id is None else "caller"
     try:
         # Initialize kanban if needed
         await state.initialize_kanban()
@@ -7165,6 +11517,17 @@ async def unassign_task(
                         agent_id = a_id
                         break
 
+            # Issue #900 (Codex P2 on PR #907): a stranded card names its
+            # holder only on the board (TODO, assignee set, held by no
+            # lease, reservation or row). The BOARD_DRAINED message sends an
+            # operator here to release exactly such cards, so read the
+            # board's own assignee before giving up.
+            if not agent_id:
+                board_assignee = await _board_assignee(state, task_id)
+                if board_assignee:
+                    agent_id = board_assignee
+                    assignee_source = "board"
+
         if not agent_id:
             # Task not currently assigned
             logger.warning(f"Task {task_id} is not currently assigned to any agent")
@@ -7173,6 +11536,11 @@ async def unassign_task(
                 "error": f"Task {task_id} is not currently assigned",
                 "task_id": task_id,
             }
+
+        # Get project/board context, stamped from the now-resolved
+        # agent's own registration (ADR-0013 K6), not whichever
+        # project the server happens to have active.
+        project_context = await get_project_board_context(state, agent_id)
 
         # Log the unassignment request
         conversation_logger.log_pm_decision(
@@ -7184,20 +11552,53 @@ async def unassign_task(
 
         logger.info(f"Unassigning task {task_id} from agent {agent_id}")
 
-        # 1. Remove from state.agent_tasks
-        if agent_id in state.agent_tasks:
+        # Issue #900 (Codex P2 on PR #907): release only the records that
+        # reference THIS task. A stranded card's stale name may belong to
+        # an agent that is alive and holding a different card; wiping that
+        # agent's assignment, current_tasks and persisted row would corrupt
+        # tracking for live work and clear the workload guard
+        # request_next_task relies on. The same rule holds on every path.
+        in_memory = (
+            state.agent_tasks.get(agent_id)
+            if isinstance(getattr(state, "agent_tasks", None), dict)
+            else None
+        )
+        referenced_in_memory = getattr(in_memory, "task_id", None) == task_id
+        referenced_in_current = False
+
+        # 1. Remove from state.agent_tasks, if that entry is this task
+        if referenced_in_memory:
             del state.agent_tasks[agent_id]
             logger.debug(f"Removed task from state.agent_tasks for {agent_id}")
 
-        # 2. Clear agent's current_tasks
+        # 2. Drop this task from the agent's current_tasks, keep the rest
         if agent_id in state.agent_status:
             agent = state.agent_status[agent_id]
-            agent.current_tasks = []
-            logger.debug(f"Cleared current_tasks for agent {agent_id}")
+            current = list(agent.current_tasks or [])
+            referenced_in_current = any(
+                getattr(t, "id", None) == task_id for t in current
+            )
+            agent.current_tasks = [
+                t for t in current if getattr(t, "id", None) != task_id
+            ]
+            if referenced_in_current:
+                logger.debug(f"Removed {task_id} from current_tasks of {agent_id}")
 
-        # 3. Remove from assignment_persistence
-        await state.assignment_persistence.remove_assignment(agent_id)
-        logger.debug(f"Removed from assignment_persistence for {agent_id}")
+        # 3. Remove the persisted row only when it is for this task
+        persisted_task_id = None
+        try:
+            persisted = await state.assignment_persistence.get_assignment(agent_id)
+            if isinstance(persisted, dict):
+                persisted_task_id = persisted.get("task_id")
+        except Exception as e:  # noqa: BLE001 - absence is the answer
+            logger.debug(f"Persisted assignment lookup for {agent_id} failed: {e}")
+        if (
+            referenced_in_memory
+            or referenced_in_current
+            or persisted_task_id == task_id
+        ):
+            await state.assignment_persistence.remove_assignment(agent_id)
+            logger.debug(f"Removed from assignment_persistence for {agent_id}")
 
         # 4. Remove from tasks_being_assigned
         state.tasks_being_assigned.discard(task_id)
@@ -7247,6 +11648,7 @@ async def unassign_task(
             "success": True,
             "message": f"Task {task_id} successfully unassigned from {agent_id}",
             "agent_id": agent_id,
+            "assignee_source": assignee_source,
             "task_id": task_id,
         }
 

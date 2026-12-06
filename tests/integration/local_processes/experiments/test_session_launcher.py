@@ -1,0 +1,633 @@
+"""
+The tests from ``tests/unit/experiments/test_session_launcher.py`` that
+start real processes (``git``, ``bash``, a shell). A unit test may not start
+one, so they live here, where the pull-request job ``Internal Integration
+Tests`` runs them (#1020).
+
+Tests for the session launcher (epic #706 Milestone A, launcher design piece 1).
+
+The launcher starts N persistent worker sessions and gets out of the way:
+it creates the project itself over MCP, gives each session a worktree at
+``worktrees/<agent_id>`` (the path shape Cato reads), runs the harness one
+chore at a time until the worker leaves the drained marker, never restarts
+a dead worker, waits for all of them to go home, and tears tmux down.
+"""
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Dict, List
+from unittest.mock import Mock, patch
+
+import pytest
+from runners.session_launcher import (
+    RETRY_MARKER,
+    SessionLauncher,
+    build_session_script,
+    plan_sessions,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.internal]
+
+
+TEMPLATE = (
+    Path(__file__).resolve().parents[3]
+    / "dev-tools"
+    / "experiments"
+    / "templates"
+    / "session_prompt.md"
+)
+
+
+def _agents(n: int) -> List[Dict[str, Any]]:
+    return [
+        {
+            "id": f"agent_unicorn_{i}",
+            "name": f"Unicorn {i}",
+            "role": "full-stack",
+            "skills": ["python"],
+            "subagents": 2,
+        }
+        for i in range(1, n + 1)
+    ]
+
+
+def _config(tmp_path: Path, agents: int = 2) -> SimpleNamespace:
+    experiment = tmp_path / "exp"
+    (experiment / "implementation").mkdir(parents=True)
+    (experiment / "prompts").mkdir()
+    spec = experiment / "project_spec.md"
+    spec.write_text("Build a tiny app that prints 2.")
+    return SimpleNamespace(
+        project_name="tiny",
+        project_spec_file=spec,
+        project_options={"provider": "sqlite", "complexity": "prototype"},
+        agents=_agents(agents),
+        experiment_dir=experiment,
+        implementation_dir=experiment / "implementation",
+        prompts_dir=experiment / "prompts",
+        project_info_file=experiment / "project_info.json",
+    )
+
+
+def _host(tmp_path: Path) -> Mock:
+    host = Mock()
+    host.harness = "claude"
+    host.harness_impl = Mock(
+        binary="claude", needs_pretrust_directory=False, workflow_files=("CLAUDE.md",)
+    )
+    host.harness_impl.install_hint = Mock(return_value=[])
+    host.marcus_mcp_url = "http://127.0.0.1:4298/mcp"
+    host.tmux_session = "marcus_tiny"
+    host.build_mcp_register_snippet = Mock(return_value="register-snippet")
+    host.build_agent_command = Mock(return_value="claude --print < prompt")
+    counter = {"n": 0}
+
+    def _window(script: Path, title: str) -> str:
+        counter["n"] += 1
+        return f"%{counter['n']}"
+
+    host.start_window = Mock(side_effect=_window)
+    return host
+
+
+def _git(repo: Path, *args: str) -> str:
+    import subprocess as sp
+
+    return sp.run(
+        ["git", *args], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+def _repo_with_main(tmp_path: Path) -> Path:
+    """A real implementation repo with one commit on main."""
+    import subprocess as sp
+
+    repo = tmp_path / "implementation"
+    repo.mkdir()
+    sp.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    sp.run(["git", "config", "user.email", "t@t"], cwd=repo, check=True)
+    sp.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    (repo / "README.md").write_text("scaffold\n")
+    sp.run(["git", "add", "-A"], cwd=repo, check=True)
+    sp.run(["git", "commit", "-q", "-m", "scaffold"], cwd=repo, check=True)
+    return repo
+
+
+def _session_script(
+    tmp_path: Path, repo: Path, chore_command: str, max_chores: int = 5
+) -> tuple[Path, Path]:
+    """Write a session script around ``chore_command``; return (script, workspace)."""
+    import subprocess as sp
+
+    agent = plan_sessions(_agents(1), 1)[0]
+    workspace = tmp_path / "worktrees" / "agent_unicorn_1"
+    workspace.parent.mkdir(exist_ok=True)
+    sp.run(
+        ["git", "worktree", "add", str(workspace), "-b", "marcus/agent_unicorn_1"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    info = tmp_path / "project_info.json"
+    info.write_text('{"project_id": "p1"}')
+    script = build_session_script(
+        agent=agent,
+        workspace=workspace,
+        branch="marcus/agent_unicorn_1",
+        repo=repo,
+        project_info_file=info,
+        marcus_mcp_url="http://127.0.0.1:1/mcp",
+        register_snippet="true",
+        chore_command=chore_command,
+        max_chores=max_chores,
+        # The production waits are not what these tests check (#1020).
+        reap_grace_seconds=0,
+        chore_gap_seconds=0,
+    )
+    path = tmp_path / "session.sh"
+    path.write_text(script)
+    path.chmod(0o755)
+    return path, workspace
+
+
+def _process_is_gone(pid: int) -> bool:
+    """True when ``pid`` no longer runs: absent, or a zombie nobody reaped.
+
+    In containers whose PID 1 does not reap orphans, a terminated child
+    stays a zombie, so ``os.kill(pid, 0)`` keeps succeeding although
+    cleanup stopped it (Codex P2 on PR #784). A zombie counts as gone.
+    """
+    import psutil
+
+    try:
+        proc = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return True
+    try:
+        return proc.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+class TestGitSetup:
+    """Worktrees need a commit to branch from; the launcher guarantees one."""
+
+    def _launcher(self, tmp_path: Path) -> SessionLauncher:
+        return SessionLauncher(
+            _config(tmp_path),
+            TEMPLATE.parent,
+            sessions=1,
+            host=_host(tmp_path),
+            mcp_factory=lambda t: Mock(),
+            sleep=lambda s: None,
+        )
+
+    def test_init_git_commits_when_init_left_an_unborn_head(
+        self, tmp_path: Path
+    ) -> None:
+        """--init ran git init with no commit; worktree add would fail with 'not a valid object name'."""
+        import subprocess as sp
+
+        launcher = self._launcher(tmp_path)
+        repo = launcher.config.implementation_dir
+        sp.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        assert (
+            sp.run(
+                ["git", "rev-parse", "--verify", "HEAD"], cwd=repo, capture_output=True
+            ).returncode
+            != 0
+        )
+
+        with patch.dict(
+            "os.environ",
+            {
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@t",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@t",
+            },
+        ):
+            launcher.init_git()
+
+        assert (
+            sp.run(
+                ["git", "rev-parse", "--verify", "HEAD"], cwd=repo, capture_output=True
+            ).returncode
+            == 0
+        )
+
+    def test_init_git_leaves_an_existing_history_alone(self, tmp_path: Path) -> None:
+        """A repo with commits is not touched."""
+        import subprocess as sp
+
+        launcher = self._launcher(tmp_path)
+        repo = launcher.config.implementation_dir
+        sp.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        sp.run(
+            [
+                "git",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+            cwd=repo,
+            check=True,
+        )
+        before = sp.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
+        ).stdout
+
+        launcher.init_git()
+
+        after = sp.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
+        ).stdout
+        assert before == after
+
+    def test_commit_scaffold_puts_created_files_on_main(self, tmp_path: Path) -> None:
+        """What create_project wrote is committed so the first worktree starts from it."""
+        import subprocess as sp
+
+        launcher = self._launcher(tmp_path)
+        repo = launcher.config.implementation_dir
+        sp.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        sp.run(
+            [
+                "git",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+            cwd=repo,
+            check=True,
+        )
+        (repo / "docs").mkdir()
+        (repo / "docs" / "design.md").write_text("design")
+
+        with patch.dict(
+            "os.environ",
+            {
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@t",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@t",
+            },
+        ):
+            launcher.commit_scaffold()
+            launcher.commit_scaffold()  # nothing new: must not raise
+
+        tracked = sp.run(
+            ["git", "ls-files"], cwd=repo, capture_output=True, text=True
+        ).stdout.split()
+        assert "docs/design.md" in tracked
+
+    def test_wait_for_scaffold_settles_once_status_is_stable(
+        self, tmp_path: Path
+    ) -> None:
+        """Marcus writes and commits the scaffold in the background; the launcher waits for quiet."""
+        import subprocess as sp
+
+        launcher = self._launcher(tmp_path)
+        repo = launcher.config.implementation_dir
+        sp.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        sp.run(
+            [
+                "git",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+            cwd=repo,
+            check=True,
+        )
+
+        assert launcher.wait_for_scaffold(timeout_seconds=30) is True
+
+    def test_wait_for_scaffold_gives_up_on_an_unborn_repo(self, tmp_path: Path) -> None:
+        """No commit ever arrives: the wait ends at the timeout instead of hanging."""
+        import subprocess as sp
+
+        launcher = self._launcher(tmp_path)
+        repo = launcher.config.implementation_dir
+        sp.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        clock = iter(range(0, 100000, 1))
+        with patch(
+            "runners.session_launcher.time.monotonic",
+            side_effect=lambda: float(next(clock)) * 10,
+        ):
+            assert launcher.wait_for_scaffold(timeout_seconds=30) is False
+
+
+class TestSessionScriptRunsForReal:
+    """The generated bash, run against a real repo with a stub harness."""
+
+    def test_the_session_keeps_its_branch_across_chores_and_pulls_main(
+        self, tmp_path: Path
+    ) -> None:
+        """ADR-0012 D1 end to end, with a real repo and a stub harness.
+
+        Chore 1 commits on the session branch and hands off, and meanwhile
+        another session lands work on main. Chore 2 must run on the same
+        branch, still holding chore 1's commit, with main's new work pulled
+        in. Teardown then removes the worktree and keeps the branch.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+if [ "$n" = "1" ]; then
+  echo work > chore1.txt && git add -A && git commit -q -m "chore 1"
+  git rev-parse --abbrev-ref HEAD > {tmp_path}/branch1
+  git log --oneline | wc -l | tr -d ' ' > {tmp_path}/depth1
+  # another session lands work on main while this chore runs
+  cd {repo} && echo landed > landed.txt && git add -A \
+      && git commit -q -m "another session landed"
+  cd - >/dev/null
+  touch .marcus_chore_done
+else
+  git rev-parse --abbrev-ref HEAD > {tmp_path}/branch2
+  git log --oneline | wc -l | tr -d ' ' > {tmp_path}/depth2
+  ls chore1.txt >/dev/null 2>&1 \
+      && echo present > {tmp_path}/own || echo gone > {tmp_path}/own
+  ls landed.txt >/dev/null 2>&1 \
+      && echo pulled > {tmp_path}/landed || echo missing > {tmp_path}/landed
+  touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, workspace = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        branch = "marcus/agent_unicorn_1"
+        assert (tmp_path / "branch1").read_text().strip() == branch
+        assert (tmp_path / "branch2").read_text().strip() == branch
+        # The session's own earlier commit is still there: one branch, one
+        # session, many chores.
+        assert (tmp_path / "own").read_text().strip() == "present"
+        # And the new card starts from what other sessions landed.
+        assert (tmp_path / "landed").read_text().strip() == "pulled"
+        depth1 = int((tmp_path / "depth1").read_text().strip())
+        depth2 = int((tmp_path / "depth2").read_text().strip())
+        assert depth1 == 2
+        assert depth2 > depth1
+        # teardown: the worktree is gone, the branch remains for recovery
+        assert not workspace.exists()
+        assert "worktrees/agent_unicorn_1" not in _git(repo, "worktree", "list")
+        assert branch in _git(repo, "branch", "--list")
+
+    def test_a_conflicting_main_leaves_the_tree_clean_for_the_next_chore(
+        self, tmp_path: Path
+    ) -> None:
+        """A pull of main that conflicts is aborted, not left half-merged.
+
+        Under ADR-0012 D1 a session branch outlives a card, so main can move
+        under it in a way that conflicts. Marcus's mechanical path never
+        resolves (D2), and neither does the harness: chore 2 must start on a
+        clean tree, with no conflict markers, and the agent resolves the
+        merge itself as its contract says.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+if [ "$n" = "1" ]; then
+  echo "session version" > shared.txt && git add -A \
+      && git commit -q -m "chore 1 writes shared"
+  cd {repo} && echo "main version" > shared.txt && git add -A \
+      && git commit -q -m "another session wrote shared"
+  cd - >/dev/null
+  touch .marcus_chore_done
+else
+  git status --porcelain > {tmp_path}/status2
+  cat shared.txt > {tmp_path}/shared2
+  touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, workspace = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "left for the agent" in result.stdout
+        # No conflict markers, no unmerged paths: the agent decides.
+        assert (tmp_path / "status2").read_text().strip() == ""
+        assert (tmp_path / "shared2").read_text().strip() == "session version"
+
+    def test_leftovers_do_not_enter_the_next_cards_commit_range(
+        self, tmp_path: Path
+    ) -> None:
+        """Run the generated bash: junk left by chore 1 is gone in chore 2.
+
+        Codex reproduced the opposite with a stub that leaves an untracked
+        file before writing the chore-done marker, so this test drives the
+        same shape.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+if [ "$n" = "1" ]; then
+  echo work > committed.txt && git add -A && git commit -q -m "chore 1 commits"
+  echo junk > leftover.txt          # untracked
+  echo dirty >> committed.txt       # uncommitted edit
+  touch .marcus_chore_done
+else
+  ls leftover.txt >/dev/null 2>&1 \
+      && echo present > {tmp_path}/leftover || echo gone > {tmp_path}/leftover
+  git status --porcelain > {tmp_path}/dirty2
+  ls project_info.json >/dev/null 2>&1 \
+      && echo present > {tmp_path}/scaffold || echo gone > {tmp_path}/scaffold
+  touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, _ = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert (tmp_path / "leftover").read_text().strip() == "gone"
+        assert (tmp_path / "dirty2").read_text().strip() == ""
+        # The committed work is still there; only the uncommitted part went.
+        assert (tmp_path / "scaffold").read_text().strip() == "present"
+        assert "discarding uncommitted leftovers" in result.stdout
+
+    def test_a_killed_session_leaves_no_worktree_behind(self, tmp_path: Path) -> None:
+        """Kill the session mid-chore: the trap stops the chore's whole process
+        tree, removes the worktree, and keeps the branch (Codex P2 on PR #784:
+        signalling only the harness PID left its children running in a
+        directory that was then deleted from under them)."""
+        import os
+        import signal
+        import subprocess as sp
+        import time
+
+        repo = _repo_with_main(tmp_path)
+        grandchild_pid = tmp_path / "grandchild.pid"
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+sleep 60 &
+echo $! > {grandchild_pid}
+wait
+""")
+        stub.chmod(0o755)
+        script, workspace = _session_script(tmp_path, repo, f"bash {stub}")
+
+        proc = sp.Popen(
+            ["bash", str(script)], stdout=sp.PIPE, stderr=sp.PIPE, text=True
+        )
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not grandchild_pid.exists():
+            time.sleep(0.1)
+        time.sleep(0.2)
+        sleeper = int(grandchild_pid.read_text().strip())
+        os.kill(proc.pid, signal.SIGTERM)
+        out, _ = proc.communicate(timeout=20)
+
+        assert "worktree removed" in out
+        assert not workspace.exists()
+        assert "marcus/agent_unicorn_1" in _git(repo, "branch", "--list")
+        # the harness's own child (a test runner, a dev server) is gone too
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not _process_is_gone(sleeper):
+            time.sleep(0.1)
+        assert _process_is_gone(sleeper)
+
+    def test_children_a_harness_left_behind_die_when_the_chore_ends(
+        self, tmp_path: Path
+    ) -> None:
+        """A harness that exits normally but leaves a dev server running must not
+        outlive its chore: the chore's process group is reaped before the next
+        chore or the teardown (second Codex P2 on PR #784)."""
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        pidfile = tmp_path / "orphan.pid"
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+sleep 60 &
+echo $! > {pidfile}
+touch .marcus_session_done
+exit 0
+""")
+        stub.chmod(0o755)
+        script, workspace = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        orphan = int(pidfile.read_text().strip())
+        assert _process_is_gone(orphan)
+        assert not workspace.exists()
+
+
+class TestRetryWaitLivesInTheScript:
+    """The retry wait is the harness's job: a model's shell may refuse ``sleep``."""
+
+    def test_script_waits_the_marker_seconds_between_chores(
+        self, tmp_path: Path
+    ) -> None:
+        """Run the real script: chore 1 leaves a 2-second marker, chore 2 ends the session.
+
+        The gap between the two chores must be at least the marker's value,
+        and the marker must be consumed.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        count = tmp_path / "count"
+        count.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {count}); n=$((n+1)); echo $n > {count}
+date +%s.%N >> {tmp_path}/times
+if [ "$n" = "1" ]; then echo 2 > {RETRY_MARKER}; else touch .marcus_session_done; fi
+""")
+        stub.chmod(0o755)
+        script, workspace = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        t1, t2 = [float(x) for x in (tmp_path / "times").read_text().split()[:2]]
+        assert t2 - t1 >= 2.0
+        assert "waiting 2s before the next chore" in result.stdout
+        assert not (workspace / RETRY_MARKER).exists() or not workspace.exists()
+
+    def test_a_kill_during_the_retry_wait_is_handled_at_once(
+        self, tmp_path: Path
+    ) -> None:
+        """SIGTERM mid-wait ends the session promptly (Codex P2 on PR #784).
+
+        The stub leaves a 60-second retry marker; the session is killed while
+        it waits. A foreground sleep would defer the trap for the full minute.
+        """
+        import os
+        import signal
+        import subprocess as sp
+        import time
+
+        repo = _repo_with_main(tmp_path)
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"#!/bin/bash\necho 60 > {RETRY_MARKER}\n")
+        stub.chmod(0o755)
+        script, workspace = _session_script(tmp_path, repo, f"bash {stub}")
+
+        proc = sp.Popen(
+            ["bash", str(script)], stdout=sp.PIPE, stderr=sp.PIPE, text=True
+        )
+        # read until the waiting line appears (bounded)
+        deadline = time.monotonic() + 15
+        seen = ""
+        assert proc.stdout is not None
+        while time.monotonic() < deadline and "waiting 60s" not in seen:
+            seen += proc.stdout.readline()
+        assert "waiting 60s" in seen
+        started = time.monotonic()
+        os.kill(proc.pid, signal.SIGTERM)
+        proc.communicate(timeout=20)
+        assert time.monotonic() - started < 10
+        assert not workspace.exists()

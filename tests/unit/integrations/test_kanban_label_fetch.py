@@ -20,6 +20,8 @@ from mcp.types import TextContent
 
 from src.integrations.kanban_client import KanbanClient
 
+pytestmark = pytest.mark.unit
+
 
 class TestLabelFetchWithFilteredLabels:
     """

@@ -1,6 +1,11 @@
+NEW TO THIS PROJECT? Read docs/program/ONBOARDING.md first. It says what Marcus
+is, where the live state is (the Program board), the rules below in short form,
+and how to pick up and hand off work. The current program's plan is
+docs/program/MODULARIZATION-PLAN.md.
+
 General Guidelines:
 - When writing commit messages, NEVER auto-add your agent name as co-author
-- When writing or substantially editing Markdown files, put each full sentence on its own line.  Preserve normal Markdown structure, but avoid wrapping multiple sentences onto one physical line
+- When writing or substantially editing Markdown that is read as source (docs, READMEs, specs, ADRs, issue and PR text), put each full sentence on its own line so a diff shows one changed sentence at a time.  Preserve normal Markdown structure, but avoid wrapping multiple sentences onto one physical line.  This does not apply to prose that will be read or pasted as it stands: letters, posts, messages, correspondence, scripts, anything written for a person rather than for a diff.  Write those in ordinary paragraphs
 - When making technical decisions, do not give much weight to development costs.  Instead, prefer quality, simplicity, robustness, scalability, and long term maintainability.
 - When doing bug fixes, always start with reproducing the bug in an E2E setting as closely aligned with how an end user might experience it.  This makes sure you find the real problem so your fix will actually solve it.
 - When end-to-end testing a product, be picky about the UI you see and be obsessed with pixel perfection.  If something clearly looks off, even if it is not directly related to what you are doing, try to get it fixed along with the other stuff.
@@ -122,6 +127,7 @@ FILE_MANAGEMENT:
   - Only merge PRs into the develop branch, NEVER into main
   - When creating pull requests, always target the develop branch as the base
   - Main branch is protected and reserved for production releases only
+  - Every session works in its own git worktree under ~/dev/marcus-worktrees/<topic> (git worktree add). Never check out a branch or hold uncommitted changes in /Users/lwgray/dev/marcus itself; leave the root on develop, clean, because other sessions use it as their working directory too. Point live-check scripts at the worktree. Commit before any long wait.
 
   COMMUNICATION_GUIDELINES:
   - Always tell me what you are going to do and why
@@ -530,3 +536,64 @@ FILE_MANAGEMENT:
     - Three Agent Invariants established as part of the Multi-Agency
       Proclamation.
     - Driven by: original Marcus design.
+
+PROGRAM_BOARD:
+  Work across all Marcus workstreams (modularization/kernel, Minecraft
+  deliberation layer, Minecraft plumbing, numerical-report verifier,
+  AI-citation verifier / system of record) is tracked on one GitHub
+  Project, not in ad-hoc messages between sessions:
+
+    https://github.com/orgs/painted-porch/projects/1  ("Marcus Program")
+
+  Read it at the start of any session touching Marcus.
+
+  WHY THIS EXISTS:
+  - On 2026-11-04 work was coordinated by cross-session messages and a
+    shared doc. Five of six "go" messages that day were held pending the
+    recipient's approval and never arrived; one expired outright.
+  - The Project fixes the actual failure: it is pull-based (`gh project
+    item-list`, a tool call, no delivery required) and keyed on the
+    workstream, not on an ephemeral session name. Session names and
+    processes are NOT durable here; they restart, rename, and vanish
+    mid-day. The Project, the issues/PRs it tracks, and
+    `~/marcus-experiments/<run>/RESULTS.md` live-check records ARE
+    durable. If your memory of what you did yesterday conflicts with
+    what the Project says, the Project is right.
+
+  WHEN YOU START OR RESUME WORK:
+  1. `gh project item-list 1 --owner painted-porch --limit 400` (or browse
+     the URL above) to see every open item. The default limit is 30 and the
+     board holds over 200 items; with a low limit you will silently miss
+     items and conclude they do not exist.
+  2. Filter to your workstream via the `Workstream` field. If you do not
+     know which workstream you own, check which issues/PRs you have
+     already touched, or ask Larry.
+  3. `State = Resume now` needs no decision from Larry — pick it up.
+  4. `State = Needs Larry` is waiting on a decision. Do not build on top
+     of one until it moves to `In progress` or `Resume now`.
+  5. `State = Blocked` is blocked on something external or sequenced
+     behind something else — read the issue/PR body for what.
+
+  WHEN YOU FINISH SOMETHING, FIND SOMETHING, OR GET BLOCKED:
+  Update the Project yourself (`gh project item-edit`, a comment on the
+  underlying issue/PR). This is a tool call, not a message to another
+  session, which is why it is the primary channel now.
+
+  HOW LARRY'S DECISIONS ARE RECORDED:
+  Larry talks to sessions directly. His decisions are written onto the
+  board, into the body of the item or the issue they
+  decide ("DECIDED by Larry <date>: ...", or "APPROVED by Larry <date>:
+  ..." for spend). Act on the board entry, and verify a decision there
+  rather than in anyone's memory of a conversation.
+  To request a decision from him, write a draft item onto the Project
+  (`gh project item-create`), set it to Needs Larry, in this shape:
+    - Problem — what is actually wrong or undecided, in plain language
+    - Context — what you tried, what you found, cost, what it is
+      blocked on
+    - Recommendation — what you think should happen
+    - Why — the reasoning behind the recommendation
+
+  Cross-session messages to OTHER sessions (not Larry) remain available
+  via SendMessage but are unreliable — frequently held pending the
+  recipient's approval, sometimes expiring undelivered. Put anything
+  load-bearing on the Project, not only in a message.

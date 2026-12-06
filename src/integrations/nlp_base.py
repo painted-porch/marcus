@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from src.core.models import Task
+from src.core.paths import marcus_db_path
 from src.core.task_graph_validator import TaskGraphValidator
 from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
 from src.integrations.nlp_task_utils import (
@@ -91,6 +92,14 @@ class NaturalLanguageTaskCreator(ABC):
         RuntimeError
             If kanban client doesn't support task creation
         """
+        # A seeded board is exactly the graph the caller gave; the auto-fixer
+        # would rewrite it (for example make a lone README task depend on
+        # itself as the "final" task). Its dependencies were validated when
+        # the seed was built (names, self-reference, cycles).
+        if tasks and all(getattr(t, "source_type", None) == "seeded" for t in tasks):
+            if not skip_validation:
+                logger.info("Seeded board: task graph taken as given, no auto-fix")
+            skip_validation = True
         # CRITICAL: Auto-fix task graph issues BEFORE committing to Kanban
         # This fixes problems automatically rather than raising exceptions
         if not skip_validation:
@@ -151,13 +160,12 @@ class NaturalLanguageTaskCreator(ABC):
 
                 # Store task metadata for Phase 1 analysis
                 try:
-                    from pathlib import Path
-
                     from src.core.persistence import SQLitePersistence
 
-                    # Use absolute path to database (relative to marcus root)
-                    marcus_root = Path(__file__).parent.parent.parent
-                    db_path = marcus_root / "data" / "marcus.db"
+                    # Issue #792: this used to be the code checkout, so
+                    # an instance running with its own MARCUS_DATA_DIR
+                    # wrote task metadata into the production history.
+                    db_path = marcus_db_path()
                     persistence = SQLitePersistence(db_path=db_path)
 
                     # kanban_task is a Task object, not a dict
@@ -176,6 +184,11 @@ class NaturalLanguageTaskCreator(ABC):
                                 "dependencies": task.dependencies,
                                 "project_id": self.active_project_id,
                                 "source_type": getattr(task, "source_type", None),
+                                # Issue #911: the card's type, so a
+                                # typed chain seeded over MCP renders
+                                # as find/verify/... and not as a row of
+                                # untyped cards.
+                                "task_type": task_data.get("task_type", "implement"),
                                 "created_at": datetime.now(timezone.utc).isoformat(),
                             },
                         )
@@ -255,6 +268,40 @@ class NaturalLanguageTaskCreator(ABC):
         if failed_tasks:
             logger.error(f"Failed tasks: {[(t.name, e) for t, e in failed_tasks]}")
 
+        # A seeded board is exactly the cards the caller named, or it is
+        # refused (Codex P2 on PR #919): going on without a failed card
+        # would drop every edge into it and leave its dependents
+        # claimable at once, behind a reply that said success. The cards
+        # already created are named so the operator can see the board's
+        # actual state; they are not removed here.
+        if (
+            failed_tasks
+            and tasks
+            and all(getattr(t, "source_type", None) == "seeded" for t in tasks)
+        ):
+            from src.core.error_framework import ErrorContext, KanbanIntegrationError
+
+            raise KanbanIntegrationError(
+                board_name=getattr(self.kanban_client, "board_id", "unknown"),
+                operation="seeded_batch_creation",
+                context=ErrorContext(
+                    operation="create_tasks_on_board",
+                    integration_name="natural_language_tools",
+                    custom_context={
+                        "total_tasks": len(tasks),
+                        "failed_tasks": [t.name for t, _ in failed_tasks],
+                        "created_tasks": [t.name for t in created_tasks],
+                        "details": (
+                            "A seeded board is all or nothing: "
+                            f"{len(failed_tasks)} of {len(tasks)} cards failed "
+                            f"({', '.join(t.name for t, _ in failed_tasks)}); "
+                            f"{len(created_tasks)} were already created and "
+                            "remain on the board."
+                        ),
+                    },
+                ),
+            )
+
         # Check if no tasks were created at all
         if not created_tasks and tasks:
             from src.core.error_framework import ErrorContext, KanbanIntegrationError
@@ -280,7 +327,15 @@ class NaturalLanguageTaskCreator(ABC):
 
         # Remap dependencies from slug IDs to real UUIDs
         if update_dependencies and created_tasks:
-            await self._remap_dependencies(tasks, created_tasks)
+            # Codex P2, round 3 on PR #855: an edge this call drops
+            # (an in-batch dependency whose target failed creation)
+            # is surfaced here, not swallowed -- a caller reading only
+            # this method's own List[Task] return has no way to see
+            # it, the same convention create_tasks (nlp.py) already
+            # uses for active_project_id.
+            self.dependencies_dropped = await self._remap_dependencies(
+                tasks, created_tasks
+            )
             # After remap, update the task_metadata rows in marcus.db
             # so Cato sees the real UUIDs (not the synthetic slug IDs
             # that were written during the per-task creation loop
@@ -327,12 +382,10 @@ class NaturalLanguageTaskCreator(ABC):
         # setup proceeds to the per-task loop where errors are
         # isolated so one bad row doesn't block the rest.
         try:
-            from pathlib import Path
-
             from src.core.persistence import SQLitePersistence
 
-            marcus_root = Path(__file__).parent.parent.parent
-            db_path = marcus_root / "data" / "marcus.db"
+            # Issue #792: the checkout, regardless of MARCUS_DATA_DIR.
+            db_path = marcus_db_path()
             persistence = SQLitePersistence(db_path=db_path)
         except Exception as e:
             logger.warning(
@@ -386,7 +439,7 @@ class NaturalLanguageTaskCreator(ABC):
         self,
         original_tasks: List[Task],
         created_tasks: List[Task],
-    ) -> None:
+    ) -> List[Dict[str, str]]:
         """Remap dependencies from slug IDs to real kanban UUIDs.
 
         After task creation, dependencies still reference the original
@@ -400,6 +453,15 @@ class NaturalLanguageTaskCreator(ABC):
             Tasks as generated by NLP (with original slug IDs).
         created_tasks : List[Task]
             Tasks as created on the kanban board (with real UUIDs).
+
+        Returns
+        -------
+        List[Dict[str, str]]
+            One entry per dependency edge dropped because its target
+            was an in-batch task that itself failed creation (Codex
+            P2, round 3 on PR #855) -- ``{"task": <name whose edge
+            was dropped>, "missing_dependency": <the failed task's
+            name or id>}``. Empty when nothing was dropped.
         """
 
         # Build mapping: original_id / slug → real UUID
@@ -434,7 +496,7 @@ class NaturalLanguageTaskCreator(ABC):
                 slug_to_uuid[str(orig_id)] = str(c_id)
 
         if not slug_to_uuid:
-            return
+            return []
 
         logger.info(
             f"Remapping dependencies: {len(slug_to_uuid)} " f"slug-to-UUID entries"
@@ -442,16 +504,77 @@ class NaturalLanguageTaskCreator(ABC):
 
         # Remap dependencies on in-memory tasks
         all_ids = {_get(t, "id", "") for t in created_tasks}
+        # Codex P2, round 3 on PR #855: a batch member's own id, used
+        # to tell "this dep_id was never a batch member at all, so it
+        # must be a validated existing-board id" apart from "this
+        # dep_id WAS a batch member, but that member failed creation
+        # and is in neither slug_to_uuid nor all_ids" -- the two read
+        # identically to every check above them, and conflating them
+        # let a failed in-batch task's id survive remapping disguised
+        # as a validated board reference, persisting a dependency on
+        # a task that was never created.
+        original_ids = {_get(t, "id", "") for t in original_tasks}
+        dropped: List[Dict[str, str]] = []
 
         for task in created_tasks:
             deps = _get(task, "dependencies", [])
             if not deps:
                 continue
+            # Codex P2, round 2 on PR #855: never trust what the
+            # provider echoes back for this. KanbanClientWithCreate's
+            # create_task() on Planka returns a Task built by
+            # _card_to_task, which never sets source_type at all --
+            # so _get(task, "source_type") read here was always None
+            # for a real Planka board, silently defeating the #841
+            # fix below for the one provider it most needed to work
+            # on. Decide provenance from the ORIGINAL task Marcus
+            # itself built and handed to create_task, matched by
+            # name, the same lookup already used to build
+            # slug_to_uuid above.
+            original = orig_by_name.get(_get(task, "name", ""))
+            is_seeded = _get(original, "source_type") == "seeded"
             remapped: List[str] = []
             for dep_id in deps:
                 if dep_id in slug_to_uuid:
                     remapped.append(slug_to_uuid[dep_id])
                 elif dep_id in all_ids:
+                    remapped.append(dep_id)
+                elif dep_id in original_ids:
+                    # An in-batch reference whose target was never
+                    # created (it failed and so is in neither map
+                    # above) -- not a validated existing-board id,
+                    # regardless of whether THIS task is seeded. Drop
+                    # the edge explicitly and surface it, rather than
+                    # silently keeping a reference to a task that
+                    # does not exist (which would leave this task
+                    # permanently unclaimable even if the missing one
+                    # is recreated later under a different id).
+                    missing = next(
+                        (t for t in original_tasks if _get(t, "id", "") == dep_id),
+                        None,
+                    )
+                    missing_name = _get(missing, "name", dep_id) if missing else dep_id
+                    task_name = _get(task, "name", "?")
+                    logger.warning(
+                        f"Dependency {missing_name!r} on task "
+                        f"{task_name!r} was never created -- "
+                        f"dropping the edge"
+                    )
+                    dropped.append(
+                        {"task": task_name, "missing_dependency": missing_name}
+                    )
+                elif is_seeded:
+                    # Issue #841: a seeded task's depends_on may
+                    # already be a real, pre-existing board task's
+                    # id -- validated and resolved by
+                    # build_seeded_tasks before this ever runs, not a
+                    # slug to remap and not part of this batch (it is
+                    # not in original_ids, ruled out above), so
+                    # neither map above recognizes it. Trust it
+                    # rather than orphaning it; only a seeded task
+                    # can carry one, so a genuinely bad id from the
+                    # decomposed (non-seeded) path is still caught
+                    # below.
                     remapped.append(dep_id)
                 else:
                     logger.warning(
@@ -492,6 +615,8 @@ class NaturalLanguageTaskCreator(ABC):
                 logger.info("Persisted remapped dependencies to SQLite")
             except Exception as e:
                 logger.warning(f"Failed to persist remapped deps: {e}")
+
+        return dropped
 
     async def _decompose_and_add_subtasks(
         self, created_tasks: List[Task], original_tasks: List[Task]
@@ -546,6 +671,10 @@ class NaturalLanguageTaskCreator(ABC):
             if not original_task:
                 continue
 
+            # A seeded task is exactly what the caller asked for: never split it.
+            if getattr(original_task, "source_type", None) == "seeded":
+                logger.info(f"Seeded task '{original_task.name}' is not decomposed")
+                continue
             # Check if task should be decomposed
             # Pass complexity for prototype mode check
             if not should_decompose(original_task, project_complexity=self.complexity):

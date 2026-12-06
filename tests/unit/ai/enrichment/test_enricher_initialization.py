@@ -16,6 +16,8 @@ import pytest
 
 from src.ai.enrichment.intelligent_enricher import IntelligentTaskEnricher
 
+pytestmark = pytest.mark.unit
+
 
 class TestIntelligentTaskEnricherInitialization:
     """Test suite for IntelligentTaskEnricher initialization"""

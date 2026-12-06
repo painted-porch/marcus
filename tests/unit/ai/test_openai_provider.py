@@ -28,6 +28,8 @@ from src.ai.providers.openai_provider import OpenAIProvider
 from src.config import marcus_config
 from src.core.models import Priority, Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestOpenAIProviderInitialization:
     """Test suite for OpenAI provider initialization"""

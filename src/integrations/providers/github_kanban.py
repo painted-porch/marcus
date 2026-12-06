@@ -4,11 +4,15 @@ GitHub Projects implementation of KanbanInterface.
 Uses GitHub MCP Server to manage tasks.
 """
 
+import logging
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.models import Priority, Task, TaskStatus
 from src.integrations.kanban_interface import KanbanInterface, KanbanProvider
+
+logger = logging.getLogger(__name__)
 
 
 class GitHubKanban(KanbanInterface):
@@ -116,6 +120,9 @@ class GitHubKanban(KanbanInterface):
                 label_lower = label.lower()
                 if "in progress" in label_lower or "in-progress" in label_lower:
                     status = TaskStatus.IN_PROGRESS
+                    break
+                elif "declined" in label_lower:
+                    status = TaskStatus.DECLINED
                     break
                 elif "blocked" in label_lower:
                     status = TaskStatus.BLOCKED
@@ -231,16 +238,55 @@ class GitHubKanban(KanbanInterface):
             update_data["title"] = updates["name"]
         if "description" in updates:
             update_data["body"] = updates["description"]
+        label_column: Optional[str] = None
         if "status" in updates:
-            update_data["state"] = (
-                "closed" if updates["status"] == TaskStatus.DONE else "open"
-            )
+            status = updates["status"]
+            update_data["state"] = "closed" if status == TaskStatus.DONE else "open"
+            # BLOCKED and DECLINED have no GitHub issue state of their
+            # own (#835): both stay "open" above and are represented by
+            # a label instead, applied after the state/field update so
+            # move_task_to_column's own read-modify-write of the label
+            # set sees this call's other field changes too.
+            if status == TaskStatus.BLOCKED:
+                label_column = "blocked"
+            elif status == TaskStatus.DECLINED:
+                label_column = "declined"
 
         result = await self.mcp_caller("github.update_issue", update_data)
 
         if not result.get("issue"):
             raise Exception(
                 f"Failed to update issue: {result.get('error', 'Unknown error')}"
+            )
+
+        if label_column is not None:
+            moved = await self.move_task_to_column(task_id, label_column)
+            if not moved:
+                # Codex P2, round 1 on PR #839: the issue-field update
+                # above already succeeded, but the label move did not
+                # persist the status itself. Returning the old issue
+                # here would hand callers (e.g. report_blocker's
+                # lane-death path) a task whose status silently never
+                # changed, with no exception to trigger their own
+                # rollback.
+                raise KanbanIntegrationError(
+                    board_name="github",
+                    operation="update_task",
+                    context=ErrorContext(
+                        operation="update_task",
+                        custom_context={
+                            "issue_number": task_id,
+                            "column": label_column,
+                        },
+                    ),
+                )
+            result = await self.mcp_caller(
+                "github.get_issue",
+                {
+                    "owner": self.owner,
+                    "repo": self.repo,
+                    "issue_number": int(task_id),
+                },
             )
 
         return self._github_issue_to_task(result["issue"])
@@ -281,32 +327,106 @@ class GitHubKanban(KanbanInterface):
                     "state": "closed",
                 },
             )
+            return True
         elif column_lower in ["in progress", "in-progress"]:
-            # Add in-progress label
-            result = await self.mcp_caller(
-                "github.update_issue",
-                {
-                    "owner": self.owner,
-                    "repo": self.repo,
-                    "issue_number": int(task_id),
-                    "labels": ["in-progress"],
-                },
-            )
-            return bool(result.get("success", True))
+            return await self._replace_status_label(task_id, "in-progress")
         elif column_lower == "blocked":
-            # Add blocked label
-            result = await self.mcp_caller(
-                "github.update_issue",
-                {
-                    "owner": self.owner,
-                    "repo": self.repo,
-                    "issue_number": int(task_id),
-                    "labels": ["blocked"],
-                },
-            )
-            return bool(result.get("success", True))
+            return await self._replace_status_label(task_id, "blocked")
+        elif column_lower == "declined":
+            return await self._replace_status_label(task_id, "declined")
 
-        return True
+        # A column this provider has no mapping for must not silently
+        # report success. The caller trusts this return value to
+        # decide whether the status actually persisted.
+        logger.warning(
+            "[GithubKanban] move_task_to_column: no mapping for column "
+            "'%s' on issue %s; status was not persisted",
+            column_name,
+            task_id,
+        )
+        return False
+
+    # Labels that encode the board column. Anything else on the issue
+    # (priority/*, domain/*, user-managed labels) is not ours to touch.
+    _STATUS_LABEL_PREFIXES = (
+        "blocked",
+        "declined",
+        "in-progress",
+        "in progress",
+        "ready",
+    )
+
+    def _is_status_label(self, label: str) -> bool:
+        """Return True when ``label`` encodes a board column.
+
+        Parameters
+        ----------
+        label : str
+            A GitHub label name.
+
+        Returns
+        -------
+        bool
+            True for ``blocked``, ``blocked/<severity>``, ``declined``,
+            ``in-progress``, ``in progress`` and ``ready``; False for
+            everything else.
+        """
+        lowered = label.lower()
+        return any(lowered.startswith(prefix) for prefix in self._STATUS_LABEL_PREFIXES)
+
+    async def _replace_status_label(self, task_id: str, status_label: str) -> bool:
+        """Set the issue's status label without disturbing its other labels.
+
+        ``github.update_issue`` replaces the whole label set, so the issue
+        is read first and every non-status label is carried over (Codex P2
+        on PR #770: the old ``labels: ["blocked"]`` write deleted priority,
+        domain and user-managed labels on every lane death). If the issue
+        cannot be read, the status label is written alone rather than not
+        at all, because the column change is the thing callers rely on.
+
+        Parameters
+        ----------
+        task_id : str
+            Issue number as a string.
+        status_label : str
+            The status label to end up with (``blocked`` or ``in-progress``).
+
+        Returns
+        -------
+        bool
+            True when the update call reported success.
+        """
+        if not self.mcp_caller:
+            return False
+        kept: List[str] = []
+        try:
+            current = await self.mcp_caller(
+                "github.get_issue",
+                {"owner": self.owner, "repo": self.repo, "issue_number": int(task_id)},
+            )
+            raw_labels = (current.get("issue") or {}).get("labels") or []
+            for label in raw_labels:
+                name = label.get("name", "") if isinstance(label, dict) else str(label)
+                if name and not self._is_status_label(name):
+                    kept.append(name)
+        except Exception as read_error:  # noqa: BLE001 - fall back to status-only
+            logger.warning(
+                "Could not read labels for issue %s before setting %s: %s",
+                task_id,
+                status_label,
+                read_error,
+            )
+            kept = []
+        result = await self.mcp_caller(
+            "github.update_issue",
+            {
+                "owner": self.owner,
+                "repo": self.repo,
+                "issue_number": int(task_id),
+                "labels": kept + [status_label],
+            },
+        )
+        return bool(result.get("success", True))
 
     async def add_comment(self, task_id: str, comment: str) -> bool:
         """Add comment to issue."""

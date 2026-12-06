@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 from src.core.models import Priority, Task, TaskStatus
 from src.core.phase_dependency_enforcer import PhaseDependencyEnforcer
 
+pytestmark = pytest.mark.unit
+
 
 class TestPhaseDependencyEnforcerSimple:
     """Simplified test suite for PhaseDependencyEnforcer"""

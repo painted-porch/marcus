@@ -14,11 +14,14 @@ import pytest
 from src.core.resilience import RetryConfig, with_retry
 from src.core.service_registry import MarcusServiceRegistry
 
+pytestmark = pytest.mark.unit
+
 
 class TestSecurityFixes:
     """Test specific security fixes"""
 
-    def test_resilience_uses_secure_random(self):
+    @patch("src.core.resilience.time.sleep")  # no real backoff wait (#1017)
+    def test_resilience_uses_secure_random(self, mock_sleep):
         """Test B311 fix: resilience uses secrets.SystemRandom instead of random.random"""
         config = RetryConfig(max_attempts=2, base_delay=1.0, jitter=True)
 

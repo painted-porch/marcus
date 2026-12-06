@@ -14,6 +14,8 @@ import pytest
 
 from src.analysis.storage.analysis_results import AnalysisResult, AnalysisResultStore
 
+pytestmark = pytest.mark.unit
+
 
 class TestAnalysisResultStore:
     """Test suite for AnalysisResultStore."""

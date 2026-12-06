@@ -20,6 +20,8 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.detection.board_analyzer import BoardAnalyzer, BoardState, WorkflowPattern
 
+pytestmark = pytest.mark.unit
+
 
 class TestBoardAnalyzer:
     """

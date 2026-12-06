@@ -12,9 +12,9 @@ import logging
 import os
 import signal
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union, cast
 
 from src.telemetry import get_telemetry_client, print_first_run_notice_if_needed
 
@@ -54,8 +54,14 @@ from src.core.models import (  # noqa: E402
     TaskStatus,
     WorkerStatus,
 )
+from src.core.paths import cost_store_path, marcus_db_path  # noqa: E402
 from src.core.project_context_manager import ProjectContextManager  # noqa: E402
 from src.core.project_registry import ProjectRegistry  # noqa: E402
+from src.core.registration_persistence import (  # noqa: E402
+    RegistrationPersistence,
+    record_from_worker,
+    worker_from_record,
+)
 from src.core.service_registry import (  # noqa: E402
     register_marcus_service,
     unregister_marcus_service,
@@ -70,8 +76,19 @@ from src.cost_tracking.token_tracker import token_tracker  # noqa: E402
 from src.integrations.ai_analysis_engine import AIAnalysisEngine  # noqa: E402
 from src.integrations.kanban_factory import KanbanFactory  # noqa: E402
 from src.integrations.kanban_interface import KanbanInterface  # noqa: E402
+from src.marcus_mcp.coordinator.eligibility import (  # noqa: E402
+    drain_refusal_writes,
+)
 from src.marcus_mcp.handlers import handle_tool_call  # noqa: E402
-from src.marcus_mcp.tool_groups import get_tools_for_endpoint  # noqa: E402
+from src.marcus_mcp.heartbeat import HeartbeatFastMCP  # noqa: E402
+from src.marcus_mcp.kanban_task_sync import (  # noqa: E402
+    TaskSyncingKanbanClient,
+    sync_on_write,
+)
+from src.marcus_mcp.tool_groups import (  # noqa: E402
+    ALL_TOOLS_ENDPOINT,
+    get_tools_for_endpoint,
+)
 from src.monitoring.assignment_monitor import AssignmentMonitor  # noqa: E402
 from src.monitoring.project_monitor import ProjectMonitor  # noqa: E402
 
@@ -149,10 +166,11 @@ class MarcusServer:
         # Check if in multi-project mode
         self.is_multi_project_mode = self.config.single_project_mode is False
 
-        # Create realtime log with line buffering
-        # Use absolute path based on Marcus root directory
-        marcus_root = Path(__file__).parent.parent.parent
-        log_dir = marcus_root / "logs" / "conversations"
+        # Create realtime log with line buffering, under the data directory
+        # where section 8 of the kernel contract names it (issue #1024).
+        from src.core.paths import marcus_logs_dir
+
+        log_dir = marcus_logs_dir() / "conversations"
         log_dir.mkdir(parents=True, exist_ok=True)
         self.realtime_log = open(
             log_dir / f"realtime_{datetime.now(timezone.utc):%Y%m%d_%H%M%S}.jsonl",
@@ -163,9 +181,13 @@ class MarcusServer:
         atexit.register(unregister_marcus_service)
 
         # Core components
-        self.kanban_client: Optional[KanbanInterface] = (
-            None  # Will be set by project manager
-        )
+        # K13: production assignments wrap in TaskSyncingKanbanClient,
+        # which delegates every KanbanInterface method but is not
+        # itself a KanbanInterface subclass.
+        # Will be set via the kanban_client property below (set by project manager)
+        self._kanban_client: Optional[
+            Union[KanbanInterface, TaskSyncingKanbanClient]
+        ] = None
         self.ai_engine = AIAnalysisEngine()
         # ProjectMonitor uses KanbanClient (Planka-only). Skip for other providers
         # so non-Planka startups are not blocked by kanban-mcp path detection.
@@ -185,7 +207,10 @@ class MarcusServer:
         # for the cost dashboard (#409). Stored at ~/.marcus/costs.db.
         # Best-effort: any store failure is swallowed by the recorder so
         # the provider call path can never be broken by cost tracking.
-        self.cost_store = CostStore(db_path=Path.home() / ".marcus" / "costs.db")
+        # ``cost_store_path`` keeps ~/.marcus/costs.db in production, so the
+        # cost dashboard still reads one database, and redirects it when
+        # MARCUS_DATA_DIR asks for isolation (issue #792).
+        self.cost_store = CostStore(db_path=cost_store_path())
         self.cost_store.load_seed_prices()
         self.cost_recorder = CostRecorder(store=self.cost_store, enabled=True)
         set_recorder(self.cost_recorder)
@@ -201,9 +226,33 @@ class MarcusServer:
         self.agent_project_map: Dict[str, str] = {}  # agent_id → project_id (GH-388)
         self.project_state: Optional[ProjectState] = None
         self.project_tasks: List[Any] = []
+        # Artifacts logged per task (log_artifact). Created here rather
+        # than lazily by the first log_artifact call, because the
+        # validation gate reads it on every implementation completion
+        # and crashed on a process that had not logged one yet (#795).
+        self.task_artifacts: Dict[str, List[Dict[str, Any]]] = {}
 
         # Assignment persistence and locking
         self.assignment_persistence = AssignmentPersistence()
+        # ADR-0012 O1: the worker roster lives beside the assignment store
+        # and is rehydrated lazily (see ensure_registrations_loaded).
+        _registration_cfg = getattr(self.config, "registration", None)
+        self.registration_ttl_hours: float = float(
+            getattr(_registration_cfg, "ttl_hours", 24.0)
+        )
+        self.registration_sweep_interval_seconds: float = float(
+            getattr(_registration_cfg, "sweep_interval_seconds", 3600.0)
+        )
+        self.registration_persistence: Optional[RegistrationPersistence] = (
+            RegistrationPersistence(
+                self.assignment_persistence.storage_dir,
+                touch_write_interval_seconds=float(
+                    getattr(_registration_cfg, "touch_write_interval_seconds", 60.0)
+                ),
+            )
+        )
+        self._registrations_loaded: bool = False
+        self._registrations_swept_at: Optional[datetime] = None
         self._lock_manager = EventLoopLockManager()
         self.tasks_being_assigned: set[str] = set()
 
@@ -266,7 +315,12 @@ class MarcusServer:
             from src.core.persistence import Persistence, SQLitePersistence
 
             # Use SQLite for better performance
-            persistence_path = Path(config_loader.data_dir).expanduser() / "marcus.db"
+            # Issue #792: config.data_dir defaults to the cwd-relative
+            # "./data", so a server started outside the checkout left a
+            # stray data/marcus.db there. The resolver honours an
+            # absolute configured value and routes a relative one into
+            # MARCUS_DATA_DIR.
+            persistence_path = marcus_db_path(config_loader.data_dir)
             self.persistence = Persistence(backend=SQLitePersistence(persistence_path))
 
         # Events system for loose coupling
@@ -283,12 +337,19 @@ class MarcusServer:
             # Use hybrid inference settings from config
             use_hybrid = True
 
+            from src.config.hybrid_inference_config import HybridInferenceConfig
+
             self.context = Context(
                 events=self.events,
                 persistence=self.persistence,
                 use_hybrid_inference=use_hybrid
                 and config_loader.hybrid_inference.enable_ai_inference,
                 ai_engine=self.ai_engine if use_hybrid else None,
+                # The documented hybrid_inference knobs (thresholds, task
+                # cap, time budget) reach the inferer only through here.
+                hybrid_inference_config=HybridInferenceConfig.from_settings(
+                    config_loader.hybrid_inference
+                ),
             )
             # Link global context to project manager for project_id syncing
             self.project_manager.set_global_context(self.context)
@@ -347,6 +408,79 @@ class MarcusServer:
     def assignment_lock(self) -> asyncio.Lock:
         """Get assignment lock for the current event loop."""
         return self._lock_manager.get_lock()
+
+    @property
+    def kanban_client(
+        self,
+    ) -> Optional[Union[KanbanInterface, TaskSyncingKanbanClient]]:
+        """Get the currently active kanban client."""
+        return self._kanban_client
+
+    @kanban_client.setter
+    def kanban_client(
+        self, client: Optional[Union[KanbanInterface, TaskSyncingKanbanClient]]
+    ) -> None:
+        """Replace the kanban client and rebind every long-lived holder.
+
+        This is the only place that replaces the kanban client, so
+        every long-lived service holding a reference to it sees a
+        replacement immediately.
+
+        Issue #856 round 3: ``AssignmentMonitor`` (and its nested
+        ``AssignmentReconciler``) and ``AssignmentLeaseManager`` each
+        capture the client passed to them at construction into their
+        own ``self.kanban_client`` attribute and never see this
+        attribute change again. Round 1's always-fresh-client fix for
+        ``create_project`` made that latent bug reachable: a second
+        project on the same provider now gets a genuinely new client
+        object, but those three services -- built once, guarded by
+        ``if self.assignment_monitor is None`` -- kept talking to the
+        OLD one. ``AssignmentMonitor._check_for_reversions`` then
+        queried the old board and deleted the new project's
+        assignments as missing tasks, and lease recovery checked
+        terminal status against the old board too.
+
+        Routing every write through this setter (instead of adding
+        another ad hoc rebind call at each of the several places that
+        used to write ``self.kanban_client = ...`` directly) means a
+        replacement propagates to every holder with nothing to
+        remember. If a future service captures the client the same
+        way, it must be rebound here too.
+
+        Issue #896 review: every tool that reassigns this attribute
+        after startup (``select_project``, ``add_project``,
+        ``update_project``, and others in
+        ``src/marcus_mcp/tools/project_management.py``) does so with
+        the raw client ``project_manager.get_kanban_client()``
+        returns, which has no idea the K13 sync wrapper
+        (``TaskSyncingKanbanClient``) exists. Only this module's own
+        startup code remembered to wrap it with ``sync_on_write``
+        before assigning; every tool-level reassignment silently
+        stripped it back off, so a task write after any project
+        switch stopped syncing ``self.project_tasks`` -- a task could
+        be marked blocked on the board while the cache still read
+        in progress. Wrapping here, once, instead of trusting every
+        current and future caller to remember, is what actually keeps
+        the invariant this setter already exists for: ``sync_on_write``
+        is idempotent (an already-wrapped client, or ``None``, passes
+        through unchanged), so this is safe even for the startup call
+        sites that already wrap before assigning.
+        """
+        wrapped = sync_on_write(client, lambda: self.project_tasks)
+        self._kanban_client = wrapped
+        # Every rebound holder gets the SAME wrapped object the server
+        # itself now reads back, not the raw pre-wrap argument -- a
+        # holder that ever calls update_task on its captured reference
+        # must get the same sync guarantee server.kanban_client does.
+        monitor = getattr(self, "assignment_monitor", None)
+        if monitor is not None:
+            monitor.kanban_client = wrapped
+            reconciler = getattr(monitor, "reconciler", None)
+            if reconciler is not None:
+                reconciler.kanban_client = wrapped
+        lease_manager = getattr(self, "lease_manager", None)
+        if lease_manager is not None:
+            lease_manager.kanban_client = wrapped
 
     @property
     def current_project_id(self) -> Optional[str]:
@@ -529,6 +663,10 @@ class MarcusServer:
             if self.lease_monitor:
                 await self.lease_monitor.stop()
 
+            # Refusal writes are scheduled on the loop (issue #740); give
+            # them a bounded chance to reach disk before the process exits.
+            await drain_refusal_writes(self, timeout=5.0)
+
             # Close realtime log
             if hasattr(self, "realtime_log") and self.realtime_log:
                 self.realtime_log.close()
@@ -623,17 +761,45 @@ class MarcusServer:
         # Check if we're in multi-project mode or legacy mode
         if not get_config().single_project_mode:
             # Get kanban client from project manager
-            self.kanban_client = await self.project_manager.get_kanban_client()
+            self.kanban_client = sync_on_write(
+                await self.project_manager.get_kanban_client(),
+                lambda: self.project_tasks,
+            )
             if self.kanban_client:
                 await self.project_registry.get_active_project()
                 # Initialize monitors and lease system even in multi-project mode
                 await self._initialize_monitoring_systems()
         else:
-            # Legacy mode - create kanban client directly
+            # Issue #766: the registry switch above built a correctly scoped
+            # client inside the project manager. This branch used to ignore
+            # it and build a bare provider default (for sqlite: the shared
+            # kanban.db with project_id=None, every task Marcus ever made),
+            # so the log said one board and agents were served another.
+            # single_project_mode means "do not auto-discover or auto-create
+            # projects"; it never meant "ignore the registry's active project".
+            registry_client = await self.project_manager.get_kanban_client()
+            if registry_client is not None:
+                self.kanban_client = sync_on_write(
+                    registry_client, lambda: self.project_tasks
+                )
+                logger.info(
+                    "Serving the registry's active project: "
+                    f"project_id={getattr(registry_client, 'project_id', None)} "
+                    f"db={getattr(registry_client, 'db_path', None)}"
+                )
+            # Legacy fallback: with no registry project, build the provider
+            # default. initialize_kanban() is a no-op when a client is set.
             await self.initialize_kanban()
+            await self._warn_if_board_mismatch()
 
             # Migrate to multi-project if needed
             await self._migrate_to_multi_project()
+
+            # Issue #763: this branch never built the assignment monitor
+            # or the lease manager, so in the default mode no lease was
+            # ever created and dead agents were never recovered. The
+            # helper is idempotent and guards on a kanban client.
+            await self._initialize_monitoring_systems()
 
         # If still no kanban client in multi-project mode, check project registry
         if not self.kanban_client and not get_config().single_project_mode:
@@ -642,7 +808,10 @@ class MarcusServer:
             if active_project:
                 # Switch to the active project
                 await self.project_manager.switch_project(active_project.id)
-                self.kanban_client = await self.project_manager.get_kanban_client()
+                self.kanban_client = sync_on_write(
+                    await self.project_manager.get_kanban_client(),
+                    lambda: self.project_tasks,
+                )
 
                 # Initialize monitoring systems for the synced project
                 if self.kanban_client:
@@ -660,6 +829,44 @@ class MarcusServer:
 
         # Pattern learning components removed (API infrastructure cleanup)
         # Don't print during initialization - it interferes with MCP stdio
+
+    async def _warn_if_board_mismatch(self) -> None:
+        """Log loudly when the served client is not the registry's active board.
+
+        Issue #766: the override that served the wrong board was silent,
+        because the log reported the registry switch and nothing reported
+        the replacement. Whatever path produced ``self.kanban_client``, a
+        scope that differs from the registry's active project is logged at
+        WARNING with both sides named, so it can never again go unnoticed.
+        """
+        try:
+            active_project = await self.project_manager.registry.get_active_project()
+        except Exception as error:  # noqa: BLE001 - a diagnostic must not fail startup
+            logger.debug(f"Board-mismatch check skipped: {error}")
+            return
+        if active_project is None or self.kanban_client is None:
+            return
+        # The scope to compare is the PROVIDER's project id, kept in
+        # provider_config; the registry row's own id is a Marcus-generated
+        # UUID for projects added through add_project or discovery (Codex
+        # P2 on PR #774). Clients that do not expose a project_id (Planka,
+        # GitHub scope by board or repo) are not checked.
+        missing = object()
+        served = getattr(self.kanban_client, "project_id", missing)
+        if served is missing:
+            return
+        provider_config = getattr(active_project, "provider_config", None) or {}
+        expected = provider_config.get("project_id") or active_project.id
+        if str(served) != str(expected):
+            logger.warning(
+                "BOARD MISMATCH: the registry's active project is "
+                f"'{active_project.name}' (registry id {active_project.id}, "
+                f"provider project_id {expected}) but the served kanban client "
+                f"is scoped to project_id={served} "
+                f"(db={getattr(self.kanban_client, 'db_path', None)}). Agents "
+                "will see that board, not the registry's. Fix the registry or "
+                "the provider config; see issue #766."
+            )
 
     async def _migrate_to_multi_project(self) -> None:
         """
@@ -689,112 +896,99 @@ class MarcusServer:
 
     async def _initialize_monitoring_systems(self) -> None:
         """Initialize assignment monitor and lease manager for current kanban client."""
-        if not self.kanban_client:
+        # K13's wrapper duck-types KanbanInterface in full (delegates every
+        # method via __getattr__); the cast reflects that, not a bypass.
+        kanban_client = cast(KanbanInterface, self.kanban_client)
+        if not kanban_client:
             return
 
         # Initialize assignment monitor
         if self.assignment_monitor is None:
             self.assignment_monitor = AssignmentMonitor(
-                self.assignment_persistence, self.kanban_client
+                self.assignment_persistence, kanban_client
             )
             await self.assignment_monitor.start()
 
         # Initialize lease management
         if self.lease_manager is None:
-            from src.core.assignment_lease import (
-                AssignmentLeaseManager,
-                LeaseMonitor,
-            )
+            self._build_lease_system(await self._lease_settings())
 
-            # Get lease configuration - project-specific or global
-            lease_config: Union[TaskLeaseSettings, Dict[str, Any]] = {}
+    async def _lease_settings(
+        self,
+    ) -> Union[TaskLeaseSettings, Dict[str, Any]]:
+        """Return the active project's lease settings, or the global ones.
 
-            # Check for project-specific lease config
-            if hasattr(self, "project_registry") and self.project_registry:
-                active_project = await self.project_registry.get_active_project()
-                if active_project and hasattr(active_project, "task_lease"):
-                    lease_config = active_project.task_lease
+        Returns
+        -------
+        Union[TaskLeaseSettings, Dict[str, Any]]
+            The project's ``task_lease`` when it has one, otherwise the
+            server config's ``task_lease``.
+        """
+        lease_config: Union[TaskLeaseSettings, Dict[str, Any]] = {}
 
-            # Fall back to global config
-            if not lease_config:
-                global_config = get_config()
-                lease_config = global_config.task_lease
+        # Check for project-specific lease config
+        if hasattr(self, "project_registry") and self.project_registry:
+            active_project = await self.project_registry.get_active_project()
+            if active_project and hasattr(active_project, "task_lease"):
+                lease_config = active_project.task_lease
 
-            # Extract values from dataclass or dict
-            if isinstance(lease_config, TaskLeaseSettings):
-                # It's a TaskLeaseSettings dataclass
-                self.lease_manager = AssignmentLeaseManager(
-                    self.kanban_client,
-                    self.assignment_persistence,
-                    default_lease_hours=lease_config.default_hours,
-                    max_renewals=lease_config.max_renewals,
-                    warning_threshold_hours=lease_config.warning_hours,
-                    priority_multipliers=lease_config.priority_multipliers,
-                    complexity_multipliers=lease_config.complexity_multipliers,
-                    grace_period_minutes=lease_config.grace_period_minutes,
-                    renewal_decay_factor=lease_config.renewal_decay_factor,
-                    min_lease_hours=lease_config.min_lease_hours,
-                    max_lease_hours=lease_config.max_lease_hours,
-                    stuck_task_threshold_renewals=lease_config.stuck_threshold_renewals,
-                    enable_adaptive_leases=lease_config.enable_adaptive,
-                    task_list=self.project_tasks,
-                    silence_multiplier=lease_config.silence_multiplier,
-                )
-            else:
-                # It's a dict from project config
-                # Fallbacks match TaskLeaseSettings aggressive defaults
-                defaults = TaskLeaseSettings()
-                self.lease_manager = AssignmentLeaseManager(
-                    self.kanban_client,
-                    self.assignment_persistence,
-                    default_lease_hours=lease_config.get(
-                        "default_hours", defaults.default_hours
-                    ),
-                    max_renewals=lease_config.get(
-                        "max_renewals", defaults.max_renewals
-                    ),
-                    warning_threshold_hours=lease_config.get(
-                        "warning_hours", defaults.warning_hours
-                    ),
-                    priority_multipliers=lease_config.get("priority_multipliers"),
-                    complexity_multipliers=lease_config.get("complexity_multipliers"),
-                    grace_period_minutes=lease_config.get(
-                        "grace_period_minutes", defaults.grace_period_minutes
-                    ),
-                    renewal_decay_factor=lease_config.get(
-                        "renewal_decay_factor", defaults.renewal_decay_factor
-                    ),
-                    min_lease_hours=lease_config.get(
-                        "min_lease_hours", defaults.min_lease_hours
-                    ),
-                    max_lease_hours=lease_config.get(
-                        "max_lease_hours", defaults.max_lease_hours
-                    ),
-                    stuck_task_threshold_renewals=lease_config.get(
-                        "stuck_threshold_renewals",
-                        defaults.stuck_threshold_renewals,
-                    ),
-                    enable_adaptive_leases=lease_config.get(
-                        "enable_adaptive", defaults.enable_adaptive
-                    ),
-                    task_list=self.project_tasks,
-                    silence_multiplier=lease_config.get(
-                        "silence_multiplier", defaults.silence_multiplier
-                    ),
-                )
-            self.lease_monitor = LeaseMonitor(self.lease_manager)
+        # Fall back to global config
+        if not lease_config:
+            lease_config = get_config().task_lease
+        return lease_config
 
-            # Wire up recovery callback so in-memory tracking is cleaned
-            # when a lease is recovered. Without this, agent_tasks keeps
-            # the recovered task and the assignment filter blocks other
-            # agents from grabbing it.
-            self.lease_manager.on_recovery_callback = self._handle_lease_recovery
+    def _build_lease_system(
+        self, lease_config: Union[TaskLeaseSettings, Dict[str, Any]]
+    ) -> None:
+        """Build the lease manager and its (stopped) monitor, at most once.
 
-            # NOTE: Don't start the monitor here. In HTTP mode,
-            # this runs on a temporary event loop that's abandoned
-            # when uvicorn starts. The monitor must start on
-            # uvicorn's loop via ensure_lease_monitor_running().
-            logger.info("Assignment lease system initialized (monitor pending)")
+        Synchronous on purpose (issue #1022): agents polling together
+        right after a seed reach ``_initialize_monitoring_systems``
+        together, and its settings lookup awaits. If the check and the
+        build could interleave, each caller would build a manager and the
+        last would replace one that may already have handed out leases.
+        With nothing awaited between them, the first caller builds and
+        every later one sees its manager.
+
+        Parameters
+        ----------
+        lease_config : Union[TaskLeaseSettings, Dict[str, Any]]
+            The settings from :meth:`_lease_settings`.
+        """
+        if self.lease_manager is not None:
+            return
+        # K13's wrapper duck-types KanbanInterface in full; see above.
+        kanban_client = cast(KanbanInterface, self.kanban_client)
+        if not kanban_client:
+            return
+
+        from src.core.assignment_lease import AssignmentLeaseManager, LeaseMonitor
+
+        # ADR-0012 D3: one mapping for both the dataclass and a
+        # project's dict; unknown and pre-D3 keys are ignored.
+        self.lease_manager = AssignmentLeaseManager.from_settings(
+            kanban_client,
+            self.assignment_persistence,
+            lease_config,
+            task_list=self.project_tasks,
+            project_client_resolver=(
+                self.project_manager.get_kanban_client_for_project
+            ),
+        )
+
+        self.lease_monitor = LeaseMonitor(self.lease_manager)
+
+        # Wire up recovery callback so in-memory tracking is cleaned
+        # when a lease is recovered. Without this, agent_tasks keeps
+        # the recovered task and the assignment filter blocks other
+        # agents from grabbing it.
+        self.lease_manager.on_recovery_callback = self._handle_lease_recovery
+
+        # NOTE: Don't start the monitor here. In HTTP mode,
+        # this runs on a temporary event loop that's abandoned
+        # when uvicorn starts. The monitor must start on
+        # uvicorn's loop via ensure_lease_monitor_running().
+        logger.info("Assignment lease system initialized (monitor pending)")
 
     def _handle_lease_recovery(self, agent_id: str, task_id: str) -> None:
         """Clean up all in-memory state when a lease is recovered.
@@ -869,13 +1063,257 @@ class MarcusServer:
                     task_id,
                 )
 
+    async def ensure_registrations_loaded(self, now: Optional[datetime] = None) -> None:
+        """Rebuild the worker roster from disk once, then sweep it periodically.
+
+        ADR-0012 obligation O1. ``agent_status`` and ``agent_project_map``
+        used to live only in memory, so a restart under live workers turned
+        each into an unknown agent whose polls failed forever. This runs on
+        the lazy path (every tool call, via ``rehydrate_on_tool_call``, and
+        explicitly from ``request_next_task``) because the startup path
+        never runs in HTTP mode. After the first load it only re-runs the
+        eviction sweep, at most once per ``registration_sweep_interval_seconds``.
+
+        Parameters
+        ----------
+        now : Optional[datetime]
+            The current time (injectable for tests).
+
+        Notes
+        -----
+        Memory wins over disk: a worker that re-registered after the
+        restart is left alone. A rehydrated worker's ``current_tasks`` is
+        rebuilt from the live leases, never read from the roster file, so
+        the lease store stays the single authority on ownership; that
+        reconciliation is repeated on every call because the board's
+        tasks may not have been loaded yet when the first call ran.
+        """
+        store = getattr(self, "registration_persistence", None)
+        if store is None:
+            return
+        moment = now or datetime.now(timezone.utc)
+        # The lease store must be loaded before ownership is attached or
+        # anything is evicted (Codex P1/P2 on PR #772): over HTTP the
+        # persisted leases are read only when the lease monitor starts,
+        # which until now happened on the first request_next_task, after
+        # this hook. Starting it here is safe: the hook runs on the live
+        # request loop, the same loop request_next_task uses.
+        ensure_monitor = getattr(self, "ensure_lease_monitor_running", None)
+        if callable(ensure_monitor):
+            await ensure_monitor()
+        if self._registrations_loaded:
+            # Ownership is reconciled on every call, not once: project_tasks
+            # is filled by refresh_project_state after the first hook ran,
+            # and request_next_task calls this again once it has.
+            self._reconcile_registrations_with_leases()
+            swept_at = self._registrations_swept_at
+            if (
+                swept_at is not None
+                and (moment - swept_at).total_seconds()
+                < self.registration_sweep_interval_seconds
+            ):
+                return
+            await self.evict_stale_registrations(now=moment)
+            return
+
+        records = await store.load()
+        restored = 0
+        for agent_id, record in records.items():
+            if agent_id in self.agent_status:
+                continue  # re-registered after the restart; memory wins
+            try:
+                worker = worker_from_record(record)
+            except (KeyError, TypeError, ValueError) as error:
+                logger.warning(
+                    f"Skipping unreadable registration record for {agent_id}: {error}"
+                )
+                continue
+            self.agent_status[agent_id] = worker
+            project_id = record.get("project_id") or ""
+            if project_id and agent_id not in self.agent_project_map:
+                self.agent_project_map[agent_id] = project_id
+            restored += 1
+        self._registrations_loaded = True
+        self._reconcile_registrations_with_leases()
+        if restored:
+            logger.info(
+                f"Rehydrated {restored} worker registration(s) from "
+                f"{store.registrations_file} (ADR-0012 O1)"
+            )
+        await self.evict_stale_registrations(now=moment)
+
+    def _reconcile_registrations_with_leases(self) -> None:
+        """Make every worker's ``current_tasks`` agree with the live leases.
+
+        The roster file deliberately carries no task ownership; the lease
+        store does. Both directions are applied:
+
+        - A worker with no current task that holds a live lease gets that
+          task back (a rehydrated worker mid-chore must not look idle to
+          the one-task-per-agent rule).
+        - A worker whose current task has no live lease held by it drops
+          that task. This is what makes the attach safe under concurrent
+          HTTP calls (Codex P2 on PR #772): completion clears
+          ``current_tasks`` and only then releases the lease, so a hook
+          running in between re-attaches the task; the next call, which
+          ``request_next_task`` makes before its one-task check, removes
+          it again because the lease is gone.
+
+        A task still being assigned (``tasks_being_assigned``) is left
+        alone, because its lease is created after ``current_tasks`` is
+        set. Without a lease manager nothing is touched.
+        """
+        lease_manager = getattr(self, "lease_manager", None)
+        if lease_manager is None:
+            return
+        active = getattr(lease_manager, "active_leases", None) or {}
+        in_flight = getattr(self, "tasks_being_assigned", None) or set()
+        tasks_by_id = {
+            task.id: task for task in (getattr(self, "project_tasks", None) or [])
+        }
+        held_by: Dict[str, List[str]] = {}
+        for task_id, lease in list(active.items()):
+            held_by.setdefault(getattr(lease, "agent_id", ""), []).append(task_id)
+
+        for agent_id, worker in list(self.agent_status.items()):
+            holds = held_by.get(agent_id, [])
+            if worker.current_tasks:
+                kept = [
+                    task
+                    for task in worker.current_tasks
+                    if task.id in holds or task.id in in_flight
+                ]
+                if len(kept) != len(worker.current_tasks):
+                    dropped = [
+                        task.id for task in worker.current_tasks if task not in kept
+                    ]
+                    worker.current_tasks = kept
+                    logger.info(
+                        f"Reconciled {agent_id}: dropped {dropped} from "
+                        "current_tasks, no live lease held"
+                    )
+            if not worker.current_tasks and holds:
+                task = tasks_by_id.get(holds[0])
+                if task is not None:
+                    worker.current_tasks = [task]
+
+    async def evict_stale_registrations(
+        self, now: Optional[datetime] = None
+    ) -> List[str]:
+        """Forget workers Marcus has not heard from within the TTL.
+
+        Parameters
+        ----------
+        now : Optional[datetime]
+            The current time (injectable for tests).
+
+        Returns
+        -------
+        List[str]
+            The evicted agent ids. A worker holding a live lease is never
+            evicted, whatever its ``last_seen`` says: holding a task is
+            proof of life, and the lease monitor is the authority on it.
+        """
+        store = getattr(self, "registration_persistence", None)
+        moment = now or datetime.now(timezone.utc)
+        if store is None:
+            return []
+        lease_manager = getattr(self, "lease_manager", None)
+        if lease_manager is None:
+            # Without the lease store there is no way to tell a silent
+            # worker from one mid-task; defer the sweep (swept_at stays
+            # unset so the next call tries again) rather than evict a
+            # holder (Codex P2 on PR #772).
+            return []
+        self._registrations_swept_at = moment
+        ttl = timedelta(hours=self.registration_ttl_hours)
+        active = getattr(lease_manager, "active_leases", None) or {}
+        holders = {getattr(lease, "agent_id", None) for lease in active.values()}
+        cutoff = moment - ttl
+        evicted: List[str] = []
+        for agent_id in list(store.records()):
+            if agent_id in holders:
+                continue
+            seen = store.last_seen(agent_id)
+            if seen is not None and seen >= cutoff:
+                continue
+            # A re-registration can land while the removal awaits disk
+            # (Codex P2 on PR #772). The store re-checks staleness under
+            # its lock, so a re-registration that saved first wins; and
+            # the in-memory entry is dropped only if it is still the one
+            # that was judged stale, so a re-registration that published
+            # in memory first is kept and its pending save restores the
+            # record.
+            judged_stale = self.agent_status.get(agent_id)
+            removed = await store.remove_if_stale(agent_id, cutoff)
+            if removed is None:
+                continue
+            # Re-validate after the await (Codex P2 on PR #772): the
+            # worker may have re-registered (a different in-memory
+            # object) or, through a concurrent request_next_task, taken a
+            # task and so now hold a live lease. Either way it is alive:
+            # keep it and put the record back.
+            live_leases = getattr(lease_manager, "active_leases", None) or {}
+            holds_now = any(
+                getattr(lease, "agent_id", None) == agent_id
+                for lease in live_leases.values()
+            )
+            if holds_now or self.agent_status.get(agent_id) is not judged_stale:
+                worker = self.agent_status.get(agent_id)
+                if worker is not None:
+                    # Rebuild from what is in memory NOW, not from the
+                    # removed record, and never over a newer record: a
+                    # re-registration's own save may already have landed
+                    # with new project, skills, vendor or principal.
+                    registered_at = removed.get("registered_at")
+                    await store.save_if_absent(
+                        record_from_worker(
+                            worker,
+                            project_id=self.agent_project_map.get(agent_id)
+                            or str(removed.get("project_id") or ""),
+                            registered_at=(
+                                datetime.fromisoformat(registered_at)
+                                if registered_at
+                                else moment
+                            ),
+                            last_seen=moment,
+                        )
+                    )
+                continue
+            self.agent_status.pop(agent_id, None)
+            self.agent_project_map.pop(agent_id, None)
+            evicted.append(agent_id)
+        if evicted:
+            logger.info(
+                f"Evicted {len(evicted)} silent worker registration(s) after "
+                f"{self.registration_ttl_hours:g}h: {', '.join(evicted)}"
+            )
+        return evicted
+
     async def ensure_lease_monitor_running(self) -> None:
-        """Start the lease monitor if it exists but isn't running.
+        """Build the lease system if a board has none, then start its monitor.
 
         In HTTP mode, the monitor must start on uvicorn's event loop,
         not on the temporary setup loop. This method is called from
-        MCP tool handlers which run on the correct loop.
+        MCP tool handlers which run on the correct loop: first thing in
+        ``request_next_task``, and on every other tool call through the
+        roster hook (``ensure_registrations_loaded``).
+
+        Issue #1022: ``initialize()`` builds the lease system only when
+        the server already has a board at startup. A server that starts
+        empty gets its board later, from ``create_project``,
+        ``add_project`` or a project switch, each of which installs a
+        kanban client through the setter and none of which builds the
+        lease system. That is how every extension runs Marcus, so no
+        claim carried a lease: a superseded agent's report was never
+        fenced and a dead agent's card was never recovered. Building it
+        here, where every claim passes before it is made, covers every
+        way a board can arrive, including ones added later.
+        ``_initialize_monitoring_systems`` is idempotent and builds
+        nothing without a board.
         """
+        if self.lease_manager is None and self.kanban_client is not None:
+            await self._initialize_monitoring_systems()
         if self.lease_monitor and not self.lease_monitor._running:
             logger.info("Starting lease monitor on active event loop")
             await self.lease_monitor.start()
@@ -890,7 +1328,9 @@ class MarcusServer:
                 self._ensure_environment_config()
 
                 # Create kanban client
-                self.kanban_client = KanbanFactory.create(self.provider)
+                self.kanban_client = sync_on_write(
+                    KanbanFactory.create(self.provider), lambda: self.project_tasks
+                )
 
                 # Validate the client supports task creation
                 if not hasattr(self.kanban_client, "create_task"):
@@ -1312,23 +1752,25 @@ class MarcusServer:
             use_all_tools = "--all-tools" in sys.argv
 
             if use_all_tools:
-                self._fastmcp = FastMCP(
+                self._fastmcp = HeartbeatFastMCP(
                     "marcus",
                     instructions=(
                         "Marcus - Multi-Agent Resource Coordination and "
                         "Understanding System (All Tools)"
                     ),
+                    state=self,
                 )
                 # Register all tools with FastMCP
                 self._register_fastmcp_tools()
             else:
                 # Default to agent tools for new users
-                self._fastmcp = FastMCP(
+                self._fastmcp = HeartbeatFastMCP(
                     "marcus-agent",
                     instructions=(
                         "Marcus - Multi-Agent Resource Coordination and "
                         "Understanding System (Agent Mode)"
                     ),
+                    state=self,
                 )
                 # Register only agent tools
                 self._register_endpoint_tools(self._fastmcp, "agent")
@@ -1347,7 +1789,7 @@ class MarcusServer:
             }.get(endpoint_type, "Marcus MCP Server")
 
             # Create FastMCP instance
-            app = FastMCP(app_name, instructions=instructions)
+            app = HeartbeatFastMCP(app_name, instructions=instructions, state=self)
 
             # Register only tools allowed for this endpoint
             self._register_endpoint_tools(app, endpoint_type)
@@ -1357,233 +1799,18 @@ class MarcusServer:
         return self._endpoint_apps[endpoint_type]
 
     def _register_fastmcp_tools(self) -> None:
-        """Register all tools with FastMCP instance."""
-        # Import only what we need for avoiding duplicates
-        # Actual imports happen inside each function to avoid conflicts
+        """Register every tool on the ``--all-tools`` FastMCP instance.
 
+        The surface is the union of the endpoint groups, resolved through
+        the same registration path the endpoints use. It used to be a
+        hand-copied list here, which drifted and silently lost
+        ``log_decision`` and ``log_artifact``, so an agent on an
+        ``--all-tools`` server could not record provenance at all (#795).
+        """
         if self._fastmcp is None:
             raise RuntimeError("FastMCP instance not initialized")
 
-        # Store reference to self for closures
-        server = self
-
-        # Register core tools with proper signatures
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def ping(echo: str = "") -> Dict[str, Any]:
-            """Check Marcus status and connectivity."""
-            from .tools.system import ping as ping_impl
-
-            return await ping_impl(echo=echo, state=server)
-
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def register_agent(
-            agent_id: str,
-            name: str,
-            role: str,
-            skills: List[str] = [],
-            project_id: str = "",
-            vendor: str = "",
-            principal: str = "agent",
-        ) -> Dict[str, Any]:
-            """Register a new agent with the Marcus system."""
-            from src.logging.mcp_tool_logger import log_mcp_tool_response
-
-            from .tools.agent import register_agent as impl
-
-            result = await impl(
-                agent_id=agent_id,
-                name=name,
-                role=role,
-                skills=skills,
-                project_id=project_id,
-                vendor=vendor,
-                principal=principal,
-                state=server,
-            )
-
-            # Log MCP tool response
-            log_mcp_tool_response(
-                tool_name="register_agent",
-                arguments={
-                    "agent_id": agent_id,
-                    "name": name,
-                    "role": role,
-                    "skills": skills,
-                    "project_id": project_id,
-                    "vendor": vendor,
-                    "principal": principal,
-                },
-                response=result,
-            )
-
-            return result
-
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def get_agent_status(agent_id: str) -> Dict[str, Any]:
-            """Get status and current assignment for an agent."""
-            from .tools.agent import get_agent_status as impl
-
-            return await impl(agent_id=agent_id, state=server)
-
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def request_next_task(agent_id: str) -> Dict[str, Any]:
-            """Request the next optimal task assignment for an agent."""
-            from .tools.task import request_next_task as impl
-
-            result = await impl(agent_id=agent_id, state=server)
-            return result  # type: ignore[no-any-return]
-
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def report_task_progress(
-            agent_id: str,
-            task_id: str,
-            status: str,
-            progress: int = 0,
-            message: str = "",
-            start_command: Optional[str] = None,
-            readiness_probe: Optional[str] = None,
-            verifications: Optional[List[Dict[str, Any]]] = None,
-            evidence: Optional[Dict[str, Any]] = None,
-            lease_epoch: Optional[int] = None,
-        ) -> Dict[str, Any]:
-            """Report progress on a task.
-
-            For integration verification tasks (type:integration
-            label), the agent MUST declare either ``verifications``
-            (preferred, #523 Slice B) OR ``start_command`` (legacy)
-            when marking the task complete.  Marcus runs each
-            declared command as a subprocess and rejects the
-            completion if any exits non-zero.  ``verifications``
-            takes precedence over ``start_command`` when both are
-            provided.
-
-            ``evidence`` (issue #677): for app types Marcus classified
-            with a behavior-evidence contract (web, data pipeline, CLI,
-            library, API service, ML), the agent must additionally
-            submit behavior evidence captured by actually RUNNING the
-            assembled product (e.g. web → ``dom`` + ``console_errors``;
-            pipeline → ``output``; CLI → ``exit_code`` + ``stdout``).
-            Marcus judges the submitted evidence against the per-type
-            bar — a build that exits 0 and a server that returns 200 do
-            not pass.  See the report_task_progress docstring in
-            tools/task.py for the full contract and examples.
-            """
-            from .tools.task import report_task_progress as impl
-
-            return await impl(
-                agent_id=agent_id,
-                task_id=task_id,
-                status=status,
-                progress=progress,
-                message=message,
-                state=server,
-                start_command=start_command,
-                readiness_probe=readiness_probe,
-                verifications=verifications,
-                evidence=evidence,
-                lease_epoch=lease_epoch,
-            )
-
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def export_case(case_id: str) -> Dict[str, Any]:
-            """Export one case's complete audit bundle (#737).
-
-            Operator-facing. Evidence in the bundle includes ``raw``,
-            so in multi-endpoint deployments this tool belongs on the
-            human endpoint only; the single-endpoint pilot exposes it
-            to every connected client, which the report states as a
-            limit alongside self-declared identity.
-            """
-            from .tools.audit_tools import export_case as impl
-
-            return await impl(case_id=case_id, state=server)
-
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def get_task_context(task_id: str) -> Dict[str, Any]:
-            """Get the full context for a specific task.
-
-            Issue #737: on the core agent surface because a verify
-            worker reads the claim it must check through this tool
-            (the task's board-written ``inputs``, never the upstream
-            agent's raw output), and the worker instructions have
-            always told agents to call it before starting work.
-            """
-            from .tools.context import get_task_context as impl
-
-            return await impl(task_id=task_id, state=server)
-
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def report_blocker(
-            agent_id: str,
-            task_id: str,
-            blocker_description: str,
-            severity: str = "medium",
-        ) -> Dict[str, Any]:
-            """Report a blocker on a task."""
-            from .tools.task import report_blocker as impl
-
-            return await impl(
-                agent_id=agent_id,
-                task_id=task_id,
-                blocker_description=blocker_description,
-                severity=severity,
-                state=server,
-            )
-
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def request_task_redo(
-            agent_id: str,
-            task_id: str,
-            reason: str,
-        ) -> Dict[str, Any]:
-            """Send a completed task back to the board for a fresh agent to redo."""
-            from .tools.task import request_task_redo as impl
-
-            return await impl(
-                agent_id=agent_id,
-                task_id=task_id,
-                reason=reason,
-                state=server,
-            )
-
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def get_all_board_tasks(board_id: str, project_id: str) -> Dict[str, Any]:
-            """Get all tasks from a specific Planka board for validation/inspection."""
-            from .tools.task import get_all_board_tasks as impl
-
-            return await impl(
-                board_id=board_id,
-                project_id=project_id,
-                state=server,
-            )
-
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def get_project_status() -> Dict[str, Any]:
-            """Get current project status and metrics."""
-            from .tools.project import get_project_status as impl
-
-            result = await impl(state=server)
-            return (
-                dict(result)
-                if isinstance(result, dict)
-                else {"error": "Invalid response format"}
-            )
-
-        @self._fastmcp.tool()  # type: ignore[misc]
-        async def create_project(
-            description: str,
-            project_name: str,
-            options: Optional[Dict[str, Any]] = None,
-        ) -> Dict[str, Any]:
-            """Create a complete project from natural language description."""
-            from .tools.nlp import create_project as impl
-
-            return await impl(
-                description=description,
-                project_name=project_name,
-                options=options,
-                state=server,
-            )
+        self._register_endpoint_tools(self._fastmcp, ALL_TOOLS_ENDPOINT)
 
     def _register_endpoint_tools(self, app: FastMCP, endpoint_type: str) -> None:
         """Register tools for a specific endpoint based on allowed tools."""
@@ -1630,8 +1857,8 @@ class MarcusServer:
                 agent_id: str,
                 name: str,
                 role: str,
+                project_id: str,
                 skills: List[str] = [],
-                project_id: str = "",
                 vendor: str = "",
                 principal: str = "agent",
             ) -> Dict[str, Any]:
@@ -1716,6 +1943,9 @@ class MarcusServer:
                 verifications: Optional[List[Dict[str, Any]]] = None,
                 evidence: Optional[Dict[str, Any]] = None,
                 lease_epoch: Optional[int] = None,
+                subject: Optional[str] = None,
+                observation: Optional[str] = None,
+                cost: Optional[List[Dict[str, Any]]] = None,
             ) -> Dict[str, Any]:
                 """Report progress on a task.
 
@@ -1735,6 +1965,11 @@ class MarcusServer:
                 ``exit_code`` + ``stdout``).  Marcus judges the evidence
                 against the per-type bar.  See the report_task_progress
                 docstring in tools/task.py for the full contract.
+
+                ``cost`` (issue #742): the model calls this work made, one
+                object per call, recorded in the cost ledger when the
+                report is accepted.  The reply's ``cost`` key says what
+                was recorded.
                 """
                 from src.logging.mcp_tool_logger import log_mcp_tool_response
 
@@ -1752,6 +1987,9 @@ class MarcusServer:
                     verifications=verifications,
                     evidence=evidence,
                     lease_epoch=lease_epoch,
+                    subject=subject,
+                    observation=observation,
+                    cost=cost,
                 )
 
                 # Log MCP tool response
@@ -1767,6 +2005,7 @@ class MarcusServer:
                         "readiness_probe": readiness_probe,
                         "verifications": verifications,
                         "evidence": evidence,
+                        "subject": subject,
                     },
                     response=result,
                 )
@@ -1816,6 +2055,7 @@ class MarcusServer:
                 agent_id: str,
                 task_id: str,
                 reason: str,
+                defect_type: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """Send a completed task back to the board for a fresh agent to redo."""
                 from src.logging.mcp_tool_logger import log_mcp_tool_response
@@ -1827,11 +2067,46 @@ class MarcusServer:
                     task_id=task_id,
                     reason=reason,
                     state=server,
+                    defect_type=defect_type,
                 )
 
                 # Log MCP tool response
                 log_mcp_tool_response(
                     tool_name="request_task_redo",
+                    arguments={
+                        "agent_id": agent_id,
+                        "task_id": task_id,
+                        "reason": reason,
+                        "defect_type": defect_type,
+                    },
+                    response=result,
+                )
+
+                return result
+
+        if "request_task_decline" in allowed_tools:
+
+            @app.tool()  # type: ignore[misc]
+            async def request_task_decline(
+                agent_id: str,
+                task_id: str,
+                reason: str,
+            ) -> Dict[str, Any]:
+                """Decline a held task, terminally (ADR-0013 K5)."""
+                from src.logging.mcp_tool_logger import log_mcp_tool_response
+
+                from .tools.task import request_task_decline as impl
+
+                result = await impl(
+                    agent_id=agent_id,
+                    task_id=task_id,
+                    reason=reason,
+                    state=server,
+                )
+
+                # Log MCP tool response
+                log_mcp_tool_response(
+                    tool_name="request_task_decline",
                     arguments={
                         "agent_id": agent_id,
                         "task_id": task_id,
@@ -1863,7 +2138,7 @@ class MarcusServer:
             async def get_all_board_tasks(
                 board_id: str, project_id: str
             ) -> Dict[str, Any]:
-                """Get all tasks from a specific Planka board."""
+                """Get all tasks from the board (issue #840: any provider)."""
                 from .tools.task import get_all_board_tasks as impl
 
                 return await impl(
@@ -1875,11 +2150,28 @@ class MarcusServer:
         if "get_project_status" in allowed_tools:
 
             @app.tool()  # type: ignore[misc]
-            async def get_project_status() -> Dict[str, Any]:
-                """Get current project status and metrics."""
+            async def get_project_status(
+                project_id: Optional[str] = None,
+                agent_id: Optional[str] = None,
+            ) -> Dict[str, Any]:
+                """
+                Get a project's status and metrics.
+
+                Parameters
+                ----------
+                project_id : Optional[str]
+                    The registry id of the project to describe.
+                agent_id : Optional[str]
+                    A registered agent; its project is described.
+
+                With neither, the server's active project is described; the
+                reply's project.id says which one that is (issue #1014).
+                """
                 from .tools.project import get_project_status as impl
 
-                return await impl(state=server)  # type: ignore[no-any-return]
+                return await impl(  # type: ignore[no-any-return]
+                    state=server, project_id=project_id, agent_id=agent_id
+                )
 
         if "create_project" in allowed_tools:
 
@@ -1948,23 +2240,32 @@ class MarcusServer:
                 board_name: Optional[str] = None,
                 project_name: Optional[str] = None,
                 options: Optional[Dict[str, Any]] = None,
+                project_id: Optional[str] = None,
+                agent_id: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """
                 Create tasks on an existing project and board using natural language.
 
                 This tool is similar to create_project but works on existing
-                projects. It can either use an existing board or create a new
-                board within the project.
+                projects. Name the project with project_id, agent_id or
+                project_name (every one given must agree); a call that names
+                none is refused rather than sent to the server's active
+                project (issue #1014, ADR-0013 K6).
 
                 Parameters
                 ----------
                 task_description : str
                     Natural language description of the tasks to create
                 board_name : Optional[str]
-                    Board name to use. If not provided, uses the active project's board.
-                    If the board doesn't exist, it will be created.
+                    Board name to use. If not provided, uses the project's own
+                    board. If the board doesn't exist, it will be created.
                 project_name : Optional[str]
-                    Project name to use. If not provided, uses the active project.
+                    The name create_project replied with, or the registered
+                    name list_projects shows. A shared name is refused.
+                project_id : Optional[str]
+                    The registry id create_project replied with.
+                agent_id : Optional[str]
+                    A registered agent; the cards go to its project.
                 options : Optional[Dict[str, Any]]
                     Optional configuration:
                     - complexity: "prototype", "standard" (default), "enterprise"
@@ -1985,6 +2286,8 @@ class MarcusServer:
                     project_name=project_name,
                     options=options,
                     state=server,
+                    project_id=project_id,
+                    agent_id=agent_id,
                 )
 
         if "diagnose_project" in allowed_tools:
@@ -2080,11 +2383,24 @@ class MarcusServer:
         if "list_projects" in allowed_tools:
 
             @app.tool()  # type: ignore[misc]
-            async def list_projects() -> List[Dict[str, Any]]:
-                """List all available projects."""
+            async def list_projects(
+                filter_tags: Optional[List[str]] = None,
+                provider: Optional[str] = None,
+            ) -> List[Dict[str, Any]]:
+                """List all available projects, optionally filtered.
+
+                Parameters
+                ----------
+                filter_tags : Optional[List[str]]
+                    Only projects carrying one of these tags.
+                provider : Optional[str]
+                    Only projects on this board provider.
+                """
                 from .tools.project_management import list_projects as impl
 
-                return await impl(server, {})
+                return await impl(
+                    server, {"filter_tags": filter_tags, "provider": provider}
+                )
 
         if "select_project" in allowed_tools:
 
@@ -2124,11 +2440,24 @@ class MarcusServer:
         if "switch_project" in allowed_tools:
 
             @app.tool()  # type: ignore[misc]
-            async def switch_project(project_name: str) -> Dict[str, Any]:
-                """Switch to a different project."""
+            async def switch_project(
+                project_id: Optional[str] = None,
+                project_name: Optional[str] = None,
+            ) -> Dict[str, Any]:
+                """Switch to a different project, by id or by name.
+
+                Parameters
+                ----------
+                project_id : Optional[str]
+                    The project's registry id.
+                project_name : Optional[str]
+                    The project's name, used when no id is given.
+                """
                 from .tools.project_management import switch_project as impl
 
-                return await impl(server, {"project_name": project_name})
+                return await impl(
+                    server, {"project_id": project_id, "project_name": project_name}
+                )
 
         if "get_current_project" in allowed_tools:
 
@@ -2143,33 +2472,63 @@ class MarcusServer:
 
             @app.tool()  # type: ignore[misc]
             async def add_feature(
-                description: str,
-                context: Optional[Dict[str, Any]] = None,
+                feature_description: str,
+                integration_point: str = "auto_detect",
             ) -> Dict[str, Any]:
-                """Add a feature to existing project using natural language."""
+                """Add a feature to existing project using natural language.
+
+                Parameters
+                ----------
+                feature_description : str
+                    The feature to add, in plain language.
+                integration_point : str
+                    ``auto_detect``, ``after_current``, ``parallel`` or
+                    ``new_phase``.
+                """
                 from .tools.nlp import add_feature as impl
 
                 return await impl(
-                    feature_description=description,
-                    integration_point="current",
+                    feature_description=feature_description,
+                    integration_point=integration_point,
                     state=server,
                 )
 
         if "get_usage_report" in allowed_tools:
 
             @app.tool()  # type: ignore[misc]
-            async def get_usage_report(
-                start_date: Optional[str] = None,
-                end_date: Optional[str] = None,
-                group_by: str = "day",
-            ) -> Dict[str, Any]:
-                """Generate usage analytics and audit reports."""
+            async def get_usage_report(days: int = 7) -> Dict[str, Any]:
+                """Generate a usage report from the audit log.
+
+                Parameters
+                ----------
+                days : int
+                    How many days back the report covers.
+                """
                 from .tools.audit_tools import get_usage_report as impl
 
-                return await impl(
-                    days=7,
-                    state=server,
-                )
+                return await impl(days=days, state=server)
+
+        if "get_cost_summary" in allowed_tools:
+
+            @app.tool()  # type: ignore[misc]
+            async def get_cost_summary(
+                run_id: Optional[str] = None,
+                project_id: Optional[str] = None,
+            ) -> Dict[str, Any]:
+                """Return a cost summary for one run or one project.
+
+                Parameters
+                ----------
+                run_id : Optional[str]
+                    A run id; the reply breaks that run down by role, agent,
+                    task, operation and model.
+                project_id : Optional[str]
+                    A project id; the reply gives the project's totals and
+                    its runs.
+                """
+                from .tools.cost_tracking import get_cost_summary as impl
+
+                return await impl(run_id=run_id, project_id=project_id, state=server)
 
         if "export_case" in allowed_tools:
 
@@ -2183,96 +2542,6 @@ class MarcusServer:
                 from .tools.audit_tools import export_case as impl
 
                 return await impl(case_id=case_id, state=server)
-
-        # Experiment tracking tools
-        if "start_experiment" in allowed_tools:
-
-            @app.tool()  # type: ignore[misc]
-            async def start_experiment(
-                experiment_name: str,
-                board_id: Optional[str] = None,
-                project_id: Optional[str] = None,
-                run_name: Optional[str] = None,
-                tracking_interval: int = 30,
-                params: Optional[Dict[str, Any]] = None,
-                tags: Optional[Dict[str, str]] = None,
-            ) -> Dict[str, Any]:
-                """Start a live experiment with MLflow tracking."""
-                from .tools.experiments import start_experiment as impl
-
-                return await impl(
-                    experiment_name=experiment_name,
-                    board_id=board_id,
-                    project_id=project_id,
-                    run_name=run_name,
-                    tracking_interval=tracking_interval,
-                    params=params,
-                    tags=tags,
-                    state=self,
-                )
-
-        if "end_experiment" in allowed_tools:
-
-            @app.tool()  # type: ignore[misc]
-            async def end_experiment() -> Dict[str, Any]:
-                """End the current experiment and finalize results."""
-                from .tools.experiments import end_experiment as impl
-
-                return await impl()
-
-        if "get_experiment_status" in allowed_tools:
-
-            @app.tool()  # type: ignore[misc]
-            async def get_experiment_status() -> Dict[str, Any]:
-                """Get current experiment status and project task counts.
-
-                Returns a dict with lifecycle signals, run metadata,
-                and kanban-sourced task counts.
-
-                Lifecycle signals:
-                - experiment_started (bool): True once start_experiment
-                  has been called and a monitor is active. False during
-                  the startup window between create_project and
-                  start_experiment. Agents must NOT exit while this is
-                  False — the experiment hasn't begun yet.
-                - is_running (bool): True while the experiment is
-                  active, False once it has finished. Combine with
-                  experiment_started to distinguish three states:
-                    * not_started=False, is_running=False → startup
-                      window. Wait and re-poll.
-                    * started=True,  is_running=True  → active.
-                    * started=True,  is_running=False → finished. Exit.
-
-                Kanban truth task counts (present when started=True):
-                - total_tasks, completed_tasks, in_progress_tasks,
-                  backlog_tasks, blocked_tasks (all int).
-
-                Computing project progress:
-                    percent = round(100 * completed_tasks / total_tasks, 1)
-                    project_done = (
-                        in_progress_tasks == 0
-                        and (completed_tasks + blocked_tasks) == total_tasks
-                    )
-
-                Note: blocked_tasks count toward "done" because Marcus
-                treats a blocked task as terminal — the project should
-                not stall waiting for it. Marcus uses the same formula
-                in LiveExperimentMonitor._check_completion to flip
-                is_running to false, so reading is_running is equivalent
-                to evaluating the formula yourself.
-
-                Run metadata (present when started=True):
-                - run_name, experiment_name, registered_agents.
-
-                Observability counters (event tallies for MLflow):
-                - task_assignments, task_completions, blockers_reported,
-                  artifacts_created, decisions_logged, context_requests.
-                  These are not project totals; use the kanban-truth
-                  fields above for completion or progress math.
-                """
-                from .tools.experiments import get_experiment_status as impl
-
-                return await impl()
 
         if "query_project_history" in allowed_tools:
 
@@ -2289,6 +2558,12 @@ class MarcusServer:
                 keyword: Optional[str] = None,
                 start_time: Optional[str] = None,
                 end_time: Optional[str] = None,
+                subject: Optional[str] = None,
+                kind: Optional[str] = None,
+                since: Optional[str] = None,
+                window_minutes: Optional[int] = None,
+                limit: Optional[int] = None,
+                offset: Optional[int] = None,
             ) -> Dict[str, Any]:
                 """
                 Query project history with flexible filtering.
@@ -2303,6 +2578,11 @@ class MarcusServer:
                 - task_dependencies: Get dependency chain (requires task_id)
                 - decisions: Find decisions (filter by task_id, agent_id, or
                   affecting_task_id)
+                - opinions: Opinions grouped by subject with the count of
+                  distinct agents who posted on it (filter by subject, kind,
+                  or since; pass window_minutes to also get how many agents
+                  posted recently, and to order by that); pagination is over
+                  subjects
                 - artifacts: Find artifacts (filter by task_id, artifact_type,
                   or agent_id)
                 - agent_history: Get agent history (requires agent_id)
@@ -2361,7 +2641,7 @@ class MarcusServer:
                 from .tools.history import query_project_history as impl
 
                 # Build filters dict from optional parameters
-                filters = {}
+                filters: Dict[str, Any] = {}
                 if status is not None:
                     filters["status"] = status
                 if agent_id is not None:
@@ -2380,6 +2660,21 @@ class MarcusServer:
                     filters["start_time"] = start_time
                 if end_time is not None:
                     filters["end_time"] = end_time
+                # Opinions read (deliberation layer B2). The live check
+                # caught that a filter not named here is silently dropped.
+                if subject is not None:
+                    filters["subject"] = subject
+                if kind is not None:
+                    filters["kind"] = kind
+                if since is not None:
+                    filters["since"] = since
+                if window_minutes is not None:
+                    filters["window_minutes"] = window_minutes
+                # Pagination was documented but never forwarded.
+                if limit is not None:
+                    filters["limit"] = limit
+                if offset is not None:
+                    filters["offset"] = offset
 
                 return await impl(
                     project_id=project_id,
@@ -2460,8 +2755,31 @@ class MarcusServer:
                 agent_id: str,
                 task_id: str,
                 decision: str,
+                subject: Optional[str] = None,
             ) -> Dict[str, Any]:
-                """Log an architectural decision."""
+                """Log a decision: what you did and why.
+
+                Write it as "I chose X because Y. This affects Z." The
+                record is for the crew and for whoever reads the project
+                afterwards; it never counts as an opinion or as support
+                for proposed work.
+
+                Parameters
+                ----------
+                agent_id : str
+                    The agent making the decision.
+                task_id : str
+                    The task the decision was made while doing.
+                decision : str
+                    The decision in plain words, with its reason.
+                subject : Optional[str]
+                    Optional slug naming the board subject this decision
+                    answers (the same slugs opinions use, such as
+                    ``wood.shortage``), so the record shows the
+                    observation and the response side by side. Normalised
+                    like an opinion's subject. Leave it out when the
+                    decision answers no subject.
+                """
                 from src.logging.mcp_tool_logger import log_mcp_tool_response
 
                 from .tools.context import log_decision as impl
@@ -2471,6 +2789,7 @@ class MarcusServer:
                     task_id=task_id,
                     decision=decision,
                     state=server,
+                    subject=subject,
                 )
 
                 # Log MCP tool response
@@ -2480,6 +2799,59 @@ class MarcusServer:
                         "agent_id": agent_id,
                         "task_id": task_id,
                         "decision": decision,
+                        "subject": subject,
+                    },
+                    response=result,
+                )
+
+                return result
+
+        if "give_opinion" in allowed_tools:
+
+            @app.tool()  # type: ignore[misc]
+            async def give_opinion(
+                agent_id: str,
+                subject: str,
+                what: str,
+                why: str = "",
+                impact: str = "",
+                task_id: Optional[str] = None,
+            ) -> Dict[str, Any]:
+                """Post an opinion about the project to the board.
+
+                Use it for something you observed that other agents should
+                weigh, whether or not it is about the task you hold: a
+                hazard, a bottleneck, an assumption that turned out wrong.
+                ``subject`` is a short slug naming what it is about
+                (``farm.flooded``, ``schema.users``); Marcus normalises it,
+                and opinions on the same subject from different agents are
+                counted together in ``query_project_history(...,
+                "opinions")``. Leave ``task_id`` empty for an opinion about
+                the project as a whole.
+                """
+                from src.logging.mcp_tool_logger import log_mcp_tool_response
+
+                from .tools.context import give_opinion as impl
+
+                result = await impl(
+                    agent_id=agent_id,
+                    subject=subject,
+                    what=what,
+                    state=server,
+                    why=why,
+                    impact=impact,
+                    task_id=task_id,
+                )
+
+                log_mcp_tool_response(
+                    tool_name="give_opinion",
+                    arguments={
+                        "agent_id": agent_id,
+                        "subject": subject,
+                        "what": what,
+                        "why": why,
+                        "impact": impact,
+                        "task_id": task_id,
                     },
                     response=result,
                 )
@@ -2494,7 +2866,7 @@ class MarcusServer:
                 filename: str,
                 content: Union[str, Dict[str, Any], List[Any]],
                 artifact_type: str,
-                project_root: str,
+                project_root: Optional[str] = None,
                 description: str = "",
                 location: Optional[str] = None,
             ) -> Dict[str, Any]:
@@ -2529,11 +2901,17 @@ class MarcusServer:
                 artifact_type : str
                     Type of artifact (any string accepted - use descriptive names
                     like "podcast-script", "research", "video-storyboard", etc.)
-                project_root : str
-                    REQUIRED: Absolute path to the project root directory where
+                project_root : Optional[str], optional
+                    Absolute path to the project root directory where
                     artifacts will be created. All agents working on the same
                     project MUST use the same project_root path.
                     Example: /Users/username/projects/my-app
+                    ADR-0013 K8 consequence 1 (issue #870): omit this
+                    entirely when your runtime has no filesystem Marcus
+                    can reach at all (no shared workspace, e.g. the
+                    Minecraft harness). The artifact's content is then
+                    stored directly in Marcus's own record instead of
+                    being written to a path.
                 description : str, optional
                     Description of the artifact
                 location : str, optional

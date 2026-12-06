@@ -2,11 +2,13 @@
 
 This module contains tools for context management:
 - log_decision: Log architectural decisions
+- give_opinion: Post an opinion about the project to the board
 - get_task_context: Get context for a specific task
 """
 
 import copy
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional, Set
 
@@ -15,12 +17,18 @@ from src.core.project_history import (
     ProjectHistoryPersistence,
 )
 from src.logging.agent_events import log_agent_event
+from src.marcus_mcp.coordinator.agent_project import project_for_agent
+from src.marcus_mcp.coordinator.task_type_registration import verified_task_type
 
 logger = logging.getLogger(__name__)
 
 
 async def log_decision(
-    agent_id: str, task_id: str, decision: str, state: Any
+    agent_id: str,
+    task_id: str,
+    decision: str,
+    state: Any,
+    subject: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Log an architectural decision made during task implementation.
@@ -28,6 +36,15 @@ async def log_decision(
     Agents use this to document important technical choices that might
     affect other tasks. Decisions are automatically cross-referenced
     to dependent tasks.
+
+    A decision is a record of why the agent did something. It may name
+    the board subject it answers (#880, deliberation layer attribute 11),
+    which lets the record show an observation (an opinion on
+    ``wood.shortage``) and the response to it (a decision on
+    ``wood.shortage``) side by side. The row keeps ``kind="decision"``,
+    so it is never counted as an opinion and never counts toward
+    proposed work; ``group_opinions_by_subject`` groups only the kind it
+    is asked for.
 
     Parameters
     ----------
@@ -39,6 +56,11 @@ async def log_decision(
         Natural language description of the decision
     state : Any
         Marcus server state instance
+    subject : Optional[str]
+        Optional slug naming the board subject this decision answers.
+        Normalised with :func:`normalize_subject`, exactly as an
+        opinion's subject is, so the two land on the same slug. Blank
+        means no subject.
 
     Returns
     -------
@@ -49,6 +71,14 @@ async def log_decision(
         # Check if Context system is available
         if not hasattr(state, "context") or not state.context:
             return {"success": False, "error": "Context system not enabled"}
+
+        # One normaliser for the whole board: a decision answering the
+        # opinion ``Wood Shortage!`` must land on ``wood.shortage`` too.
+        slug: Optional[str] = (
+            normalize_subject(subject) if subject and subject.strip() else None
+        )
+        if slug == "":
+            slug = None
 
         # Parse decision from natural language
         # Expected format: "I chose X because Y. This affects Z."
@@ -72,7 +102,12 @@ async def log_decision(
 
         # Log the decision
         logged_decision = await state.context.log_decision(
-            agent_id=agent_id, task_id=task_id, what=what, why=why, impact=impact
+            agent_id=agent_id,
+            task_id=task_id,
+            what=what,
+            why=why,
+            impact=impact,
+            subject=slug,
         )
 
         # v0.3.8.post1 (Codex P2 on PR #625): invalidate the
@@ -105,6 +140,8 @@ async def log_decision(
                 comment += f"Decision: {what}\\n"
                 comment += f"Reasoning: {why}\\n"
                 comment += f"Impact: {impact}"
+                if slug:
+                    comment += f"\\nSubject: {slug}"
 
                 await state.kanban_client.add_comment(task_id, comment)
             except Exception as e:
@@ -117,22 +154,275 @@ async def log_decision(
                 "decision_logged", agent_id, logged_decision.to_dict()
             )
 
-        # Record in active experiment if one is running
-        from src.experiments.live_experiment_monitor import get_active_monitor
-
-        monitor = get_active_monitor()
-        if monitor and monitor.is_running:
-            monitor.record_decision(
-                agent_id=agent_id, task_id=task_id, decision=decision
+        # Persist to project history for post-project analysis, under
+        # the project the AGENT is registered to (#805, ADR-0013 K6).
+        # The server's active project is the wrong source for the
+        # reasons ``project_for_agent`` records: it is None before any
+        # project is selected, and on a multi-project server it need
+        # not be the agent's, so a decision was filed under whichever
+        # project a human last switched to, or dropped entirely.
+        decision_project = project_for_agent(agent_id, state)
+        if decision_project is None:
+            logger.warning(
+                "[#805] Decision %s by unregistered agent %s has no project "
+                "to be filed under; it is logged and cross-referenced but "
+                "not persisted to any project's history.",
+                logged_decision.decision_id,
+                agent_id,
             )
-
-        # Persist to project history for post-project analysis
-        await _persist_decision_to_history(logged_decision, state)
+        else:
+            await _persist_decision_to_history(
+                logged_decision, state, project_id=decision_project
+            )
 
         return {
             "success": True,
             "decision_id": logged_decision.decision_id,
             "message": "Decision logged and cross-referenced to dependent tasks",
+        }
+
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+#: Anything that is not a lowercase letter or digit separates slug parts.
+_SUBJECT_SEPARATOR = re.compile(r"[^a-z0-9]+")
+
+
+def normalize_subject(subject: str) -> str:
+    """Return the canonical slug for an opinion subject.
+
+    Several agents flagging the same thing is the signal the deliberation
+    layer counts, and a count by subject is only as good as the agents'
+    agreement on the string. So Marcus owns the spelling: lowercase, any
+    run of characters that is not a letter or digit becomes one dot, and
+    leading or trailing dots are dropped. ``Farm Flooded``,
+    ``farm_flooded`` and ``farm.flooded`` are one subject.
+
+    Parameters
+    ----------
+    subject : str
+        The subject as the agent wrote it.
+
+    Returns
+    -------
+    str
+        The canonical slug, or an empty string when nothing is left.
+    """
+    return _SUBJECT_SEPARATOR.sub(".", subject.lower()).strip(".")
+
+
+def _about_card_id(tasks: List[Any], project_name: Optional[str]) -> Optional[str]:
+    """Return the id of a board's About card, if the board has one.
+
+    ``create_project`` writes one card per project named
+    ``About: <project_name>`` with ``source_type="project_about"``. It is
+    the natural home for a comment that is about the project rather
+    than about any one task. The exact name is tried first (two projects'
+    cards could share a board); ``source_type`` round-trips on sqlite but
+    not on every provider, so the name prefix is the last resort.
+    """
+    if isinstance(project_name, str) and project_name:
+        exact = f"About: {project_name}"
+        for task in tasks:
+            if getattr(task, "name", None) == exact:
+                return str(task.id)
+    for task in tasks:
+        if getattr(task, "source_type", None) == "project_about" or str(
+            getattr(task, "name", "")
+        ).startswith("About: "):
+            return str(task.id)
+    return None
+
+
+async def _board_for_opinion(
+    state: Any, project_id: Optional[str]
+) -> tuple[Any, Optional[str], List[Any]]:
+    """Return the kanban client, project name and tasks an opinion's comment goes to.
+
+    The active project's board serves when the opinion belongs to it (or
+    to no project at all). When the agent is registered to another
+    project on a multi-project server, that project's own board is
+    resolved through the project manager, so the marker lands where the
+    opinion's readers look rather than on whichever project happens to
+    be active (Codex P2 on PR #800).
+    """
+    active_project_id = getattr(state, "current_project_id", None)
+    manager = getattr(state, "project_manager", None)
+    if project_id is None or project_id == active_project_id or manager is None:
+        return (
+            getattr(state, "kanban_client", None),
+            getattr(state, "current_project_name", None),
+            list(getattr(state, "project_tasks", None) or []),
+        )
+    board = await manager.get_project_board(project_id)
+    if board is None:
+        return None, None, []
+    client, project_name = board
+    try:
+        tasks = list(await client.get_all_tasks() or [])
+    except Exception as e:  # noqa: BLE001 - a missing card list only costs the comment
+        logger.warning(f"Could not list tasks for project {project_id}: {e}")
+        tasks = []
+    return client, project_name, tasks
+
+
+async def give_opinion(
+    agent_id: str,
+    subject: str,
+    what: str,
+    state: Any,
+    why: str = "",
+    impact: str = "",
+    task_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Post an opinion about the project to the board.
+
+    An opinion is a marker other agents can read and corroborate: "the
+    farm is flooded", "this schema is wrong", "mobs at the north edge and
+    no walls". It need not be about the task the agent holds, which is
+    what ``log_decision`` cannot express. It is stored as a ``Decision``
+    with ``kind="assessment"`` and a normalised ``subject`` so that
+    ``query_project_history(..., "opinions")`` can count how many
+    distinct agents said the same thing.
+
+    Parameters
+    ----------
+    agent_id : str
+        The agent giving the opinion.
+    subject : str
+        What the opinion is about, as a short slug (``farm.flooded``,
+        ``schema.users``). Normalised by ``normalize_subject``.
+    what : str
+        The assessment itself.
+    state : Any
+        Marcus server state instance.
+    why : str, optional
+        What the agent saw that led to it.
+    impact : str, optional
+        What it affects.
+    task_id : Optional[str], optional
+        The task the opinion relates to, if any. Without it the opinion
+        is project-level and its board comment lands on the About card.
+
+    Returns
+    -------
+    Dict[str, Any]
+        ``success``, ``decision_id``, the canonical ``subject``, ``kind``
+        and ``task_id``; or ``success=False`` with ``error``.
+    """
+    try:
+        if not getattr(state, "context", None):
+            return {"success": False, "error": "Context system not enabled"}
+
+        canonical = normalize_subject(subject or "")
+        if not canonical:
+            return {
+                "success": False,
+                "error": (
+                    "subject is required: a short slug naming what the "
+                    "opinion is about, for example farm.flooded or "
+                    "schema.users"
+                ),
+            }
+        why = why.strip() if why and why.strip() else "Not specified"
+        impact = impact.strip() if impact and impact.strip() else "Not specified"
+
+        # A task-less opinion is readable only through its project stamp,
+        # so it is refused when the agent is not registered rather than
+        # written where no reader will ever find it.
+        project_id = project_for_agent(agent_id, state)
+        if project_id is None and task_id is None:
+            return {
+                "success": False,
+                "error": (
+                    "no project to record a project-level opinion against: "
+                    f"agent {agent_id} is not registered. Call register_agent "
+                    "with a project_id first, or pass task_id for an opinion "
+                    "about a task."
+                ),
+            }
+
+        logged_decision = await state.context.log_decision(
+            agent_id=agent_id,
+            task_id=task_id,
+            what=what,
+            why=why,
+            impact=impact,
+            subject=canonical,
+            kind="assessment",
+            project_id=project_id,
+        )
+
+        # Record first: the history registry is what the opinions read
+        # serves from, so it must be written before any board is touched.
+        # A board outage (or a project whose client cannot connect) may
+        # cost the comment, never the opinion (Codex P2 on PR #800).
+        if hasattr(state, "events") and state.events:
+            await state.events.publish_nowait(
+                "opinion_logged", agent_id, logged_decision.to_dict()
+            )
+        if project_id is None:
+            # A task-scoped opinion from an unregistered agent: refused
+            # above when there is no task, allowed here, but there is no
+            # project to file it under. It stays on the task and in the
+            # event stream rather than being written somewhere a reader
+            # would never look (#805 removed the active-project default
+            # that used to absorb this case silently).
+            logger.warning(
+                "[#805] Opinion %s by unregistered agent %s has no project "
+                "to be filed under; it is recorded on its task but not in "
+                "any project's history.",
+                logged_decision.decision_id,
+                agent_id,
+            )
+        else:
+            await _persist_decision_to_history(
+                logged_decision, state, project_id=project_id
+            )
+
+        # Keep the opinion visible to a human watching the board: on the
+        # task when there is one, else on the project's About card, and
+        # always on the board of the project the opinion belongs to.
+        try:
+            board_client, board_name, board_tasks = await _board_for_opinion(
+                state, project_id
+            )
+        except Exception as e:  # noqa: BLE001 - a board outage only costs the comment
+            logger.warning(
+                f"Could not resolve the board for project {project_id}; "
+                f"opinion recorded without a comment: {e}"
+            )
+            board_client, board_name, board_tasks = None, None, []
+        target_id = task_id or _about_card_id(board_tasks, board_name)
+        if board_client and target_id:
+            try:
+                comment = (
+                    f"💬 OPINION by {agent_id} on {canonical}\n"
+                    f"Assessment: {what}\n"
+                    f"Why: {why}\n"
+                    f"Impact: {impact}"
+                )
+                await board_client.add_comment(target_id, comment)
+            except Exception as e:
+                # The opinion is recorded either way
+                logger.warning(f"Failed to add kanban comment for opinion: {e}")
+        elif not target_id:
+            logger.debug(
+                "No task and no About card for opinion %s by %s; no board comment",
+                canonical,
+                agent_id,
+            )
+
+        return {
+            "success": True,
+            "decision_id": logged_decision.decision_id,
+            "subject": canonical,
+            "kind": "assessment",
+            "task_id": task_id,
+            "project_id": project_id,
+            "message": "Opinion recorded on the board",
         }
 
     except Exception as e:
@@ -180,16 +470,6 @@ async def get_task_context(task_id: str, state: Any) -> Dict[str, Any]:
             "project": project_name,
         },
     )
-
-    # Record in the active experiment if one is running (mirrors
-    # log_decision above). Without this, context_requests stays 0 and the
-    # runner's spawn-thrash detector cannot see a claimed agent pulling
-    # context as a sign of forward progress.
-    from src.experiments.live_experiment_monitor import get_active_monitor
-
-    _monitor = get_active_monitor()
-    if _monitor and _monitor.is_running:
-        _monitor.record_context_request(agent_id=agent_id, task_id=task_id)
 
     try:
         # Check if this is a subtask
@@ -253,12 +533,14 @@ async def get_task_context(task_id: str, state: Any) -> Dict[str, Any]:
 
                 return {"success": True, "context": context_dict}
 
-        # Issue #737: a verify task sees the claim and nothing else.
-        # Its context is the ``inputs`` the board wrote when the find
-        # task closed — never the dependency's evidence, reasoning, or
+        # Issue #737: a verifier sees the claim and nothing else. Its
+        # context is the ``inputs`` the board wrote when the checked
+        # card closed — never the dependency's evidence, reasoning, or
         # raw response — and it works without the Context system, so
         # the independence invariant cannot be eroded by context
-        # enrichment added elsewhere.
+        # enrichment added elsewhere. A card is a verifier because its
+        # project declares that its type verifies another (#941), not
+        # because of what the type is called.
         sor_task = next(
             (
                 t
@@ -267,12 +549,14 @@ async def get_task_context(task_id: str, state: Any) -> Dict[str, Any]:
             ),
             None,
         )
-        if sor_task is not None and sor_task.task_type == "verify":
+        if sor_task is not None and verified_task_type(
+            sor_task.task_type, state, getattr(sor_task, "project_id", None)
+        ):
             return {
                 "success": True,
                 "context": {
                     "is_subtask": False,
-                    "task_type": "verify",
+                    "task_type": sor_task.task_type,
                     "inputs": dict(sor_task.inputs or {}),
                 },
             }
@@ -1190,7 +1474,9 @@ async def _collect_sibling_subtask_context(
     return {"artifacts": sibling_artifacts, "decisions": sibling_decisions}
 
 
-async def _persist_decision_to_history(logged_decision: Any, state: Any) -> None:
+async def _persist_decision_to_history(
+    logged_decision: Any, state: Any, project_id: str
+) -> None:
     """
     Persist decision to project history for post-project analysis.
 
@@ -1203,19 +1489,45 @@ async def _persist_decision_to_history(logged_decision: Any, state: Any) -> None
         The decision from the Context system
     state : Any
         Marcus server state
+    project_id : str
+        The project to record under, resolved by the caller from the
+        agent's registration. There is deliberately no default; a
+        task-less opinion is filed where its readers will look.
 
     Notes
     -----
     Fails gracefully - errors are logged but don't interrupt the main flow.
     """
     try:
-        # Get project info from state
-        if not hasattr(state, "current_project_id") or not state.current_project_id:
-            logger.debug("No active project - skipping project history persistence")
-            return
-
-        project_id = state.current_project_id
-        project_name = getattr(state, "current_project_name", project_id)
+        # No fallback to the server's active project (#805). Silently
+        # inheriting it is what filed decisions under the wrong project,
+        # and a missing project is a caller's mistake rather than a
+        # runtime condition, so callers name it or do not call.
+        #
+        # Codex P2 on PR #813: ``state.current_project_name`` is the
+        # SERVER's active project's name, not necessarily ``project_id``'s
+        # (the agent's own project, resolved by the caller) — on a
+        # multi-project server the two can differ. If ``project_id`` has
+        # no existing history file yet, ``append_decision`` initializes it
+        # with whatever name is passed here, so combining the agent's
+        # project id with the active project's name would permanently
+        # stamp the wrong name (or ``None``) onto that history snapshot.
+        # Resolve the name from the SAME project id instead.
+        project_name = project_id
+        registry = getattr(state, "project_registry", None)
+        if registry is not None:
+            try:
+                project_config = await registry.get_project(project_id)
+                if project_config is not None:
+                    project_name = project_config.name
+            except Exception as registry_err:  # noqa: BLE001 - degrade to the id
+                logger.warning(
+                    "[#813] Could not resolve project %s's name from the "
+                    "registry (%s); filing its history under the id "
+                    "itself rather than guessing another project's name.",
+                    project_id,
+                    registry_err,
+                )
 
         # Initialize project history persistence if not already done
         if not hasattr(state, "project_history_persistence"):
@@ -1250,6 +1562,8 @@ async def _persist_decision_to_history(logged_decision: Any, state: Any) -> None
             confidence=0.8,  # Default confidence
             kanban_comment_url=kanban_comment_url,
             project_id=project_id,
+            subject=getattr(logged_decision, "subject", None),
+            kind=getattr(logged_decision, "kind", "decision"),
         )
 
         # Persist to project history

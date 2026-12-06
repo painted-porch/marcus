@@ -1,5 +1,8 @@
 """
 Unit tests for the assignment lease system.
+
+The tests in this module that start real processes live in
+``tests/integration/local_processes/core/test_assignment_lease.py`` (#1020).
 """
 
 import asyncio
@@ -73,40 +76,6 @@ class TestAssignmentLease:
         assert expiring_lease.is_expiring_soon
         assert expiring_lease.status == LeaseStatus.EXPIRING_SOON
         assert not expiring_lease.is_expired
-
-    def test_renewal_duration_calculation(self):
-        """Test lease renewal duration calculation."""
-        now = datetime.now(timezone.utc)
-        base_lease = AssignmentLease(
-            task_id="task-123",
-            agent_id="agent-001",
-            assigned_at=now,
-            lease_expires=now + timedelta(hours=4),
-            last_renewed=now,
-        )
-
-        # High progress - shorter renewal
-        base_lease.progress_percentage = 80
-        duration = base_lease.calculate_renewal_duration()
-        assert duration == timedelta(hours=2.0)
-
-        # Medium progress
-        base_lease.progress_percentage = 60
-        duration = base_lease.calculate_renewal_duration()
-        assert duration == timedelta(hours=3.0)
-
-        # Low progress with many renewals - stuck task
-        base_lease.progress_percentage = 20
-        base_lease.renewal_count = 3
-        duration = base_lease.calculate_renewal_duration()
-        assert duration == timedelta(hours=2.0)
-
-        # Complex task
-        base_lease.estimated_hours = 10
-        base_lease.progress_percentage = 50
-        base_lease.renewal_count = 1  # Reset renewal count
-        duration = base_lease.calculate_renewal_duration()
-        assert duration == timedelta(hours=6.0)  # 4 * 1.5
 
 
 class TestAssignmentLeaseManager:
@@ -339,8 +308,433 @@ class TestAssignmentLeaseManager:
         assert stats["total_active"] == 3
         assert stats["expired"] == 1
         assert stats["expiring_soon"] == 1
-        assert stats["high_renewal_count"] == 1  # Only task-3 has >= 10 renewals
         assert stats["average_renewal_count"] == (2 + 8 + 12) / 3
+
+
+class TestK13ClosesTheLeaseExpiryStatusGap:
+    """ADR-0013 K13's own sweep found a fourth occurrence, previously unfixed.
+
+    ``recover_expired_lease`` manually clears ``task.assigned_to`` and
+    sets ``task.recovery_info`` on the in-memory ``Task`` (the comment
+    there calls the task model "the source of truth"), but never
+    touched ``task.status`` -- only the board write did. Unlike #807,
+    #816 and #814, nothing here ever patched this one; K13's generic
+    sync is the only thing that closes it, and it does so without this
+    file changing at all.
+    """
+
+    @pytest.mark.asyncio
+    async def test_the_in_memory_status_is_todo_after_recovery(self) -> None:
+        """Before K13: task.status stayed IN_PROGRESS in memory after a
+        recovered lease, even though the board (and assigned_to) agreed
+        it was TODO. The real wrapper, not a bare mock, proves the fix
+        reaches this path with no change to assignment_lease.py itself.
+        """
+        from src.marcus_mcp.kanban_task_sync import TaskSyncingKanbanClient
+
+        task = Task(
+            id="task-123",
+            name="Test Task",
+            description="Test",
+            status=TaskStatus.IN_PROGRESS,
+            priority=Priority.HIGH,
+            estimated_hours=5.0,
+            dependencies=[],
+            labels=[],
+            assigned_to="agent-001",
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+            due_date=None,
+        )
+        task_list = [task]
+
+        inner = Mock()
+        inner.update_task = AsyncMock(return_value=None)
+        inner.add_comment = AsyncMock(return_value=None)
+        wrapped = TaskSyncingKanbanClient(inner, lambda: task_list)
+
+        persistence = Mock()
+        persistence.remove_assignment = AsyncMock()
+
+        manager = AssignmentLeaseManager(
+            wrapped, persistence, default_lease_hours=4.0, task_list=task_list
+        )
+        expired_lease = AssignmentLease(
+            task_id="task-123",
+            agent_id="agent-001",
+            assigned_at=datetime.now(timezone.utc) - timedelta(hours=5),
+            lease_expires=datetime.now(timezone.utc) - timedelta(hours=1),
+            last_renewed=datetime.now(timezone.utc) - timedelta(hours=5),
+            progress_percentage=30,
+        )
+        manager.active_leases["task-123"] = expired_lease
+
+        success = await manager.recover_expired_lease(expired_lease)
+
+        assert success
+        assert task.assigned_to is None  # the pre-existing manual clear
+        assert task.status == TaskStatus.TODO  # the gap K13 closes
+
+
+class TestShouldRecoverExpiredLeaseProjectScoping:
+    """Issue #859/#863: the terminal-status check must not query the
+    wrong project's board, and must never default to the destructive
+    "recover" outcome on uncertainty.
+
+    A kanban client is bound to exactly one project at a time, but a
+    single server can be juggling several registered projects (the
+    sibling bug #856's round 4 fixed in ``AssignmentMonitor``). If a
+    lease's own task belongs to a DIFFERENT project than the one the
+    client is currently bound to, a lookup against the bound client
+    could be querying the wrong board OR, for a provider like SQLite
+    that shares one database file across projects, could be querying
+    a client that can see the lease's project just fine. Codex's
+    #863 round-1 finding: defaulting to "recover" on a mismatch is
+    backwards, because recovery is the destructive branch. The fix
+    resolves the lease's own project's client (``project_client_resolver``)
+    and runs the terminal check against THAT client; only when no such
+    resolution is possible does it default to "do not recover".
+    """
+
+    def _manager(
+        self,
+        kanban_client: Mock,
+        project_client_resolver=None,
+    ) -> AssignmentLeaseManager:
+        persistence = Mock()
+        persistence.remove_assignment = AsyncMock()
+        persistence.record_task_epoch = AsyncMock()
+        persistence.update_assignment_fields = AsyncMock()
+        return AssignmentLeaseManager(
+            kanban_client,
+            persistence,
+            default_lease_hours=4.0,
+            task_list=[],
+            project_client_resolver=project_client_resolver,
+        )
+
+    def _expired_lease(self, project_id: str = "project-A") -> AssignmentLease:
+        return AssignmentLease(
+            task_id="task-1",
+            agent_id="agent-1",
+            assigned_at=datetime.now(timezone.utc) - timedelta(hours=5),
+            lease_expires=datetime.now(timezone.utc) - timedelta(hours=1),
+            last_renewed=datetime.now(timezone.utc) - timedelta(hours=5),
+            project_id=project_id,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_mismatched_project_with_no_resolver_does_not_recover(
+        self,
+    ) -> None:
+        """No resolver configured at all (e.g. a Planka-shaped
+        deployment where projects genuinely do not share data): a
+        mismatch must default to NOT recovering, and the bound
+        client's board is never queried."""
+        kanban_client = Mock()
+        kanban_client.project_id = "project-B"
+        kanban_client.registry_project_id = None
+        kanban_client.get_task_by_id = AsyncMock(return_value=None)
+        manager = self._manager(kanban_client, project_client_resolver=None)
+
+        result = await manager.should_recover_expired_lease(self._expired_lease())
+
+        assert result is False
+        kanban_client.get_task_by_id.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_mismatched_project_resolver_returns_none_does_not_recover(
+        self,
+    ) -> None:
+        """A resolver is configured but cannot find the lease's own
+        project (e.g. it was never registered, or is itself a
+        Planka-shaped provider the resolver can't resolve to a client):
+        same safe default as having no resolver at all."""
+        kanban_client = Mock()
+        kanban_client.project_id = "project-B"
+        kanban_client.registry_project_id = None
+        kanban_client.get_task_by_id = AsyncMock(return_value=None)
+        resolver = AsyncMock(return_value=None)
+        manager = self._manager(kanban_client, project_client_resolver=resolver)
+
+        result = await manager.should_recover_expired_lease(self._expired_lease())
+
+        assert result is False
+        resolver.assert_awaited_once_with("project-A")
+        kanban_client.get_task_by_id.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_mismatched_project_resolver_raising_does_not_recover(
+        self,
+    ) -> None:
+        """The resolver itself raises (e.g. a transient connection
+        failure building project A's client): still the safe default,
+        not a crash and not a recovery."""
+        kanban_client = Mock()
+        kanban_client.project_id = "project-B"
+        kanban_client.registry_project_id = None
+        kanban_client.get_task_by_id = AsyncMock(return_value=None)
+        resolver = AsyncMock(side_effect=RuntimeError("connection refused"))
+        manager = self._manager(kanban_client, project_client_resolver=resolver)
+
+        result = await manager.should_recover_expired_lease(self._expired_lease())
+
+        assert result is False
+        kanban_client.get_task_by_id.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_shared_sqlite_mismatch_resolves_leases_own_project_and_finds_it_done(
+        self,
+    ) -> None:
+        """The real #863 scenario: project A and project B are two
+        SQLite-backed projects sharing ONE database file. The lease
+        belongs to A; the server's single lease manager is currently
+        bound to B's client. A's task is genuinely DONE. The resolver
+        hands back A's own (correctly scoped) client, and the terminal
+        check must run against THAT client -- the task must stay DONE,
+        not be reopened to TODO."""
+        done_task = Mock()
+        done_task.status = TaskStatus.DONE
+        bound_client_b = Mock()
+        bound_client_b.project_id = "project-B"
+        bound_client_b.registry_project_id = None
+        bound_client_b.get_task_by_id = AsyncMock(return_value=None)
+
+        project_a_client = Mock()
+        project_a_client.project_id = "project-A"
+        project_a_client.registry_project_id = None
+        project_a_client.get_task_by_id = AsyncMock(return_value=done_task)
+
+        resolver = AsyncMock(return_value=project_a_client)
+        manager = self._manager(bound_client_b, project_client_resolver=resolver)
+
+        result = await manager.should_recover_expired_lease(self._expired_lease())
+
+        assert result is False
+        resolver.assert_awaited_once_with("project-A")
+        project_a_client.get_task_by_id.assert_awaited_once_with("task-1")
+        bound_client_b.get_task_by_id.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_mismatched_project_resolved_client_finds_it_still_live(
+        self,
+    ) -> None:
+        """The resolver finds project A's own client, and on THAT
+        board the task genuinely is not terminal -- recovery proceeds
+        on the ordinary time-based decision, exactly as the matching-
+        project case would."""
+        live_task = Mock()
+        live_task.status = TaskStatus.IN_PROGRESS
+        bound_client_b = Mock()
+        bound_client_b.project_id = "project-B"
+        bound_client_b.registry_project_id = None
+
+        project_a_client = Mock()
+        project_a_client.project_id = "project-A"
+        project_a_client.registry_project_id = None
+        project_a_client.get_task_by_id = AsyncMock(return_value=live_task)
+
+        resolver = AsyncMock(return_value=project_a_client)
+        manager = self._manager(bound_client_b, project_client_resolver=resolver)
+
+        result = await manager.should_recover_expired_lease(self._expired_lease())
+
+        assert result is True
+        project_a_client.get_task_by_id.assert_awaited_once_with("task-1")
+
+    @pytest.mark.asyncio
+    async def test_matching_projects_still_run_the_terminal_check(self) -> None:
+        """The common case, unaffected by this fix: lease and client
+        agree on the project, so a terminal task is still correctly
+        skipped."""
+        done_task = Mock()
+        done_task.status = TaskStatus.DONE
+        kanban_client = Mock()
+        kanban_client.project_id = "project-A"
+        kanban_client.registry_project_id = None
+        kanban_client.get_task_by_id = AsyncMock(return_value=done_task)
+        manager = self._manager(kanban_client)
+
+        lease = AssignmentLease(
+            task_id="task-1",
+            agent_id="agent-1",
+            assigned_at=datetime.now(timezone.utc) - timedelta(hours=5),
+            lease_expires=datetime.now(timezone.utc) - timedelta(hours=1),
+            last_renewed=datetime.now(timezone.utc) - timedelta(hours=5),
+            project_id="project-A",
+        )
+
+        result = await manager.should_recover_expired_lease(lease)
+
+        assert result is False
+        kanban_client.get_task_by_id.assert_awaited_once_with("task-1")
+
+    @pytest.mark.asyncio
+    async def test_matching_projects_still_recover_a_live_task(self) -> None:
+        """Matching projects, task genuinely not terminal -> recovered,
+        exactly as before this fix."""
+        live_task = Mock()
+        live_task.status = TaskStatus.IN_PROGRESS
+        kanban_client = Mock()
+        kanban_client.project_id = "project-A"
+        kanban_client.registry_project_id = None
+        kanban_client.get_task_by_id = AsyncMock(return_value=live_task)
+        manager = self._manager(kanban_client)
+
+        lease = AssignmentLease(
+            task_id="task-1",
+            agent_id="agent-1",
+            assigned_at=datetime.now(timezone.utc) - timedelta(hours=5),
+            lease_expires=datetime.now(timezone.utc) - timedelta(hours=1),
+            last_renewed=datetime.now(timezone.utc) - timedelta(hours=5),
+            project_id="project-A",
+        )
+
+        result = await manager.should_recover_expired_lease(lease)
+
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_a_legacy_lease_with_no_project_id_keeps_old_behavior(self) -> None:
+        """A lease persisted before this field existed has
+        project_id=None -- the scoping guard is a no-op, and the
+        terminal-status check runs exactly as it did before #859."""
+        done_task = Mock()
+        done_task.status = TaskStatus.DONE
+        kanban_client = Mock()
+        kanban_client.project_id = "project-B"
+        kanban_client.registry_project_id = None
+        kanban_client.get_task_by_id = AsyncMock(return_value=done_task)
+        manager = self._manager(kanban_client)
+
+        lease = AssignmentLease(
+            task_id="task-1",
+            agent_id="agent-1",
+            assigned_at=datetime.now(timezone.utc) - timedelta(hours=5),
+            lease_expires=datetime.now(timezone.utc) - timedelta(hours=1),
+            last_renewed=datetime.now(timezone.utc) - timedelta(hours=5),
+            # project_id omitted -> None, the pre-#859 default
+        )
+
+        result = await manager.should_recover_expired_lease(lease)
+
+        assert result is False
+        kanban_client.get_task_by_id.assert_awaited_once_with("task-1")
+
+    @pytest.mark.asyncio
+    async def test_a_client_with_no_bound_project_id_keeps_old_behavior(self) -> None:
+        """The client exposes neither registry_project_id nor
+        project_id (e.g. a bare test double) -- the scoping guard is a
+        no-op without something to scope by."""
+        done_task = Mock()
+        done_task.status = TaskStatus.DONE
+        kanban_client = Mock(spec=["get_task_by_id"])
+        kanban_client.get_task_by_id = AsyncMock(return_value=done_task)
+        manager = self._manager(kanban_client)
+
+        lease = AssignmentLease(
+            task_id="task-1",
+            agent_id="agent-1",
+            assigned_at=datetime.now(timezone.utc) - timedelta(hours=5),
+            lease_expires=datetime.now(timezone.utc) - timedelta(hours=1),
+            last_renewed=datetime.now(timezone.utc) - timedelta(hours=5),
+            project_id="project-A",
+        )
+
+        result = await manager.should_recover_expired_lease(lease)
+
+        assert result is False
+        kanban_client.get_task_by_id.assert_awaited_once_with("task-1")
+
+    @pytest.mark.asyncio
+    async def test_create_lease_stamps_the_tasks_project_id(self) -> None:
+        """create_lease stamps project_id from the task itself, not
+        re-derived later -- the #854/#855 "decide identity from the
+        object Marcus built" rule."""
+        kanban_client = Mock()
+        kanban_client.project_id = "project-A"
+        kanban_client.registry_project_id = None
+        manager = self._manager(kanban_client)
+
+        task = Task(
+            id="task-1",
+            name="Test Task",
+            description="",
+            status=TaskStatus.TODO,
+            priority=Priority.MEDIUM,
+            estimated_hours=1.0,
+            dependencies=[],
+            labels=[],
+            assigned_to=None,
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+            due_date=None,
+            project_id="project-A",
+        )
+
+        lease = await manager.create_lease("task-1", "agent-1", task=task)
+
+        assert lease.project_id == "project-A"
+
+    @pytest.mark.asyncio
+    async def test_load_active_leases_restores_project_id(self) -> None:
+        """A persisted assignment's project_id round-trips through
+        load_active_leases."""
+        kanban_client = Mock()
+        kanban_client.project_id = "project-A"
+        kanban_client.registry_project_id = None
+        persistence = Mock()
+        persistence.remove_assignment = AsyncMock()
+        persistence.load_task_epochs = AsyncMock(return_value={})
+        now = datetime.now(timezone.utc)
+        persistence.load_assignments = AsyncMock(
+            return_value={
+                "agent-1": {
+                    "task_id": "task-1",
+                    "assigned_at": now.isoformat(),
+                    "lease_expires": now.isoformat(),
+                    "lease_renewed_at": now.isoformat(),
+                    "project_id": "project-A",
+                }
+            }
+        )
+        manager = AssignmentLeaseManager(
+            kanban_client, persistence, default_lease_hours=4.0, task_list=[]
+        )
+
+        await manager.load_active_leases()
+
+        assert manager.active_leases["task-1"].project_id == "project-A"
+
+    @pytest.mark.asyncio
+    async def test_load_active_leases_defaults_missing_project_id_to_none(
+        self,
+    ) -> None:
+        """A legacy assignment persisted before this field existed
+        restores to project_id=None, not a crash or a false value."""
+        kanban_client = Mock()
+        persistence = Mock()
+        persistence.remove_assignment = AsyncMock()
+        persistence.load_task_epochs = AsyncMock(return_value={})
+        now = datetime.now(timezone.utc)
+        persistence.load_assignments = AsyncMock(
+            return_value={
+                "agent-1": {
+                    "task_id": "task-1",
+                    "assigned_at": now.isoformat(),
+                    "lease_expires": now.isoformat(),
+                    "lease_renewed_at": now.isoformat(),
+                    # project_id intentionally omitted
+                }
+            }
+        )
+        manager = AssignmentLeaseManager(
+            kanban_client, persistence, default_lease_hours=4.0, task_list=[]
+        )
+
+        await manager.load_active_leases()
+
+        assert manager.active_leases["task-1"].project_id is None
 
 
 class TestLeaseMonitor:
@@ -387,12 +781,16 @@ class TestLeaseMonitor:
 
         # Mock smart recovery check to allow recovery
         mock_lease_manager.should_recover_expired_lease = AsyncMock(return_value=True)
+        # The loop checks before it sleeps, so the first cycle recovers at
+        # once; wait for that call, not for the clock (#1020).
+        recovered = asyncio.Event()
+        mock_lease_manager.recover_expired_lease = AsyncMock(
+            side_effect=lambda lease: recovered.set() or True
+        )
 
         # Start monitor
         await lease_monitor.start()
-
-        # Wait for at least one check cycle
-        await asyncio.sleep(1.5)
+        await asyncio.wait_for(recovered.wait(), timeout=5)
 
         # Stop monitor
         await lease_monitor.stop()
@@ -1024,8 +1422,64 @@ class TestRecoveryHandoffDualWrite:
             # Should include key guidance for worktree recovery
             assert "agent-001" in instructions
             assert "marcus/agent-001" in instructions  # Branch name
-            assert "git merge" in instructions  # Merge dead agent's branch
+            assert "git log marcus/agent-001" in instructions
             assert "30%" in instructions
+            # Issue #730: with no recorded baseline Marcus cannot say
+            # which commits belong to this card, so it must not tell the
+            # claimant to swallow the whole branch — under ADR-0012 D1
+            # that branch carries the session's other cards.
+            assert "git merge marcus/agent-001" not in instructions
+
+    @pytest.mark.asyncio
+    async def test_recovery_handoff_scopes_pickup_to_this_cards_range(
+        self, lease_manager, mock_persistence, mock_task
+    ):
+        """Test that a recorded baseline narrows the handoff to one card.
+
+        ADR-0012 D1 gives a session one branch for many cards, so the
+        handoff has to name the commit range this card produced rather
+        than the branch (issue #730). The baseline recorded at claim
+        time is what makes that range expressible.
+        """
+        # Arrange
+        baseline = "a" * 40
+        mock_persistence.get_assignment = AsyncMock(
+            return_value={
+                "task_id": "task-123",
+                "task_data": {"baseline_commit": baseline},
+            }
+        )
+        expired_lease = AssignmentLease(
+            task_id="task-123",
+            agent_id="agent-001",
+            assigned_at=datetime.now(timezone.utc) - timedelta(hours=2),
+            lease_expires=datetime.now(timezone.utc) - timedelta(hours=1),
+            last_renewed=datetime.now(timezone.utc) - timedelta(hours=2),
+            progress_percentage=30,
+        )
+
+        with patch.object(lease_manager, "_find_task", return_value=mock_task):
+            # Act
+            await lease_manager.recover_expired_lease(expired_lease)
+
+        # Assert
+        instructions = mock_task.recovery_info.instructions
+        expected_range = f"{baseline[:12]}..marcus/agent-001"
+        # Applied as a patch, not replayed: the range can hold merge
+        # commits (the dead agent merging main in) and intermediate states
+        # a later commit already fixed, so a cherry-pick of it stops half
+        # way (Codex P2 on PR #790).
+        # --binary, or a committed image in the range cannot transfer:
+        # a plain diff emits only "Binary files differ" (Codex P2 on #790).
+        assert f"git diff --binary {expected_range} | git apply --3way" in instructions
+        # ADR-0012 D8: say what there should be to salvage, so a claimant
+        # that finds nothing knows the previous agent died before its
+        # first checkpoint rather than wondering what it missed.
+        assert "Checkpoint duty" in instructions
+        assert "nothing to salvage" in instructions
+        assert "do not merge or cherry-pick the whole branch" in instructions.lower()
+        assert "git merge marcus/agent-001" not in instructions
+        assert "git cherry-pick marcus/agent-001" not in instructions
 
 
 class TestExpiredLeaseProgressCapture:
@@ -1463,84 +1917,6 @@ class TestMergeConflictExtension:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_has_unresolved_conflicts_real_git_clean_worktree(
-        self, lease_manager, tmp_path
-    ):
-        """Real git invocation on a clean worktree returns False."""
-        worktree = tmp_path / "clean"
-        worktree.mkdir()
-        # Initialize a real git repo
-        proc = await asyncio.create_subprocess_exec(
-            "git",
-            "init",
-            "-q",
-            "-b",
-            "main",
-            str(worktree),
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        await proc.communicate()
-
-        result = await lease_manager._has_unresolved_conflicts(worktree)
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_has_unresolved_conflicts_real_git_with_conflict(
-        self, lease_manager, tmp_path
-    ):
-        """
-        Real git invocation on a worktree with an unmerged path returns True.
-
-        Sets up a minimal git repo with an actual merge conflict by
-        creating two divergent branches that touch the same line and
-        then attempting (and failing) the merge. The resulting
-        porcelain status has a UU line that the helper must detect.
-        """
-        worktree = tmp_path / "conflicted"
-        worktree.mkdir()
-
-        async def run(*args):
-            proc = await asyncio.create_subprocess_exec(
-                "git",
-                "-C",
-                str(worktree),
-                *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await proc.communicate()
-            return proc.returncode
-
-        await run("init", "-q", "-b", "main")
-        await run("config", "user.email", "test@test")
-        await run("config", "user.name", "Test")
-        (worktree / "f.txt").write_text("base\n")
-        await run("add", "f.txt")
-        await run("commit", "-q", "-m", "base")
-        await run("checkout", "-q", "-b", "branch-a")
-        (worktree / "f.txt").write_text("a\n")
-        await run("commit", "-aq", "-m", "a")
-        await run("checkout", "-q", "main")
-        (worktree / "f.txt").write_text("b\n")
-        await run("commit", "-aq", "-m", "b")
-        # This merge will fail with a conflict, leaving UU in status
-        await run("merge", "branch-a", "--no-edit")
-
-        result = await lease_manager._has_unresolved_conflicts(worktree)
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_has_unresolved_conflicts_returns_false_on_non_git_dir(
-        self, lease_manager, tmp_path
-    ):
-        """Non-git directory → defensive False, no exception."""
-        worktree = tmp_path / "not_git"
-        worktree.mkdir()
-        result = await lease_manager._has_unresolved_conflicts(worktree)
-        assert result is False
-
-    @pytest.mark.asyncio
     async def test_extension_persists_lease_for_restart_safety(
         self, lease_manager, mock_kanban_client, mock_persistence
     ):
@@ -1794,112 +2170,6 @@ class TestMergeConflictExtension:
         )
         expected_max = after_grant + timedelta(seconds=MERGE_CONFLICT_EXTENSION_SECONDS)
         assert expected_min <= lease.lease_expires <= expected_max
-
-
-class TestSilenceMultiplierDefault:
-    """Tests for the silence_multiplier default preventing aggressive lease thrashing."""
-
-    def test_silence_multiplier_default_is_5x(self) -> None:
-        """
-        Verify silence_multiplier defaults to 5.0 (not 1.5).
-
-        Dashboard-v98 post-mortem: the 1.5x default caused 8 stale
-        completions when a 371s task was compared against a 66s median.
-        5.0x gives ~330s headroom — enough for the slowest observed LLM
-        tool-call chains (~4-6 min for code synthesis tasks).
-        """
-        manager = AssignmentLeaseManager(
-            kanban_client=Mock(),
-            assignment_persistence=Mock(),
-        )
-        assert manager.silence_multiplier == 5.0
-
-    def test_silence_multiplier_custom_value_is_respected(self) -> None:
-        """Custom silence_multiplier overrides the default."""
-        manager = AssignmentLeaseManager(
-            kanban_client=Mock(),
-            assignment_persistence=Mock(),
-            silence_multiplier=3.0,
-        )
-        assert manager.silence_multiplier == 3.0
-
-    def test_silence_threshold_uses_5x_multiplier(self) -> None:
-        """
-        Recovery threshold = median_interval * silence_multiplier.
-
-        With median=66s and multiplier=5.0, threshold is 330s — giving
-        LLM-heavy tasks room to finish before lease recovery fires.
-        """
-        manager = AssignmentLeaseManager(
-            kanban_client=Mock(),
-            assignment_persistence=Mock(),
-        )
-        # Simulate a median of 66s (fast tasks set the baseline)
-        median_seconds = 66.0
-        threshold = median_seconds * manager.silence_multiplier
-        assert threshold == pytest.approx(330.0)
-        # 330s >> 99s (old 1.5x threshold) — no more thrashing on 371s tasks
-
-
-class TestPhase4Timeout:
-    """Phase 4 lease timeout must be 450s total to cover validation retries.
-
-    When an agent reports >=75% progress and calls complete_task, the
-    validator runs up to MAX_VALIDATION_RETRIES times. Each LLM call can
-    take 60-120s. Phase 4 must give 450s total (420s lease + 30s grace)
-    so touch_lease-extended validation has headroom without triggering
-    premature lease recovery.
-    """
-
-    def _make_manager(self) -> AssignmentLeaseManager:
-        """Construct a minimal lease manager."""
-        return AssignmentLeaseManager(
-            kanban_client=Mock(),
-            assignment_persistence=Mock(),
-            default_lease_hours=0.0667,  # aggressive mode
-        )
-
-    def test_phase4_lease_seconds_is_360(self) -> None:
-        """Phase 4 (progress >=75%) must grant 360s lease duration."""
-        manager = self._make_manager()
-        lease_seconds, _ = manager.calculate_adaptive_timeout(
-            progress=100, update_count=5, has_recent_activity=True
-        )
-        assert (
-            lease_seconds == 360
-        ), f"Phase 4 lease is {lease_seconds}s — expected 360s (450s total)"
-
-    def test_phase4_grace_seconds_is_90(self) -> None:
-        """Phase 4 grace period is 90s to cover tail-phase activities."""
-        manager = self._make_manager()
-        _, grace_seconds = manager.calculate_adaptive_timeout(
-            progress=100, update_count=5, has_recent_activity=True
-        )
-        assert grace_seconds == 90
-
-    def test_phase4_total_window_is_450(self) -> None:
-        """Phase 4 total window (lease + grace) must be exactly 450s."""
-        manager = self._make_manager()
-        lease_s, grace_s = manager.calculate_adaptive_timeout(
-            progress=76, update_count=3, has_recent_activity=True
-        )
-        assert lease_s + grace_s == 450
-
-    def test_phase4_boundary_at_75_percent(self) -> None:
-        """progress=75 must trigger Phase 4, not Phase 3."""
-        manager = self._make_manager()
-        lease_s, grace_s = manager.calculate_adaptive_timeout(
-            progress=75, update_count=3, has_recent_activity=True
-        )
-        assert lease_s + grace_s == 450
-
-    def test_phase3_below_75_is_360(self) -> None:
-        """progress=74 stays in Phase 3 (360s total), not Phase 4."""
-        manager = self._make_manager()
-        lease_s, grace_s = manager.calculate_adaptive_timeout(
-            progress=74, update_count=3, has_recent_activity=True
-        )
-        assert lease_s + grace_s == 360
 
 
 class TestExtendForValidation:

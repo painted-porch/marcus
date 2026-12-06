@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 
 from src.core.assignment_persistence import AssignmentPersistence
 from src.core.assignment_reconciliation import AssignmentReconciler
+from src.core.kanban_project_scope import bound_project_id as _bound_project_id
 from src.core.models import Task, TaskStatus
 from src.integrations.kanban_interface import KanbanInterface
 
@@ -105,10 +106,36 @@ class AssignmentMonitor:
 
             task_map = {task.id: task for task in all_tasks}
 
+            # Issue #856 round 4: ``self.persistence`` is the server-wide
+            # assignment store, not scoped to one project, but
+            # ``self.kanban_client`` is bound to exactly one project's
+            # board at a time. Switching the active project (a fresh
+            # client for project B, round 1's fix) made every OTHER
+            # project's still-valid assignments look "missing" here,
+            # because they simply don't appear on B's board. An
+            # assignment can only be "missing" relative to its OWN
+            # project's board -- never a board that isn't its own.
+            bound_project_id = _bound_project_id(self.kanban_client)
+
             reversions_detected = []
 
             for worker_id, assignment in list(assignments.items()):
                 task_id = assignment["task_id"]
+                assignment_project_id = (assignment.get("task_data") or {}).get(
+                    "project_id"
+                )
+                if (
+                    bound_project_id is not None
+                    and assignment_project_id is not None
+                    and assignment_project_id != bound_project_id
+                ):
+                    # Belongs to a different project than the one this
+                    # monitor is currently bound to -- leave it alone
+                    # this cycle. (An assignment made before this field
+                    # existed has no project_id recorded and falls
+                    # through to the pre-existing, unscoped check below,
+                    # unchanged.)
+                    continue
 
                 # Check if task still exists
                 if task_id not in task_map:
@@ -174,6 +201,13 @@ class AssignmentMonitor:
         # Case 4: Task blocked but no longer assigned
         if task.status == TaskStatus.BLOCKED and not task.assigned_to:
             logger.info(f"Task {task_id} blocked and unassigned")
+            return True
+
+        # Case 5: Task declined but no longer assigned (ADR-0013 K5,
+        # Codex round-6 sweep on PR #834 -- the same unassigned-terminal
+        # shape Case 4 already covers for BLOCKED).
+        if task.status == TaskStatus.DECLINED and not task.assigned_to:
+            logger.info(f"Task {task_id} declined and unassigned")
             return True
 
         return False

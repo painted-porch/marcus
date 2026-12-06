@@ -14,9 +14,22 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Awaitable,
+    Callable,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+)
 
 from src.core.memory import AgentProfile, TaskOutcome
+
+if TYPE_CHECKING:
+    from src.core.models import Task
+from src.core.paths import marcus_db_path, marcus_logs_dir, marcus_state_dir
 from src.core.project_history import (
     ArtifactMetadata,
     Decision,
@@ -25,6 +38,13 @@ from src.core.project_history import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Reads one project's board: its cards, or ``None`` when the project cannot
+#: be opened (issue #1024).
+BoardReader = Callable[[str], Awaitable[Optional[List["Task"]]]]
+
+#: Reads the ids of the agents registered to one project (issue #1024).
+RosterReader = Callable[[str], Iterable[str]]
 
 
 @dataclass
@@ -238,7 +258,12 @@ class ProjectHistoryAggregator:
     - Caching for performance (60s TTL like Cato)
     """
 
-    def __init__(self, marcus_root: Optional[Path] = None):
+    def __init__(
+        self,
+        marcus_root: Optional[Path] = None,
+        board: Optional[BoardReader] = None,
+        roster: Optional[RosterReader] = None,
+    ):
         """
         Initialize the aggregator.
 
@@ -247,18 +272,51 @@ class ProjectHistoryAggregator:
         marcus_root : Optional[Path]
             Root directory of MARCUS installation. If None, auto-detects
             repository root to match ProjectHistoryPersistence.
+        board : Optional[BoardReader]
+            Reads a project's cards. When it returns cards, they are the
+            project's tasks, with the board's own status words, and every
+            other source is attached to them (issue #1024). Without it, or
+            when it returns ``None``, tasks are built from the other
+            sources, as before.
+        roster : Optional[RosterReader]
+            Reads the ids of the agents registered to a project; each has
+            an agent history, worked or not (issue #1024).
         """
+        self._board = board
+        self._roster = roster
+        explicit_root = marcus_root is not None
         if marcus_root is None:
-            # Auto-detect Marcus root to match ProjectHistoryPersistence default
             marcus_root = Path(__file__).parent.parent.parent
 
         self.marcus_root = marcus_root
-        self.history_persistence = ProjectHistoryPersistence(marcus_root)
-        self.logs_dir = marcus_root / "logs"
-        self.state_dir = marcus_root / "data" / "marcus_state"
+        # The history store is DATA, so it follows MARCUS_DATA_DIR unless a
+        # caller passed a root on purpose. Passing the auto-detected
+        # checkout here would hand ProjectHistoryPersistence an "explicit"
+        # root and send reads to <checkout>/data while the writers in
+        # tools/context.py and tools/attachment.py use the relocated
+        # store, so every history query would come back empty or stale
+        # (Codex P1 on PR #801).
+        self.history_persistence = ProjectHistoryPersistence(
+            marcus_root if explicit_root else None
+        )
+        # The logs are under the data directory (issue #1024); an explicit
+        # root keeps its own ``logs/``, the layout of an older checkout.
+        self.logs_dir = marcus_root / "logs" if explicit_root else marcus_logs_dir()
+        # Reads and writes of marcus.db go through one attribute, so they
+        # cannot drift apart from history_persistence above (#792).
+        self.db_path = (
+            marcus_root / "data" / "marcus.db" if explicit_root else marcus_db_path()
+        )
+        self.state_dir = (
+            marcus_root / "data" / "marcus_state"
+            if explicit_root
+            else marcus_state_dir() / "marcus_state"
+        )
 
         # Simple in-memory cache (60s TTL)
-        self._cache: dict[str, tuple[ProjectHistory, datetime]] = {}
+        # Keyed on the project AND every parameter that changes the
+        # result, so one request is never served another's history (#881).
+        self._cache: dict[tuple[Any, ...], tuple[ProjectHistory, datetime]] = {}
         self._cache_ttl = 60  # seconds
 
     async def aggregate_project(
@@ -270,6 +328,7 @@ class ProjectHistoryAggregator:
         decision_offset: int = 0,
         artifact_limit: int = 10000,
         artifact_offset: int = 0,
+        decision_kind: Optional[str] = None,
     ) -> ProjectHistory:
         """
         Aggregate all historical data for a project with pagination.
@@ -296,9 +355,23 @@ class ProjectHistoryAggregator:
         ProjectHistory
             Unified data structure with all project execution data
         """
-        # Check cache
-        if project_id in self._cache:
-            cached_history, cached_at = self._cache[project_id]
+        # Check cache. The key carries every parameter that changes the
+        # result: it used to be the project alone, so one page's history
+        # was served for another page's request, and with a kind filter
+        # that staleness would hand a caller opinions labelled as the
+        # crew's decisions (#881).
+        cache_key = (
+            project_id,
+            include_conversations,
+            include_kanban,
+            decision_limit,
+            decision_offset,
+            artifact_limit,
+            artifact_offset,
+            decision_kind,
+        )
+        if cache_key in self._cache:
+            cached_history, cached_at = self._cache[cache_key]
             now = datetime.now(timezone.utc)
             age = (now - cached_at).total_seconds()
             if age < self._cache_ttl:
@@ -307,7 +380,10 @@ class ProjectHistoryAggregator:
 
         # Load new persistent registries with pagination
         decisions = await self.history_persistence.load_decisions(
-            project_id, limit=decision_limit, offset=decision_offset
+            project_id,
+            limit=decision_limit,
+            offset=decision_offset,
+            kind=decision_kind,
         )
         artifacts = await self.history_persistence.load_artifacts(
             project_id, limit=artifact_limit, offset=artifact_offset
@@ -344,12 +420,17 @@ class ProjectHistoryAggregator:
         outcomes = await self._load_task_outcomes(project_id)
         agent_profiles = await self._load_agent_profiles(project_id)
         task_metadata = await self._load_task_metadata(project_id)
+        board_tasks = await self._read_board(project_id)
+        roster = self._read_roster(project_id)
 
         # Extract task_ids from conversations to filter outcomes
         task_ids_in_project = set()
         for msg in conversations:
             if "task_id" in msg.metadata:
                 task_ids_in_project.add(str(msg.metadata["task_id"]))
+        # The board names the project's tasks outright (issue #1024).
+        if board_tasks is not None:
+            task_ids_in_project.update(str(t.id) for t in board_tasks)
 
         # Filter outcomes to only those with task_ids seen in conversations
         filtered_outcomes = [
@@ -366,6 +447,11 @@ class ProjectHistoryAggregator:
         for msg in conversations:
             if msg.agent_id:
                 agent_ids_in_project.add(msg.agent_id)
+        agent_ids_in_project.update(roster)
+        if board_tasks is not None:
+            agent_ids_in_project.update(
+                str(t.assigned_to) for t in board_tasks if t.assigned_to
+            )
 
         # Filter agent profiles to only those with agent_ids seen in conversations
         filtered_profiles = [
@@ -382,9 +468,15 @@ class ProjectHistoryAggregator:
             conversations,
             filtered_events,
             task_metadata,
+            board_tasks=board_tasks,
         )
         agents = self._build_agent_histories(
-            filtered_profiles, filtered_outcomes, decisions, artifacts
+            filtered_profiles,
+            filtered_outcomes,
+            decisions,
+            artifacts,
+            board_tasks=board_tasks,
+            roster=roster,
         )
         timeline = self._build_timeline(
             conversations, filtered_events, decisions, artifacts
@@ -403,9 +495,29 @@ class ProjectHistoryAggregator:
         )
 
         # Cache result
-        self._cache[project_id] = (history, datetime.now(timezone.utc))
+        self._cache[cache_key] = (history, datetime.now(timezone.utc))
 
         return history
+
+    async def _read_board(self, project_id: str) -> Optional[List["Task"]]:
+        """Return the project's cards, or ``None`` when there is no board.
+
+        A failure to read is logged and treated as no board, so the query
+        still answers from its other sources.
+        """
+        if self._board is None:
+            return None
+        try:
+            return await self._board(project_id)
+        except Exception as e:  # noqa: BLE001 - fall back, do not fail the query
+            logger.warning(f"Could not read the board of {project_id}: {e}")
+            return None
+
+    def _read_roster(self, project_id: str) -> List[str]:
+        """Return the ids of the agents registered to the project."""
+        if self._roster is None:
+            return []
+        return [str(agent_id) for agent_id in self._roster(project_id)]
 
     async def _load_conversations(self, project_id: str) -> list[Message]:
         """
@@ -477,7 +589,7 @@ class ProjectHistoryAggregator:
             from src.core.persistence import SQLitePersistence
 
             # Use absolute path to database (relative to marcus root)
-            db_path = self.marcus_root / "data" / "marcus.db"
+            db_path = self.db_path
             backend = SQLitePersistence(db_path=db_path)
 
             # Query all events from persistence
@@ -511,7 +623,7 @@ class ProjectHistoryAggregator:
             from src.core.persistence import SQLitePersistence
 
             # Use absolute path to database (relative to marcus root)
-            db_path = self.marcus_root / "data" / "marcus.db"
+            db_path = self.db_path
             backend = SQLitePersistence(db_path=db_path)
 
             # Query all task outcomes from persistence
@@ -574,7 +686,7 @@ class ProjectHistoryAggregator:
             from src.core.persistence import SQLitePersistence
 
             # Use absolute path to database (relative to marcus root)
-            db_path = self.marcus_root / "data" / "marcus.db"
+            db_path = self.db_path
             backend = SQLitePersistence(db_path=db_path)
 
             # Query all agent profiles from persistence
@@ -628,7 +740,7 @@ class ProjectHistoryAggregator:
             from src.core.persistence import SQLitePersistence
 
             # Use absolute path to database (relative to marcus root)
-            db_path = self.marcus_root / "data" / "marcus.db"
+            db_path = self.db_path
             backend = SQLitePersistence(db_path=db_path)
 
             # Query all task metadata from persistence
@@ -653,16 +765,41 @@ class ProjectHistoryAggregator:
         conversations: list[Message],
         events: list[dict[str, Any]],
         task_metadata: dict[str, dict[str, Any]] = {},
+        board_tasks: Optional[Sequence["Task"]] = None,
     ) -> list[TaskHistory]:
         """
         Build comprehensive task histories.
 
         Combines data from all sources to create TaskHistory objects.
+
+        With ``board_tasks``, the board's cards are the tasks: each card's
+        status, assignee, hours and dependencies come from the card, and
+        outcomes, decisions, artifacts, messages and events are attached
+        only to cards on the board (issue #1024). Without it, tasks are
+        built from outcomes, decisions and artifacts, as before.
         """
         task_histories: dict[str, TaskHistory] = {}
+        from_board = board_tasks is not None
+
+        for card in board_tasks or []:
+            status = getattr(card.status, "value", card.status)
+            task_histories[str(card.id)] = TaskHistory(
+                task_id=str(card.id),
+                name=card.name,
+                description=card.description or "",
+                status=str(status),
+                estimated_hours=float(card.estimated_hours or 0.0),
+                actual_hours=float(card.actual_hours or 0.0),
+                assigned_to=card.assigned_to,
+                dependencies=list(card.dependencies or []),
+            )
 
         # Start with outcomes (provides basic task info)
         for outcome in outcomes:
+            if from_board:
+                if outcome.task_id in task_histories:
+                    task_histories[outcome.task_id].outcome = outcome
+                continue
             task_id = outcome.task_id
 
             # Get description from task_metadata if available
@@ -676,7 +813,8 @@ class ProjectHistoryAggregator:
                 task_id=task_id,
                 name=getattr(outcome, "task_name", task_id),
                 description=description,
-                status="completed" if outcome.success else "failed",
+                # The board's word for a finished task (issue #1024).
+                status="done" if outcome.success else "failed",
                 estimated_hours=outcome.estimated_hours,
                 actual_hours=outcome.actual_hours,
                 outcome=outcome,
@@ -685,8 +823,16 @@ class ProjectHistoryAggregator:
 
         # Add decisions made by each task
         for decision in decisions:
-            task_id = decision.task_id
+            decision_task_id = decision.task_id
+            if decision_task_id is None:
+                # A project-level opinion (deliberation layer) was made
+                # by no task; it is read through the opinions query.
+                continue
+            task_id = decision_task_id
             if task_id not in task_histories:
+                if from_board:
+                    # The board says which tasks exist (issue #1024).
+                    continue
                 # Create minimal task history if not found
                 task_histories[task_id] = TaskHistory(
                     task_id=task_id,
@@ -703,6 +849,8 @@ class ProjectHistoryAggregator:
         for artifact in artifacts:
             task_id = artifact.task_id
             if task_id not in task_histories:
+                if from_board:
+                    continue
                 task_histories[task_id] = TaskHistory(
                     task_id=task_id,
                     name=task_id,
@@ -763,9 +911,21 @@ class ProjectHistoryAggregator:
         outcomes: list[TaskOutcome],
         decisions: list[Decision],
         artifacts: list[ArtifactMetadata],
+        board_tasks: Optional[Sequence["Task"]] = None,
+        roster: Sequence[str] = (),
     ) -> list[AgentHistory]:
-        """Build agent histories from profiles and execution data."""
+        """Build agent histories from profiles and execution data.
+
+        With ``board_tasks``, every agent in ``roster`` and every assignee
+        of a card has a history, and its completed and blocked counts and
+        hours come from the cards assigned to it (issue #1024). Without it,
+        agents come from profiles and outcomes, as before.
+        """
         agent_histories: dict[str, AgentHistory] = {}
+        if board_tasks is not None:
+            return self._agent_histories_from_board(
+                board_tasks, roster, profiles, decisions, artifacts
+            )
 
         # Start with profiles
         for profile in profiles:
@@ -809,6 +969,55 @@ class ProjectHistoryAggregator:
                 agent_histories[artifact.agent_id].artifacts_produced += 1
 
         return list(agent_histories.values())
+
+    def _agent_histories_from_board(
+        self,
+        board_tasks: Sequence["Task"],
+        roster: Sequence[str],
+        profiles: list[AgentProfile],
+        decisions: list[Decision],
+        artifacts: list[ArtifactMetadata],
+    ) -> list[AgentHistory]:
+        """Agent histories counted from the board's cards (issue #1024)."""
+        profile_by_id = {p.agent_id: p for p in profiles}
+        agent_ids: list[str] = []
+        for agent_id in [
+            *roster,
+            *(str(t.assigned_to) for t in board_tasks if t.assigned_to),
+            *profile_by_id,
+        ]:
+            if agent_id not in agent_ids:
+                agent_ids.append(agent_id)
+        histories: dict[str, AgentHistory] = {
+            agent_id: AgentHistory(
+                agent_id=agent_id,
+                tasks_completed=0,
+                tasks_blocked=0,
+                total_hours=0.0,
+                average_estimation_accuracy=0.0,
+                decisions_made=0,
+                artifacts_produced=0,
+                profile=profile_by_id.get(agent_id),
+            )
+            for agent_id in agent_ids
+        }
+        for card in board_tasks:
+            history = histories.get(str(card.assigned_to)) if card.assigned_to else None
+            if history is None:
+                continue
+            status = str(getattr(card.status, "value", card.status))
+            if status == "done":
+                history.tasks_completed += 1
+                history.total_hours += float(card.actual_hours or 0.0)
+            elif status == "blocked":
+                history.tasks_blocked += 1
+        for decision in decisions:
+            if decision.agent_id in histories:
+                histories[decision.agent_id].decisions_made += 1
+        for artifact in artifacts:
+            if artifact.agent_id in histories:
+                histories[artifact.agent_id].artifacts_produced += 1
+        return list(histories.values())
 
     def _build_timeline(
         self,

@@ -17,6 +17,8 @@ from src.marcus_mcp.tools.project_stall_analyzer import (
     TaskCompletionEvent,
 )
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def sample_tasks():

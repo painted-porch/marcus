@@ -8,6 +8,8 @@ import pytest
 
 from src.core.models import Priority, Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 def _make_task(name: str, status: TaskStatus) -> Task:
     """Create a minimal Task for testing."""

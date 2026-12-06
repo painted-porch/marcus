@@ -27,6 +27,8 @@ from src.intelligence.prd_parser import (
     TechStack,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestPRDParserInitialization:
     """Test PRD parser initialization and configuration."""

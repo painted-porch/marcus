@@ -2,16 +2,51 @@
 
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
 def _mock_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ensure CLAUDE_API_KEY is set so config validation passes."""
     monkeypatch.setenv("CLAUDE_API_KEY", "test-key-for-unit-tests")
+
+
+@pytest.fixture(autouse=True)
+def _patch_kanban_factory():
+    """Issue #856: create_project always builds a fresh client via
+    KanbanFactory.create now, even when the requested provider matches
+    the one already on state.kanban_client (it must never reuse/mutate
+    an existing instance -- that was the bug this fixed). Without this
+    patch the REAL factory runs and tries to construct/connect a real
+    Planka provider, which only happens to work here because this is a
+    dev machine with a local Planka reachable -- it fails in CI, and
+    even locally it clobbers the Mock's project_id/board_id the test
+    depends on. The fake factory returns a fresh Mock carrying the same
+    ids the test already expects.
+    """
+    from unittest.mock import AsyncMock, Mock, patch
+
+    from src.integrations.kanban_interface import KanbanProvider
+
+    def _fake_create(provider, config=None):
+        client = Mock()
+        client.provider = KanbanProvider.PLANKA
+        client.project_id = "1670692878487127607"
+        client.board_id = "1670692878621345337"
+        client.connect = AsyncMock()
+        return client
+
+    with patch(
+        "src.integrations.kanban_factory.KanbanFactory.create",
+        side_effect=_fake_create,
+    ):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -82,8 +117,8 @@ async def test_create_project_registers_with_project_registry() -> None:
             return_value=mock_creator_result
         )
 
-        # Call create_project — provider matches so kanban_client
-        # is NOT replaced, keeping our mock with project_id/board_id
+        # Call create_project — the fake KanbanFactory.create (patched
+        # above) returns a client with the same project_id/board_id.
         result = await create_project(
             description="Build a flight simulator game",
             project_name="Flight Simulator",
@@ -114,7 +149,9 @@ async def test_create_project_registers_with_project_registry() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_project_handles_missing_registry_gracefully() -> None:
+async def test_create_project_handles_missing_registry_gracefully(
+    tmp_path: Path,
+) -> None:
     """Test that create_project works even if project_registry is not available."""
     from src.marcus_mcp.tools.nlp import create_project
 
@@ -146,7 +183,9 @@ async def test_create_project_handles_missing_registry_gracefully() -> None:
         result = await create_project(
             description="Build a flight simulator game",
             project_name="Flight Simulator",
-            options=None,
+            # #588: the sqlite default now requires a project_root up front;
+            # these tests are about registry failures, not that rule.
+            options={"project_root": str(tmp_path)},
             state=state,
         )
 
@@ -157,7 +196,7 @@ async def test_create_project_handles_missing_registry_gracefully() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_project_handles_registration_errors() -> None:
+async def test_create_project_handles_registration_errors(tmp_path: Path) -> None:
     """Test that create_project continues even if registration fails."""
     from src.marcus_mcp.tools.nlp import create_project
 
@@ -196,9 +235,119 @@ async def test_create_project_handles_registration_errors() -> None:
         result = await create_project(
             description="Build a flight simulator game",
             project_name="Flight Simulator",
-            options=None,
+            # #588: the sqlite default now requires a project_root up front;
+            # these tests are about registry failures, not that rule.
+            options={"project_root": str(tmp_path)},
             state=state,
         )
 
         # Should still return success (registration failure doesn't fail the operation)
         assert result["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_create_project_stamps_task_type_registrations_on_the_record() -> None:
+    """Issue #911: ``options.task_type_registrations`` lands on the ProjectConfig.
+
+    An extension seeding over MCP declares its task types in the same
+    call that mints the project record, so the typed-evidence gate and
+    offer-time eligibility read the declaration, not the literal
+    fallback, from the project's first card onward.
+    """
+    from src.integrations.kanban_interface import KanbanProvider
+    from src.marcus_mcp.tools.nlp import create_project
+
+    state = Mock()
+    state.log_event = Mock()
+    state.kanban_client = Mock()
+    state.kanban_client.provider = KanbanProvider.PLANKA
+    state.kanban_client.project_id = "1670692878487127607"
+    state.kanban_client.board_id = "1670692878621345337"
+    state.ai_engine = Mock()
+    state.subtask_manager = Mock()
+    state.project_registry = Mock()
+    state.project_manager = Mock()
+    state.project_registry.add_project = AsyncMock(return_value="reg-1")
+    state.project_registry.get_active_project = AsyncMock(return_value=None)
+    state.project_manager.switch_project = AsyncMock()
+    state.project_manager.get_kanban_client = AsyncMock(
+        return_value=state.kanban_client
+    )
+    state._subtasks_migrated = False
+    declaration = {
+        "find": {"evidence_schema": {"required": ["headline", "url"]}},
+        "verify": {
+            "evidence_schema": {"required": ["verdict", "checks"]},
+            "verifies_task_type": "find",
+        },
+    }
+
+    with patch(
+        "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
+    ) as MockCreator:
+        MockCreator.return_value.create_project_from_description = AsyncMock(
+            return_value={
+                "success": True,
+                "project_name": "Citations",
+                "tasks_created": 2,
+                "task_ids": ["t-1", "t-2"],
+                "board": {"project_name": "Citations", "board_name": "Main Board"},
+            }
+        )
+        result = await create_project(
+            description="Verify two citations",
+            project_name="Citations",
+            options={"provider": "planka", "task_type_registrations": declaration},
+            state=state,
+        )
+
+    assert result["success"] is True
+    config = state.project_registry.add_project.call_args[0][0]
+    assert config.task_type_registrations == declaration
+
+
+@pytest.mark.asyncio
+async def test_create_project_without_the_option_registers_no_types() -> None:
+    """No declaration: the record carries an empty registration, exactly as before."""
+    from src.integrations.kanban_interface import KanbanProvider
+    from src.marcus_mcp.tools.nlp import create_project
+
+    state = Mock()
+    state.log_event = Mock()
+    state.kanban_client = Mock()
+    state.kanban_client.provider = KanbanProvider.PLANKA
+    state.kanban_client.project_id = "1670692878487127607"
+    state.kanban_client.board_id = "1670692878621345337"
+    state.ai_engine = Mock()
+    state.subtask_manager = Mock()
+    state.project_registry = Mock()
+    state.project_manager = Mock()
+    state.project_registry.add_project = AsyncMock(return_value="reg-2")
+    state.project_registry.get_active_project = AsyncMock(return_value=None)
+    state.project_manager.switch_project = AsyncMock()
+    state.project_manager.get_kanban_client = AsyncMock(
+        return_value=state.kanban_client
+    )
+    state._subtasks_migrated = False
+
+    with patch(
+        "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
+    ) as MockCreator:
+        MockCreator.return_value.create_project_from_description = AsyncMock(
+            return_value={
+                "success": True,
+                "project_name": "Plain",
+                "tasks_created": 1,
+                "task_ids": ["t-1"],
+                "board": {"project_name": "Plain", "board_name": "Main Board"},
+            }
+        )
+        await create_project(
+            description="Build a plain thing",
+            project_name="Plain",
+            options={"provider": "planka"},
+            state=state,
+        )
+
+    config = state.project_registry.add_project.call_args[0][0]
+    assert config.task_type_registrations == {}

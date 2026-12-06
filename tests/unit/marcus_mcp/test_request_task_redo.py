@@ -139,6 +139,33 @@ class TestRequestTaskRedoHappyPath:
         )
 
     @pytest.mark.asyncio
+    async def test_redo_does_not_tell_the_claimant_to_merge_the_branch(
+        self,
+    ) -> None:
+        """The redo note points at main, not at the previous session branch.
+
+        A redo follows a completion, so Marcus has already landed that
+        attempt on main — the claimant has the code. Telling it to merge
+        the previous branch was harmless when a branch held one card and
+        wrong once a branch spans a session (issue #730, ADR-0012 D1).
+        """
+        task = _make_task(assigned_to="agent_unicorn_1_3")
+        state = _make_state(task)
+
+        with patch("src.marcus_mcp.tools.task.log_agent_event"):
+            await request_task_redo(
+                agent_id="agent_integration",
+                task_id="task-impl-1",
+                reason="wrong shape",
+                state=state,
+            )
+
+        info = task.recovery_info
+        assert info is not None
+        assert "git merge marcus/agent_unicorn_1_3" not in info.instructions
+        assert "already on main" in info.instructions
+
+    @pytest.mark.asyncio
     async def test_redo_emits_task_redo_requested_event(self) -> None:
         """The redo emits a task_redo_requested event for observability."""
         task = _make_task()
@@ -330,6 +357,200 @@ class TestRequestTaskRedoCap:
         assert result["redo_count"] == 3
         assert task.status == TaskStatus.DONE
         assert task.recovery_info is capped
+
+
+class TestRedoReadsTheBoardNotAStaleInMemoryStatus:
+    """#816: completion never sets the in-memory Task.status to DONE.
+
+    ``report_task_progress`` writes DONE into the board but never
+    touches the matching ``Task`` object's ``.status`` in
+    ``state.project_tasks`` directly; that object stays fresh only
+    because ``request_next_task`` happens to call
+    ``refresh_project_state`` on every poll. If ``request_task_redo``
+    is reached without an intervening refresh, the in-memory object
+    can still read IN_PROGRESS while the board already says DONE.
+    """
+
+    @pytest.mark.asyncio
+    async def test_a_board_done_task_is_redone_even_if_memory_is_stale(
+        self,
+    ) -> None:
+        """The board says DONE; the in-memory object hasn't caught up yet."""
+        task = _make_task(status=TaskStatus.IN_PROGRESS)
+        state = _make_state(task)
+        state.kanban_client.get_task_by_id = AsyncMock(
+            return_value=_make_task(status=TaskStatus.DONE)
+        )
+
+        with patch("src.marcus_mcp.tools.task.log_agent_event"):
+            result = await request_task_redo(
+                agent_id="agent_integration",
+                task_id="task-impl-1",
+                reason="wrong shape",
+                state=state,
+            )
+
+        assert result["success"] is True
+        assert task.status == TaskStatus.TODO
+
+    @pytest.mark.asyncio
+    async def test_a_board_in_progress_task_is_still_rejected(self) -> None:
+        """The board and memory agree it isn't done: still task_not_done."""
+        task = _make_task(status=TaskStatus.IN_PROGRESS)
+        state = _make_state(task)
+        state.kanban_client.get_task_by_id = AsyncMock(
+            return_value=_make_task(status=TaskStatus.IN_PROGRESS)
+        )
+
+        result = await request_task_redo(
+            agent_id="agent_integration",
+            task_id="task-impl-1",
+            reason="wrong shape",
+            state=state,
+        )
+
+        assert result["success"] is False
+        assert result["error"] == "task_not_done"
+
+    @pytest.mark.asyncio
+    async def test_a_board_read_failure_falls_back_to_the_memory_status(
+        self,
+    ) -> None:
+        """A board outage degrades to the old, stale-but-functional check."""
+        task = _make_task(status=TaskStatus.DONE)
+        state = _make_state(task)
+        state.kanban_client.get_task_by_id = AsyncMock(
+            side_effect=RuntimeError("board unreachable")
+        )
+
+        with patch("src.marcus_mcp.tools.task.log_agent_event"):
+            result = await request_task_redo(
+                agent_id="agent_integration",
+                task_id="task-impl-1",
+                reason="wrong shape",
+                state=state,
+            )
+
+        assert result["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_the_board_not_knowing_the_task_falls_back_to_memory(
+        self,
+    ) -> None:
+        """``get_task_by_id`` returning None degrades the same way."""
+        task = _make_task(status=TaskStatus.DONE)
+        state = _make_state(task)
+        state.kanban_client.get_task_by_id = AsyncMock(return_value=None)
+
+        with patch("src.marcus_mcp.tools.task.log_agent_event"):
+            result = await request_task_redo(
+                agent_id="agent_integration",
+                task_id="task-impl-1",
+                reason="wrong shape",
+                state=state,
+            )
+
+        assert result["success"] is True
+
+
+class TestRedoDefectTypeTagging:
+    """#809: a rejection can be tagged with which of three defect kinds
+    it was (arXiv 2609.12039), without changing what this tool does.
+    """
+
+    @pytest.mark.asyncio
+    async def test_unspecified_defect_type_defaults_to_implementation_gap(
+        self,
+    ) -> None:
+        """Omitting defect_type keeps today's only-repair semantics."""
+        task = _make_task()
+        state = _make_state(task)
+
+        with patch("src.marcus_mcp.tools.task.log_agent_event"):
+            result = await request_task_redo(
+                agent_id="agent_integration",
+                task_id="task-impl-1",
+                reason="wrong shape",
+                state=state,
+            )
+
+        assert result["success"] is True
+        assert result["recovery_info"]["defect_type"] == "implementation_gap"
+        assert task.recovery_info.defect_type == "implementation_gap"
+
+    @pytest.mark.asyncio
+    async def test_a_requirement_gap_can_be_tagged_explicitly(self) -> None:
+        """A caller that diagnosed a requirement gap can say so."""
+        task = _make_task()
+        state = _make_state(task)
+
+        with patch("src.marcus_mcp.tools.task.log_agent_event"):
+            result = await request_task_redo(
+                agent_id="agent_integration",
+                task_id="task-impl-1",
+                reason="the spec never asked for this",
+                state=state,
+                defect_type="requirement_gap",
+            )
+
+        assert result["success"] is True
+        assert result["recovery_info"]["defect_type"] == "requirement_gap"
+
+    @pytest.mark.asyncio
+    async def test_a_model_gap_can_be_tagged_explicitly(self) -> None:
+        """A caller that diagnosed a model gap can say so."""
+        task = _make_task()
+        state = _make_state(task)
+
+        with patch("src.marcus_mcp.tools.task.log_agent_event"):
+            result = await request_task_redo(
+                agent_id="agent_integration",
+                task_id="task-impl-1",
+                reason="the check assumed a library version we don't have",
+                state=state,
+                defect_type="model_gap",
+            )
+
+        assert result["success"] is True
+        assert result["recovery_info"]["defect_type"] == "model_gap"
+
+    @pytest.mark.asyncio
+    async def test_an_unrecognized_defect_type_is_rejected(self) -> None:
+        """A typo or made-up value is refused, not silently stored."""
+        task = _make_task()
+        state = _make_state(task)
+
+        result = await request_task_redo(
+            agent_id="agent_integration",
+            task_id="task-impl-1",
+            reason="wrong shape",
+            state=state,
+            defect_type="the_vibes_were_off",
+        )
+
+        assert result["success"] is False
+        assert result["error"] == "invalid_defect_type"
+        assert task.status == TaskStatus.DONE
+
+    @pytest.mark.asyncio
+    async def test_defect_type_is_included_in_the_redo_requested_event(
+        self,
+    ) -> None:
+        """The tag reaches observability, not just RecoveryInfo."""
+        task = _make_task()
+        state = _make_state(task)
+
+        with patch("src.marcus_mcp.tools.task.log_agent_event") as mock_event:
+            await request_task_redo(
+                agent_id="agent_integration",
+                task_id="task-impl-1",
+                reason="wrong shape",
+                state=state,
+                defect_type="model_gap",
+            )
+
+        _, payload = mock_event.call_args[0]
+        assert payload["defect_type"] == "model_gap"
 
 
 class TestRedoEndpointExposure:

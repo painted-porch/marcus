@@ -20,6 +20,8 @@ from src.detection.board_analyzer import BoardState
 from src.detection.context_detector import MarcusMode
 from src.orchestration.mode_registry import ModeRegistry, ModeSwitch
 
+pytestmark = pytest.mark.unit
+
 
 class TestModeRegistry:
     """Test suite for ModeRegistry functionality"""

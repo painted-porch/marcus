@@ -24,8 +24,8 @@ identifying which run produced it.
 This concept used to be named ``experiment`` / ``experiment_id``.
 The rename happened because the name clashed with MLflow's
 *operational* experiment concept (the ``start_experiment`` MCP tool
-in ``src/marcus_mcp/tools/experiments.py``), which is unrelated:
-MLflow tracks task assignments, completions, and blockers for
+of the since-deleted experiment monitor), which was unrelated:
+MLflow tracked task assignments, completions, and blockers for
 ``/marcus`` and Posidonius runs; the cost-tracking layer tracks
 LLM token spend grouped by run. They share nothing besides a
 historical name collision.
@@ -46,7 +46,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # ---------------------------------------------------------------------------
 # Schema
@@ -58,8 +58,8 @@ CREATE TABLE IF NOT EXISTS runs (
   project_id       TEXT NOT NULL,
   -- Entry point that produced this run. One of:
   --   'direct'     - human MCP user (e.g., Claude Code calling create_project)
-  --   'marcus'     - /marcus meta-runner via experiments/spawn_agents.py
-  --   'posidonius' - Posidonius automated research runner via spawn_agents.py
+  --   'marcus'     - the session launcher (run_experiment.py / the /marcus skill)
+  --   'posidonius' - Posidonius automated research runner (sets options.path)
   --   'unknown'    - legacy rows from before the discriminator existed
   path             TEXT NOT NULL DEFAULT 'unknown',
   board_id         TEXT,
@@ -153,7 +153,42 @@ CREATE TABLE IF NOT EXISTS token_events (
   -- short labels passed by the call site. Both NULL on legacy rows
   -- and on first-attempt calls (the common case).
   was_retry             INTEGER,
-  retry_reason          TEXT
+  retry_reason          TEXT,
+  -- Generic usage-ingestion columns (ADR-0013 K8 consequence 3,
+  -- issue #742, shape agreed with the Minecraft harness). NULL for
+  -- every pre-existing row and for any row written by a caller that
+  -- doesn't supply this provenance.
+  -- ``attribution``: 'held' (inside the agent's claimed task's
+  -- window), 'between_tasks', or 'controller' (a planner/controller
+  -- call, never a worker's). Distinct from ``task_id`` itself so a
+  -- reader can tell "no task" from "not yet attributed".
+  attribution           TEXT,
+  -- ``reported_by``: who relayed this row -- 'harness', 'controller',
+  -- or 'agent' (a worker's own self-report, the one case a dishonest
+  -- model could in principle inflate or omit).
+  reported_by           TEXT,
+  -- ``basis``: 'attested' (unverified, worker/relay-reported) or
+  -- 'vendor_usage_block' (relayed straight from the provider's own
+  -- usage block, never touched by the model) or 'metered' (Marcus
+  -- observed the call itself, e.g. ai_usage_middleware.py).
+  basis                 TEXT,
+  -- ``reported_usd``: the vendor- or relay-priced dollar figure, when
+  -- the caller has one (e.g. pi's own per-call price). This is
+  -- provenance only -- the canonical price Marcus computes is
+  -- ``v_event_cost``'s token-count x model_prices calculation, which
+  -- this column never overrides.
+  reported_usd          REAL,
+  -- ``priced_by``: whose table produced ``reported_usd`` (e.g.
+  -- 'pi@0.82.0'), so two attested prices for the same call are never
+  -- silently mixed with Marcus's own.
+  priced_by             TEXT,
+  -- ``reasoning_tokens``: billed as output by most providers but
+  -- tracked separately where the caller's own ledger distinguishes
+  -- it (pi does).
+  reasoning_tokens      INTEGER,
+  -- ``api``: the call's own API/endpoint label, when the caller's
+  -- ledger carries one (e.g. 'anthropic-messages').
+  api                   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_te_run       ON token_events(run_id);
 CREATE INDEX IF NOT EXISTS idx_te_project   ON token_events(project_id);
@@ -398,6 +433,16 @@ class TokenEvent:
     # "rate_limit", ...).  Both NULL for first-attempt calls.
     was_retry: Optional[bool] = None
     retry_reason: Optional[str] = None
+    # Generic usage-ingestion provenance (ADR-0013 K8 consequence 3,
+    # issue #742). See SCHEMA_SQL's column comments for each field's
+    # meaning; all optional so every existing caller is unaffected.
+    attribution: Optional[str] = None
+    reported_by: Optional[str] = None
+    basis: Optional[str] = None
+    reported_usd: Optional[float] = None
+    priced_by: Optional[str] = None
+    reasoning_tokens: Optional[int] = None
+    api: Optional[str] = None
 
 
 @dataclass
@@ -557,7 +602,7 @@ DEFAULT_SEED.extend(
         ),
         # ── Legacy Claude 3.x family ──
         # Marcus's default config (anthropic_provider.py:71) still uses
-        # claude-3-haiku-20240307; spawn_agents docs reference
+        # claude-3-haiku-20240307; older experiment docs reference
         # claude-3-5-sonnet-20241022. Sonnet 3.7 + Opus 3 are formally
         # deprecated but still appear on the pricing page.
         ModelPrice(
@@ -687,6 +732,7 @@ class CostStore:
         self._dedup_pre_index_migration()
         self._tool_intent_migration()
         self._phase0_persist_signals_migration()
+        self._usage_ingestion_migration()
         self.conn.executescript(SCHEMA_SQL)
         self.conn.commit()
 
@@ -696,7 +742,7 @@ class CostStore:
         Before this rename, the cost-tracking layer used
         ``experiments`` and ``experiment_id`` as its terminology. That
         clashed with MLflow's *operational* experiment concept (the
-        ``start_experiment`` MCP tool), causing real architectural
+        since-deleted ``start_experiment`` MCP tool), causing real architectural
         confusion — see Simon decision ``7ed3074d``. The rename
         clarifies that these are two unrelated systems with a
         historical name collision.
@@ -878,6 +924,48 @@ class CostStore:
 
         self.conn.commit()
 
+    #: Generic usage-ingestion columns (ADR-0013 K8 consequence 3,
+    #: issue #742). All nullable so legacy rows survive without backfill.
+    _USAGE_INGESTION_TOKEN_EVENTS_COLUMNS: tuple[tuple[str, str], ...] = (
+        ("attribution", "TEXT"),
+        ("reported_by", "TEXT"),
+        ("basis", "TEXT"),
+        ("reported_usd", "REAL"),
+        ("priced_by", "TEXT"),
+        ("reasoning_tokens", "INTEGER"),
+        ("api", "TEXT"),
+    )
+
+    def _usage_ingestion_migration(self) -> None:
+        """Add the generic usage-ingestion columns to existing DBs.
+
+        Fresh installs get the columns via ``SCHEMA_SQL``. For an
+        existing cost DB the columns don't exist; this migration adds
+        them as nullable so old rows survive with NULL. Idempotent:
+        detects each column via ``PRAGMA table_info`` and skips
+        columns that already exist, the same per-column granularity
+        :meth:`_phase0_persist_signals_migration` uses.
+        """
+        tables = {
+            r[0]
+            for r in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "token_events" not in tables:
+            # Fresh install — SCHEMA_SQL will create the columns.
+            return
+        te_cols = {
+            row[1]
+            for row in self.conn.execute("PRAGMA table_info(token_events)").fetchall()
+        }
+        for col_name, col_type in self._USAGE_INGESTION_TOKEN_EVENTS_COLUMNS:
+            if col_name not in te_cols:
+                self.conn.execute(
+                    f"ALTER TABLE token_events ADD COLUMN {col_name} {col_type}"
+                )
+        self.conn.commit()
+
     def _dedup_pre_index_migration(self) -> None:
         """Compact duplicate ``request_id`` rows before the index lands.
 
@@ -929,6 +1017,37 @@ class CostStore:
         int
             The auto-incremented ``event_id``.
         """
+        event_id, _was_inserted = self.record_event_with_status(event)
+        return event_id
+
+    def record_event_with_status(self, event: TokenEvent) -> Tuple[int, bool]:
+        """Insert one ``token_events`` row, exposing whether it was new.
+
+        Codex review, round 3 on PR #867: a caller that needs to know
+        "did I just insert this, or was it already there" (an
+        idempotent batch acknowledgement, for instance) cannot derive
+        that safely from a separate existence check before calling
+        :meth:`record_event` -- two callers racing the same
+        ``request_id`` on separate connections can both see "not
+        found" before either inserts, then both report "newly
+        accepted" after the ``INSERT OR IGNORE`` silently drops one of
+        them. This method instead reads the insert's own ``rowcount``
+        -- 1 when this call's ``INSERT OR IGNORE`` actually added the
+        row, 0 when a concurrent or prior insert already holds that
+        ``request_id`` -- which is atomic with the write itself, not a
+        separate check-then-act step.
+
+        Parameters
+        ----------
+        event : TokenEvent
+            Event payload. Token counts default to 0 if not supplied.
+
+        Returns
+        -------
+        Tuple[int, bool]
+            ``(event_id, was_inserted)``. ``was_inserted`` is ``True``
+            only when THIS call's insert is the one that landed.
+        """
         cur = self.conn.execute(
             """
             INSERT OR IGNORE INTO token_events (
@@ -937,9 +1056,10 @@ class CostStore:
                 provider, model, input_tokens, cache_creation_tokens,
                 cache_read_tokens, output_tokens, latency_ms, session_id,
                 turn_index, request_id, status, error_type, was_retry,
-                retry_reason, timestamp
+                retry_reason, attribution, reported_by, basis,
+                reported_usd, priced_by, reasoning_tokens, api, timestamp
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                      ?, ?,
+                      ?, ?, ?, ?, ?, ?, ?, ?, ?,
                       COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
             """,
             (
@@ -966,6 +1086,13 @@ class CostStore:
                 event.error_type,
                 _b(event.was_retry),
                 event.retry_reason,
+                event.attribution,
+                event.reported_by,
+                event.basis,
+                event.reported_usd,
+                event.priced_by,
+                event.reasoning_tokens,
+                event.api,
                 event.timestamp.isoformat() if event.timestamp else None,
             ),
         )
@@ -979,11 +1106,11 @@ class CostStore:
             ).fetchone()
             if row is None:  # pragma: no cover - rowcount==0 implies match exists
                 raise RuntimeError("INSERT OR IGNORE skipped but no matching row")
-            return int(row[0])
+            return int(row[0]), False
         event_id = cur.lastrowid
         if event_id is None:  # pragma: no cover - sqlite3 always returns rowid
             raise RuntimeError("sqlite3 did not return lastrowid")
-        return event_id
+        return event_id, True
 
     def update_attribution(
         self,
@@ -1213,8 +1340,8 @@ class CostStore:
         When ``ended_at`` is ``None``, falls back to the timestamp of
         the most recent ``token_events`` row attributed to this run —
         the best on-disk approximation for unattended close
-        (``path=direct`` usage where the user never calls
-        ``end_experiment``). When no events exist for the run, the
+        (a run whose board never drained, so nothing closed it). When
+        no events exist for the run, the
         method returns False without updating, since "closed with no
         activity" is ambiguous and likely indicates the run died
         before any LLM call.
@@ -1333,6 +1460,56 @@ class CostStore:
             (run_id,),
         )
 
+    def get_latest_open_run_for_project(self, project_id: str) -> Optional[str]:
+        """Return the most recently started still-open run for a project.
+
+        Run-time planner LLM calls (generating a task's instructions,
+        analyzing a blocker, validating completed work) must attribute
+        their ``token_events`` rows to the same ``run`` that
+        ``create_project`` opened for the project at setup time. That run
+        is the latest row in ``runs`` for the project whose ``ended_at``
+        is still NULL -- it stays open until the board drains and
+        ``request_next_task`` closes it (#768).
+
+        This is the read-only sibling of
+        :meth:`close_latest_open_run_for_project`: identical row
+        selection (``MAX(started_at)`` among open runs), but it only
+        reads the ``run_id`` instead of stamping close state.
+
+        The incoming ``project_id`` is normalized via
+        :func:`src.cost_tracking.cost_recorder.canonical_project_id` so
+        callers can pass either the dashed UUID form (ProjectRegistry)
+        or the dashless hex form (SQLiteKanban auto-discovery); both
+        resolve to the dashless form actually stored in ``runs``.
+
+        Parameters
+        ----------
+        project_id : str
+            Project identifier in either dashed or dashless form.
+
+        Returns
+        -------
+        Optional[str]
+            The ``run_id`` of the latest open run, or ``None`` when the
+            project has no open run (never created, or already closed).
+        """
+        from src.cost_tracking.cost_recorder import canonical_project_id
+
+        normalized = canonical_project_id(project_id) or project_id
+        row = self.conn.execute(
+            """
+            SELECT run_id FROM runs
+             WHERE project_id = ? AND ended_at IS NULL
+             ORDER BY started_at DESC
+             LIMIT 1
+            """,
+            (normalized,),
+        ).fetchone()
+        if row is None:
+            return None
+        (run_id,) = row
+        return str(run_id)
+
     def close_latest_open_run_for_project(
         self,
         project_id: str,
@@ -1345,7 +1522,9 @@ class CostStore:
     ) -> Optional[str]:
         """Close the most recently started open run for a project (#537).
 
-        Live-close hook for ``end_experiment``. The schema allows
+        Closes the newest *open* row. The drain signal uses
+        :meth:`close_current_run_for_project` instead, which refuses to
+        walk back past an already-closed current run. The schema allows
         multiple ``runs`` rows per ``project_id`` (retries, repeated
         traversals), so a bulk close would stamp every historical
         open row with the just-finished experiment's
@@ -1363,7 +1542,7 @@ class CostStore:
         or dashless hex form (SQLiteKanban auto-discovery) — both
         resolve to the dashless form actually stored in ``runs``.
         Without this, the live close silently no-ops whenever the
-        monitor was handed a dashed project_id.
+        caller was handed a dashed project_id.
 
         Returns
         -------
@@ -1371,21 +1550,12 @@ class CostStore:
             The closed ``run_id``, or ``None`` if the project had no
             open runs.
         """
-        from src.cost_tracking.cost_recorder import canonical_project_id
-
-        normalized = canonical_project_id(project_id) or project_id
-        row = self.conn.execute(
-            """
-            SELECT run_id FROM runs
-             WHERE project_id = ? AND ended_at IS NULL
-             ORDER BY started_at DESC
-             LIMIT 1
-            """,
-            (normalized,),
-        ).fetchone()
-        if row is None:
+        # Select the run to close via the shared helper so the two methods
+        # cannot drift (#768 review): same MAX(started_at) among the
+        # project's open runs, with the same project-id normalization.
+        run_id = self.get_latest_open_run_for_project(project_id)
+        if run_id is None:
             return None
-        (run_id,) = row
         closed = self.close_run(
             run_id,
             ended_at=ended_at,
@@ -1395,6 +1565,71 @@ class CostStore:
             num_agents=num_agents,
         )
         return run_id if closed else None
+
+    def close_current_run_for_project(
+        self,
+        project_id: str,
+        ended_at: Optional[datetime] = None,
+        total_tasks: Optional[int] = None,
+        completed_tasks: Optional[int] = None,
+        blocked_tasks: Optional[int] = None,
+        num_agents: Optional[int] = None,
+    ) -> Optional[str]:
+        """Close the project's current run if it is still open; never an older one.
+
+        Live-close hook for the drain signal (``BOARD_DRAINED`` in
+        ``request_next_task``), which may fire once per worker. The
+        *current* run is the project's most recently started row whatever
+        its state. If that row is already closed the call is a no-op, so
+        repeated drains cannot walk backward through older open rows and
+        stamp historical runs with today's counts (Codex P2 on PR #782).
+        Older open rows stay with the periodic ``backfill_run_close_state``
+        script.
+
+        ``project_id`` is normalized exactly as in
+        :meth:`get_latest_open_run_for_project`.
+
+        Parameters
+        ----------
+        project_id : str
+            Project identifier in dashed or dashless form.
+        ended_at : datetime, optional
+            Close timestamp; see :meth:`close_run` for the fallback.
+        total_tasks, completed_tasks, blocked_tasks, num_agents : int, optional
+            Final counts to stamp on the run.
+
+        Returns
+        -------
+        Optional[str]
+            The closed ``run_id``, or None when the project has no run or
+            its current run is already closed.
+        """
+        from src.cost_tracking.cost_recorder import canonical_project_id
+
+        normalized = canonical_project_id(project_id) or project_id
+        row = self.conn.execute(
+            """
+            SELECT run_id, ended_at FROM runs
+             WHERE project_id = ?
+             ORDER BY started_at DESC
+             LIMIT 1
+            """,
+            (normalized,),
+        ).fetchone()
+        if row is None:
+            return None
+        run_id, already_ended = row
+        if already_ended is not None:
+            return None
+        closed = self.close_run(
+            str(run_id),
+            ended_at=ended_at,
+            total_tasks=total_tasks,
+            completed_tasks=completed_tasks,
+            blocked_tasks=blocked_tasks,
+            num_agents=num_agents,
+        )
+        return str(run_id) if closed else None
 
     def record_price(self, price: ModelPrice) -> None:
         """Insert one ``model_prices`` row.

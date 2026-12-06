@@ -9,7 +9,7 @@ Provides convenient methods for filtering and searching project execution data:
 - Search conversations and events
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from src.analysis.aggregator import (
@@ -21,6 +21,131 @@ from src.analysis.aggregator import (
     TimelineEvent,
 )
 from src.core.project_history import ArtifactMetadata, Decision
+
+#: Rows per ``load_decisions`` page when a read must see every decision.
+DECISION_PAGE_SIZE = 10000
+
+
+def _as_utc(moment: datetime) -> datetime:
+    """Read a stored timestamp as UTC when it carries no timezone."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def group_opinions_by_subject(
+    decisions: list[Decision],
+    subject: Optional[str] = None,
+    kind: str = "assessment",
+    since: Optional[str] = None,
+    window_minutes: Optional[int] = None,
+    now: Optional[datetime] = None,
+) -> list[dict[str, Any]]:
+    """
+    Group opinions into one entry per subject (deliberation layer, B2).
+
+    The count that matters for corroboration is the number of DISTINCT
+    agents who posted on a subject, so one agent repeating itself does
+    not raise a subject's weight; ``opinion_count`` keeps the raw total.
+
+    Parameters
+    ----------
+    decisions : list[Decision]
+        The project's decisions, opinions included.
+    subject : Optional[str]
+        Keep only this subject (already normalised).
+    kind : str
+        Which kind to group: ``"assessment"`` (opinions, the default) or
+        ``"decision"``. Rows with no subject are never grouped.
+    since : Optional[str]
+        ISO-8601 timestamp; rows before it are ignored.
+    window_minutes : Optional[int]
+        When given and positive, each entry also reports how many
+        DISTINCT agents posted within the last ``window_minutes``, and
+        the read is ordered by that figure first.
+
+        A pheromone evaporates, and the reason is not tidiness: without
+        age, a hazard reported an hour ago weighs exactly as much as one
+        reported a minute ago, so a priority signal cannot tell "three
+        agents think this now" from "three agents thought it at different
+        times for different reasons". Nothing is deleted or hidden, since
+        a faded subject is still worth seeing; the kernel reports both
+        figures and holds no policy about which one matters, because how
+        fast a signal should fade belongs to the domain, not here.
+    now : Optional[datetime]
+        The instant the window is measured back from; defaults to the
+        current UTC time and exists so tests can fix it.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        One entry per subject, most corroborated first, then most recent:
+        ``subject``, ``kind``, ``count`` (distinct agents), ``opinion_count``,
+        ``agents`` (sorted), ``first_seen``, ``last_seen``, ``task_ids``
+        (sorted, project-level rows contribute none) and ``opinions``
+        (the rows themselves, newest first). With a window, also
+        ``recent_count``, ``recent_agents`` and ``window_minutes``.
+    """
+    since_ts: Optional[datetime] = None
+    if since:
+        since_ts = _as_utc(datetime.fromisoformat(since))
+
+    windowed = bool(window_minutes and window_minutes > 0)
+    window_start: Optional[datetime] = None
+    if windowed:
+        measured_from = now or datetime.now(timezone.utc)
+        if measured_from.tzinfo is None:
+            measured_from = measured_from.replace(tzinfo=timezone.utc)
+        window_start = measured_from - timedelta(minutes=int(window_minutes or 0))
+
+    groups: dict[str, list[Decision]] = {}
+    for decision in decisions:
+        if decision.kind != kind or not decision.subject:
+            continue
+        if subject and decision.subject != subject:
+            continue
+        timestamp = decision.timestamp
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        if since_ts and timestamp < since_ts:
+            continue
+        groups.setdefault(decision.subject, []).append(decision)
+
+    entries: list[dict[str, Any]] = []
+    for group_subject, items in groups.items():
+        items.sort(key=lambda d: d.timestamp, reverse=True)
+        agents = sorted({d.agent_id for d in items})
+        task_ids = sorted({d.task_id for d in items if d.task_id})
+        entry: dict[str, Any] = {
+            "subject": group_subject,
+            "kind": kind,
+            "count": len(agents),
+            "opinion_count": len(items),
+            "agents": agents,
+            "first_seen": items[-1].timestamp.isoformat(),
+            "last_seen": items[0].timestamp.isoformat(),
+            "task_ids": task_ids,
+            "opinions": [d.to_dict() for d in items],
+        }
+        if windowed and window_start is not None:
+            recent = sorted(
+                {d.agent_id for d in items if _as_utc(d.timestamp) >= window_start}
+            )
+            entry["recent_count"] = len(recent)
+            entry["recent_agents"] = recent
+            entry["window_minutes"] = int(window_minutes or 0)
+        entries.append(entry)
+
+    # Most recent first, then (stable) most corroborated first. With a
+    # window, who still thinks so outranks who ever did.
+    entries.sort(key=lambda e: e["last_seen"], reverse=True)
+    entries.sort(key=lambda e: e["count"], reverse=True)
+    if windowed:
+        entries.sort(key=lambda e: e.get("recent_count", 0), reverse=True)
+    return entries
+
+
+def _is_blocked(task: TaskHistory) -> bool:
+    """Return whether the board holds the task as blocked or it reported a blocker."""
+    return task.status == "blocked" or bool(task.blockers_reported)
 
 
 class ProjectHistoryQuery:
@@ -53,6 +178,7 @@ class ProjectHistoryQuery:
         decision_offset: int = 0,
         artifact_limit: int = 10000,
         artifact_offset: int = 0,
+        decision_kind: Optional[str] = None,
     ) -> ProjectHistory:
         """
         Get complete project history with pagination.
@@ -73,6 +199,11 @@ class ProjectHistoryQuery:
             Maximum number of artifacts to load (default: 10000)
         artifact_offset : int
             Number of artifacts to skip (default: 0)
+        decision_kind : Optional[str]
+            Load only decisions of this ``kind`` (``"decision"``,
+            ``"assessment"``, ``"objective"``). The predicate is pushed
+            into the store, so the page is cut from matching rows rather
+            than filtered after paging (#881). None loads every kind.
 
         Returns
         -------
@@ -87,6 +218,7 @@ class ProjectHistoryQuery:
             decision_offset=decision_offset,
             artifact_limit=artifact_limit,
             artifact_offset=artifact_offset,
+            decision_kind=decision_kind,
         )
 
     # Task Queries
@@ -102,7 +234,9 @@ class ProjectHistoryQuery:
         project_id : str
             Project to search
         status : str
-            Task status to filter by (e.g., "completed", "in_progress", "blocked")
+            Task status to filter by: the board's own words, ``todo``,
+            ``in_progress``, ``done``, ``blocked`` or ``declined`` (issue
+            #1024)
 
         Returns
         -------
@@ -186,7 +320,7 @@ class ProjectHistoryQuery:
             Tasks with reported blockers
         """
         history = await self.get_project_history(project_id)
-        return [task for task in history.tasks if task.blockers_reported]
+        return [task for task in history.tasks if _is_blocked(task)]
 
     async def get_task_dependency_chain(
         self, project_id: str, task_id: str
@@ -298,6 +432,71 @@ class ProjectHistoryQuery:
         """
         history = await self.get_project_history(project_id)
         return [d for d in history.decisions if task_id in d.affected_tasks]
+
+    async def summarize_subjects(
+        self,
+        project_id: str,
+        subject: Optional[str] = None,
+        kind: str = "assessment",
+        since: Optional[str] = None,
+        window_minutes: Optional[int] = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Group the project's opinions by subject (deliberation layer, B2).
+
+        Reads the decision registry directly rather than the aggregated
+        history: opinions are read on an agent's pull cadence, and the
+        aggregate (conversations, timeline, cache) is far heavier than
+        the list this needs.
+
+        Parameters
+        ----------
+        project_id : str
+            Project to query
+        subject : Optional[str]
+            Keep only this subject (already normalised)
+        kind : str
+            ``"assessment"`` (default) or ``"decision"``
+        since : Optional[str]
+            ISO-8601 timestamp; earlier rows are ignored
+        window_minutes : Optional[int]
+            Also report how many distinct agents posted within this many
+            minutes, and order the read by that; see
+            ``group_opinions_by_subject``.
+
+        Returns
+        -------
+        list[dict[str, Any]]
+            One entry per subject; see ``group_opinions_by_subject``.
+        """
+        # Walk every page: ``load_decisions`` caps a page at
+        # DECISION_PAGE_SIZE, and grouping a single page would undercount
+        # corroboration on a large project and could drop subjects
+        # outright (Codex P2 on PR #800). The loop stops on the first
+        # empty page rather than the first short one, because a page
+        # can come back short when malformed rows were skipped.
+        # The walk reads only the kind it is grouping, because the store can
+        # filter in the query now (#881). Behaviour is unchanged, since
+        # ``group_opinions_by_subject`` drops the other kinds anyway; what
+        # changes is that this read, which every agent pull makes, no longer
+        # carries the project's decisions through memory to throw them away.
+        decisions: list[Decision] = []
+        offset = 0
+        while True:
+            page = await self.aggregator.history_persistence.load_decisions(
+                project_id, limit=DECISION_PAGE_SIZE, offset=offset, kind=kind
+            )
+            if not page:
+                break
+            decisions.extend(page)
+            offset += DECISION_PAGE_SIZE
+        return group_opinions_by_subject(
+            decisions,
+            subject=subject,
+            kind=kind,
+            since=since,
+            window_minutes=window_minutes,
+        )
 
     # Artifact Queries
 
@@ -421,8 +620,8 @@ class ProjectHistoryQuery:
             }
 
         tasks = await self.find_tasks_by_agent(project_id, agent_id)
-        completed_tasks = [t for t in tasks if t.status == "completed"]
-        blocked_tasks = [t for t in tasks if t.blockers_reported]
+        completed_tasks = [t for t in tasks if t.status == "done"]
+        blocked_tasks = [t for t in tasks if _is_blocked(t)]
 
         # Calculate average hours for completed tasks
         total_hours = sum(t.actual_hours for t in completed_tasks if t.actual_hours > 0)
@@ -568,8 +767,8 @@ class ProjectHistoryQuery:
         """
         history = await self.get_project_history(project_id)
 
-        completed = len([t for t in history.tasks if t.status == "completed"])
-        blocked = len([t for t in history.tasks if t.blockers_reported])
+        completed = len([t for t in history.tasks if t.status == "done"])
+        blocked = len([t for t in history.tasks if _is_blocked(t)])
 
         # Calculate project duration
         duration_hours = 0.0

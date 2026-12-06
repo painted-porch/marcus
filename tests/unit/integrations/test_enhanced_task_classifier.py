@@ -13,6 +13,8 @@ from src.core.models import Priority, Task, TaskStatus
 from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
 from src.integrations.nlp_task_utils import TaskType
 
+pytestmark = pytest.mark.unit
+
 
 class TestEnhancedTaskClassifier:
     """Test suite for EnhancedTaskClassifier"""

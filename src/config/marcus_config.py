@@ -22,6 +22,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from src.config.config_path import resolve_config_candidates
+from src.core.paths import resolve_data_subdir
+
 logger = logging.getLogger(__name__)
 
 
@@ -212,46 +215,58 @@ class TransportSettings:
 class TaskLeaseSettings:
     """Task lease configuration for agent task management.
 
-    Defaults are aggressive (90s lease, 30s grace) for experiment use.
-    Marcus agents run in tmux panes and poll every ~30s, so fast
-    recovery from dead agents is critical. Override via project config
-    for long-running production agents that need conservative timeouts.
+    ADR-0012 D3 splits the lease into two dials. The **silence timeout**
+    is how long an agent may make no MCP call before Marcus presumes it
+    dead and recovers its task. The **budget ceiling** is how long an
+    agent may hold a task at all: ``budget_multiplier`` times the task's
+    estimate, floored at one silence window and capped at
+    ``max_lease_hours``. Heartbeats reset the first and never pass the
+    second.
 
     Parameters
     ----------
+    silence_timeout_minutes : float
+        Minutes of MCP silence after which the agent is presumed dead
+        (default 45). Must be at least twice ``checkpoint_cadence_minutes``.
+    budget_multiplier : float
+        The budget is this many times the estimate (default 3.0).
+    checkpoint_cadence_minutes : float
+        How often the session contract obliges an agent to checkpoint
+        (default 20); validates the silence timeout.
     default_hours : float
-        Default lease duration in hours (0.025 = 90 seconds)
-    max_renewals : int
-        Maximum number of lease renewals
+        Estimate used for the budget when a task carries none.
     warning_hours : float
-        Hours before expiry to warn
+        Hours before expiry to warn.
     grace_period_minutes : float
-        Grace period after expiry in minutes (0.5 = 30 seconds)
-    renewal_decay_factor : float
-        Decay factor for renewal duration
+        Grace period after expiry in minutes.
     min_lease_hours : float
-        Minimum lease duration (0.0167 = 60 seconds)
+        Lower bound on the budget.
     max_lease_hours : float
-        Maximum lease duration (0.0833 = 5 minutes)
-    stuck_threshold_renewals : int
-        Renewals before considering task stuck
+        Upper bound on the budget; no task is held longer.
     enable_adaptive : bool
-        Enable adaptive lease durations
+        Scale the budget by estimate, priority, and complexity.
     priority_multipliers : dict[str, float]
-        Priority-based duration multipliers
+        Priority-based budget multipliers
     complexity_multipliers : dict[str, float]
-        Complexity-based duration multipliers
+        Complexity-based budget multipliers
+    max_renewals, stuck_threshold_renewals, renewal_decay_factor, silence_multiplier
+        Pre-D3 knobs. Accepted so existing config files still load;
+        ignored.
     """
 
-    default_hours: float = 0.0667  # 240 seconds (matches Phase 1)
-    max_renewals: int = 10
+    silence_timeout_minutes: float = 45.0
+    budget_multiplier: float = 3.0
+    checkpoint_cadence_minutes: float = 20.0
+    default_hours: float = 4.0
     warning_hours: float = 0.0167  # ~60 seconds before expiry
     grace_period_minutes: float = 1.0  # 60 seconds grace
-    renewal_decay_factor: float = 0.9
-    min_lease_hours: float = 0.05  # 180 seconds minimum
-    max_lease_hours: float = 0.1  # 360 seconds maximum (matches Phase 3)
-    stuck_threshold_renewals: int = 5
+    min_lease_hours: float = 0.0
+    max_lease_hours: float = 24.0
     enable_adaptive: bool = True
+    # Pre-D3 knobs: accepted, ignored.
+    max_renewals: int = 10
+    renewal_decay_factor: float = 0.9
+    stuck_threshold_renewals: int = 5
     silence_multiplier: float = 1.5
     priority_multipliers: dict[str, float] = field(
         default_factory=lambda: {
@@ -269,6 +284,32 @@ class TaskLeaseSettings:
             "epic": 3.0,
         }
     )
+
+
+@dataclass
+class RegistrationSettings:
+    """Worker registration roster settings (ADR-0012 obligation O1).
+
+    Registrations are persisted to ``registrations.json`` beside the
+    assignment store and rehydrated lazily on the first tool call after
+    a restart. A registration that Marcus has not heard from for
+    ``ttl_hours`` is evicted so the roster does not grow forever; a
+    worker holding a live lease is never evicted.
+
+    Parameters
+    ----------
+    ttl_hours : float
+        Hours of silence after which a registration is evicted (default 24).
+    sweep_interval_seconds : float
+        How often, at most, the eviction sweep runs (default 3600).
+    touch_write_interval_seconds : float
+        Minimum spacing between disk writes of ``last_seen`` per worker
+        (default 60); every tool call is a touch.
+    """
+
+    ttl_hours: float = 24.0
+    sweep_interval_seconds: float = 3600.0
+    touch_write_interval_seconds: float = 60.0
 
 
 @dataclass
@@ -358,6 +399,12 @@ class HybridInferenceSettings:
         Require component match for dependencies
     max_dependency_chain_length : int
         Maximum allowed dependency chain length
+    max_tasks_for_inference : int
+        Largest task list implicit inference runs on; above it only
+        explicit dependencies are used (default 200)
+    inference_time_budget_seconds : float
+        Wall-clock budget for the CPU phases of inference, after which
+        explicit dependencies only are used (default 20)
     """
 
     pattern_confidence_threshold: float = 0.8
@@ -369,6 +416,8 @@ class HybridInferenceSettings:
     cache_ttl_hours: int = 24
     require_component_match: bool = True
     max_dependency_chain_length: int = 10
+    max_tasks_for_inference: int = 200
+    inference_time_budget_seconds: float = 20.0
 
 
 @dataclass
@@ -416,6 +465,8 @@ class MarcusConfig:
         MCP transport settings
     task_lease : TaskLeaseSettings
         Task lease management settings
+    registration : RegistrationSettings
+        Worker registration roster settings
     board_health : BoardHealthSettings
         Board health monitoring settings
     multi_endpoint : MultiEndpointSettings
@@ -427,13 +478,19 @@ class MarcusConfig:
     auto_find_board : bool
         Automatically find board by name
     single_project_mode : bool
-        Run in single project mode
+        Do not auto-discover or auto-create projects. The registry's active
+        project is still the board served (issue #766); only when the
+        registry has no active project is the provider default used.
     log_level : str
         Global logging level
     data_dir : str
         Data directory path
     cache_dir : str
         Cache directory path
+    source_path : Optional[str]
+        Absolute path of the file this configuration was loaded from, or
+        ``None`` when built-in defaults were used because no file existed.
+        A server start announces it before anything calls out (issue #905).
     """
 
     mcp: MCPSettings = field(default_factory=MCPSettings)
@@ -443,6 +500,7 @@ class MarcusConfig:
     memory: MemorySettings = field(default_factory=MemorySettings)
     transport: TransportSettings = field(default_factory=TransportSettings)
     task_lease: TaskLeaseSettings = field(default_factory=TaskLeaseSettings)
+    registration: RegistrationSettings = field(default_factory=RegistrationSettings)
     board_health: BoardHealthSettings = field(default_factory=BoardHealthSettings)
     multi_endpoint: MultiEndpointSettings = field(default_factory=MultiEndpointSettings)
     hybrid_inference: HybridInferenceSettings = field(
@@ -457,6 +515,7 @@ class MarcusConfig:
     log_level: str = "INFO"
     data_dir: str = "./data"
     cache_dir: str = "./cache"
+    source_path: Optional[str] = None
 
     @classmethod
     def from_file(cls, path: str = "config_marcus.json") -> "MarcusConfig":
@@ -494,7 +553,9 @@ class MarcusConfig:
                 f"Warning: Config file not found at {config_path}, using defaults",
                 file=sys.stderr,
             )
-            return cls()
+            defaults = cls()
+            defaults._apply_ai_enabled_override()
+            return defaults
 
         # Load JSON
         with open(config_path) as f:
@@ -503,8 +564,43 @@ class MarcusConfig:
         # Substitute environment variables
         data = cls._substitute_env_vars(data)
 
-        # Create nested configs
-        return cls._from_dict(data)
+        # Create nested configs, then record where they came from (issue #905):
+        # a server start announces this path before anything calls out.
+        config = cls._from_dict(data)
+        config.source_path = str(config_path.absolute())
+        config._apply_ai_enabled_override()
+        return config
+
+    def _apply_ai_enabled_override(self) -> None:
+        """Let ``MARCUS_AI_ENABLED`` set ``ai.enabled`` over the file.
+
+        The variable is the documented switch for ``ai.enabled``
+        (``docs/source/reference/configuration-options.md``), and a $0
+        check depends on it: a server started from a config whose AI is on,
+        with the key removed from the environment, must start with AI off
+        rather than fail validation for the missing key (#942). Only this
+        loader's caller, the server, ignored it.
+
+        Raises
+        ------
+        ValueError
+            When the variable holds anything but a recognised true or
+            false spelling. A mistyped off switch must be loud, not read
+            as either answer.
+        """
+        raw = os.environ.get("MARCUS_AI_ENABLED")
+        if raw is None:
+            return
+        value = raw.strip().lower()
+        if value in ("true", "1", "yes", "on"):
+            self.ai.enabled = True
+        elif value in ("false", "0", "no", "off"):
+            self.ai.enabled = False
+        else:
+            raise ValueError(
+                f"MARCUS_AI_ENABLED is {raw!r}; use true or false "
+                "(also accepted: 1/0, yes/no, on/off)"
+            )
 
     @classmethod
     def _substitute_env_vars(cls, data: Any) -> Any:
@@ -606,6 +702,11 @@ class MarcusConfig:
 
         if "task_lease" in data:
             nested_configs["task_lease"] = TaskLeaseSettings(**data["task_lease"])
+
+        if "registration" in data:
+            nested_configs["registration"] = RegistrationSettings(
+                **data["registration"]
+            )
 
         if "board_health" in data:
             nested_configs["board_health"] = BoardHealthSettings(**data["board_health"])
@@ -770,7 +871,11 @@ class MarcusConfig:
             ("cache_dir", self.cache_dir),
         ]:
             try:
-                path = Path(dir_path).expanduser()
+                # Issue #792: the configured value is cwd-relative by
+                # default, so creating it literally left an empty data/
+                # and cache/ wherever the server was started. Validate
+                # the directory Marcus will actually use.
+                path = resolve_data_subdir(dir_path)
                 path.mkdir(parents=True, exist_ok=True)
             except (PermissionError, OSError, FileNotFoundError) as e:
                 errors.append(f"Cannot create {dir_name} at {dir_path}: {e}")
@@ -818,10 +923,14 @@ def get_config() -> MarcusConfig:
     """
     global _config
     if _config is None:
-        # Try to load from MARCUS_CONFIG env var, else default
-        config_path = os.getenv("MARCUS_CONFIG", "config_marcus.json")
-        _config = MarcusConfig.from_file(config_path)
-        _config.validate()
+        # resolve_config_candidates puts MARCUS_CONFIG first when set
+        # (issue #891), same as every other config-loading path.
+        config_path = str(resolve_config_candidates("config_marcus.json")[0])
+        loaded = MarcusConfig.from_file(config_path)
+        # Validate before caching: a config that fails validation must make
+        # every call raise, not only the first one (#1017).
+        loaded.validate()
+        _config = loaded
     return _config
 
 
@@ -837,14 +946,22 @@ def reload_config() -> MarcusConfig:
     MarcusConfig
         The reloaded configuration
 
+    Raises
+    ------
+    ValueError
+        If the reloaded configuration fails validation. The previously
+        loaded configuration stays in place.
+
     Examples
     --------
     >>> config = reload_config()  # Force fresh load from disk
     """
     global _config
-    config_path = os.getenv("MARCUS_CONFIG", "config_marcus.json")
-    _config = MarcusConfig.from_file(config_path)
-    _config.validate()
+    config_path = str(resolve_config_candidates("config_marcus.json")[0])
+    loaded = MarcusConfig.from_file(config_path)
+    # A reload that fails validation keeps the last good config (#1017).
+    loaded.validate()
+    _config = loaded
     return _config
 
 

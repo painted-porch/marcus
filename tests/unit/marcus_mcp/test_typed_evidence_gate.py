@@ -19,8 +19,11 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from src.core.models import Priority, Task, TaskStatus
+from src.core.persistence import MemoryPersistence, Persistence
+from src.core.project_registry import ProjectConfig, ProjectRegistry
 from src.marcus_mcp.tools import task as task_module
 from src.marcus_mcp.tools.context import get_task_context
+from tests.utils.task_types import FIND_VERIFY_SYNTHESIZE, declaring_registry
 
 pytestmark = pytest.mark.unit
 
@@ -75,6 +78,17 @@ def _fresh_attempt_counters() -> Any:
     task_module._smoke_behavior_evidence_attempts.clear()
 
 
+def _declared_state() -> Mock:
+    """Server state whose project declares find, verify and synthesize.
+
+    Issue #941: the gate applies only to a type the card's project
+    declares, so these tests run against a declaring project.
+    """
+    state = Mock()
+    state.project_registry = declaring_registry(FIND_VERIFY_SYNTHESIZE)
+    return state
+
+
 class TestTypedEvidenceGate:
     """Test suite for _apply_typed_evidence_gate."""
 
@@ -84,7 +98,7 @@ class TestTypedEvidenceGate:
         task = _make_task("find-1", output_schema=FIND_SCHEMA)
 
         response = await task_module._apply_typed_evidence_gate(
-            task, "finder-pplx-1", None, Mock()
+            task, "finder-pplx-1", None, _declared_state()
         )
 
         assert response is not None
@@ -99,7 +113,7 @@ class TestTypedEvidenceGate:
         partial = {"headline": "x", "publisher": "y"}
 
         response = await task_module._apply_typed_evidence_gate(
-            task, "finder-pplx-1", partial, Mock()
+            task, "finder-pplx-1", partial, _declared_state()
         )
 
         assert response is not None
@@ -114,7 +128,7 @@ class TestTypedEvidenceGate:
         task = _make_task("find-1", output_schema=FIND_SCHEMA)
 
         response = await task_module._apply_typed_evidence_gate(
-            task, "finder-pplx-1", GOOD_EVIDENCE, Mock()
+            task, "finder-pplx-1", GOOD_EVIDENCE, _declared_state()
         )
 
         assert response is None
@@ -125,10 +139,10 @@ class TestTypedEvidenceGate:
         task = _make_task("verify-1", task_type="verify", output_schema=None)
 
         rejected = await task_module._apply_typed_evidence_gate(
-            task, "verifier-gem-1", {}, Mock()
+            task, "verifier-gem-1", {}, _declared_state()
         )
         accepted = await task_module._apply_typed_evidence_gate(
-            task, "verifier-gem-1", {"verdict": "verified"}, Mock()
+            task, "verifier-gem-1", {"verdict": "verified"}, _declared_state()
         )
 
         assert rejected is not None
@@ -141,7 +155,7 @@ class TestTypedEvidenceGate:
         task = _make_task("impl-1", task_type="implement")
 
         response = await task_module._apply_typed_evidence_gate(
-            task, "dev-1", None, Mock()
+            task, "dev-1", None, _declared_state()
         )
 
         assert response is None
@@ -156,7 +170,7 @@ class TestTypedEvidenceGate:
         tells the agent not to retry.
         """
         task = _make_task("find-9", output_schema=FIND_SCHEMA)
-        state = Mock()
+        state = _declared_state()
 
         with patch.object(
             task_module,
@@ -178,7 +192,307 @@ class TestTypedEvidenceGate:
         assert third is not None
         assert third["terminal"] is True
         assert third["error"] == "typed_evidence_escalated"
+        assert third["success"] is False
         terminalize.assert_awaited_once()
+
+
+async def _registered_state(
+    task: Task, task_type_registrations: Dict[str, Dict[str, Any]]
+) -> Mock:
+    """Build a state whose active project carries a K2 registration.
+
+    Mirrors test_eligibility.py's identical helper for the self-check
+    exclusion half of this issue -- the same real-``ProjectRegistry``
+    setup, now exercising the typed-evidence gate and handoff half
+    (issue #830, reopened after #836 fixed only the first half).
+    """
+    registry = ProjectRegistry(Persistence(MemoryPersistence()))
+    now = datetime.now(timezone.utc)
+    await registry.add_project(
+        ProjectConfig(
+            id="proj-1",
+            name="fifth-extension",
+            provider="sqlite",
+            provider_config={},
+            created_at=now,
+            last_used=now,
+            task_type_registrations=task_type_registrations,
+        )
+    )
+    state = Mock()
+    state.subtask_manager = None
+    state.project_tasks = [task]
+    state.project_registry = registry
+    return state
+
+
+class TestTypedEvidenceGateHonorsRegisteredTypes:
+    """Issue #830, second half: a registered non-literal type is gated too.
+
+    A fifth extension names its evidence-requiring task type ``"check"``
+    instead of reusing ``"find"``/``"verify"``/``"synthesize"``. The
+    typed-evidence gate must still apply, keyed off the project's own
+    ADR-0013 K2 registration rather than a second hardcoded set of
+    literal names.
+    """
+
+    @pytest.mark.asyncio
+    async def test_a_registered_type_is_gated_without_evidence(self) -> None:
+        task = _make_task("check-1", task_type="check")
+        state = await _registered_state(
+            task, {"check": {"evidence_schema": {"required": ["verdict"]}}}
+        )
+
+        response = await task_module._apply_typed_evidence_gate(
+            task, "checker-1", None, state
+        )
+
+        assert response is not None
+        assert response["error"] == "typed_evidence_missing"
+        assert response["missing_fields"] == ["verdict"]
+
+    @pytest.mark.asyncio
+    async def test_a_registered_type_passes_with_matching_evidence(self) -> None:
+        task = _make_task("check-1", task_type="check")
+        state = await _registered_state(
+            task, {"check": {"evidence_schema": {"required": ["verdict"]}}}
+        )
+
+        response = await task_module._apply_typed_evidence_gate(
+            task, "checker-1", {"verdict": "ok"}, state
+        )
+
+        assert response is None
+
+
+class TestTypedEvidenceGateEnforcesInjectedChecks:
+    """ADR-0013 K4 (issue #847): a declared injected check is enforced
+
+    at the same completion-time point as a schema's required field --
+    deliberately the only enforcement point, not a second gate.
+    """
+
+    @pytest.mark.asyncio
+    async def test_a_missing_injected_check_is_rejected_by_name(self) -> None:
+        task = _make_task("verify-1", task_type="verify")
+        state = await _registered_state(
+            task,
+            {
+                "verify": {
+                    "checks_injectable": True,
+                    "injected_checks": [{"name": "cross_check_totals"}],
+                }
+            },
+        )
+
+        response = await task_module._apply_typed_evidence_gate(
+            task, "worker-1", {}, state
+        )
+
+        assert response is not None
+        assert "cross_check_totals" in response["missing_fields"]
+
+    @pytest.mark.asyncio
+    async def test_evidence_satisfying_the_injected_check_passes(self) -> None:
+        task = _make_task("verify-1", task_type="verify")
+        state = await _registered_state(
+            task,
+            {
+                "verify": {
+                    "checks_injectable": True,
+                    "injected_checks": [{"name": "cross_check_totals"}],
+                }
+            },
+        )
+
+        response = await task_module._apply_typed_evidence_gate(
+            task, "worker-1", {"cross_check_totals": "0.904 agrees with 0.904"}, state
+        )
+
+        assert response is None
+
+    @pytest.mark.asyncio
+    async def test_an_injected_check_combines_with_the_schemas_own_fields(
+        self,
+    ) -> None:
+        """Both the schema's required fields and the injected check's
+        name must be present; satisfying only one is still a rejection."""
+        task = _make_task("verify-1", task_type="verify")
+        state = await _registered_state(
+            task,
+            {
+                "verify": {
+                    "evidence_schema": {"required": ["verdict"]},
+                    "checks_injectable": True,
+                    "injected_checks": [{"name": "cross_check_totals"}],
+                }
+            },
+        )
+
+        only_schema = await task_module._apply_typed_evidence_gate(
+            task, "worker-1", {"verdict": "ok"}, state
+        )
+        only_check = await task_module._apply_typed_evidence_gate(
+            task, "worker-1", {"cross_check_totals": "ok"}, state
+        )
+        both = await task_module._apply_typed_evidence_gate(
+            task, "worker-1", {"verdict": "ok", "cross_check_totals": "ok"}, state
+        )
+
+        assert only_schema is not None
+        assert "cross_check_totals" in only_schema["missing_fields"]
+        assert only_check is not None
+        assert "verdict" in only_check["missing_fields"]
+        assert both is None
+
+    @pytest.mark.asyncio
+    async def test_no_injected_checks_declared_is_unaffected(self) -> None:
+        """A project with no injected_checks at all behaves exactly as
+        the pre-#847 gate already did."""
+        task = _make_task("verify-1", task_type="verify")
+        state = await _registered_state(
+            task, {"verify": {"evidence_schema": {"required": ["verdict"]}}}
+        )
+
+        response = await task_module._apply_typed_evidence_gate(
+            task, "worker-1", {"verdict": "ok"}, state
+        )
+
+        assert response is None
+
+    @pytest.mark.asyncio
+    async def test_a_tasks_own_output_schema_overrides_the_registration(
+        self,
+    ) -> None:
+        """The task's own output_schema (set at creation) takes
+        priority over the project-wide registration default."""
+        task = _make_task(
+            "check-1",
+            task_type="check",
+            output_schema={"required": ["custom_field"]},
+        )
+        state = await _registered_state(
+            task, {"check": {"evidence_schema": {"required": ["verdict"]}}}
+        )
+
+        response = await task_module._apply_typed_evidence_gate(
+            task, "checker-1", {"verdict": "ok"}, state
+        )
+
+        assert response is not None
+        assert response["missing_fields"] == ["custom_field"]
+
+    @pytest.mark.asyncio
+    async def test_an_unregistered_type_is_still_ungated(self) -> None:
+        """Registering an unrelated type must not start gating this one."""
+        task = _make_task("impl-1", task_type="implement")
+        state = await _registered_state(
+            task, {"check": {"evidence_schema": {"required": ["verdict"]}}}
+        )
+
+        response = await task_module._apply_typed_evidence_gate(
+            task, "dev-1", None, state
+        )
+
+        assert response is None
+
+    @pytest.mark.asyncio
+    async def test_a_registered_type_is_evidence_recorded(self) -> None:
+        task = _make_task("check-1", task_type="check")
+        state = await _registered_state(
+            task, {"check": {"evidence_schema": {"required": ["verdict"]}}}
+        )
+
+        assert task_module._task_type_is_evidence_recorded("check", state, None) is True
+
+    @pytest.mark.asyncio
+    async def test_an_unregistered_type_is_not_evidence_recorded(self) -> None:
+        task = _make_task("impl-1", task_type="implement")
+        state = await _registered_state(
+            task, {"check": {"evidence_schema": {"required": ["verdict"]}}}
+        )
+
+        assert (
+            task_module._task_type_is_evidence_recorded("implement", state, None)
+            is False
+        )
+
+    @pytest.mark.asyncio
+    async def test_handoff_fires_for_a_registered_type(self) -> None:
+        """A registered type's accepted evidence must still be handed
+        off to dependents, the same way the literal set already is."""
+        upstream = _make_task("check-1", task_type="check")
+        downstream = _make_task(
+            "synth-1", task_type="synthesize", dependencies=["check-1"]
+        )
+        registry = ProjectRegistry(Persistence(MemoryPersistence()))
+        now = datetime.now(timezone.utc)
+        await registry.add_project(
+            ProjectConfig(
+                id="proj-1",
+                name="fifth-extension",
+                provider="sqlite",
+                provider_config={},
+                created_at=now,
+                last_used=now,
+                task_type_registrations={
+                    "check": {"evidence_schema": {"required": ["verdict"]}}
+                },
+            )
+        )
+        state = Mock()
+        state.project_registry = registry
+        state.project_tasks = [upstream, downstream]
+        state.kanban_client = Mock()
+        state.kanban_client.update_task = AsyncMock()
+        state.kanban_client.get_task_by_id = AsyncMock(return_value=None)
+        state.persistence = None
+
+        with patch("src.marcus_mcp.tools.task.log_agent_event"):
+            await task_module._handoff_evidence_to_dependents(
+                upstream, {"verdict": "ok"}, state
+            )
+
+        assert downstream.inputs.get("verdict") == "ok"
+
+
+class TestEscalationSuccessFlag:
+    """Escalation payloads must carry an explicit ``success`` flag.
+
+    The three ``_escalate_*`` builders copy the input rejection and
+    re-tag it terminal. They must set ``success=False`` explicitly rather
+    than inherit it from the copied input: a caller that escalates a
+    payload which happens to lack ``success`` would otherwise return a
+    response with no success flag, which the agent cannot read as a
+    refusal. Each input below deliberately omits ``success``.
+    """
+
+    def test_typed_evidence_escalation_sets_success_false(self) -> None:
+        """typed-evidence escalation sets success=False without inheriting."""
+        escalated = task_module._escalate_typed_evidence_response(
+            {"status": "evidence_rejected", "error": "typed_evidence_missing"}
+        )
+
+        assert escalated["success"] is False
+        assert escalated["terminal"] is True
+
+    def test_behavior_evidence_escalation_sets_success_false(self) -> None:
+        """behavior-evidence escalation sets success=False without inheriting."""
+        escalated = task_module._escalate_behavior_evidence_response(
+            {"status": "behavior_evidence_missing"}
+        )
+
+        assert escalated["success"] is False
+        assert escalated["terminal"] is True
+
+    def test_missing_verifications_escalation_sets_success_false(self) -> None:
+        """missing-verifications escalation sets success=False without inheriting."""
+        escalated = task_module._escalate_missing_verifications_response(
+            {"status": "verifications_required_but_missing"}
+        )
+
+        assert escalated["success"] is False
+        assert escalated["terminal"] is True
 
 
 class TestClaimHandoff:
@@ -205,6 +519,11 @@ class TestClaimHandoff:
         state.project_tasks = [find, verify, synthesize]
         state.kanban_client = Mock()
         state.kanban_client.update_task = AsyncMock()
+        state.kanban_client.get_task_by_id = AsyncMock(
+            side_effect=lambda task_id, _tasks=(find, verify, synthesize): next(
+                (t for t in _tasks if t.id == task_id), None
+            )
+        )
         return find, verify, synthesize, state
 
     @pytest.mark.asyncio
@@ -297,6 +616,11 @@ class TestGeneralizedHandoff:
         state.project_tasks = [verify, approve, synthesize]
         state.kanban_client = Mock()
         state.kanban_client.update_task = AsyncMock()
+        state.kanban_client.get_task_by_id = AsyncMock(
+            side_effect=lambda task_id, _tasks=(verify, approve, synthesize): next(
+                (t for t in _tasks if t.id == task_id), None
+            )
+        )
         return verify, approve, synthesize, state
 
     @pytest.mark.asyncio
@@ -441,18 +765,12 @@ class TestVerifyTaskContext:
             dependencies=["find-1"],
             inputs={"excerpt": "Collectively...", **claim},
         )
-        state = Mock()
+        state = _declared_state()
         state.subtask_manager = None
         state.project_tasks = [verify]
         state.context = None
 
-        with (
-            patch("src.marcus_mcp.tools.context.log_agent_event"),
-            patch(
-                "src.experiments.live_experiment_monitor.get_active_monitor",
-                return_value=None,
-            ),
-        ):
+        with (patch("src.marcus_mcp.tools.context.log_agent_event"),):
             result = await get_task_context("verify-1", state)
 
         assert result["success"] is True

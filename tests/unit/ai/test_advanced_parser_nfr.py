@@ -15,6 +15,8 @@ from src.ai.advanced.prd.advanced_parser import (
     ProjectConstraints,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestNFRTaskIDParsing:
     """Test suite for NFR task ID parsing and requirement matching."""

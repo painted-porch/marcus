@@ -10,6 +10,8 @@ import pytest
 
 from src.core.events import Event, Events, EventTypes
 
+pytestmark = pytest.mark.unit
+
 
 class TestEvent:
     """Test suite for Event dataclass"""

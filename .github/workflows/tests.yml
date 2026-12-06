@@ -65,6 +65,94 @@ jobs:
           echo "## Unit Test Results" >> $GITHUB_STEP_SUMMARY
           echo "✅ Fast, isolated tests completed" >> $GITHUB_STEP_SUMMARY
 
+  # The kernel contract (#940): a real server with the model off, held to
+  # docs/architecture/kernel-contract.md. Must pass on every push and PR.
+  kernel-contract:
+    name: Kernel Contract
+    runs-on: ubuntu-latest
+    if: |
+      github.event_name == 'push' ||
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.test_suite == 'fast' || inputs.test_suite == 'full'))
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v3
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('requirements*.txt') }}
+          restore-keys: |
+            pip-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+
+      # A recorded contract fingerprint may never be rewritten. The suite
+      # compares tests/contract/fingerprints.json with the commit this
+      # change is measured against: the PR's base branch, or the commit
+      # before a push. A new branch's first push has no such commit.
+      - name: Fetch the base commit
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_REF"
+            echo "ref=origin/$BASE_REF" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            git fetch --no-tags --depth=1 origin "$BEFORE"
+            echo "ref=$BEFORE" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run the kernel contract suite
+        env:
+          CONTRACT_BASE_REF: ${{ steps.base.outputs.ref }}
+        run: |
+          pytest tests/contract -m contract -v --tb=short
+        timeout-minutes: 10
+
+      # The kernel's hot paths, held to tests/performance/hot_paths/baseline.json
+      # (#1030). Work counts are exact on every machine and fail on any change;
+      # the baseline itself may not be raised against the base commit's without
+      # a recorded reason. The measurement is kept so CI's times can be recorded.
+      - name: Check the kernel's hot paths
+        if: always()
+        env:
+          HOT_PATHS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          RATCHET_BASE: ${{ steps.base.outputs.ref }}
+        run: |
+          RATCHET=()
+          if [ -n "$RATCHET_BASE" ]; then RATCHET=(--ratchet-base "$RATCHET_BASE"); fi
+          python -m tests.performance.hot_paths --enforce-time --out hot-paths.json "${RATCHET[@]}"
+        timeout-minutes: 5
+
+      - name: Keep the hot-path measurement
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hot-paths-${{ github.run_attempt }}
+          path: hot-paths.json
+          if-no-files-found: ignore
+
+      - name: Generate test summary
+        if: always()
+        run: |
+          echo "## Kernel Contract Results" >> $GITHUB_STEP_SUMMARY
+          echo "A real server with the model off, held to docs/architecture/kernel-contract.md (#940)." >> $GITHUB_STEP_SUMMARY
+
   # Internal integration tests - run on PRs
   internal-integration-tests:
     name: Internal Integration Tests
@@ -241,8 +329,17 @@ jobs:
         run: |
           pytest tests/integration/ai/test_bundled_domain_designs_e2e.py \
             tests/integration/test_nlp_board_integration.py \
-            -m "e2e or slow" -v --tb=long
+            -m "e2e or slow" -v --tb=long --junitxml=allowed-to-fail.xml
         timeout-minutes: 15
+
+      # #892: the step above may fail, but only for a named, expected
+      # reason. This step is must-pass: a failure there for any reason
+      # outside tests/utils/allowed_failures.py's EXPECTED_REASONS fails
+      # the job and names the test and its reason in the summary.
+      - name: Check allowed-to-fail reasons (#892)
+        if: always()
+        run: |
+          python -m tests.utils.allowed_failures allowed-to-fail.xml
 
       - name: Generate test summary
         if: always()
@@ -254,15 +351,10 @@ jobs:
           echo "### Allowed-to-fail (#884 groups A/F: needs a real AI key or a live Planka board)" >> $GITHUB_STEP_SUMMARY
           echo "Outcome: ${{ steps.e2e_allowed_to_fail.outcome }}" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "This bucket never fails the job, by design -- its environment" >> $GITHUB_STEP_SUMMARY
-          echo "dependency is expected to be absent here. That also means a" >> $GITHUB_STEP_SUMMARY
-          echo "failure here for a genuinely NEW reason (not the known missing" >> $GITHUB_STEP_SUMMARY
-          echo "credential/board) is not automatically distinguished from the" >> $GITHUB_STEP_SUMMARY
-          echo "expected one -- nothing diffs this run's failure against a" >> $GITHUB_STEP_SUMMARY
-          echo "prior run's. The outcome and full log above are the extent of" >> $GITHUB_STEP_SUMMARY
-          echo "what this workflow surfaces; noticing a new failure mode in" >> $GITHUB_STEP_SUMMARY
-          echo "this bucket still requires a human to read this summary." >> $GITHUB_STEP_SUMMARY
-          echo "Tracked as issue #892." >> $GITHUB_STEP_SUMMARY
+          echo "This bucket may fail only for a named, expected reason (a missing" >> $GITHUB_STEP_SUMMARY
+          echo "AI key or Planka board). The step \"Check allowed-to-fail reasons" >> $GITHUB_STEP_SUMMARY
+          echo "(#892)\" fails the job when a test here fails for any other reason;" >> $GITHUB_STEP_SUMMARY
+          echo "its section above names the test and the reason." >> $GITHUB_STEP_SUMMARY
 
   # Full test suite with coverage - nightly only
   full-test-suite:
@@ -347,7 +439,7 @@ jobs:
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
-    needs: [unit-tests, internal-integration-tests]
+    needs: [unit-tests, kernel-contract, internal-integration-tests]
     if: always()
 
     steps:
@@ -358,10 +450,12 @@ jobs:
           echo "| Test Suite | Status |" >> $GITHUB_STEP_SUMMARY
           echo "|------------|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| Unit Tests | ${{ needs.unit-tests.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Kernel Contract | ${{ needs.kernel-contract.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Internal Integration | ${{ needs.internal-integration-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Test Strategy" >> $GITHUB_STEP_SUMMARY
           echo "- **Unit Tests**: Run on every push (fast feedback)" >> $GITHUB_STEP_SUMMARY
+          echo "- **Kernel Contract**: Run on every push and PR (a real server, model off)" >> $GITHUB_STEP_SUMMARY
           echo "- **Internal Integration**: Run on PRs (mocked external services)" >> $GITHUB_STEP_SUMMARY
           echo "- **External Integration**: Run on PR to main (real services, no AI)" >> $GITHUB_STEP_SUMMARY
           echo "- **E2E/Slow Tests**: Run nightly or manually (includes AI tests)" >> $GITHUB_STEP_SUMMARY

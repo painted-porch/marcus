@@ -13,11 +13,12 @@ resources for all tests in the suite.
 import atexit
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, Generator
+from typing import Any, AsyncGenerator, Dict, Generator, Optional
 
 import pytest
 
@@ -36,6 +37,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "src
 
 from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
+from mcp.types import TextContent  # noqa: E402
+
+from tests.utils.hermetic_fixtures import (  # noqa: E402,F401  (autouse)
+    _no_real_telemetry,
+)
+from tests.utils.process_guard import (  # noqa: E402
+    ProcessGuard,
+    refusal_message,
+)
 
 # ---------------------------------------------------------------------------
 # Marcus data-directory isolation (issue #724).
@@ -146,6 +156,100 @@ def _block_external_network(
     monkeypatch.setattr(socket.socket, "connect_ex", _guarded_connect_ex)
 
 
+# One guard for the whole run, installed once over every way the suite starts
+# a process: ``subprocess.Popen`` (``subprocess.run`` and asyncio's
+# subprocess functions go through it) and ``os.system``. It is armed only
+# while a unit test runs, so integration tests start processes freely (#1020).
+_PROCESS_GUARD = ProcessGuard()
+subprocess.Popen.__init__ = _PROCESS_GUARD.wrap_method(  # type: ignore[method-assign]
+    subprocess.Popen.__init__, keyword="args"
+)
+os.system = _PROCESS_GUARD.wrap(os.system, keyword="command")
+
+
+def _is_unit_test(item: pytest.Item) -> bool:
+    """Return True for a unit test: marked ``unit`` or under ``tests/unit/``.
+
+    The same scope rule as ``_block_external_network``.
+
+    Parameters
+    ----------
+    item : pytest.Item
+        The collected test.
+
+    Returns
+    -------
+    bool
+        Whether the process guard applies.
+    """
+    return (
+        item.get_closest_marker("unit") is not None
+        or "/tests/unit/" in Path(str(item.fspath)).as_posix()
+    )
+
+
+def _fail_on_process_starts(item: pytest.Item) -> Generator[None, Any, Any]:
+    """Run one test phase, then fail it if it started a process.
+
+    Shared body of the setup, call and teardown wrappers. An attempt the
+    phase raised on is already in its traceback; one that the code under
+    test caught and logged is reported here.
+
+    Parameters
+    ----------
+    item : pytest.Item
+        The test whose phase runs.
+
+    Yields
+    ------
+    None
+        Control to the phase.
+
+    Returns
+    -------
+    Any
+        The phase's own result.
+    """
+    try:
+        result = yield
+    except BaseException:
+        _PROCESS_GUARD.take_unreported()
+        raise
+    started = _PROCESS_GUARD.take_unreported()
+    if started:
+        pytest.fail(refusal_message(item.nodeid, started), pytrace=False)
+    return result
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Generator[None, Any, Any]:
+    """Arm the process guard for a unit test, from its setup onwards.
+
+    Arming at setup covers class- and module-scoped fixtures that the
+    test's setup builds. A test marked ``allows_subprocess`` is not armed.
+    """
+    if _is_unit_test(item) and item.get_closest_marker("allows_subprocess") is None:
+        _PROCESS_GUARD.arm(item.nodeid)
+    return (yield from _fail_on_process_starts(item))
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
+    """Fail a unit test whose body started a process."""
+    return (yield from _fail_on_process_starts(item))
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(
+    item: pytest.Item, nextitem: Any
+) -> Generator[None, Any, Any]:
+    """Fail a unit test whose teardown started a process, then disarm."""
+    try:
+        return (yield from _fail_on_process_starts(item))
+    finally:
+        _PROCESS_GUARD.disarm()
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _isolate_marcus_data() -> Generator[None, None, None]:
     """Keep MARCUS_DATA_DIR pinned to the import-time temp directory.
@@ -216,27 +320,6 @@ def _disable_outcome_coverage_by_default(
     pipeline runs.
     """
     monkeypatch.setenv("MARCUS_OUTCOME_COVERAGE", "false")
-
-
-@pytest.fixture(autouse=True)
-def _allow_mlflow_file_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Permit MLflow's filesystem tracking backend (``./mlruns``) in tests.
-
-    Newer MLflow raises ``MlflowException`` from ``mlflow.set_experiment``
-    when the resolved tracking backend is the filesystem store, unless
-    ``MLFLOW_ALLOW_FILE_STORE=true`` is set — the file store is in
-    maintenance mode and now opt-in. Several tests construct real
-    ``MarcusExperiment`` / ``LiveExperimentMonitor`` objects (e.g.
-    ``tests/unit/marcus_mcp/test_experiment_termination.py``) whose
-    ``__init__`` calls ``mlflow.set_experiment("./mlruns")``, so without
-    this opt-in the suite fails purely on the installed MLflow version.
-
-    This is a test-environment shim, not the long-term answer — the file
-    store is being removed and Marcus should migrate experiment tracking
-    to a database backend (sqlite). That migration is tracked separately;
-    until then this keeps the suite reproducible across MLflow versions.
-    """
-    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
 
 
 @pytest.fixture
@@ -320,7 +403,7 @@ def test_board_name() -> str:
 @pytest.fixture
 async def test_board(
     mcp_session: ClientSession, test_project_id: str, test_board_name: str
-) -> AsyncGenerator[Dict[str, Any], None]:
+) -> AsyncGenerator[Optional[Dict[str, Any]], None]:
     """
     Create a test board and clean it up after the test.
 
@@ -362,8 +445,12 @@ async def test_board(
         },
     )
 
-    board_data = None
-    if hasattr(result, "content") and result.content:
+    board_data: Optional[Dict[str, Any]] = None
+    if (
+        hasattr(result, "content")
+        and result.content
+        and isinstance(result.content[0], TextContent)
+    ):
         import json
 
         board_data = json.loads(result.content[0].text)

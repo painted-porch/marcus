@@ -22,7 +22,8 @@ These tests verify two behaviors:
 """
 
 import json
-from typing import Any, Optional
+import subprocess
+from typing import Any, Iterator, Optional
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -62,6 +63,24 @@ def _make_task(name: str, source_context: Optional[dict[str, Any]] = None) -> Ta
 
 class TestScaffoldReturnsAnchorMapping:
     """``_generate_project_scaffold`` returns ``task_name → scaffold_path``."""
+
+    @pytest.fixture(autouse=True)
+    def scaffold_commit_succeeds(self) -> Iterator[None]:
+        """Stand in for the ``git add`` and ``git commit`` that end the scaffold.
+
+        The mapping is what these tests check; committing it is git's job.
+        Running real git here also meant committing into whatever repository
+        enclosed the temp folder (#1020).
+
+        Yields
+        ------
+        None
+        """
+        done = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=b"", stderr=b""
+        )
+        with patch("subprocess.run", return_value=done):
+            yield
 
     @pytest.mark.asyncio
     async def test_returns_mapping_for_each_bound_placeholder(self, tmp_path) -> None:

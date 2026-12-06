@@ -9,13 +9,14 @@ from typing import Any, Awaitable, Callable, Optional, Union
 from unittest.mock import AsyncMock
 
 import pytest
-import pytest_asyncio
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from src.core.context import Context
-from src.marcus_mcp.server import MarcusServer
+from tests.utils.hermetic_fixtures import (  # noqa: F401  (autouse fixtures)
+    model_off_default_config,
+    no_embedding_model,
+)
 
 
 def make_analyze_mock(
@@ -78,70 +79,34 @@ def make_analyze_mock(
 # Domain-specific fixtures are now imported in the root conftest.py
 
 
-@pytest.fixture(autouse=True)
-def _no_real_telemetry(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Unit tests must never reach PostHog (Codex review of #416/#546).
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config: Any, items: Any) -> None:
+    """Refuse a collection that holds an unmarked test under ``tests/unit/``.
 
-    Telemetry is opt-out (enabled by default), so a unit test that
-    calls any ``fire_*`` helper through the real client singleton
-    would make a live HTTP POST — failing with 401 noise and, worse,
-    leaking background-thread posts into an unrelated test's
-    ``httpx.post`` patch (the 28-vs-1 ``captured_posts`` flake).
+    The pull-request unit job runs ``pytest -m unit``, so an unmarked unit
+    test never runs on a pull request. This runs before ``-m`` deselects
+    anything, so the job that would have skipped the test fails instead and
+    names the file (#1017).
 
-    This autouse fixture forces ``MARCUS_TELEMETRY=off`` so
-    ``TelemetryClient.capture`` is a hard no-op for the whole unit
-    suite, and resets the process-wide client singleton before and
-    after every test so no client (or its thread pool) survives
-    across tests.
+    Parameters
+    ----------
+    config : pytest.Config
+        The pytest config (unused).
+    items : list[pytest.Item]
+        Every collected item in the session.
 
-    Tests that exercise telemetry itself opt back in: the telemetry
-    package's own ``isolated_home`` fixtures ``delenv`` this var, and
-    they patch ``httpx.post`` / mock ``get_telemetry_client`` so they
-    still never touch the network.
+    Raises
+    ------
+    pytest.UsageError
+        If any collected test under ``tests/unit/`` lacks the ``unit`` marker.
     """
-    from src.telemetry import reset_telemetry_client
+    from tests.utils.markers import unmarked_unit_test_files
 
-    monkeypatch.setenv("MARCUS_TELEMETRY", "off")
-    reset_telemetry_client()
-    yield
-    reset_telemetry_client()
-
-
-@pytest.fixture
-def test_env_vars(monkeypatch):
-    """Set up test environment variables with real values."""
-    monkeypatch.setenv("KANBAN_PROVIDER", "planka")
-    monkeypatch.setenv("GITHUB_OWNER", "test-owner")
-    monkeypatch.setenv("GITHUB_REPO", "test-repo")
-    monkeypatch.setenv("MARCUS_TEST_MODE", "true")
-    monkeypatch.setenv("LOG_LEVEL", "INFO")
-
-
-@pytest.fixture
-def test_marcus_server(test_env_vars):
-    """Create a Marcus server instance for testing.
-
-    Uses real implementations but with test configuration.
-    For tests requiring external services, use @pytest.mark.integration
-    """
-    server = MarcusServer()
-    # Configure for testing but use real implementations
-    server.test_mode = True
-    # Don't start background services in unit tests.
-    # Suppress assignment_monitor AND events to prevent
-    # asyncio.create_task calls that outlive the test's event
-    # loop and produce "Task was destroyed but it is pending"
-    # warnings at teardown. The events system is only needed for
-    # integration tests that verify end-to-end event flow.
-    server.assignment_monitor = None
-    server.events = None
-    return server
-
-
-@pytest.fixture
-def test_context():
-    """Create a real test context for Marcus operations."""
-    context = Context()
-    context.test_mode = True
-    context.project_name = "Unit Test Project"
-    return context
+    unmarked = unmarked_unit_test_files(items, Path(__file__).parent)
+    if unmarked:
+        listing = "\n".join(f"  tests/unit/{f}" for f in unmarked)
+        raise pytest.UsageError(
+            "Every test under tests/unit/ needs the unit marker, or the "
+            "pull-request job (pytest -m unit) never runs it. Add "
+            "`pytestmark = pytest.mark.unit` to:\n" + listing
+        )

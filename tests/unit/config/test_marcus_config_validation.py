@@ -10,6 +10,8 @@ import pytest
 
 from src.config.marcus_config import AISettings, KanbanSettings, MarcusConfig
 
+pytestmark = pytest.mark.unit
+
 
 class TestMarcusConfigValidation:
     """Test suite for MarcusConfig validation."""

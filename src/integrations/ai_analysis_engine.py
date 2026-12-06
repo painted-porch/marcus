@@ -20,8 +20,10 @@ Examples
 """
 
 import json
+import logging
 import os
 import sys
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -39,6 +41,8 @@ from src.core.models import (
 from src.cost_tracking.ai_usage_middleware import (
     ai_usage_middleware,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class AIAnalysisEngine:
@@ -72,26 +76,52 @@ class AIAnalysisEngine:
     shell switches Claude Code from subscription to API billing, so Marcus
     uses ``CLAUDE_API_KEY`` to leave Claude Code's auth untouched. Works in
     fallback mode without the API key.
+
+    Honours ``ai.enabled``: when it is false no client is built at all, so a
+    server start cannot contact a provider, whatever key is present (issue
+    #905). Neither construction nor :meth:`initialize` sends a request.
     """
 
     def __init__(self) -> None:
         """
-        Initialize the AI Analysis Engine.
+        Initialize the AI Analysis Engine without contacting any provider.
 
-        Attempts to set up the Anthropic client with various compatibility
-        approaches for different library versions.
+        Reads the AI section of the loaded configuration and decides, locally,
+        whether a client exists at all:
+
+        - ``ai.enabled`` false: no client is built, whatever key is present.
+        - Enabled with a key (config first, then ``CLAUDE_API_KEY``): a client
+          is built. Constructing one sends nothing.
+        - Enabled without a key: fallback mode, no client.
+
+        The resolved state is kept on the instance so :meth:`initialize` can
+        announce it in one line (issue #905).
         """
-        # Initialize Anthropic client with better error handling
         self.client: Optional[anthropic.Anthropic] = None
         self.current_project_id: Optional[str] = None
         self.current_agent_id: Optional[str] = None
+        self.ai_enabled: bool = True
+        self.api_key_present: bool = False
+        self.provider: str = "anthropic"
+        self.config_source: Optional[str] = None
+        config: Any = None
         try:
-            # Get API key from config first, fall back to environment
             from src.config.marcus_config import get_config
 
             config = get_config()
-            api_key = config.ai.anthropic_api_key or os.environ.get("CLAUDE_API_KEY")
-            if not api_key:
+            ai_settings = config.ai
+            self.ai_enabled = bool(getattr(ai_settings, "enabled", True))
+            self.provider = str(getattr(ai_settings, "provider", None) or "anthropic")
+            self.config_source = getattr(config, "source_path", None)
+            # Config key first, environment fallback second
+            api_key = ai_settings.anthropic_api_key or os.environ.get("CLAUDE_API_KEY")
+            self.api_key_present = bool(api_key)
+
+            if not self.ai_enabled:
+                # Disabled by configuration: build nothing, so nothing can
+                # call out. A placeholder key is irrelevant here.
+                self.client = None
+            elif not api_key:
                 print(
                     "⚠️  Anthropic API key not found - "
                     "AI features will use fallback mode",
@@ -109,13 +139,15 @@ class AIAnalysisEngine:
                     if "proxies" in str(te):
                         # Retry without any extra parameters
                         self.client = anthropic.Anthropic(api_key=api_key)
-                        # Successfully initialized
                     else:
                         raise te
+                # Token-usage tracking used to be attached only after a
+                # successful startup probe. Constructing a client sends
+                # nothing, so attach it here instead.
+                self.client = ai_usage_middleware.wrap_ai_provider(self.client)
 
         except Exception:
-            # Failed to initialize Anthropic client
-            # AI features will use fallback responses
+            # Failed to read config or build the client: fallback responses.
             # Don't print to stderr as it interferes with MCP stdio protocol
             self.client = None
             config = None
@@ -252,37 +284,44 @@ Identify risks and provide JSON:
 
     async def initialize(self) -> None:
         """
-        Initialize the AI engine and test connectivity.
+        Announce the engine's resolved state. Never contacts the provider.
 
-        Verifies the Anthropic client can communicate with the API by
-        sending a test message. Disables the client if the test fails.
+        Before issue #905 this sent a real ``messages.create`` request as a
+        connectivity probe, regardless of ``ai.enabled``, and silently
+        disabled the client for the server's lifetime when the probe failed.
+        A server start now makes no provider call at all: the first real call
+        is the first use, and every call site already falls back on failure.
+
+        The one log line states the resolved config file, whether a key is
+        present, whether AI is enabled, the provider and the model, so a live
+        check can read one line and know whether this server can spend.
 
         Examples
         --------
         >>> engine = AIAnalysisEngine()
         >>> await engine.initialize()
-        ✅ AI Engine connection verified
+        AI engine: enabled=False key_present=True provider=anthropic ...
         """
-        if not self.client:
-            print(
-                "⚠️  AI Engine running in fallback mode (no Anthropic client)",
-                file=sys.stderr,
+        if not self.ai_enabled:
+            outcome = (
+                "AI disabled by config: no client built, "
+                "no provider call at startup or later"
             )
-            return
-
-        # Test connection
-        try:
-            self.client.messages.create(
-                model=self.model,
-                max_tokens=10,
-                messages=[{"role": "user", "content": "test"}],
-            )
-            # Connection verified - wrap client for token tracking
-            self.client = ai_usage_middleware.wrap_ai_provider(self.client)
-        except Exception:
-            # AI Engine test failed - will use fallback responses
-            # Don't print to stderr as it interferes with MCP stdio protocol
-            self.client = None  # Disable client if test fails
+        elif not self.api_key_present:
+            outcome = "no API key: fallback mode, no provider call"
+        elif self.client is None:
+            outcome = "client could not be constructed: fallback mode, no provider call"
+        else:
+            outcome = "no provider call at startup; the first call happens on first use"
+        logger.info(
+            "AI engine: enabled=%s key_present=%s provider=%s model=%s config=%s; %s",
+            self.ai_enabled,
+            self.api_key_present,
+            self.provider,
+            self.model,
+            self.config_source or "built-in defaults",
+            outcome,
+        )
 
     async def match_task_to_agent(
         self,
@@ -541,7 +580,9 @@ Identify risks and provide JSON:
         )
 
         try:
-            instructions = await self._call_claude(prompt)
+            instructions = await self._call_claude(
+                prompt, operation="generate_instructions", record_cost=True
+            )
             return instructions
         except Exception as e:
             print(f"AI instruction generation failed: {e}", file=sys.stderr)
@@ -753,7 +794,9 @@ Task Details:
         # response are distinct problems; both fall back, but the cause
         # should be visible. Behavior is unchanged (always falls back).
         try:
-            response = await self._call_claude(prompt)
+            response = await self._call_claude(
+                prompt, operation="analyze_blocker", record_cost=True
+            )
         except Exception as e:
             print(f"AI blocker analysis: LLM call failed: {e}", file=sys.stderr)
             return self._generate_fallback_blocker_analysis(
@@ -1578,24 +1621,48 @@ Return JSON with this format:
             "rationale": "Based on task label matching and project progress",
         }
 
-    async def _call_claude(self, prompt: str) -> str:
+    async def _call_claude(
+        self, prompt: str, *, operation: str = "analyze", record_cost: bool = False
+    ) -> str:
         """
-        Call Claude API with error handling and token tracking.
+        Call Claude API with error handling and cost recording.
+
+        This is the raw-SDK call path used by Marcus's run-time planner
+        operations (``generate_task_instructions``, ``analyze_blocker``,
+        and other single-shot analysis helpers). Unlike the decomposition
+        path, it talks to the Anthropic SDK client directly rather than
+        through :class:`~src.ai.providers.llm_abstraction.LLMAbstraction`.
+        To keep Cato's cost view complete, a successful call records a
+        ``token_events`` row via the shared cost recorder when the caller
+        opts in with ``record_cost=True`` (the run-time planner operations,
+        which also wrap their call in ``_planner_cost_context``). Every other
+        caller leaves ``record_cost`` at its default and records nothing, so
+        this path is unchanged for them (#768).
 
         Parameters
         ----------
         prompt : str
-            The prompt to send to Claude
+            The prompt to send to Claude.
+        operation : str, optional
+            Cost-tracking operation label stamped onto the recorded
+            ``token_events`` row (for example ``"generate_instructions"``
+            or ``"analyze_blocker"``). Defaults to ``"analyze"``. Only used
+            when ``record_cost`` is set; an ``operation_override`` on the
+            active context still wins over this value.
+        record_cost : bool, optional
+            When ``True`` (the run-time planner operations), a successful call
+            records a ``token_events`` row. Defaults to ``False`` so every
+            other caller of this method records nothing.
 
         Returns
         -------
         str
-            Claude's response text
+            Claude's response text.
 
         Raises
         ------
         Exception
-            If the API call fails or client is unavailable
+            If the API call fails or client is unavailable.
         """
         if not self.client:
             raise Exception("Anthropic client not available")
@@ -1607,12 +1674,30 @@ Return JSON with this format:
                     self.current_agent_id, self.current_project_id
                 )
 
+            _start = time.monotonic()
             response = self.client.messages.create(
                 model=self.model,
                 max_tokens=2000,
                 temperature=0.7,
                 messages=[{"role": "user", "content": prompt}],
             )
+            _latency_ms = int((time.monotonic() - _start) * 1000)
+
+            # Record a cost-store ``token_events`` row for this call so the
+            # Cato dashboard sees run-time planner spend, not just setup /
+            # decomposition spend (#768). Only when the caller opts in:
+            # the run-time planner operations pass ``record_cost=True``; the
+            # other callers of ``_call_claude`` (including ones that run
+            # inside create_project's PlannerContext, such as dependency
+            # inference and completeness validation) leave it False and are
+            # left exactly as before. Best-effort and fully guarded: the
+            # recorder never raises, and a provider response whose usage
+            # fields are not plain integers must not break the call path, so
+            # token extraction is coerced defensively.
+            if record_cost:
+                self._record_cost_event(
+                    response, operation=operation, latency_ms=_latency_ms
+                )
 
             # Extract token usage if available
             if hasattr(response, "usage"):
@@ -1657,6 +1742,83 @@ Return JSON with this format:
             print(f"Error calling Claude: {e}", file=sys.stderr)
             raise
 
+    def _record_cost_event(
+        self,
+        response: Any,
+        *,
+        operation: str,
+        latency_ms: Optional[int] = None,
+    ) -> None:
+        """Record one ``token_events`` row for a raw-SDK Claude call (#768).
+
+        Mirrors the decomposition path's provider-level recording so that
+        run-time planner spend reaches the Cato cost dashboard. The row is
+        attributed to whichever
+        :class:`~src.cost_tracking.cost_recorder.PlannerContext` the call
+        site pushed. A call made with no active context is skipped, so the
+        unrelated callers of ``_call_claude`` never write an ``'unassigned'``
+        row (#768).
+
+        This helper is strictly best-effort: it never raises into the
+        caller. Token counts are coerced defensively because a mocked or
+        non-standard SDK response may expose usage fields that are not
+        plain integers.
+
+        Parameters
+        ----------
+        response : Any
+            The object returned by ``anthropic`` ``messages.create``; its
+            ``usage`` attribute supplies the token counts.
+        operation : str
+            Cost-tracking operation label for the recorded row.
+        latency_ms : Optional[int]
+            Wall-clock latency of the call in milliseconds, if measured.
+        """
+
+        def _coerce_int(value: Any) -> int:
+            """Best-effort int coercion; non-numeric values become 0."""
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return 0
+
+        try:
+            usage = getattr(response, "usage", None)
+            if usage is None:
+                return
+
+            from src.cost_tracking.cost_recorder import get_recorder
+
+            recorder = get_recorder()
+            # Record only when the call site set up attribution (an active
+            # PlannerContext). The run-time planner operations wrap their call
+            # in ``_planner_cost_context`` (instructions, blocker analysis);
+            # the other, unrelated callers of ``_call_claude`` (for example
+            # ``analyze_task``) run without a context and must not manufacture
+            # an 'unassigned' row (#768).
+            if recorder.current() is None:
+                return
+
+            request_id = getattr(response, "id", None)
+            recorder.record_planner_call(
+                operation=operation,
+                provider="anthropic",
+                model=str(getattr(response, "model", None) or self.model),
+                input_tokens=_coerce_int(getattr(usage, "input_tokens", 0)),
+                cache_creation_tokens=_coerce_int(
+                    getattr(usage, "cache_creation_input_tokens", 0)
+                ),
+                cache_read_tokens=_coerce_int(
+                    getattr(usage, "cache_read_input_tokens", 0)
+                ),
+                output_tokens=_coerce_int(getattr(usage, "output_tokens", 0)),
+                latency_ms=latency_ms,
+                request_id=str(request_id) if request_id else None,
+            )
+        except Exception as exc:  # pragma: no cover - defensive; never raised
+            # Cost recording must never break the provider call path.
+            print(f"Cost recording skipped for {operation}: {exc}", file=sys.stderr)
+
     async def generate_structured_response(
         self,
         prompt: str,
@@ -1688,7 +1850,8 @@ Return JSON with this format:
         Raises
         ------
         RuntimeError
-            If no AI client is available (no API key configured)
+            If AI is disabled by configuration (``ai.enabled`` false), or no
+            AI client is available (no API key configured)
 
         Examples
         --------
@@ -1698,6 +1861,18 @@ Return JSON with this format:
         ...     response_format={"type": "object", "properties": {...}}
         ... )
         """
+        # Issue #905 (Codex P2 on PR #906): this path builds its own
+        # LLMAbstraction, so the startup client being absent never stopped
+        # it; with ``ai.enabled`` false and a valid-looking key the
+        # decomposer and dependency wiring could still call out while the
+        # startup line promised otherwise. Refuse here first (the
+        # abstraction refuses too; this is the earlier, clearer line).
+        if not self.ai_enabled:
+            raise RuntimeError(
+                "AI is disabled by configuration (ai.enabled=false): "
+                "generate_structured_response makes no provider call"
+            )
+
         # Use LLM abstraction layer to support all providers (Anthropic, OpenAI, local)
         try:
             from src.ai.providers.llm_abstraction import LLMAbstraction

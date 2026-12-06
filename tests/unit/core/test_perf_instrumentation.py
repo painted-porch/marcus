@@ -17,6 +17,8 @@ import pytest
 
 from src.core.perf_instrumentation import PhaseTimer, async_phase_timer
 
+pytestmark = pytest.mark.unit
+
 
 class TestPhaseTimer:
     """Direct unit tests for ``PhaseTimer``."""

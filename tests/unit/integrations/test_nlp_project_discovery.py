@@ -15,6 +15,8 @@ import pytest
 
 from src.core.project_registry import ProjectConfig
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture(autouse=True)
 def _mock_api_key(monkeypatch: pytest.MonkeyPatch) -> None:

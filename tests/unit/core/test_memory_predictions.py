@@ -11,6 +11,8 @@ from src.core.events import Events
 from src.core.memory import AgentProfile, Memory, TaskOutcome
 from src.core.models import Priority, Task, TaskStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestMemoryPredictions:
     """Test suite for predictive intelligence in Memory system"""

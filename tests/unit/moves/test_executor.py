@@ -10,6 +10,8 @@ import pytest
 from src.ttt2.moves.executor import create_move, execute_move
 from src.ttt2.moves.models import MoveInput
 
+pytestmark = pytest.mark.unit
+
 
 class TestCreateMove:
     """Test suite for create_move function."""

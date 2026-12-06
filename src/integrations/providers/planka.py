@@ -43,6 +43,48 @@ class Planka(KanbanInterface):
                 os.environ["PLANKA_BOARD_ID"] = config["board_id"]
 
         self.client = KanbanClientWithCreate()
+
+        # Issue #856 round 2, Codex P1: KanbanClient._load_config() reads
+        # project_id/board_id from config_marcus.json BEFORE falling back
+        # to the PLANKA_PROJECT_ID/PLANKA_BOARD_ID env vars just set
+        # above -- so when config_marcus.json already holds some OTHER
+        # project's ids, the ones supplied here (this project's own,
+        # from its registered ProjectConfig) never take effect. The
+        # client stays bound to the wrong board while every card it
+        # fetches gets stamped with THIS project's registry id (#854),
+        # so the wrong board's tasks pass this project's scoping filter.
+        # Explicitly override whatever _load_config() picked up with the
+        # ids this provider was actually constructed for, logging loudly
+        # if they disagree so a misbound client fails loudly instead of
+        # leaking silently.
+        if config:
+            supplied_project_id = config.get("project_id")
+            supplied_board_id = config.get("board_id")
+            if supplied_project_id and self.client.project_id != supplied_project_id:
+                logger.warning(
+                    f"[Planka] config_marcus.json's project_id "
+                    f"({self.client.project_id!r}) disagreed with the "
+                    f"project this client was constructed for "
+                    f"({supplied_project_id!r}); overriding with the "
+                    f"constructed-for value."
+                )
+                self.client.project_id = supplied_project_id
+            if supplied_board_id and self.client.board_id != supplied_board_id:
+                logger.warning(
+                    f"[Planka] config_marcus.json's board_id "
+                    f"({self.client.board_id!r}) disagreed with the "
+                    f"board this client was constructed for "
+                    f"({supplied_board_id!r}); overriding with the "
+                    f"constructed-for value."
+                )
+                self.client.board_id = supplied_board_id
+
+        # Issue #854: carried down from project_context_manager's
+        # _build_provider_config when this instance was constructed
+        # from a registered ProjectConfig; None for a standalone
+        # construction. See KanbanClient._card_to_task for how it is
+        # used.
+        self.client.registry_project_id = config.get("registry_project_id")
         self.connected = False
         # Don't print to stdout - it corrupts MCP protocol
         # Use logging instead if needed
@@ -55,6 +97,18 @@ class Planka(KanbanInterface):
     def board_id(self) -> Optional[str]:
         """Get board ID from the client."""
         return self.client.board_id if self.client else None
+
+    @property
+    def registry_project_id(self) -> Optional[str]:
+        """Get the registered project's registry id from the client.
+
+        Mirrors ``project_id``/``board_id`` -- exposed at the top level
+        (not just on ``self.client``) so callers that only hold a
+        ``Planka`` instance (e.g. ``AssignmentMonitor``) can resolve
+        this provider's own project scope the same way regardless of
+        provider (#856 round 4).
+        """
+        return self.client.registry_project_id if self.client else None
 
     @property
     def project_id(self) -> Optional[str]:
@@ -159,12 +213,17 @@ class Planka(KanbanInterface):
                     f"[Planka] Status update requested: {status} (type: {type(status)})"
                 )
 
-                # Map TaskStatus to column names
+                # Map TaskStatus to column names. DECLINED (ADR-0013 K5,
+                # Codex P2 on PR #834) moves to a "declined" list the same
+                # best-effort way BLOCKED does: if the board has no such
+                # list, move_task_to_column logs and returns False rather
+                # than raising, matching every other unmapped column.
                 status_to_column = {
                     TaskStatus.TODO: "backlog",
                     TaskStatus.IN_PROGRESS: "in progress",
                     TaskStatus.DONE: "done",
                     TaskStatus.BLOCKED: "blocked",
+                    TaskStatus.DECLINED: "declined",
                 }
 
                 # Move to appropriate column if status changed
@@ -238,6 +297,7 @@ class Planka(KanbanInterface):
                 "blocked": "blocked",
                 "done": "done",
                 "completed": "done",
+                "declined": "declined",
             }
 
             status = column_to_status.get(column_name.lower(), column_name.lower())

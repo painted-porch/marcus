@@ -16,6 +16,8 @@ from src.logging.mcp_tool_logger import (
     log_request_next_task_failure,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestLogMcpToolResponse:
     """Test suite for main MCP tool response logging function."""

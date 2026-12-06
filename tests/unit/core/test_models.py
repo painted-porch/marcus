@@ -25,6 +25,8 @@ from src.core.models import (
     WorkerStatus,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestTaskModel:
     """

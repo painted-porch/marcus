@@ -20,6 +20,8 @@ from src.core.phase_dependency_enforcer import (
 )
 from src.integrations.nlp_task_utils import TaskType
 
+pytestmark = pytest.mark.unit
+
 
 def create_test_task(
     id: str, name: str, labels: List[str] | None = None, **kwargs: Any

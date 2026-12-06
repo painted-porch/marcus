@@ -15,6 +15,8 @@ import pytest
 
 from src.analysis.helpers.conversation_index import ConversationIndexer
 
+pytestmark = pytest.mark.unit
+
 
 class TestConversationIndexer:
     """Test suite for ConversationIndexer."""

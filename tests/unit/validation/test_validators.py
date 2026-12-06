@@ -10,6 +10,8 @@ import pytest
 from src.ttt2.validation.results import ERROR_CELL_OCCUPIED, ERROR_OUT_OF_RANGE
 from src.ttt2.validation.validators import validate_occupancy, validate_range
 
+pytestmark = pytest.mark.unit
+
 
 class TestValidateRange:
     """Test suite for validate_range function."""

@@ -16,6 +16,8 @@ import pytest
 from src.core.code_analyzer import CodeAnalyzer
 from src.core.models import Priority, Task, TaskStatus, WorkerStatus
 
+pytestmark = pytest.mark.unit
+
 
 class TestCodeAnalyzer:
     """Test suite for CodeAnalyzer class."""

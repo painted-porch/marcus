@@ -17,6 +17,8 @@ from src.analysis.analyzers.task_redundancy import (
     TaskRedundancyAnalyzer,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestRedundantTaskPair:
     """Test suite for RedundantTaskPair dataclass."""

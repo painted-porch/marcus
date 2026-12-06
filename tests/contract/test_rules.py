@@ -1,0 +1,367 @@
+"""
+Contract tests: the rules of sections 4 to 7 of the kernel contract.
+
+``docs/architecture/kernel-contract.md`` promises extensions more than reply
+shapes: a seed spec is validated whole (section 4), a task-type declaration
+is validated before anything is written (section 5), the kernel enforces the
+evidence gate, the handoff, offer-time eligibility, dependencies, fencing and
+the redo budget on cards (sections 3 and 6), and cost reported on a progress
+report lands in the ledger with a receipt (section 7). Each test checks one
+of those promises against what the scenario's real server did.
+"""
+
+import re
+from typing import Any, Dict
+
+from tests.contract.scenario import FIRST_COST, Record
+
+
+def _no_task(reply: Dict[str, Any]) -> bool:
+    """Whether a ``request_next_task`` reply offered nothing."""
+    return reply.get("success") is False and not reply.get("task")
+
+
+class TestSeedSpec:
+    """Section 4: the kernel puts a card on the board exactly as written."""
+
+    def test_an_unknown_key_is_refused_by_name(self, record: Record) -> None:
+        """Any key the seed spec does not define is refused, and named."""
+        reply = record.facts["unknown_key"]
+
+        assert reply["success"] is False and "colour" in reply["error"]
+
+    def test_a_cycle_is_refused_naming_its_path(self, record: Record) -> None:
+        """A dependency cycle is refused, naming the path."""
+        reply = record.facts["cycle"]
+
+        assert reply["success"] is False and "A -> B -> A" in reply["error"]
+
+    def test_every_seeded_card_is_created_plus_the_about_card(
+        self, record: Record
+    ) -> None:
+        """``tasks_created`` is the number of seed specs plus one."""
+        created = record.facts["chain_created"]
+
+        assert created["tasks_created"] == 3 and {"chain-find", "chain-verify"} <= set(
+            created["task_ids"]
+        )
+
+    def test_a_dependency_on_a_board_card_stays_on_that_card(
+        self, record: Record
+    ) -> None:
+        """A generated id never takes a board card's id and steals its edges.
+
+        ``Upstream`` holds the id ``Foo`` would be generated with; ``Bar``
+        depends on ``Upstream`` and must still depend on it, not on ``Foo``.
+        """
+        assert record.facts["generated_id_edges"] == {"Bar": ["Upstream"]}
+
+
+class TestTaskTypeDeclaration:
+    """Section 5: a declaration is validated before anything is written."""
+
+    def test_injected_checks_without_checks_injectable_are_refused(
+        self, record: Record
+    ) -> None:
+        """``injected_checks`` are allowed only when ``checks_injectable`` is true."""
+        reply = record.facts["bad_declaration"]
+
+        assert reply["success"] is False and "checks_injectable" in reply["error"]
+
+
+class TestEvidenceGate:
+    """Section 6: at close, a declared type must carry its required evidence."""
+
+    def test_a_completion_without_evidence_names_the_missing_fields(
+        self, record: Record
+    ) -> None:
+        """The refusal names every missing required field."""
+        reply = record.replies[("report_task_progress", "refused_without_evidence")]
+
+        assert reply["missing_fields"] == ["answer"]
+
+    def test_the_card_stays_with_the_agent_and_closes_with_evidence(
+        self, record: Record
+    ) -> None:
+        """A refused close leaves the card claimable by its holder's next report."""
+        assert record.facts["completion"]["success"] is True
+
+
+class TestHandoff:
+    """Section 6: closing evidence reaches every dependent card's inputs."""
+
+    def test_the_dependent_receives_evidence_and_upstream_inputs_without_raw(
+        self, record: Record
+    ) -> None:
+        """Evidence and the upstream card's inputs arrive; ``raw`` never does."""
+        inputs = record.facts["checker_offer"]["task"]["inputs"]
+
+        assert inputs == {
+            "query": "an invented excerpt",
+            "answer": "Invented Gazette, 2026-01-11",
+            "seeded": "kept",
+        }
+
+
+class TestUndeclaredTypes:
+    """Section 5: a type the project does not declare is an ordinary card (#941)."""
+
+    def test_an_undeclared_find_closes_without_its_evidence_being_checked(
+        self, record: Record
+    ) -> None:
+        """No evidence gate: the kernel knows no ``find`` of its own."""
+        assert record.facts["undeclared_close_without_evidence"]["success"] is True
+
+    def test_the_author_is_offered_the_undeclared_verify_of_its_own_work(
+        self, record: Record
+    ) -> None:
+        """No self-check exclusion: nothing declares that verify checks find."""
+        offer = record.facts["undeclared_author_pulls_the_verify"]
+
+        assert offer["task"]["id"] == "plain-verify"
+
+    def test_an_undeclared_cards_evidence_is_not_handed_off(
+        self, record: Record
+    ) -> None:
+        """Only a declared type's evidence reaches its dependents' inputs."""
+        offer = record.facts["undeclared_author_pulls_the_verify"]
+
+        assert "answer" not in (offer["task"].get("inputs") or {})
+
+    def test_an_undeclared_verify_closes_with_no_evidence(self, record: Record) -> None:
+        """No evidence gate on the verify either."""
+        reply = record.facts["undeclared_verify_close_without_evidence"]
+
+        assert reply["success"] is True
+
+
+class TestEligibilityAndDependencies:
+    """Section 6: who may be offered a card, and when."""
+
+    def test_a_card_waits_for_its_dependencies(self, record: Record) -> None:
+        """The verify is not offered while the find it depends on is open."""
+        assert _no_task(record.facts["verify_before_find_done"])
+
+    def test_the_producer_is_never_offered_the_check_of_its_own_work(
+        self, record: Record
+    ) -> None:
+        """K12: the agent that closed the find never gets its verify."""
+        assert _no_task(record.facts["producer_pulls_its_verify"])
+
+    def test_no_agent_of_the_producers_vendor_is_offered_the_check(
+        self, record: Record
+    ) -> None:
+        """K12: nor does any agent registered with the producer's vendor."""
+        assert _no_task(record.facts["same_vendor_pulls_the_verify"])
+
+    def test_an_agent_of_another_vendor_is_offered_the_check(
+        self, record: Record
+    ) -> None:
+        """The verify goes to the agent the rule allows."""
+        assert record.facts["checker_offer"]["task"]["id"] == "chain-verify"
+
+
+class TestTheVerifiersView:
+    """Sections 3 and 6: a verifier sees what the handoff wrote, and no more."""
+
+    def test_a_declared_verifiers_context_is_its_inputs_alone(
+        self, record: Record
+    ) -> None:
+        """``get_task_context`` on a verify card carries only its own inputs."""
+        context = record.facts["verifier_context"]["context"]
+
+        assert context == {
+            "is_subtask": False,
+            "task_type": "verify",
+            "inputs": record.facts["checker_offer"]["task"]["inputs"],
+        }
+
+    def test_the_case_answer_is_the_answer_a_card_reported(
+        self, record: Record
+    ) -> None:
+        """``export_case`` reads ``answer`` from the evidence, whatever the type."""
+        bundle = record.replies[("export_case", "default")]
+
+        assert bundle["summary"]["answer"] == "Invented Gazette, 2026-01-11"
+
+
+class TestFencing:
+    """Section 6: a report from a superseded claim is refused (ADR-0012 D11)."""
+
+    def test_each_claim_carries_a_real_and_rising_epoch(self, record: Record) -> None:
+        """Epoch 0 means "no epoch" and is never fenced; a claim needs a real one."""
+        first, second = record.facts["fence_epochs"]
+
+        assert (first >= 1, second > first) == (True, True), (
+            f"claims carried epochs {first} and {second}: the server holds no "
+            "leases, so no report can be fenced and no card is recovered"
+        )
+
+    def test_a_completion_from_the_superseded_claim_is_refused(
+        self, record: Record
+    ) -> None:
+        """The older claim's completion does not close the card."""
+        assert record.facts["fence_stale"]["success"] is False
+
+    def test_the_current_claims_completion_is_accepted(self, record: Record) -> None:
+        """The newer claim closes the card."""
+        assert record.facts["fence_current"]["success"] is True
+
+
+class TestRedoBudget:
+    """Section 3: a card can be sent back at most three times."""
+
+    def test_three_redos_are_accepted_and_counted(self, record: Record) -> None:
+        """Each accepted redo counts up from one."""
+        counts = [reply.get("redo_count") for reply in record.facts["redos"][:3]]
+
+        assert counts == [1, 2, 3]
+
+    def test_the_fourth_redo_is_refused(self, record: Record) -> None:
+        """The fourth request names the exceeded budget."""
+        assert record.facts["redos"][3]["error"] == "max_redo_count_exceeded"
+
+
+class TestSubjects:
+    """Section 3: subjects are normalised the same way everywhere."""
+
+    def test_an_opinion_subject_is_a_lowercase_dotted_slug(
+        self, record: Record
+    ) -> None:
+        """Only a-z, 0-9 and the dot survive, and it is at most 80 characters."""
+        subject = record.replies[("give_opinion", "default")]["subject"]
+
+        assert re.fullmatch(r"[a-z0-9.]{1,80}", subject) and subject == "source.archive"
+
+    def test_every_write_is_filed_under_the_writers_project(
+        self, record: Record
+    ) -> None:
+        """K6: the opinion's project is the agent's registration."""
+        reply = record.replies[("give_opinion", "default")]
+
+        assert reply["project_id"] == record.facts["chain_project"]
+
+
+class TestCost:
+    """Section 7: cost on task completion."""
+
+    def test_an_in_progress_report_records_its_cost_at_once(
+        self, record: Record
+    ) -> None:
+        """The ledger holds the row while the card is still open."""
+        receipt = record.facts["in_progress_cost"]["cost"]
+
+        assert (receipt["accepted"], record.facts["ledger_after_in_progress"]) == (1, 1)
+
+    def test_a_refused_report_records_no_cost(self, record: Record) -> None:
+        """A refused report's records do not reach the ledger."""
+        assert record.facts["ledger_after_refusal"] == 1
+
+    def test_a_resend_is_not_counted_twice_and_a_stamping_record_is_refused(
+        self, record: Record
+    ) -> None:
+        """Dedup on ``seq``; a record that sets a stamped field is refused alone."""
+        receipt = record.facts["completion"]["cost"]
+
+        assert (
+            receipt["accepted"],
+            receipt["already_present"],
+            [r["index"] for r in receipt["rejected"]],
+            record.facts["ledger_after_completion"],
+        ) == (1, 1, [2], 2)
+
+    def test_marcus_prices_the_rows_itself(self, record: Record) -> None:
+        """The worker's ``usd`` never overrides Marcus's own price."""
+        totals = record.replies[("get_cost_summary", "project")]["totals"]
+
+        assert (totals["events"], totals["total_tokens"], totals["total_cost_usd"]) == (
+            2,
+            3542,
+            0.005262,
+        )
+
+    def test_reported_rows_carry_their_testimony_into_the_case(
+        self, record: Record
+    ) -> None:
+        """``basis``, ``reported_by`` and ``reported_usd`` travel to ``export_case``."""
+        costs = record.replies[("export_case", "default")]["costs"]
+        first = next(
+            c for c in costs if c["input_tokens"] == FIRST_COST["input_tokens"]
+        )
+
+        assert (first["basis"], first["reported_by"], first["reported_usd"]) == (
+            "attested",
+            "agent",
+            FIRST_COST["usd"],
+        )
+
+
+class TestRegisteringAnExistingBoard:
+    """Section 3: ``add_project`` registers a board under the caller's name."""
+
+    def test_the_name_and_tags_given_are_the_ones_registered(
+        self, record: Record
+    ) -> None:
+        """The project comes back with the name and tags the call gave."""
+        project = record.replies[("add_project", "default")]["project"]
+
+        assert (project["name"], project["tags"]) == ("contract-existing", [])
+
+    def test_a_relative_db_path_names_the_file_in_the_data_directory(
+        self, record: Record
+    ) -> None:
+        """``db_path`` relative to the data directory names the same board.
+
+        The board was registered by its absolute path; registering it again
+        as ``existing.db`` is the same file, so nothing changes and the reply
+        is that project. Resolved against the server's working directory
+        instead, it was a different file, refused as a different board.
+        """
+        reply = record.replies[("add_project", "relative")]
+
+        assert (reply["success"], reply["project"]["id"]) == (
+            True,
+            "contract-existing-board",
+        )
+
+
+class TestHistoryAgreesWithTheBoard:
+    """Section 3: ``summary``, ``tasks`` and ``agent_history`` answer from the board.
+
+    Each is checked against the chain project's cards as the board file held
+    them when the queries ran (issue #1024).
+    """
+
+    def test_summary_counts_every_card_and_the_done_ones(self, record: Record) -> None:
+        """``total_tasks`` and ``completed_tasks`` are the board's."""
+        board = record.facts["board_at_history"]
+        summary = record.facts["history"]["summary"]["data"]
+
+        assert (summary["total_tasks"], summary["completed_tasks"]) == (
+            len(board),
+            sum(card["status"] == "done" for card in board),
+        )
+
+    def test_tasks_with_status_done_lists_the_done_cards(self, record: Record) -> None:
+        """``status`` takes the board's own status words."""
+        board = record.facts["board_at_history"]
+        listed = record.facts["history"]["tasks"]["data"]
+
+        assert sorted(task["task_id"] for task in listed) == sorted(
+            card["id"] for card in board if card["status"] == "done"
+        )
+
+    def test_agent_history_finds_an_agent_registered_to_the_project(
+        self, record: Record
+    ) -> None:
+        """``finder`` is found, with the done cards assigned to it."""
+        board = record.facts["board_at_history"]
+        reply = record.facts["history"]["agent_history"]
+
+        assert (reply["success"], reply["data"]["tasks_completed"]) == (
+            True,
+            sum(
+                card["status"] == "done" and card["assigned_to"] == "finder"
+                for card in board
+            ),
+        )

@@ -8,7 +8,7 @@ import asyncio
 import logging
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from src.config.marcus_config import get_config
 from src.core.assignment_persistence import AssignmentPersistence
@@ -255,6 +255,40 @@ class ProjectContextManager:
 
         return context.kanban_client
 
+    async def get_kanban_client_for_project(
+        self, project_id: str
+    ) -> Optional[KanbanInterface]:
+        """Get the kanban client for a SPECIFIC project, active or not.
+
+        Issue #863, Codex P1: ``should_recover_expired_lease``
+        (``src/core/assignment_lease.py``) needs to check a lease's
+        task against its OWN project's board, not whichever project
+        the server's single lease manager happens to be bound to
+        right now. Resolving through the SAME per-project context
+        cache ``switch_project``/``get_kanban_client`` already use
+        means a project that was ever active still returns its own
+        correctly-scoped client, without disturbing the server's
+        actual active project.
+
+        Parameters
+        ----------
+        project_id : str
+            The project whose client to resolve.
+
+        Returns
+        -------
+        Optional[KanbanInterface]
+            That project's own kanban client, or ``None`` when the
+            project cannot be resolved from the registry.
+        """
+        async with self.lock:
+            project = await self.registry.get_project(project_id)
+            if project is None:
+                return None
+            context = await self._get_or_create_context(project)
+            context.last_accessed = datetime.now(timezone.utc)
+            return context.kanban_client
+
     async def get_active_context(self) -> Optional[Context]:
         """Get the context for the active project."""
         if not self.active_project_id:
@@ -288,6 +322,40 @@ class ProjectContextManager:
 
         context = self.contexts.get(self.active_project_id)
         return context.assignment_persistence if context else None
+
+    async def get_project_board(
+        self, project_id: str
+    ) -> Optional[Tuple[KanbanInterface, str]]:
+        """Return a project's kanban client and name without switching to it.
+
+        A write that belongs to a project other than the active one (an
+        agent registered to project B posting an opinion while A is
+        active) must land on B's board, not A's. This reuses B's cached
+        context, or creates and connects one through the same path
+        ``switch_project`` uses, and leaves the active project alone.
+
+        Parameters
+        ----------
+        project_id : str
+            The project whose board is wanted.
+
+        Returns
+        -------
+        Optional[Tuple[KanbanInterface, str]]
+            The connected kanban client and the project's name, or None
+            when the registry does not know the project or no client
+            could be connected.
+        """
+        async with self.lock:
+            project = await self.registry.get_project(project_id)
+            if not project:
+                logger.warning(f"Project {project_id} not in registry; no board")
+                return None
+            context = await self._get_or_create_context(project)
+            if context.kanban_client is None:
+                return None
+            context.last_accessed = datetime.now(timezone.utc)
+            return context.kanban_client, project.name
 
     async def _get_or_create_context(self, project: ProjectConfig) -> ProjectContext:
         """Get existing context or create new one."""
@@ -407,24 +475,31 @@ class ProjectContextManager:
                 {
                     # Issue #724 (Codex P1 on PR #725): explicit
                     # "./data/..." literals here bypassed the factory and
-                    # provider fallbacks — a test switching to a registered
+                    # provider fallbacks, so a test switching to a registered
                     # sqlite project connected straight to the production
-                    # board. Route the fallback through the shared resolver;
-                    # config-specified paths are still honored.
-                    "db_path": (
-                        self.config.kanban.sqlite_db_path
-                        or str(marcus_data_dir() / "kanban.db")
-                    ),
+                    # board. Codex P2 on PR #801: resolving the default here
+                    # instead double-prefixed a relative MARCUS_DATA_DIR.
+                    # Pass only what was configured and let SQLiteKanban
+                    # resolve the default exactly once.
+                    "db_path": self.config.kanban.sqlite_db_path,
                     "project_name": project.name,
-                    "attachments_dir": (
-                        self.config.kanban.sqlite_attachments_dir
-                        or str(marcus_data_dir() / "attachments")
-                    ),
+                    "attachments_dir": self.config.kanban.sqlite_attachments_dir,
                 }
             )
 
         # Merge with project-specific config
         config.update(project.provider_config)
+
+        # Issue #854: the real fix for #849/#853's Planka/Linear
+        # regression. Carried down AFTER the provider_config merge so
+        # a caller-supplied value can never spoof it -- the registry
+        # id is this method's own authority, not something provider
+        # config can override. KanbanClient/LinearKanban read this to
+        # stamp every task's project_id with it, in place of the
+        # provider's own id, so a task's id always matches a registry
+        # key directly (the same guarantee GH-306 already gives
+        # SQLite, where the two happen to be the same string).
+        config["registry_project_id"] = project.id
 
         return config
 
@@ -467,6 +542,27 @@ class ProjectContextManager:
                     break
 
         for project_id in to_remove:
+            await self._remove_context(project_id)
+
+    async def invalidate_context(self, project_id: str) -> None:
+        """Evict a cached context so the next switch rebuilds it fresh.
+
+        Issue #886 (Codex review round 3): ``_get_or_create_context``
+        returns an already-cached context unchanged, so a registry
+        update to a project's ``provider_config`` (e.g. re-registering
+        a sqlite board with a new ``project_root``) is persisted but
+        never reaches an already-loaded client -- ``switch_project``
+        on its own does not rebuild one. A caller that mutates a
+        registered project's ``provider_config`` after the fact must
+        call this first, or the running client keeps serving its old
+        configuration until the server restarts or the LRU cache
+        evicts it on its own schedule.
+
+        A thin public wrapper over ``_remove_context``: this is the
+        intentional way to call it from outside this module, not a
+        duplicate of its cleanup logic.
+        """
+        async with self.lock:
             await self._remove_context(project_id)
 
     async def _remove_context(self, project_id: str) -> None:

@@ -15,6 +15,8 @@ from src.ai.validation.validation_models import (
     ValidationSeverity,
 )
 
+pytestmark = pytest.mark.unit
+
 
 class TestRetryTracker:
     """Test suite for RetryTracker."""

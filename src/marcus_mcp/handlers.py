@@ -16,6 +16,7 @@ import mcp.types as types
 
 from src.cost_tracking.cost_recorder import PlannerContext, get_recorder
 from src.logging.mcp_tool_logger import log_mcp_tool_response
+from src.marcus_mcp.heartbeat import rehydrate_on_tool_call, touch_on_tool_call
 
 from .audit import get_audit_logger
 from .tools import (  # Agent tools; Task tools; Project tools; System tools; NLP tools
@@ -32,7 +33,9 @@ from .tools import (  # Agent tools; Task tools; Project tools; System tools; NL
     report_blocker,
     report_task_progress,
     request_next_task,
+    request_task_decline,
     request_task_redo,
+    unassign_task,
 )
 from .tools.analytics import (  # Analytics tools
     get_agent_metrics,
@@ -62,6 +65,7 @@ from .tools.code_metrics import (  # Code metrics tools
     get_repository_metrics,
 )
 from .tools.context import (  # Context tools
+    give_opinion,
     log_decision,
 )
 from .tools.cost_tracking import (
@@ -86,6 +90,7 @@ from .tools.predictions import (  # Prediction tools
     predict_task_outcome,
 )
 from .tools.project_management import (  # Project management tools
+    ADD_PROJECT_PROVIDERS,
     add_project,
     get_current_project,
     list_projects,
@@ -256,6 +261,40 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                         "description": "Progress message",
                         "default": "",
                     },
+                    "subject": {
+                        "type": "string",
+                        "description": (
+                            "Optional: a short slug naming something in "
+                            "this report that other agents should weigh "
+                            "(wood.scarce, mobs.north). Marcus records it "
+                            "as an opinion on the board and counts the "
+                            "agents who name the same subject, so a "
+                            "marker costs you no extra call."
+                        ),
+                    },
+                    "observation": {
+                        "type": "string",
+                        "description": (
+                            "Optional: the crew-relevant part, when the "
+                            "progress message says more than that. "
+                            "Defaults to the message."
+                        ),
+                    },
+                    "cost": {
+                        "type": "array",
+                        "description": (
+                            "Optional: the model calls this work made, one "
+                            "object per call, recorded in the cost ledger "
+                            "when the report is accepted (#742). Each "
+                            "carries seq (stable across a resend), at, "
+                            "provider, model, token counts and optionally "
+                            "usd, priced_by, api, basis ('attested' or "
+                            "'vendor_usage_block') and reported_by ('agent' "
+                            "or 'harness'). Marcus stamps the agent, task, "
+                            "project and run."
+                        ),
+                        "items": {"type": "object"},
+                    },
                     "start_command": {
                         "type": "string",
                         "description": (
@@ -310,10 +349,11 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                         "type": "object",
                         "description": (
                             "Typed evidence payload. REQUIRED when "
-                            "completing a find, verify, or synthesize task "
-                            "(#737): every field the task's output_schema "
-                            "requires must be present or the completion is "
-                            "rejected with the missing fields named. Also "
+                            "completing a card of a task type the project "
+                            "declares (#737, #941): every field the card's "
+                            "schema requires must be present or the "
+                            "completion is rejected with the missing fields "
+                            "named. Also "
                             "carries behavior evidence for integration "
                             "tasks (#677)."
                         ),
@@ -386,6 +426,63 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                             "clause the output violates)"
                         ),
                     },
+                    "defect_type": {
+                        "type": "string",
+                        "enum": [
+                            "implementation_gap",
+                            "requirement_gap",
+                            "model_gap",
+                        ],
+                        "description": (
+                            "Which kind of rejection this is: "
+                            "'implementation_gap' (the code is wrong "
+                            "against correct acceptance criteria — the "
+                            "default, and the only one this tool "
+                            "currently repairs), 'requirement_gap' (the "
+                            "acceptance criteria themselves missed "
+                            "something), or 'model_gap' (the check's "
+                            "assumption about the deployment environment "
+                            "doesn't match reality). Tagging the latter "
+                            "two does not yet change how this tool "
+                            "behaves — it records the classification for "
+                            "a future repair path to use."
+                        ),
+                        "default": "implementation_gap",
+                    },
+                },
+                "required": ["agent_id", "task_id", "reason"],
+            },
+        ),
+        types.Tool(
+            name="request_task_decline",
+            description=(
+                "Decline a task you currently hold, terminally. Use when "
+                "you have concluded the claim this task checks cannot be "
+                "verified — distinct from report_blocker's high-severity "
+                "path (which assumes the work could still succeed later) "
+                "and from request_task_redo (which sends DONE work back "
+                "for another attempt). Marcus marks the task DECLINED: "
+                "settled, like BLOCKED, but never claimable again "
+                "(ADR-0013 K5)."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "agent_id": {
+                        "type": "string",
+                        "description": "Your agent ID (must hold the task)",
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": "ID of the task to decline",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": (
+                            "Why this cannot be verified — recorded as the "
+                            "board comment and the task_declined event"
+                        ),
+                    },
                 },
                 "required": ["agent_id", "task_id", "reason"],
             },
@@ -393,8 +490,25 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
         # Project Monitoring Tools
         types.Tool(
             name="get_project_status",
-            description="Get current project status and metrics",
-            inputSchema={"type": "object", "properties": {}, "required": []},
+            description=(
+                "Get a project's status and metrics. Name the project with "
+                "project_id or agent_id; with neither, the server's active "
+                "project is described and the reply's project.id says which."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_id": {
+                        "type": "string",
+                        "description": "Registry id of the project to describe",
+                    },
+                    "agent_id": {
+                        "type": "string",
+                        "description": "A registered agent; its project is described",
+                    },
+                },
+                "required": [],
+            },
         ),
         # System Health Tools
         types.Tool(
@@ -454,8 +568,63 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                             "'I chose X because Y. This affects Z.'"
                         ),
                     },
+                    "subject": {
+                        "type": "string",
+                        "description": (
+                            "Optional slug naming the board subject this "
+                            "decision answers (the same slugs opinions use, "
+                            "such as 'wood.shortage'). Normalised like an "
+                            "opinion's subject. A decision never counts as "
+                            "an opinion."
+                        ),
+                    },
                 },
                 "required": ["agent_id", "task_id", "decision"],
+            },
+        ),
+        types.Tool(
+            name="give_opinion",
+            description=(
+                "Post an opinion about the project to the board: something "
+                "you observed that other agents should weigh, whether or not "
+                "it is about the task you hold. Opinions on the same subject "
+                "from different agents are counted together."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "agent_id": {
+                        "type": "string",
+                        "description": "Agent giving the opinion",
+                    },
+                    "subject": {
+                        "type": "string",
+                        "description": (
+                            "Short slug naming what it is about, e.g. "
+                            "farm.flooded or schema.users (normalised by Marcus)"
+                        ),
+                    },
+                    "what": {
+                        "type": "string",
+                        "description": "The assessment itself",
+                    },
+                    "why": {
+                        "type": "string",
+                        "description": "What you saw that led to it",
+                    },
+                    "impact": {
+                        "type": "string",
+                        "description": "What it affects",
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": (
+                            "The task it relates to; omit for an opinion "
+                            "about the project as a whole"
+                        ),
+                    },
+                },
+                "required": ["agent_id", "subject", "what"],
             },
         ),
         types.Tool(
@@ -471,18 +640,6 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                     "task_id": {
                         "type": "string",
                         "description": "Task ID to get context for",
-                    },
-                    "project_root": {
-                        "type": "string",
-                        "description": (
-                            "Absolute path to the project root "
-                            "directory. "
-                            "Used to discover artifacts created in "
-                            "the project workspace. "
-                            "All agents working on this project "
-                            "should pass the same path "
-                            "to see each other's artifacts."
-                        ),
                     },
                 },
                 "required": ["task_id"],
@@ -536,7 +693,13 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                             "(e.g., an 'api' artifact will go in "
                             "{project_root}/docs/api/). "
                             "Typically this is os.getcwd() when the "
-                            "agent is running from the project root."
+                            "agent is running from the project root. "
+                            "Omit this entirely when your runtime has "
+                            "no filesystem Marcus can reach at all "
+                            "(no shared workspace) -- the artifact's "
+                            "content is then stored directly in "
+                            "Marcus's own record instead of a path "
+                            "(ADR-0013 K8 consequence 1, issue #870)."
                         ),
                     },
                     "description": {
@@ -557,7 +720,6 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                     "filename",
                     "content",
                     "artifact_type",
-                    "project_root",
                 ],
             },
         ),
@@ -671,6 +833,72 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                                     "Used to assess timeline risks and "
                                     "adjust priorities."
                                 ),
+                            },
+                            "tasks": {
+                                "type": "array",
+                                "description": (
+                                    "A seeded board: put exactly these "
+                                    "tasks on the board, with no "
+                                    "decomposition and no model call. "
+                                    "Each item is a seed spec "
+                                    "(src/integrations/seeded_tasks.py). "
+                                    "Only 'name' is required. 'depends_on' "
+                                    "names another item by its name or "
+                                    "its id. Issue #911: 'task_type' "
+                                    "selects the kernel rules the card "
+                                    "falls under (for example find, "
+                                    "verify, synthesize), 'inputs' is "
+                                    "what the board hands the worker "
+                                    "that pulls it, and 'id' is the "
+                                    "card's final id ([A-Za-z0-9_-], "
+                                    "unique)."
+                                ),
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "description": {"type": "string"},
+                                        "labels": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                        "depends_on": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                        "completion_criteria": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                        "estimated_hours": {"type": "number"},
+                                        "priority": {
+                                            "type": "string",
+                                            "enum": ["high", "medium", "low"],
+                                        },
+                                        "task_type": {"type": "string"},
+                                        "inputs": {"type": "object"},
+                                        "id": {"type": "string"},
+                                    },
+                                    "required": ["name"],
+                                },
+                            },
+                            "task_type_registrations": {
+                                "type": "object",
+                                "description": (
+                                    "ADR-0013 K2: the task types this "
+                                    "project's cards use, keyed by type "
+                                    "name, stamped on the project record "
+                                    "(issue #911). Each entry may carry "
+                                    "'evidence_schema' (the fields a "
+                                    "completion of that type must report), "
+                                    "'verifies_task_type' (the type whose "
+                                    "work this type checks, so it is never "
+                                    "offered to that work's author), "
+                                    "'checks_injectable' and "
+                                    "'injected_checks' (ADR-0013 K4), and "
+                                    "'requires_source_tree' (K3)."
+                                ),
+                                "additionalProperties": {"type": "object"},
                             },
                         },
                     },
@@ -831,8 +1059,10 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                     "name": {"type": "string", "description": "Project name"},
                     "provider": {
                         "type": "string",
-                        "description": "Provider type (planka, linear, github)",
-                        "enum": ["planka", "linear", "github"],
+                        "description": (
+                            "Provider type (" + ", ".join(ADD_PROJECT_PROVIDERS) + ")"
+                        ),
+                        "enum": ADD_PROJECT_PROVIDERS,
                     },
                     "config": {
                         "type": "object",
@@ -850,7 +1080,7 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                         "default": True,
                     },
                 },
-                "required": ["name", "provider"],
+                "required": ["name", "provider", "config"],
             },
         ),
         types.Tool(
@@ -896,123 +1126,6 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                 "required": ["project_id"],
             },
         ),
-        # Natural Language Tools (also available to humans)
-        types.Tool(
-            name="create_project",
-            description=(
-                "Create a complete project from natural language "
-                "description. "
-                "Automatically generates tasks, assigns priorities, "
-                "and creates "
-                "kanban board structure based on project complexity "
-                "and deployment needs."
-            ),
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "description": {
-                        "type": "string",
-                        "description": (
-                            "Natural language description of what "
-                            "you want to build. "
-                            "Be specific about features and "
-                            "functionality. "
-                            "Example: 'Create a todo app with user "
-                            "authentication, "
-                            "task categories, and email reminders'"
-                        ),
-                    },
-                    "project_name": {
-                        "type": "string",
-                        "description": (
-                            "A short, memorable name for your "
-                            "project. "
-                            "This will be used as the kanban board "
-                            "title. "
-                            "Example: 'TodoMaster' or "
-                            "'Task Tracker Pro'"
-                        ),
-                    },
-                    "options": {
-                        "type": "object",
-                        "description": (
-                            "Optional configuration to control "
-                            "project scope and complexity. "
-                            "All fields are optional - sensible "
-                            "defaults will be used."
-                        ),
-                        "properties": {
-                            "complexity": {
-                                "type": "string",
-                                "description": (
-                                    "Project complexity level "
-                                    "(default: 'standard'). "
-                                    "- 'prototype': Quick MVP with "
-                                    "minimal features (3-8 tasks) "
-                                    "- 'standard': Full-featured "
-                                    "project (10-20 tasks) "
-                                    "- 'enterprise': Production-ready "
-                                    "with all features (25+ tasks)"
-                                ),
-                                "enum": ["prototype", "standard", "enterprise"],
-                                "default": "standard",
-                            },
-                            "deployment": {
-                                "type": "string",
-                                "description": (
-                                    "Deployment scope "
-                                    "(default: 'none'). "
-                                    "- 'none': Local development only, "
-                                    "no deployment tasks "
-                                    "- 'internal': Include staging/team "
-                                    "deployment tasks "
-                                    "- 'production': Full production "
-                                    "deployment with monitoring"
-                                ),
-                                "enum": ["none", "internal", "production"],
-                                "default": "none",
-                            },
-                            "team_size": {
-                                "type": "integer",
-                                "description": (
-                                    "Number of developers (1-20). "
-                                    "Defaults based on complexity: "
-                                    "prototype=1, standard=3, "
-                                    "enterprise=5. "
-                                    "Affects task parallelization "
-                                    "and estimates."
-                                ),
-                                "minimum": 1,
-                                "maximum": 20,
-                            },
-                            "tech_stack": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": (
-                                    "Technologies/frameworks to use. "
-                                    "Example: ['Python', 'React', "
-                                    "'PostgreSQL', 'Docker']. "
-                                    "Helps generate appropriate setup "
-                                    "and configuration tasks."
-                                ),
-                            },
-                            "deadline": {
-                                "type": "string",
-                                "format": "date",
-                                "description": (
-                                    "Project deadline in ISO format "
-                                    "(YYYY-MM-DD). "
-                                    "Example: '2024-12-31'. "
-                                    "Used to assess timeline risks and "
-                                    "adjust priorities."
-                                ),
-                            },
-                        },
-                    },
-                },
-                "required": ["description", "project_name"],
-            },
-        ),
         types.Tool(
             name="add_feature",
             description="Add a feature to existing project using natural language",
@@ -1040,40 +1153,37 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                 "required": ["feature_description"],
             },
         ),
-        # Scheduling and Planning Tools
+        # Operator remedy for a stranded or stuck assignment (issue #900).
+        # The BOARD_DRAINED message names stranded cards and this tool;
+        # until #907 the function existed but no client could call it.
         types.Tool(
-            name="get_optimal_agent_count",
+            name="unassign_task",
             description=(
-                "Calculate optimal number of agents using Critical Path "
-                "Method (CPM) analysis.\n\n"
-                "Analyzes the unified dependency graph (including parent "
-                "tasks and subtasks) to determine the optimal agent count "
-                "for maximum efficiency.\n\n"
-                "Returns:\n"
-                "- optimal_agents: Recommended number of agents\n"
-                "- critical_path_hours: Duration of longest dependency "
-                "chain\n"
-                "- max_parallelism: Maximum tasks that can run "
-                "simultaneously\n"
-                "- efficiency_gain: Percentage improvement vs single agent\n"
-                "- estimated_completion_hours: Expected completion time\n\n"
-                "Optionally includes detailed parallel opportunities showing "
-                "when multiple tasks can be worked on simultaneously."
+                "Release a task's assignment and reset it to TODO so it can be "
+                "claimed again. Operator tool: use it on a card the "
+                "BOARD_DRAINED message names as stranded (TODO, still named to "
+                "an assignee, held by no live lease), or on a stuck "
+                "assignment. Clears the in-memory assignment, the persisted "
+                "row, the lease and the board's assignee. agent_id is "
+                "optional: when omitted the holder is read from memory, then "
+                "from the board's own assigned_to."
             ),
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "include_details": {
-                        "type": "boolean",
+                    "task_id": {
+                        "type": "string",
+                        "description": "The task to release",
+                    },
+                    "agent_id": {
+                        "type": "string",
                         "description": (
-                            "Include detailed parallel opportunities "
-                            "analysis (shows time points where multiple "
-                            "tasks can run in parallel)"
+                            "The holder to release it from. Optional; "
+                            "inferred from memory, then the board, when omitted."
                         ),
-                        "default": False,
                     },
                 },
-                "required": [],
+                "required": ["task_id"],
             },
         ),
         # Pattern Learning Tools removed - only accessible via visualization UI API
@@ -1157,7 +1267,7 @@ def _resolve_project_for_cost(
 ) -> Optional[str]:
     """Pick the most specific project_id available for cost attribution.
 
-    Marcus's identity (per CLAUDE.md GH-388 and spawn_agents.py) is
+    Marcus's identity (per CLAUDE.md GH-388 and the session launcher) is
     ``project_id``, so every planner LLM call made while servicing an
     MCP request should be tagged with the project that request belongs
     to. This helper checks, in order:
@@ -1256,6 +1366,10 @@ async def handle_tool_call(
                 ),
             )
         ]
+
+    # ADR-0012 O1: the roster is rebuilt from disk on the first tool call
+    # after a restart, before the tool looks the agent up.
+    await rehydrate_on_tool_call(state, arguments)
 
     # Push a PlannerContext for the duration of this tool call so any
     # planner-side LLM calls Marcus makes while servicing it get tagged
@@ -1367,6 +1481,8 @@ async def handle_tool_call(
                     progress=arguments.get("progress", 0),
                     message=arguments.get("message", ""),
                     state=state,
+                    subject=arguments.get("subject"),
+                    observation=arguments.get("observation"),
                     start_command=arguments.get("start_command"),
                     readiness_probe=arguments.get("readiness_probe"),
                     # #735/#737: the stdio path must carry the same
@@ -1375,6 +1491,7 @@ async def handle_tool_call(
                     verifications=arguments.get("verifications"),
                     evidence=arguments.get("evidence"),
                     lease_epoch=arguments.get("lease_epoch"),
+                    cost=arguments.get("cost"),
                 )
 
         elif name == "report_blocker":
@@ -1403,6 +1520,7 @@ async def handle_tool_call(
             agent_id = arguments.get("agent_id") if arguments else None
             task_id = arguments.get("task_id") if arguments else None
             reason = arguments.get("reason") if arguments else None
+            defect_type = arguments.get("defect_type") if arguments else None
 
             if not agent_id or not task_id or not reason:
                 result = {"error": "agent_id, task_id, and reason are required"}
@@ -1412,11 +1530,31 @@ async def handle_tool_call(
                     task_id=task_id,
                     reason=reason,
                     state=state,
+                    defect_type=defect_type,
+                )
+
+        elif name == "request_task_decline":
+            agent_id = arguments.get("agent_id") if arguments else None
+            task_id = arguments.get("task_id") if arguments else None
+            reason = arguments.get("reason") if arguments else None
+
+            if not agent_id or not task_id or not reason:
+                result = {"error": "agent_id, task_id, and reason are required"}
+            else:
+                result = await request_task_decline(
+                    agent_id=agent_id,
+                    task_id=task_id,
+                    reason=reason,
+                    state=state,
                 )
 
         # Project monitoring tools
         elif name == "get_project_status":
-            result = await get_project_status(state=state)
+            result = await get_project_status(
+                state=state,
+                project_id=arguments.get("project_id"),
+                agent_id=arguments.get("agent_id"),
+            )
 
         # System health tools
         elif name == "ping":
@@ -1526,6 +1664,25 @@ async def handle_tool_call(
                     task_id=task_id,
                     decision=decision,
                     state=state,
+                    subject=arguments.get("subject"),
+                )
+
+        elif name == "give_opinion":
+            agent_id = arguments.get("agent_id") if arguments else None
+            subject = arguments.get("subject") if arguments else None
+            what = arguments.get("what") if arguments else None
+
+            if not agent_id or not subject or not what:
+                result = {"error": "agent_id, subject, and what are required"}
+            else:
+                result = await give_opinion(
+                    agent_id=agent_id,
+                    subject=subject,
+                    what=what,
+                    state=state,
+                    why=arguments.get("why", ""),
+                    impact=arguments.get("impact", ""),
+                    task_id=arguments.get("task_id"),
                 )
 
         elif name == "get_task_context":
@@ -1573,6 +1730,16 @@ async def handle_tool_call(
             result = await remove_project(state, arguments)
         elif name == "update_project":
             result = await update_project(state, arguments)
+        elif name == "unassign_task":
+            task_id = arguments.get("task_id") if arguments else None
+            if not task_id:
+                result = {"success": False, "error": "task_id is required"}
+            else:
+                result = await unassign_task(
+                    task_id=str(task_id),
+                    agent_id=arguments.get("agent_id"),
+                    state=state,
+                )
 
         # Prediction and AI intelligence tools
         elif name == "predict_completion_time":
@@ -1741,10 +1908,9 @@ async def handle_tool_call(
             },
         )
 
-        # Touch lease on any agent tool activity (proves agent is alive)
-        agent_id = arguments.get("agent_id") if arguments else None
-        if agent_id and hasattr(state, "lease_manager") and state.lease_manager:
-            await state.lease_manager.touch_lease(agent_id)
+        # Touch lease on any agent tool activity (proves agent is alive).
+        # Shared with the HTTP transport (issue #765).
+        await touch_on_tool_call(arguments, state)
 
         response: List[
             types.TextContent | types.ImageContent | types.EmbeddedResource

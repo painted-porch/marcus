@@ -68,6 +68,17 @@ class KanbanClient:
         # Initialize attributes
         self.board_id: Optional[str] = None
         self.project_id: Optional[str] = None
+        # Issue #854: the registered ProjectConfig's own registry id,
+        # when this client was constructed from one (set by
+        # project_context_manager._build_provider_config, not by
+        # anything in this class). Takes priority over project_id
+        # (Planka's own id) when stamping a task's project_id, so a
+        # task's id matches a registry key directly -- the same
+        # guarantee the SQLite path already has by construction
+        # (GH-306). None for a client built outside that path (a
+        # standalone script, most tests), which keeps falling back
+        # to project_id exactly as before this existed.
+        self.registry_project_id: Optional[str] = None
 
         # Defer kanban-mcp path detection to first use. Resolving eagerly
         # blocked startup for non-Planka providers (SQLite, GitHub, Linear)
@@ -303,17 +314,29 @@ class KanbanClient:
         Notes
         -----
         The config file is searched in multiple locations:
-        1. Current working directory
-        2. Project root (relative to this file)
+        1. ``MARCUS_CONFIG`` environment variable, if set (highest priority)
+        2. Current working directory
+        3. Project root (relative to this file)
+
+        Issue #891: this is one of four independent config-loading
+        code paths in Marcus, and this one used to be the one that
+        never checked ``MARCUS_CONFIG`` at all -- every other path
+        (``MarcusConfig.get_config()``, the legacy ``ConfigLoader``)
+        checks it first. An isolated experiment or live check setting
+        ``MARCUS_CONFIG`` could not actually rely on a Planka-backed
+        client (this one) honoring it.
         """
-        # Try multiple locations for config file
+        # resolve_config_candidates puts MARCUS_CONFIG first when set
+        # (issue #891); the rest of this list is this loader's own
+        # fallback order.
         from pathlib import Path
 
-        config_paths = [
+        from src.config.config_path import resolve_config_candidates
+
+        config_paths = resolve_config_candidates(
             Path("config_marcus.json"),  # Current directory
-            # Project root
-            Path(__file__).parent.parent.parent / "config_marcus.json",
-        ]
+            Path(__file__).parent.parent.parent / "config_marcus.json",  # Project root
+        )
 
         config_path = None
         for path in config_paths:
@@ -913,6 +936,12 @@ class KanbanClient:
             status = TaskStatus.DONE
         elif "PROGRESS" in list_name:
             status = TaskStatus.IN_PROGRESS
+        elif "DECLINED" in list_name:
+            # ADR-0013 K5 / Codex P2 on PR #834: read-back symmetry with
+            # the write side (Planka.move_task_to_column's "declined"
+            # column). Only a board with such a list ever hits this --
+            # one without it keeps reading TODO, same as today.
+            status = TaskStatus.DECLINED
         elif "BLOCKED" in list_name or "ON HOLD" in list_name:
             status = TaskStatus.BLOCKED
         else:
@@ -966,6 +995,17 @@ class KanbanClient:
             actual_hours=0.0,
             dependencies=dependencies,
             labels=labels,
+            # Codex P1, round 1 on PR #842: a card carries no project
+            # id of its own on a Planka board -- the client is scoped
+            # to one project per instance. Issue #854: prefer the
+            # registered ProjectConfig's own registry id over
+            # Planka's own project_id when one was carried down at
+            # construction, since the two are different strings and
+            # every K2-keyed lookup needs the registry one.
+            project_id=(
+                getattr(self, "registry_project_id", None)
+                or getattr(self, "project_id", None)
+            ),
         )
 
         # Store original ID as a custom attribute

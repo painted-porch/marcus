@@ -10,7 +10,7 @@ Prerequisites:
 - Start server with: python -m src.marcus_mcp.server --http
 
 After running this script, check:
-- logs/conversations/marcus_*.log - Should have WARNING entries for failures
+- logs/marcus_*.log - Should have WARNING entries for failures
 - logs/marcus_*.log - Should have "Diagnostic Report" for request_next_task
 """
 
@@ -82,7 +82,7 @@ async def test_scenario_1_no_tasks_available(session: Any, client: Inspector) ->
 
         if not data.get("success", True):
             print("\n✅ FAILURE LOGGED - Check logs:")
-            print(f"   grep '{agent_id}' logs/conversations/marcus_*.log")
+            print(f"   grep '{agent_id}' logs/marcus_*.log")
             print(
                 "   grep -A 10 'Diagnostic Report' logs/marcus_*.log | "
                 f"grep -A 10 '{timestamp[:10]}'"
@@ -132,7 +132,7 @@ async def test_scenario_2_agent_already_busy(session: Any, client: Inspector) ->
 
         if not data.get("success", True):
             print("\n✅ FAILURE LOGGED - Check logs:")
-            print(f"   grep '{agent_id}' logs/conversations/marcus_*.log")
+            print(f"   grep '{agent_id}' logs/marcus_*.log")
             print("   Should see: 'already have a task assigned'")
 
 
@@ -179,7 +179,7 @@ async def test_scenario_3_all_tasks_assigned(session: Any, client: Inspector) ->
             else:
                 print("   ❌ Task request failed")
                 print("\n✅ FAILURE LOGGED - Check logs:")
-                print(f"   grep '{agent_id}' logs/conversations/marcus_*.log")
+                print(f"   grep '{agent_id}' logs/marcus_*.log")
                 print("   grep -A 20 'Diagnostic Report' logs/marcus_*.log")
                 break
 
@@ -215,7 +215,7 @@ async def test_scenario_4_other_tool_failure(session: Any, client: Inspector) ->
 
             if not data.get("success", True):
                 print("\n✅ FAILURE LOGGED - Check logs:")
-                print("   grep 'get_project_status' logs/conversations/marcus_*.log")
+                print("   grep 'get_project_status' logs/marcus_*.log")
                 print("   Should NOT contain 'Diagnostic Report' reference")
     except Exception as e:
         print(f"❌ Error: {e}")
@@ -228,7 +228,7 @@ async def verify_log_structure(session: Any) -> None:
     print("=" * 70)
 
     print("\n📂 Expected log locations:")
-    print("   • logs/conversations/marcus_*.log - Activity tracking (WHAT/WHEN)")
+    print("   • logs/marcus_*.log - Activity tracking (WHAT/WHEN)")
     print("   • logs/marcus_*.log - Diagnostic reports (WHY)")
 
     print("\n📋 What to look for in conversation logs:")
@@ -244,10 +244,10 @@ async def verify_log_structure(session: Any) -> None:
 
     print("\n🔍 Quick verification commands:")
     print("   # See all MCP tool failures")
-    print("   grep 'returned failure' logs/conversations/marcus_*.log")
+    print("   grep 'returned failure' logs/marcus_*.log")
     print()
     print("   # See diagnostic pointers")
-    print("   grep 'Diagnostic Report' logs/conversations/marcus_*.log")
+    print("   grep 'Diagnostic Report' logs/marcus_*.log")
     print()
     print("   # See actual diagnostic reports")
     print("   grep -A 30 'Diagnostic Report (for operators)' logs/marcus_*.log")
@@ -306,7 +306,7 @@ async def main() -> None:
             print("✅ Live test complete!")
             print("=" * 70)
             print("\n📊 NEXT STEPS:")
-            print("1. Check logs/conversations/marcus_*.log for WARNING entries")
+            print("1. Check logs/marcus_*.log for WARNING entries")
             print("2. Check logs/marcus_*.log for 'Diagnostic Report'")
             print("3. Verify diagnostic pointers only appear for request_next_task")
             print("4. Verify NO 'failure_category' or 'dependency_issue' labels")

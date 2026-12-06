@@ -9,10 +9,8 @@ happens, the tasks those agents held must be detected, released, and handed
 off to other agents so work continues — without losing the committed progress
 the dead agent already made.
 
-The **Resilience and Task Recovery System** is how Marcus does that. It uses
-**lease-based liveness detection** with **cadence-aware false-positive
-prevention**, a **worktree-aware handoff protocol**, and an **in-memory state
-cleanup callback** to safely return recovered tasks to the assignment pool.
+The **Resilience and Task Recovery System** is how Marcus does that.
+It uses **lease-based liveness detection on two dials** (ADR-0012 D3: a silence timeout and a budget ceiling), a **worktree-aware handoff protocol**, and an **in-memory state cleanup callback** to safely return recovered tasks to the assignment pool.
 
 This document describes the final implementation landed on the
 `feature/resilience-wiring-cleanup` branch.
@@ -98,19 +96,22 @@ Three important methods drive lease lifecycle:
   `assigned_to`, builds a `RecoveryInfo` object, dual-writes to the board,
   and invokes `on_recovery_callback`.
 
-#### Progressive Timeout Phases
+#### The two liveness dials (ADR-0012 D3)
 
-Instead of a single fixed timeout, Marcus uses progressive timeouts that
-match where the task is in its lifecycle. A task that has not yet produced a
-first progress update is treated very differently from one that is 80%
-complete.
+The lease used to be one dial that meant both "is the agent alive?" and "how long may it hold the task?", so detecting a dead agent was tied to how big and how chatty its task was.
+D3 splits it in two.
 
-| Phase | Trigger | Lease | Grace | Total | Rationale |
-|-------|---------|-------|-------|-------|-----------|
-| 1. Unproven | 0 updates | 60s | 20s | 80s | Detect startup failures fast. |
-| 2. Working | 1 update | 90s | 30s | 120s | Agent is alive, be moderate. |
-| 3. Proven | 25–75% progress | 120s | 30s | 150s | Protect in-flight work. |
-| 4. Finishing | >75% progress | 60s | 15s | 75s | Detect final stalls quickly. |
+| Dial | Question | Default | How it moves |
+|------|----------|---------|--------------|
+| Silence timeout | Is the agent alive? | 45 minutes | Every MCP call (`touch_lease`) and every progress report (`renew_lease`) resets `lease_expires` to now plus the timeout. |
+| Budget ceiling | How long may it hold the task? | 3x the estimate | Fixed at claim time as `budget_deadline`; heartbeats never extend `lease_expires` past it. |
+
+The budget is `budget_multiplier` times the task's estimate, scaled by `priority_multipliers` and `complexity_multipliers`, never less than one silence window, and never more than `max_lease_hours`.
+A quiet agent doing focused work for forty minutes is not recovered.
+A dead agent's task is reclaimed when the silence timeout elapses.
+A chatty agent that never finishes is reclaimed when its budget runs out.
+
+The silence timeout must be at least twice the checkpoint cadence the session contract obliges (`checkpoint_cadence_minutes`, default 20); `src/core/lease_invariants.py` enforces that when the manager is built.
 
 ### 2. LeaseMonitor
 
@@ -135,26 +136,14 @@ if hasattr(state, "ensure_lease_monitor_running"):
     await state.ensure_lease_monitor_running()
 ```
 
-### 3. Cadence-Based Recovery
+### 3. What expiry means
 
 **File**: `src/core/assignment_lease.py` — `should_recover_expired_lease`
 
-Fixed timeouts produce false positives for agents that naturally update on a
-slower cadence (e.g., a research-heavy task with long think time). Rather
-than asking "has the timeout expired?", Marcus asks "is this silence
-abnormal for **this specific agent**?"
-
-The algorithm:
-
-1. Compute the agent's median interval between progress updates.
-2. Compare the current silence (time since last update) to
-   `median_interval * silence_multiplier`.
-3. If silence exceeds the threshold, the agent is probably dead — recover.
-4. Otherwise, extend grace and try again next cycle.
-
-The default `silence_multiplier` is `1.5`. An agent whose median update
-interval is 60 seconds will only be recovered after more than 90 seconds of
-silence. An agent whose median is 180 seconds gets 270 seconds.
+Under D3, expiry *is* the liveness decision.
+A lease expires only when the agent has been silent for the whole silence window or has spent its budget, so there is no further cadence heuristic to consult.
+The one remaining check is defense in depth: a task the board already shows as `DONE` or `BLOCKED` is never recovered, because its lease is stale bookkeeping and recovering it would hand finished work to a fresh agent.
+Each such skip increments `recoveries_skipped_terminal_status`, since it points at a lease that should have been released upstream.
 
 ### 4. Recovery Callback Pattern
 
@@ -195,19 +184,50 @@ This means `log_decision`, `log_artifact`, `report_blocker`,
 `get_task_context`, and every other tool the agent might call all keep the
 lease alive. Agents prove they are working by working.
 
-### 6. Lease Recreation on Progress Report
+### 6. No lease, no progress (the re-grant is gone)
 
-There is one edge case the touch pattern can't cover: an agent survives a
-**false-positive recovery**. The cadence check misjudged their silence, the
-monitor recovered the task, then the agent calls `report_task_progress` —
-but there is no longer a lease to renew.
+Earlier versions recreated an agent's lease when it reported progress after a recovery, as an apology for recovery having been wrong.
+That apology and any ownership fence contradict each other, which is why the D11 fence could not be enforced while it existed.
+D3 makes recovery trustworthy, so the apology is deleted.
+An `in_progress` report from an agent with no live lease is refused before anything reaches the board, with `status: "lease_recovered"` and a message telling the agent to request its next task.
+A holder whose lease lapsed but is still inside the grace period may still renew; grace is exactly the window in which Marcus has not yet given up on it.
 
-The fix: when `report_task_progress` runs and the agent's lease is gone, it
-**recreates** the lease instead of failing. This means the agent continues
-their work, the monitor starts watching again, and at worst the task
-briefly showed as `TODO` on the board.
+### 6b. Collisions are counted, not fenced (ADR-0012 D11)
 
-### 7. RecoveryInfo
+Marcus is process-blind, so a worker whose lease was recovered can still report a completion afterwards.
+That completion is allowed: the fence belongs to Milestone B, and D3's liveness dials were the prerequisite for it.
+What Marcus does now is count it.
+Every completion that arrives carrying a superseded `lease_epoch` is logged and written to the `epoch_collisions` persistence collection, keyed by task and epoch pair so a re-report counts once.
+Each task carries a row listing the epoch pairs already counted for it, so the figure is read by key per task rather than by scanning the detail rows, and recording the same pair twice changes nothing.
+`get_project_status` returns the project's total as `project.epoch_collisions`, and the session launcher prints a `[Collisions] N ...` line at the end of a run when it is not zero.
+The number is the input that sizes the fence: "rare" is a measurement, not an impression.
+
+### 7. Registration survives a restart (ADR-0012 O1)
+
+**Files**: `src/core/registration_persistence.py`, `src/marcus_mcp/server.py` (`ensure_registrations_loaded`), `src/marcus_mcp/heartbeat.py` (`rehydrate_on_tool_call`)
+
+Leases were always rehydrated from disk; the worker roster was not.
+`agent_status` and `agent_project_map` started empty on every restart, so a worker that had registered once and was still pulling chores became an unknown agent whose every `request_next_task` failed.
+Since O1 every accepted registration is written to `registrations.json`, beside `assignments.json`, carrying what `register_agent` was told plus `registered_at` and `last_seen`.
+
+The roster comes back on the **lazy path**, because the startup path never runs in HTTP mode.
+The dispatcher on both transports (`handlers.py` for stdio, `HeartbeatFastMCP` for HTTP) calls `rehydrate_on_tool_call` before any tool runs, and `request_next_task` calls it explicitly as well.
+The server method is idempotent; after the first load it only re-runs the eviction sweep.
+
+Three rules keep the roster honest:
+
+- **Memory wins over disk.** A worker that re-registered after the restart is left alone.
+- **Ownership comes from the lease store, never the roster file.** On every call a worker's `current_tasks` is reconciled with the live leases in both directions: a rehydrated worker mid-chore gets its task back, and a task whose lease is gone (completed, recovered, or now held by someone else) is dropped.
+  A task still being assigned is left alone, because its lease is created after `current_tasks` is set.
+  `request_next_task` runs this after it has refreshed the board and before its one-task-per-agent check.
+- **Silent registrations are evicted.** Every tool call that carries an `agent_id` moves that worker's `last_seen` **before** the tool runs (disk writes debounced to one a minute per worker), so a worker's own call can never evict it, however long it was silent.
+  A registration not heard from for `registration.ttl_hours` (default 24) is removed from memory and disk, swept at load and then at most once per `registration.sweep_interval_seconds`.
+  A worker holding a live lease is never evicted, whatever the clock says.
+  The sweep re-checks staleness under the store's lock and re-validates after its disk write, so a worker that re-registers or claims a task while the sweep is running is kept and its record restored.
+
+Re-registration is idempotent: a harness that registers again mid-chore keeps the task it holds and its `completed_tasks_count`, which is also written through to the roster on every completion.
+
+### 8. RecoveryInfo
 
 **File**: `src/core/models.py`
 
@@ -235,22 +255,40 @@ Because `recovery_info` is in-memory only, `server.refresh_project_state`
 explicitly **captures and re-applies** it across refreshes so that a refresh
 can't silently drop the handoff context.
 
-### 8. Worktree-Aware Recovery Instructions
+### 9. Worktree-Aware Recovery Instructions
 
 Every Marcus agent works on its own git branch: `marcus/<agent_id>`. When an
 agent dies, commits they made still live on that branch. The recovery
 instructions tell the **next** agent exactly how to pick them up:
 
 ```
-git merge marcus/<dead-agent> --no-edit
-git log marcus/<dead-agent>
+git diff --binary <baseline>..marcus/<dead-agent> | git apply --3way
+git log <baseline>..marcus/<dead-agent>
 ```
 
-The next agent merges committed work, reviews what was done, then continues
-from where the previous agent left off. This is the difference between
-"recovered" and "redone."
+`<baseline>` is the branch tip Marcus recorded when the dead agent claimed
+this task.
+The range between it and the branch tip is the work that belongs to **this**
+task.
 
-### 9. Recovery Handoff in Task Instructions
+The handoff names that range rather than the branch (issue #730).
+A branch is scoped to a session, not to a task (ADR-0012 D1), so one branch
+can also carry other tasks the session had in flight.
+Merging the whole branch would pull that unrelated work into the new
+claimant's worktree, including any task whose completion Marcus refused.
+
+The range is applied as a **patch**, not replayed commit by commit.
+A dead agent's range can contain a merge of `main` (agents merge `main` to resolve a conflict) and intermediate states a later commit in the same range already fixed.
+Replaying such a range stops part way: a merge commit has no single parent to apply, and a commit whose content is already on `main` applies as empty.
+Applying the range's net diff with a three-way merge brings across the agent's resolutions and skips what is already present.
+When no baseline was recorded, the handoff says so and asks the claimant to
+read the branch and take only this task's commits.
+
+The next agent picks up the committed work, reviews what was done, then
+continues from where the previous agent left off. This is the difference
+between "recovered" and "redone."
+
+### 10. Recovery Handoff in Task Instructions
 
 **File**: `src/marcus_mcp/tools/task.py` — `build_tiered_instructions`
 
@@ -258,12 +296,12 @@ Task instructions are built in layers. A new **Layer 1.1: Recovery Handoff**
 sits just above the normal task body. When `task.recovery_info` is set and
 not expired (24h window), the layer is populated with the full handoff
 message: previous agent ID, previous progress, time spent, recovery reason,
-and the git merge instructions.
+and the instructions for picking up this task's commits.
 
 The next agent sees the handoff as soon as they receive the task — no
 separate notification, no risk of missing it.
 
-### 10. Assignment Filter Respects `assigned_to`
+### 11. Assignment Filter Respects `assigned_to`
 
 **File**: `src/marcus_mcp/tools/task.py` — `_find_optimal_task_original_logic`
 
@@ -278,7 +316,7 @@ important effects:
    Because the filter checks `assigned_to is None`, the task immediately
    re-enters the pool.
 
-### 11. Gridlock Detector
+### 12. Gridlock Detector
 
 **File**: `src/core/gridlock_detector.py`
 
@@ -290,27 +328,30 @@ gridlocked. It also tracks distinct requesting agents for metrics.
 
 ## Configuration
 
-All resilience tuning lives in `src/config/marcus_config.py` under
-`TaskLeaseSettings`. The aggressive defaults that match Marcus's real-world
-agent cadence are:
+All resilience tuning lives in `src/config/marcus_config.py` under `TaskLeaseSettings`.
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
-| `default_hours` | `0.025` | ~90 seconds base lease. |
-| `grace_period_minutes` | `0.5` | 30 seconds of grace after expiry. |
-| `min_lease_hours` | `0.0167` | 60 seconds — the floor. |
-| `max_lease_hours` | `0.0833` | 5 minutes — the ceiling. |
-| `warning_hours` | `0.01` | ~36s before expiry, emit a warning. |
-| `max_renewals` | `10` | Safety cap on renewal count. |
-| `stuck_threshold_renewals` | `5` | Flag for stuck-task detection. |
-| `silence_multiplier` | `1.5` | Cadence threshold multiplier. |
-| `enable_adaptive` | `true` | Enable progressive phases. |
-| `renewal_decay_factor` | `0.9` | Decay applied on renewal. |
+| `silence_timeout_minutes` | `45.0` | Minutes of MCP silence after which the agent is presumed dead. |
+| `budget_multiplier` | `3.0` | The budget ceiling is this many times the task's estimate. |
+| `checkpoint_cadence_minutes` | `20.0` | The session contract's checkpoint interval; the silence timeout must be at least twice it. |
+| `default_hours` | `4.0` | Estimate used for the budget when a task carries none. |
+| `grace_period_minutes` | `1.0` | Grace after expiry before recovery. |
+| `min_lease_hours` | `0.0` | Lower bound on the budget (the silence window is always a floor too). |
+| `max_lease_hours` | `24.0` | Upper bound on the budget; no task is held longer. |
+| `warning_hours` | `0.0167` | Hours before expiry to emit a warning. |
+| `enable_adaptive` | `true` | Scale the budget by estimate, priority and complexity. |
 
-`priority_multipliers` and `complexity_multipliers` scale lease duration for
-high-priority or complex tasks. The dict-path fallback defaults in
-`server.py` mirror these values so config-less startup still matches the
-dataclass defaults.
+`priority_multipliers` and `complexity_multipliers` scale the budget, not the heartbeat.
+
+The worker roster has its own section, `RegistrationSettings` (`registration` in the config file):
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `ttl_hours` | `24.0` | Hours of silence after which a registration is evicted. |
+| `sweep_interval_seconds` | `3600.0` | How often, at most, the eviction sweep runs. |
+| `touch_write_interval_seconds` | `60.0` | Minimum spacing between disk writes of `last_seen` per worker. |
+The pre-D3 keys `max_renewals`, `stuck_threshold_renewals`, `renewal_decay_factor` and `silence_multiplier` are still accepted so older config files load, and are ignored.
 
 ## Full Recovery Flow (Agent Dies)
 
@@ -321,23 +362,20 @@ handoff.
 T+0s    Agent-A requests a task.
         ├─ Task assigned: status=IN_PROGRESS, assigned_to=Agent-A
         ├─ state.agent_tasks[Agent-A] = task
-        └─ AssignmentLeaseManager creates lease (Phase 1: 60s + 20s grace)
+        └─ AssignmentLeaseManager creates lease (expires in 45 min of silence; budget 3x estimate)
 
 T+15s   Agent-A calls log_decision(...)
         └─ handlers.py touches lease → extended
 
 T+40s   Agent-A calls report_task_progress(progress=15)
         ├─ lease renewed with progress
-        └─ Phase transitions to 2 (90s + 30s grace)
+        └─ silence clock reset: expires 45 min from now (never past the budget)
 
 T+55s   ☠️  Agent-A's tmux pane is killed. No more tool calls.
 
-T+175s  Lease expires past grace. LeaseMonitor wakes up (60s interval).
+T+46m   Lease expires past grace (45 min of silence + 1 min grace). LeaseMonitor wakes up (60s interval).
         ├─ should_recover_expired_lease(lease):
-        │   ├─ median_update_interval(Agent-A) = 25s
-        │   ├─ silence_threshold = 25s * 1.5 = 37.5s
-        │   ├─ current silence = 120s
-        │   └─ 120s > 37.5s → RECOVER
+        │   ├─ board status is IN_PROGRESS (not terminal) → recover
         │
         └─ recover_expired_lease(lease):
             ├─ Build RecoveryInfo(
@@ -346,7 +384,7 @@ T+175s  Lease expires past grace. LeaseMonitor wakes up (60s interval).
             │     time_spent_minutes=2.0,
             │     recovery_reason="lease_expired",
             │     previous_agent_branch="marcus/Agent-A",
-            │     instructions="git merge marcus/Agent-A ...",
+            │     instructions="git diff <baseline>..marcus/Agent-A | git apply --3way ...",
             │     recovery_expires_at=now+24h
             │   )
             ├─ task.recovery_info = <info>
@@ -371,13 +409,13 @@ T+180s  Agent-B calls request_next_task.
         ├─ build_tiered_instructions(task, agent=Agent-B):
         │   └─ Layer 1.1: Recovery Handoff
         │       "⚠️ RECOVERY ADDENDUM — recovered from Agent-A
-        │        git merge marcus/Agent-A --no-edit
+        │        git diff <baseline>..marcus/Agent-A | git apply --3way
         │        git log marcus/Agent-A
         │        Previous agent reached 15% ..."
         │
-        └─ Lease created for Agent-B (Phase 1 again)
+        └─ Lease created for Agent-B (fresh 45-minute silence window, fresh budget)
 
-T+181s  Agent-B runs git merge marcus/Agent-A, sees Agent-A's commits,
+T+181s  Agent-B applies Agent-A's range, sees their work,
         continues the task from 15%.
 ```
 
@@ -403,12 +441,11 @@ Adding a parallel heartbeat channel would introduce a second source of
 truth with its own failure modes. Polling the leases every 60 seconds fits
 the existing pattern and is cheap: it's an in-memory walk of a dict.
 
-### Cadence-based recovery over fixed timeouts
+### Two dials over one lease (ADR-0012 D3)
 
-Fixed timeouts force a choice between "fast detection" and "low false
-positive rate." Cadence-based recovery breaks the trade-off by adapting to
-each agent individually. An agent with a 20-second median update gets a
-30-second silence window; an agent with a 3-minute median gets 4.5 minutes.
+One lease that meant both "alive?" and "how long?" forced a choice: a short lease recovered quiet-but-working agents, a long lease let a dead agent hold a large task for hours.
+There is no single value that avoids both, which is why the silence timeout and the budget ceiling are separate settings.
+An earlier cadence heuristic (median update interval times a multiplier) tried to adapt one dial per agent; it was removed with D3 because the explicit timeout is the liveness decision and needs no inference.
 
 ### Touch-on-any-tool as the liveness signal
 
@@ -418,13 +455,10 @@ heartbeat is implicit in real work. Agents that are doing things stay
 alive. Agents that are stuck or dead stop touching. That is exactly the
 signal we want.
 
-### Lease recreation on progress report
+### No re-grant on progress report (ADR-0012 D3)
 
-Even a 3–5% false positive rate is unacceptable if it means the agent
-keeps running with no monitor watching. Recreating the lease on
-`report_task_progress` makes false positives **self-healing**: the system
-notices its mistake on the next progress update and resumes normal
-monitoring.
+Earlier versions recreated a lease when an agent reported progress after a recovery, treating recovery as possibly wrong.
+That compensation contradicted any ownership fence, so D3 deleted it: a report with no live lease is refused and the agent is told to request its next task.
 
 ### Callback for state cleanup
 
@@ -448,8 +482,8 @@ tests.
 
 | Test | Path | Covers |
 |------|------|--------|
-| Assignment lease unit | `tests/unit/core/test_assignment_lease.py` | Lease lifecycle, touch/renew, progressive phases. |
-| Progressive timeout | `tests/unit/core/test_progressive_timeout.py` | Phase transitions and timeout calculation. |
+| Assignment lease unit | `tests/unit/core/test_assignment_lease.py` | Lease lifecycle, touch/renew, persistence, circuit breaker. |
+| D3 liveness | `tests/unit/core/test_d3_liveness.py` | The silence timeout, the budget ceiling, their persistence, the invariant. |
 | Gridlock detector | `tests/unit/core/test_gridlock_detector.py` | Task-state gridlock detection. |
 | Recovery handoff | `tests/unit/mcp/test_recovery_handoff.py` | Layer 1.1 instructions and 24h expiry. |
 | Resilience end-to-end | `tests/integration/test_resilience_e2e.py` | Full kill → recover → reassign flow. |
@@ -478,13 +512,12 @@ monitor's poll loop to verify it is ticking.
 
 ### Recovery fires on agents that are actually alive
 
-Either the cadence check is too aggressive for your workload, or agents
-are not touching the lease frequently enough. Options:
+Either the silence timeout is shorter than your agents' quiet stretches, or agents are not touching the lease at all.
+Options:
 
-1. Increase `silence_multiplier` (default `1.5` → try `2.0`).
-2. Increase `default_hours` or `min_lease_hours` in `TaskLeaseSettings`.
-3. Confirm that the tool the agent is calling passes `agent_id` in its
-   arguments — if it doesn't, `touch_lease` is never called.
+1. Raise `silence_timeout_minutes` (default `45`); keep it at least twice `checkpoint_cadence_minutes`.
+2. If recovery fires at the budget ceiling, raise `budget_multiplier` or check the task's estimate.
+3. Confirm that the tool the agent is calling passes `agent_id` in its arguments; if it does not, `touch_lease` is never called.
 
 ### `recovery_info` disappears after a refresh
 
