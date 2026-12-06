@@ -3,3 +3,4 @@ painted-porch/termite-mound (private)
 copied from site/the-first-pellet/ on branch main, 2026-12-06T10:15Z
 This directory is a copy. Edit site/ in that repository, rebuild with site/build.py and copy again; do not edit here.
 The front page's card for this file is site/front-page-card.html in the same repository.
+media/first-pellet.mp4 is the video for the LinkedIn post, not part of that repository's site folder. It is cut from the same run records by make_video.py in the experiment's linkedin folder (Sonnet 5.5 and Haiku 5.5 on an empty board), 2026-12-06.
