@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- Each in-repository extension's README states the kernel release it runs against (release checklist step 8, #942): the citation verifier's gains a "Kernel release" section, and the clinical review extension gets its first README.
+
 ## [0.4.0] - 2026-12-06
 
 The first kernel release.
