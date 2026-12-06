@@ -31,6 +31,11 @@ Only `citation_verifier/kernel.py` imports Marcus's own code, and what it import
 The seeder needs a running Marcus: it creates the project, its cards and the chain's task-type declaration through `create_project`, and writes the registry id Marcus returns into the manifest for the workers.
 The contract behind that list is `../../docs/architecture/extension-contract.md`.
 
+## Kernel release
+
+This extension lives in the Marcus repository, so it runs against the kernel in the same commit.
+It was first released with the kernel release `v0.4.0` (kernel contract 2.2.1, `../../docs/architecture/kernel-contract.md`), and its free rehearsal passes against every kernel release before it is tagged (`../../docs/program/RELEASE-CHECKLIST.md`, line 3).
+
 ## Modules
 
 | Module | Purpose |
