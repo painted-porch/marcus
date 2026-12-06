@@ -597,6 +597,22 @@ def _around_the_board(driver: _Driver, data_dir: Path) -> None:
         },
         "default",
     )
+    # The same board again, named by a path relative to the data directory:
+    # the kernel resolves it where the SQLite board itself would (#942,
+    # Codex P2 on #1041), so this is the board already registered.
+    driver.call(
+        "add_project",
+        {
+            "name": "contract-existing",
+            "provider": "sqlite",
+            "config": {
+                "project_id": "contract-existing-board",
+                "db_path": "existing.db",
+            },
+            "make_active": False,
+        },
+        "relative",
+    )
     driver.call("get_project_status", {"project_id": "no-such-project"}, "refused")
 
 

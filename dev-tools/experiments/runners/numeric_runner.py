@@ -351,7 +351,8 @@ async def seed_cases(
 
     manifest = {
         "project_id": project_id,
-        "db_path": str(Path(db_path).resolve()),
+        # The file the board opened, resolved by the board's own rule.
+        "db_path": str(Path(board.db_path).resolve()),
         "seed": seed,
         "approval_rate": approval_rate,
         "created_at": datetime.now(timezone.utc).isoformat(),
