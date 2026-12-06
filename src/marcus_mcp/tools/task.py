@@ -5734,12 +5734,24 @@ def _snapshot_untracked(
             continue
         rel = os.fsdecode(raw)
         full = os.path.join(str(repo), rel)
-        if os.path.islink(full):
-            snapshot[rel] = ("link", os.readlink(full))
-        elif os.path.isfile(full):
-            with open(full, "rb") as handle:
-                content = handle.read()
-            snapshot[rel] = ("file", (content, os.stat(full).st_mode & 0o7777))
+        # A file Marcus cannot read (no permission, or removed while
+        # listed) must refuse the landing, not raise: the caller treats
+        # an exception as no merge at all, which would close the card
+        # with nothing landed (Codex P1 on PR #1043).
+        try:
+            if os.path.islink(full):
+                snapshot[rel] = ("link", os.readlink(full))
+            elif os.path.isfile(full):
+                with open(full, "rb") as handle:
+                    content = handle.read()
+                snapshot[rel] = ("file", (content, os.stat(full).st_mode & 0o7777))
+        except OSError as exc:
+            logger.error(
+                "[worktree] Could not record untracked %s before a landing: %s",
+                rel,
+                exc,
+            )
+            return None
     return snapshot
 
 
@@ -5755,18 +5767,30 @@ def _restore_untracked(repo: Any, snapshot: Dict[str, _UntrackedEntry]) -> None:
     """
     for rel, (kind, value) in snapshot.items():
         full = os.path.join(str(repo), rel)
-        if os.path.islink(full) or os.path.isfile(full):
-            os.unlink(full)
-        elif os.path.isdir(full):
-            shutil.rmtree(full)
-        os.makedirs(os.path.dirname(full) or ".", exist_ok=True)
-        if kind == "link":
-            os.symlink(value, full)
-            continue
-        content, mode = value
-        with open(full, "wb") as handle:
-            handle.write(content)
-        os.chmod(full, mode)
+        # Never raise out of a rollback: the caller treats an exception
+        # as no merge at all and would close the card with nothing
+        # landed. A file that cannot be put back is named in the log and
+        # the others are still restored.
+        try:
+            if os.path.islink(full) or os.path.isfile(full):
+                os.unlink(full)
+            elif os.path.isdir(full):
+                shutil.rmtree(full)
+            os.makedirs(os.path.dirname(full) or ".", exist_ok=True)
+            if kind == "link":
+                os.symlink(value, full)
+                continue
+            content, mode = value
+            with open(full, "wb") as handle:
+                handle.write(content)
+            os.chmod(full, mode)
+        except OSError as exc:
+            logger.error(
+                "[worktree] Could not restore untracked %s after a refused "
+                "landing: %s",
+                rel,
+                exc,
+            )
 
 
 def _take_tip_paths(repo: Any, tip: str, paths: List[str]) -> Optional[str]:

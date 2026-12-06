@@ -866,6 +866,78 @@ class TestFoundInReviewOfPR1041:
             main_before,
         )
 
+    @pytest.mark.asyncio
+    async def test_an_unreadable_untracked_file_refuses_the_landing(
+        self, session: _Session
+    ) -> None:
+        """Codex P1 on PR #1043: a file Marcus cannot read fails closed.
+
+        ``git ls-files`` lists a mode-000 untracked file, but reading it
+        raises. That exception used to escape to a handler that treats a
+        failed merge as no merge at all, so the card closed with nothing
+        landed. It must be an explicit refusal with main untouched.
+        """
+        # Arrange
+        baseline = _git(session.worktree, "rev-parse", "HEAD")
+        _commit(session.worktree, "output.json", '{"agent": "task"}\n', "card C")
+        keepsake = session.repo / "output.json"
+        keepsake.write_text('{"operator": "kept"}\n')
+        keepsake.chmod(0o000)
+        main_before = _git(session.repo, "rev-parse", "main")
+
+        # Act
+        try:
+            result = await _merge_agent_branch_to_main(
+                session.agent_id, "card-c", session.state, baseline_commit=baseline
+            )
+        finally:
+            keepsake.chmod(0o644)
+
+        # Assert
+        assert result is not None
+        assert (
+            result["success"],
+            result["detail"],
+            _git(session.repo, "rev-parse", "main"),
+            keepsake.read_text(),
+        ) == (
+            False,
+            "untracked files unreadable",
+            main_before,
+            '{"operator": "kept"}\n',
+        )
+
+    def test_a_restore_that_fails_on_one_file_still_restores_the_rest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A rollback never raises out of the restore; the rest come back.
+
+        An exception here would also reach the fail-open handler and close
+        the card with nothing landed, so a file that cannot be written is
+        logged and the other files are still put back.
+        """
+        # Arrange
+        import src.marcus_mcp.tools.task as task_module
+
+        real_open = open
+
+        def refuse_one(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if str(path).endswith("a.txt"):
+                raise PermissionError("denied")
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr("builtins.open", refuse_one)
+        snapshot = {
+            "a.txt": ("file", (b"a\n", 0o644)),
+            "b.txt": ("file", (b"b\n", 0o644)),
+        }
+
+        # Act
+        task_module._restore_untracked(tmp_path, snapshot)
+
+        # Assert
+        assert (tmp_path / "b.txt").read_bytes() == b"b\n"
+
 
 class TestTheDeletionSweepIsNarrow:
     """Absence from the tip is not by itself a deletion (Codex P1, #790)."""
