@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
+The first kernel release.
+It implements **kernel contract 2.2.0** (`docs/architecture/kernel-contract.md`), the written description of everything an extension may rely on: the MCP tools and their reply shapes, the seed spec, the task-type declaration, and the evidence, handoff and eligibility rules.
+From this release on, an extension pins a kernel release, not a commit, and upgrades by changing one pin.
+It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
+
+Contract versions since 0.3.10, and who had to change:
+
+| Contract | Kind | Change | Consumers that had to change |
+| --- | --- | --- | --- |
+| 1.0.0 | first | The contract written down (#939). | none |
+| 2.0.0 | MAJOR | `create_tasks` and `get_project_status` act on the caller's project; a `create_tasks` call that names no project is refused (#1014). | `marcus-toolkit` (painted-porch/marcus-toolkit#6, released in toolkit 0.1.2) |
+| 2.0.1 to 2.0.4 | PATCH | The contract corrected to match the kernel; the lease system built on a seeded server; `add_project` keeps a SQLite board's name and tags; `query_project_history` reads the board (#940, #1022, #1023, #1024). | none |
+| 2.1.0 | MINOR | The conversation logs are written under the data directory and joined the contract (#1024). | Cato reads them through the contract (painted-porch/cato#55); termite-mound's test reads the new path (painted-porch/termite-mound#5) |
+| 2.2.0 | MINOR | The kernel knows no extension's task-type names; every card-type rule follows the project's declaration (#941). | the numerical verifier's runner and the system-of-record rehearsal declare their types (both in this repository, PR #1037) |
+
 ### Added
 - The ADR-0012 D11 fence, enforced at the resource (epic #706 Milestone B).
 A completion whose lease epoch has been superseded is now refused before the board's DONE write and before the merge into `main`, deciding from the durable per-task epoch high-water mark rather than from in-memory ownership, which has disagreed with itself before (#485).
