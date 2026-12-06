@@ -553,7 +553,9 @@ class MarcusConfig:
                 f"Warning: Config file not found at {config_path}, using defaults",
                 file=sys.stderr,
             )
-            return cls()
+            defaults = cls()
+            defaults._apply_ai_enabled_override()
+            return defaults
 
         # Load JSON
         with open(config_path) as f:
@@ -566,7 +568,39 @@ class MarcusConfig:
         # a server start announces this path before anything calls out.
         config = cls._from_dict(data)
         config.source_path = str(config_path.absolute())
+        config._apply_ai_enabled_override()
         return config
+
+    def _apply_ai_enabled_override(self) -> None:
+        """Let ``MARCUS_AI_ENABLED`` set ``ai.enabled`` over the file.
+
+        The variable is the documented switch for ``ai.enabled``
+        (``docs/source/reference/configuration-options.md``), and a $0
+        check depends on it: a server started from a config whose AI is on,
+        with the key removed from the environment, must start with AI off
+        rather than fail validation for the missing key (#942). Only this
+        loader's caller, the server, ignored it.
+
+        Raises
+        ------
+        ValueError
+            When the variable holds anything but a recognised true or
+            false spelling. A mistyped off switch must be loud, not read
+            as either answer.
+        """
+        raw = os.environ.get("MARCUS_AI_ENABLED")
+        if raw is None:
+            return
+        value = raw.strip().lower()
+        if value in ("true", "1", "yes", "on"):
+            self.ai.enabled = True
+        elif value in ("false", "0", "no", "off"):
+            self.ai.enabled = False
+        else:
+            raise ValueError(
+                f"MARCUS_AI_ENABLED is {raw!r}; use true or false "
+                "(also accepted: 1/0, yes/no, on/off)"
+            )
 
     @classmethod
     def _substitute_env_vars(cls, data: Any) -> Any:
