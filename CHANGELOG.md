@@ -19,7 +19,7 @@ Contract versions since 0.3.10, and who had to change:
 | Contract | Kind | Change | Consumers that had to change |
 | --- | --- | --- | --- |
 | 1.0.0 | first | The contract written down (#939). | none |
-| 2.0.0 | MAJOR | `create_tasks` and `get_project_status` act on the caller's project; a `create_tasks` call that names no project is refused (#1014). | `marcus-toolkit` (painted-porch/marcus-toolkit#6, released in toolkit 0.1.2) |
+| 2.0.0 | MAJOR | `create_tasks` and `get_project_status` act on the caller's project; a `create_tasks` call that names no project is refused (#1014). | `marcus-toolkit` (painted-porch/marcus-toolkit#6, released in toolkit 0.1.2), and every extension that pins an older toolkit: the war game's promotions failed until it moved to 0.1.2 (found by its rehearsal against this release) |
 | 2.0.1 to 2.0.4 | PATCH | The contract corrected to match the kernel; the lease system built on a seeded server; `add_project` keeps a SQLite board's name and tags; `query_project_history` reads the board (#940, #1022, #1023, #1024). | none |
 | 2.1.0 | MINOR | The conversation logs are written under the data directory and joined the contract (#1024). | Cato reads them through the contract (painted-porch/cato#55); termite-mound's test reads the new path (painted-porch/termite-mound#5) |
 | 2.2.0 | MINOR | The kernel knows no extension's task-type names; every card-type rule follows the project's declaration (#941). | the numerical verifier's runner and the system-of-record rehearsal declare their types (both in this repository, PR #1037) |
