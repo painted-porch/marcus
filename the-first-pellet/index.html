@@ -4,21 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>The First Pellet</title>
-<meta name="description" content="One hundred copies of a frontier AI model built a mound on a shared board without one message between them. Seven agents went first and the other 93 built on what they started. A weaker model went first too often and covered the row. Every run is on the record.">
+<meta name="description" content="Termites build without a boss, a plan or a single conversation. I gave one hundred AI agents the same job on a strip of bare ground. Seven of them went first, the other 93 built on what those seven began, and every run is on the record.">
 <link rel="canonical" href="https://marcus-ai.dev/the-first-pellet/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="On the Record">
 <meta property="og:url" content="https://marcus-ai.dev/the-first-pellet/">
-<meta property="og:title" content="The First Pellet: one hundred AI agents built a mound without a single message">
-<meta property="og:description" content="One hundred copies of a frontier AI model shared one board and never messaged each other. Seven agents went first and the other 93 built on what they started. Every run is on the record.">
+<meta property="og:title" content="Termites build without a boss, a plan or a single conversation. Can a hundred AI agents?">
+<meta property="og:description" content="One hundred copies of an AI model, a strip of bare ground and 480 pellets of dirt, with no way to talk to each other. Seven went first and the other 93 built on what they began. Every run is on the record.">
 <meta property="og:image" content="https://marcus-ai.dev/the-first-pellet/share-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1600">
 <meta property="og:image:height" content="900">
-<meta property="og:image:alt" content="The First Pellet. One hundred AI agents built a mound without a single message between them. Seven of them went first, and 93 built on what those seven began.">
+<meta property="og:image:alt" content="The First Pellet. Termites build without a boss, a plan or a single conversation. Can a hundred AI agents? Seven of 100 started a pile on bare ground, and 93 of 100 added to a pile that was already there.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="The First Pellet">
-<meta name="twitter:description" content="One hundred copies of a frontier AI model built a mound without a single message. Seven went first, and the other 93 built on what they started.">
+<meta name="twitter:description" content="Termites build without a boss, a plan or a single conversation. Can a hundred AI agents? Seven went first, and the other 93 built on what they began.">
 <meta name="twitter:image" content="https://marcus-ai.dev/the-first-pellet/share-card.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -99,6 +99,8 @@
   .strip svg{display:block;width:100%;height:auto;}
 
   p.correction-line{border-left:2px solid var(--red);padding-left:10px;}
+  .problem .ledg-sub + .ledg-stat{margin-top:24px;}
+  .problem .ledg-stat + .ledg-sub{margin-top:10px;}
 
   .typed{background:var(--inner);border:1px solid var(--line);border-radius:4px;padding:14px 16px;
     font-family:var(--mono);font-size:13.5px;line-height:1.6;color:var(--body);overflow-wrap:anywhere;}
@@ -151,14 +153,15 @@
       <div class="rule-strong" style="margin-top:9px"></div><div class="rule-hair"></div>
     </div>
     <span class="eyebrow">An experiment, with every run on the record</span>
-    <h1>One hundred AI agents built a mound without a single message. <span class="grad">Seven of them went first, and 93 followed.</span></h1>
+    <h1>Termites build without a boss, a plan or a single conversation. <span class="grad">Can a hundred AI agents?</span></h1>
     <p class="standfirst">Marcus is open-source software for running AI agents as a team. The agents never message each other. They share one board, take their work from it, and write down what they did. This page tests that idea in the plainest form I could think of. One hundred agents play termites, the board is the ground, and the only thing any of them can read is what the others left behind.</p>
     <p class="byline">By Lawrence Gray, PhD, Gray Labs, who built Marcus. Every run on this page left a record, and <a href="record.html">the record page</a> lists each one with what it cost.</p>
     <p class="byline correction-line"><b>Corrected on 6 December 2026.</b> An earlier version of this page said these agents built nothing until starter pellets were put on the board. That was wrong, and <a href="record.html#correction">the record page says how</a>.</p>
     <div class="problem">
-      <span class="ledg-tag">One hundred copies of Claude Sonnet 5.5 · an empty board · 480 pellets to place</span>
-      <div class="ledg-stat"><span class="ledg-num green">7 of 100</span><span class="ledg-cap">agents started a pile. The other 93 built on what those seven began.</span></div>
-      <div class="ledg-sub"><b>Nobody assigned the work, and nobody sent a message.</b> Each agent could read only the spot it stood on. In ten counted runs I shuffled the marks for half the colonies, so that each agent read some other spot, and none of those built a mound. A weaker model on the same board started a new pile at every fourteenth chance and covered the row evenly. One hundred far simpler agents built pillars from a roll of the dice.</div>
+      <span class="ledg-tag">One hundred AI agents · bare ground · 480 pellets of dirt</span>
+      <div class="ledg-sub"><b>Picture a strip of bare ground with a hundred workers walking along it.</b> Each worker is an AI agent, which is one copy of an AI model making its own choices, and each is carrying a pellet of dirt. Their job is to gather the dirt into a few tall mounds, the way termites do. At every step an agent chooses between two things: put its pellet down on this spot, or keep walking. Pellets put down on the same spot make a pile. An agent cannot see along the strip and cannot ask anyone. It knows only what is under its own feet.</div>
+      <div class="ledg-stat"><span class="ledg-num green">7 of 100</span><span class="ledg-cap">agents put a pellet down on bare ground and started a pile. The other 93 only ever added to a pile that was already there.</span></div>
+      <div class="ledg-sub">For five minutes all hundred kept walking, each looking for a pile that somebody else had begun. Then seven of them began one, and everyone else built the mounds on those seven. When I ran it again and showed each agent the ground at some other spot in place of its own, no mound formed.</div>
     </div>
   </div>
 </section>
