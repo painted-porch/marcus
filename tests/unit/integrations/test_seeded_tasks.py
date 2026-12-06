@@ -441,3 +441,29 @@ class TestTypedSeedSpecs:
         """When no task is named that way, depending on your own id is refused."""
         errors = validate_seed_specs([{"name": "b", "id": "me", "depends_on": ["me"]}])
         assert errors == ["tasks[0] depends on itself"]
+
+    def test_a_generated_id_never_collides_with_an_existing_board_id(self) -> None:
+        """Codex P2 (second pass) on PR #1041: board ids are taken too.
+
+        ``Upstream`` already sits on the board as ``seed-1-foo``. A new
+        batch whose first card is ``Foo`` would generate that same id.
+        The post-creation remap rewrites every edge naming a generated
+        id to the new card's real id, so ``Bar``'s edge into
+        ``Upstream`` was silently redirected onto ``Foo``, and ``Bar``
+        could start before the work it actually waits for.
+        """
+        foo, _bar = build_seeded_tasks(
+            [{"name": "Foo"}, {"name": "Bar", "depends_on": ["Upstream"]}],
+            "demo",
+            existing_tasks=[_board_task("seed-1-foo", "Upstream")],
+        )
+        assert foo.id != "seed-1-foo"
+
+    def test_an_edge_into_the_board_keeps_the_board_id(self) -> None:
+        """The dependency on the existing card still names that card's id."""
+        _foo, bar = build_seeded_tasks(
+            [{"name": "Foo"}, {"name": "Bar", "depends_on": ["Upstream"]}],
+            "demo",
+            existing_tasks=[_board_task("seed-1-foo", "Upstream")],
+        )
+        assert bar.dependencies == ["seed-1-foo"]

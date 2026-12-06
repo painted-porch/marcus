@@ -197,6 +197,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _blocker(driver, roots)
     _fence(driver, roots, record)
     _undeclared(driver, roots, record)
+    _generated_ids(driver, roots, data_dir, record)
     _around_the_board(driver, data_dir)
     return record
 
@@ -581,6 +582,41 @@ def _undeclared(driver: _Driver, roots: Path, record: Record) -> None:
     )
 
 
+def _generated_ids(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """A generated id never takes an id already on the board (#942).
+
+    ``Upstream`` is on the board as ``seed-1-foo``, the id a later batch's
+    first card named ``Foo`` would be generated with. ``Bar`` in that
+    batch depends on ``Upstream``; the edge must stay on ``Upstream``
+    (Codex P2, second pass on PR #1041).
+    """
+    project = str(
+        driver.seed(
+            "generated-ids",
+            roots,
+            [{"id": "seed-1-foo", "name": "Upstream"}],
+            declare=False,
+        )["project_id"]
+    )
+    driver.call(
+        "create_tasks",
+        {
+            "task_description": "A card and its dependent.",
+            "project_id": project,
+            "options": {
+                "tasks": [
+                    {"name": "Foo"},
+                    {"name": "Bar", "depends_on": ["Upstream"]},
+                ]
+            },
+        },
+        "default",
+    )
+    record.facts["generated_id_edges"] = _edges_by_name(data_dir, project)
+
+
 def _around_the_board(driver: _Driver, data_dir: Path) -> None:
     """Connectivity, registering an existing board, and a refused status read."""
     driver.call("ping", {"echo": "contract"}, "default")
@@ -624,6 +660,22 @@ def _board_rows(data_dir: Path, project: str) -> List[Dict[str, Any]]:
             (project,),
         ).fetchall()
     return [{"id": r[0], "status": r[1], "assigned_to": r[2]} for r in rows]
+
+
+def _edges_by_name(data_dir: Path, project: str) -> Dict[str, List[str]]:
+    """A project's dependency edges by card name, read from the board file."""
+    with sqlite3.connect(f"file:{data_dir / 'kanban.db'}?mode=ro", uri=True) as conn:
+        rows = conn.execute(
+            "SELECT t.name, u.name FROM task_dependencies d "
+            "JOIN tasks t ON t.id = d.task_id "
+            "JOIN tasks u ON u.id = d.depends_on_id "
+            "WHERE t.project_id = ?",
+            (project,),
+        ).fetchall()
+    edges: Dict[str, List[str]] = {}
+    for name, upstream in rows:
+        edges.setdefault(name, []).append(upstream)
+    return edges
 
 
 def _ledger_rows(data_dir: Path, project: str) -> int:

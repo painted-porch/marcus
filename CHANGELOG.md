@@ -188,6 +188,10 @@ The contract suite checks the three answers against the board file.
   Resolved against the working directory instead, the registry pointed at a different, empty file: a project registered as `scratch/board.db` showed 0 cards where the board held 2 (live check in `~/marcus-experiments/release-942/registry-path-check/`).
   The numerical verifier's manifest records the file the board opened, by the same rule.
   Found by Codex on the release merge, PR #1041.
+- A seeded card's generated id (`seed-<n>-<slug>`) is never one already on the board (`src/integrations/seeded_tasks.py`).
+  When it was, the post-creation remap rewrote every edge naming that id onto the new card, so a dependency on the existing card was silently moved: `Bar`, declared to wait for `Upstream` (id `seed-1-foo`), waited for the new `Foo` instead, and could start before `Upstream` finished (live check in `~/marcus-experiments/release-942/codex-1041-round2/`).
+  The contract already promised the edge (section 4), so the contract version is unchanged; the contract suite now checks it.
+  Found by Codex on the release merge, PR #1041.
 
 ### Changed
 - The rescue sweep lands one task's work, not a whole session branch (#796, ADR-0012 D2).
