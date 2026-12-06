@@ -5,13 +5,15 @@ Read it top to bottom once.
 It tells you what the project is, where the live state is, the rules you must not break, how to pick up work, and how to hand it off.
 It deliberately holds no status, because status goes stale; the Program board holds status.
 
-Last checked against the repositories on 2026-11-21.
+Last checked against the repositories on 2026-12-06.
 
 ## 1. What Marcus is
 
 Marcus is an open-source coordinator where independent AI agents pull tasks from a shared task board instead of being told what to do by a central scheduler.
 The board is the only channel: agents choose their own work, decide for themselves how to do it, and communicate only by what they write to the board.
 Marcus is being split into a small **kernel** (the board and its rules) and **extensions** (separate programs that use the kernel for one purpose).
+The kernel is released as tagged versions on `main`, and every extension pins a release, never a commit; its README names the release it runs against.
+The first kernel release is `v0.4.0` (2026-12-06, kernel contract 2.2.1); `gh release list --repo painted-porch/marcus --limit 1` shows the latest.
 
 The current program of work is that split.
 Its plan is [`MODULARIZATION-PLAN.md`](MODULARIZATION-PLAN.md); read it second.
@@ -54,6 +56,7 @@ Read the issue, not the conversation that produced it.
 3. **No paid model run without an `APPROVED by Larry <date>` line** on the run's board item. Name the cost and wait.
 4. **Three gates before any merge, on the same commit:** your own review, a Codex pass (comment `@codex review`; a 👍 or "Didn't find any major issues" is clean, silence is not), and a live check against a real Marcus server. CI alone is not a gate.
 5. **Merge pinned to the full commit:** `gh pr merge <n> --squash --match-head-commit <full 40-character SHA>`. A short SHA fails. Stop on any failure.
+   The one exception is the pull request that merges `main` back into `develop` after a release: it uses `--merge`, never `--squash`, because keeping `main`'s history is its whole point.
 6. **No Tow Center dataset text, URLs or excerpts in any repository, ever.** Run `python dev-tools/experiments/runners/dataset_leak_scan.py` before pushing anything near the citation verifier.
 7. **Hospital case texts, attack instructions and generated advice are never published.**
 8. **The numerical verifier's data files are never committed to a repository.**
@@ -73,6 +76,7 @@ The full project rules are in [`CLAUDE.md`](../../CLAUDE.md) at the repository r
 | Numerical verifier | `dev-tools/experiments/runners/numeric_*.py` and three unmerged branches today; moving to `painted-porch/numeric-verifier`, private (#945) | worktree `~/dev/marcus-worktrees/numeric-verifier` | records in `~/marcus-experiments/numeric-verifier/`, not in git |
 | War game | `painted-porch/no-hand-on-the-table` (private) | `~/dev/no-hand-on-the-table` | Marcus-facing code is `plumbing/`; the copy in `~/marcus-experiments/` is a second clone, not the source |
 | Minecraft | `painted-porch/marcus-minecraft` (private), a fork of YC's harness | `~/marcus-experiments/minecraft-harness` | push to the `marcus-minecraft` remote, never `origin` (YC's); run `npx prettier --write` before every push |
+| Termite mound | `painted-porch/termite-mound` (private) | `~/dev/termite-mound` | its integration tests are its rehearsal; point `TERMITE_KERNEL_CHECKOUT` at a clean kernel checkout |
 | Website, marcus-ai.dev | `gh-pages` branch of `painted-porch/marcus` today; moving to its own repository (#947) | | `painted-porch/on-the-record` is a stale copy, not the source |
 | Software building | tangled through the kernel's `src/` today; moving to `painted-porch/marcus-software` (#924) | | |
 | Experiment records | none, by design | `~/marcus-experiments/<run>/` | durable; each run's `RESULTS.md` is its record |
@@ -82,6 +86,7 @@ The full project rules are in [`CLAUDE.md`](../../CLAUDE.md) at the repository r
 | Document | Why |
 | --- | --- |
 | [`MODULARIZATION-PLAN.md`](MODULARIZATION-PLAN.md) | the goal, the decisions, the three tracks and their order |
+| [`RELEASE-CHECKLIST.md`](RELEASE-CHECKLIST.md) | what every kernel release must pass and how one is cut; a project that moves to its own repository pins the latest release |
 | `docs/architecture/adr/0013-kernel-and-extensions.md` | the thirteen decisions that define kernel and extension |
 | `docs/architecture/kernel-contract.md` | the door, versioned: every tool an extension may call, its arguments and reply, and the rules behind them |
 | `docs/architecture/extension-contract.md` | why the door has that shape, and what the first extension cut taught |
@@ -131,6 +136,8 @@ A live check runs real code against a real Marcus server with the model switched
 
 - Start the server from your worktree with every model key stripped from the environment, and a config whose AI section is `"enabled": false` **and** `"anthropic_api_key": ""`. A placeholder key still fires one real call on startup.
 - Give each run its own port and its own `MARCUS_DATA_DIR`.
+  The port comes only from `transport.http_port` in the config file, so point `MARCUS_CONFIG` at a copy of the config with its own port.
+  The server ignores `--port` and most `MARCUS_*` variables (#1046); `MARCUS_CONFIG`, `MARCUS_DATA_DIR` and `MARCUS_AI_ENABLED` are honoured.
 - An agent must call `register_agent` with a `project_id`, or `request_next_task` returns nothing.
 - Every created project gets one extra finished card, `About: <name>`, so expected counts are your cards plus one.
 - Never put the word "test" in a project name; it changes Marcus's behavior.
@@ -151,6 +158,7 @@ Existing live checks to copy: `~/marcus-experiments/citation-extension-live-chec
 | A test passes on your machine and fails in CI | your machine has an untracked `config_marcus.json` and AI keys that CI does not. Prove a test the way CI runs it: from a fresh worktree, with no `config_marcus.json` and every AI key unset, and quote pytest's pass/fail summary line (#1017) |
 | A push to `develop` is green, but the nightly Test Suite is red | the end-to-end job runs only on the nightly schedule, not on a push or a pull request. Check the latest scheduled run with `gh run list --workflow "Test Suite" --event schedule --limit 3` |
 | A test you write in `tests/unit/` fails with "started a real process" | unit tests mock `git`, shells and every other program. Mock the call, or put the test in `tests/integration/local_processes/` at the same relative path, marked `integration` and `internal`; the pull-request job still runs it (#1020) |
+| The `Kernel Contract` job fails on the hot-paths gate (`tests/performance/hot_paths/`) although your change does not touch the measured calls | open the uploaded `hot-paths.json`: if every work count (git launches, full board reads, cards rebuilt) equals the baseline, it is timing noise, about one run in seven (#1047), and a rerun clears it; if any count changed, the slowdown is real |
 | The `Kernel Contract` job fails after you changed a contract tool, `kernel-contract.md` or `reply_shapes.py` | the contract changed. Update the document and the shapes together, bump the version in `kernel-contract.md` and `src/marcus_mcp/kernel_contract.py` (section 1 says which part), add a history row, and record the fingerprint the failure prints. Never edit an existing line of `tests/contract/fingerprints.json` (#940) |
 
 ## 10. Glossary
