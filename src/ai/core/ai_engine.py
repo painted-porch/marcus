@@ -28,7 +28,6 @@ Examples
 """
 
 import logging
-import os
 from typing import Any, Dict, List, Optional
 
 from src.ai.providers.llm_abstraction import LLMAbstraction
@@ -305,10 +304,11 @@ class MarcusAIEngine:
 
         config = get_config()
 
-        # Check config first, then env var, default to true
+        # The config has already applied MARCUS_AI_ENABLED over the file
+        # (MarcusConfig._apply_ai_enabled_override); reading the variable a
+        # second way here made "1" mean on to the config and off to the
+        # engine (#942).
         self.ai_enabled = config.ai.enabled
-        if os.getenv("MARCUS_AI_ENABLED") is not None:
-            self.ai_enabled = os.getenv("MARCUS_AI_ENABLED", "true").lower() == "true"
 
         self.fallback_on_ai_failure = True
         self.rule_safety_override = False  # Never allow AI to override safety rules

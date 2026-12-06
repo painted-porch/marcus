@@ -197,6 +197,10 @@ The contract suite checks the three answers against the board file.
   If Marcus cannot list or read those files, nothing is landed and the card is blocked, never closed: an unreadable file used to raise into a handler that treats a failed merge as no merge, and the card closed with nothing landed.
   The same holds for an untracked file or link sitting where one of the task's directories has to go: an untracked file `output` came back after a refused landing of `output/report.json` (Codex, third pass on PR #1041).
   Found by Codex on the release merge, PR #1041.
+- The server honours `MARCUS_AI_ENABLED`, the documented switch for `ai.enabled` (`src/config/marcus_config.py`).
+  Only the older `config_loader` read it, so a server started from a config whose AI is on, with the key removed from the environment, failed validation for the missing key instead of starting with AI off; the release checklist's Minecraft rehearsal could not run at $0.
+  `true`/`1`/`yes`/`on` and `false`/`0`/`no`/`off` are accepted, and anything else is refused by name rather than read as either answer.
+  The AI engine now takes the switch from the config instead of reading the variable itself, where only the exact string `true` meant on.
 
 ### Changed
 - The rescue sweep lands one task's work, not a whole session branch (#796, ADR-0012 D2).

@@ -541,3 +541,25 @@ class TestIntegration:
         assert "components" in status
         assert "rule_engine" in status["components"]
         assert status["components"]["rule_engine"] == "active"
+
+
+class TestEngineFollowsTheResolvedSwitch:
+    """The engine takes ``ai.enabled`` from the config, which already applied
+    ``MARCUS_AI_ENABLED`` (#942); it no longer reads the variable a second,
+    narrower way."""
+
+    def test_one_means_on_to_the_engine_as_to_the_config(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``MARCUS_AI_ENABLED=1`` used to be on for the config, off here."""
+        from src.config.marcus_config import MarcusConfig
+
+        path = tmp_path / "config_marcus.json"
+        path.write_text(json.dumps({"ai": {"enabled": False}}))
+        monkeypatch.setenv("MARCUS_AI_ENABLED", "1")
+        config = MarcusConfig.from_file(str(path))
+
+        with patch("src.config.marcus_config.get_config", return_value=config):
+            engine = MarcusAIEngine()
+
+        assert engine.ai_enabled is True
