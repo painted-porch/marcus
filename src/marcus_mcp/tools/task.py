@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import secrets
+import shutil
 import subprocess
 import threading
 import time
@@ -5685,6 +5686,89 @@ def _card_footprint(repo: Any, baseline_commit: str, tip: str) -> Optional[List[
     return paths
 
 
+#: One untracked file as it stood before a landing: ``("link", target)``
+#: for a symbolic link, ``("file", (content, mode))`` for anything else.
+_UntrackedEntry = Tuple[str, Any]
+
+
+def _snapshot_untracked(
+    repo: Any, paths: List[str]
+) -> Optional[Dict[str, _UntrackedEntry]]:
+    """Record the untracked files sitting at a landing's paths, by content.
+
+    A landing writes the task's files over the main checkout, and a
+    refused landing rolls back with ``git reset --hard`` and a
+    ``git clean`` restricted to those paths. Neither can tell a file the
+    landing put there from one that was already there untracked, so a
+    refusal that says main was left unchanged could delete, or leave
+    overwritten, a file nobody committed (Codex P1, second pass on PR
+    #1041). Recording the bytes, not just the names, is what lets the
+    rollback put such a file back exactly, whichever git step touched it.
+
+    Ignored files are included: ``git checkout`` writes over an ignored
+    file as readily as over any other.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path), checked out on the merge target.
+    paths : List[str]
+        The task's footprint.
+
+    Returns
+    -------
+    Optional[Dict[str, _UntrackedEntry]]
+        Relative path to its recorded state, empty when nothing untracked
+        sits at those paths, or None when git could not list them.
+    """
+    listed = subprocess.run(
+        ["git", "ls-files", "--others", "-z", "--", *paths],
+        cwd=repo,
+        capture_output=True,
+    )
+    if listed.returncode != 0:
+        return None
+    snapshot: Dict[str, _UntrackedEntry] = {}
+    for raw in listed.stdout.split(b"\0"):
+        if not raw:
+            continue
+        rel = os.fsdecode(raw)
+        full = os.path.join(str(repo), rel)
+        if os.path.islink(full):
+            snapshot[rel] = ("link", os.readlink(full))
+        elif os.path.isfile(full):
+            with open(full, "rb") as handle:
+                content = handle.read()
+            snapshot[rel] = ("file", (content, os.stat(full).st_mode & 0o7777))
+    return snapshot
+
+
+def _restore_untracked(repo: Any, snapshot: Dict[str, _UntrackedEntry]) -> None:
+    """Put each recorded untracked file back exactly as it was.
+
+    Parameters
+    ----------
+    repo : Any
+        Repository path (str or Path), already rolled back.
+    snapshot : Dict[str, _UntrackedEntry]
+        What :func:`_snapshot_untracked` recorded before the landing.
+    """
+    for rel, (kind, value) in snapshot.items():
+        full = os.path.join(str(repo), rel)
+        if os.path.islink(full) or os.path.isfile(full):
+            os.unlink(full)
+        elif os.path.isdir(full):
+            shutil.rmtree(full)
+        os.makedirs(os.path.dirname(full) or ".", exist_ok=True)
+        if kind == "link":
+            os.symlink(value, full)
+            continue
+        content, mode = value
+        with open(full, "wb") as handle:
+            handle.write(content)
+        os.chmod(full, mode)
+
+
 def _take_tip_paths(repo: Any, tip: str, paths: List[str]) -> Optional[str]:
     """Copy ``tip``'s version of ``paths`` into the current tree.
 
@@ -5945,6 +6029,9 @@ def _merge_card_range(
         text=True,
     )
     tip = tip_read.stdout.strip() if tip_read.returncode == 0 else ""
+    # Untracked files already at the task's paths, recorded before
+    # anything is written so the rollback can put them back.
+    untracked_before: Dict[str, _UntrackedEntry] = {}
 
     def _rollback(paths: Optional[List[str]] = None) -> None:
         """Restore the merge target to where it stood before this call.
@@ -5953,7 +6040,10 @@ def _merge_card_range(
         repository-wide ``git clean -fd`` would delete untracked files
         that were already there and have nothing to do with the task,
         while the refusal says main was left unchanged (Codex P1 on PR
-        #790).
+        #790). Untracked files that were already at the task's own paths
+        are then put back byte for byte, since the reset and the clean
+        cannot tell them from the landing's (Codex P1, second pass on PR
+        #1041).
         """
         subprocess.run(
             ["git", "reset", "--hard", pre_merge_sha],
@@ -5966,6 +6056,7 @@ def _merge_card_range(
                 cwd=repo,
                 capture_output=True,
             )
+        _restore_untracked(repo, untracked_before)
 
     def _refuse(
         error: str,
@@ -6010,6 +6101,18 @@ def _merge_card_range(
             "commits_merged": len(card_commits),
             "paths_landed": 0,
         }
+
+    snapshot = _snapshot_untracked(repo, footprint)
+    if snapshot is None:
+        return _refuse(
+            "range_merge_failed",
+            "untracked files unreadable",
+            "Your task passed validation but Marcus could not read which "
+            "untracked files sit at its paths on main, so it merged nothing "
+            "rather than risk overwriting one. Main was left unchanged. "
+            "This needs an operator, not another attempt.",
+        )
+    untracked_before.update(snapshot)
 
     if _is_ancestor(repo, pre_merge_sha, tip):
         mode = "take-tip"
