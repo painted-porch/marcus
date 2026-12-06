@@ -104,6 +104,29 @@ class TestUnexpected:
 
         assert unexpected([Outcome("t::a", "error", text)], EXPECTED_REASONS) == []
 
+    def test_numbered_lines_in_the_printed_source_are_not_causes(self) -> None:
+        """``--tb=long`` prints each frame's source; its docstrings are not causes.
+
+        ``get_config``'s docstring lists numbered steps ("1. Checks if config
+        is already loaded"). pytest prints that source indented, so only the
+        message's own lines and the ``E`` lines report the exception. The
+        nightly run of 2026-12-06 read the docstring as a new cause and failed
+        the job although the only cause was the missing key.
+        """
+        text = (
+            'failed on setup with "ValueError: Configuration validation failed:\n\n'
+            "1. AI provider is 'anthropic' but anthropic_api_key is not set.\"\n"
+            "    def get_config() -> MarcusConfig:\n"
+            '        """\n'
+            "        1. Checks if config is already loaded\n"
+            "        2. If not, loads from config_marcus.json\n"
+            "E           ValueError: Configuration validation failed:\n"
+            "E           \n"
+            "E           1. AI provider is 'anthropic' but anthropic_api_key is not set.\n"
+        )
+
+        assert unexpected([Outcome("t::a", "error", text)], EXPECTED_REASONS) == []
+
     def test_passes_and_skips_are_never_unexpected(self) -> None:
         """A test that passes or skips needs no reason."""
         outcomes = [
