@@ -311,6 +311,119 @@ class TestRegisterSqliteBoard:
         assert active.id == "my-board"
 
 
+class TestRegisterSqliteBoardWithADeclaration:
+    """Issue #941: a directly seeded board registers its declaration with it.
+
+    The kernel applies card-type rules only to the types a card's project
+    declares, so a seeder that writes a board straight to SQLite passes its
+    declaration to ``register_sqlite_board`` and it lands on the record,
+    whether the board is new, already registered, or registered long ago
+    under a generated UUID.
+    """
+
+    DECLARATION: Dict[str, Dict[str, Any]] = {
+        "find": {"evidence_schema": {"type": "object", "required": []}},
+        "verify": {
+            "evidence_schema": {"type": "object", "required": []},
+            "verifies_task_type": "find",
+        },
+    }
+
+    @pytest.fixture
+    def registry(self, tmp_path: Path) -> Any:
+        """File-backed registry in a temporary directory."""
+        backend = FilePersistence(storage_dir=tmp_path / "state")
+        return ProjectRegistry(persistence=Persistence(backend=backend))
+
+    @pytest.mark.asyncio
+    async def test_a_new_board_is_registered_with_its_declaration(
+        self, tmp_path: Path, registry: Any
+    ) -> None:
+        """The declaration is on the record from the first registration."""
+        await register_sqlite_board(
+            "my-board",
+            str(tmp_path / "kanban.db"),
+            name="my-board",
+            tags=[],
+            registry=registry,
+            task_type_registrations=self.DECLARATION,
+        )
+
+        stored = await registry.get_project("my-board")
+        assert stored.task_type_registrations == self.DECLARATION
+
+    @pytest.mark.asyncio
+    async def test_a_board_registered_without_one_is_given_it(
+        self, tmp_path: Path, registry: Any
+    ) -> None:
+        """Re-registering with a declaration writes it onto the entry."""
+        db = str(tmp_path / "kanban.db")
+        await register_sqlite_board(
+            "my-board", db, name="my-board", tags=[], registry=registry
+        )
+
+        await register_sqlite_board(
+            "my-board",
+            db,
+            name="my-board",
+            tags=[],
+            registry=registry,
+            task_type_registrations=self.DECLARATION,
+        )
+
+        stored = await registry.get_project("my-board")
+        assert stored.task_type_registrations == self.DECLARATION
+
+    @pytest.mark.asyncio
+    async def test_a_legacy_uuid_record_is_migrated_with_the_declaration_given(
+        self, tmp_path: Path, registry: Any
+    ) -> None:
+        """One record under project_id, carrying the declaration, still active."""
+        absolute = str((tmp_path / "kanban.db").resolve())
+        await registry.add_project(
+            ProjectConfig(
+                id="",
+                name="my-board - Main Board",
+                provider="sqlite",
+                provider_config={"db_path": absolute, "project_name": "my-board"},
+            )
+        )
+
+        await register_sqlite_board(
+            "my-board",
+            absolute,
+            name="my-board",
+            tags=[],
+            registry=registry,
+            task_type_registrations=self.DECLARATION,
+        )
+
+        boards = await registry.list_projects(provider="sqlite")
+        active = await registry.get_active_project()
+        assert (
+            [b.id for b in boards],
+            boards[0].task_type_registrations,
+            active.id,
+        ) == (["my-board"], self.DECLARATION, "my-board")
+
+    @pytest.mark.asyncio
+    async def test_a_malformed_declaration_is_refused_before_anything_is_written(
+        self, tmp_path: Path, registry: Any
+    ) -> None:
+        """The same validator ``create_project`` applies."""
+        with pytest.raises(InvalidConfigurationError):
+            await register_sqlite_board(
+                "my-board",
+                str(tmp_path / "kanban.db"),
+                name="my-board",
+                tags=[],
+                registry=registry,
+                task_type_registrations={"verify": "not a mapping"},
+            )
+
+        assert await registry.list_projects() == []
+
+
 class TestInjectedChecksAreValidatedAtRegistration:
     """ADR-0013 K4 (issue #847): declarative, kernel-enforced checks.
 

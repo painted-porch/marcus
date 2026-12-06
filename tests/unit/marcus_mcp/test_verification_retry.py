@@ -19,6 +19,7 @@ from src.marcus_mcp.tools.verification_retry import (
     apply_verification_outcome,
     verification_round,
 )
+from tests.utils.task_types import FIND_VERIFY_SYNTHESIZE, declaring_registry
 
 
 def make_task(
@@ -102,6 +103,8 @@ class FakeState:
         """
         self.project_tasks = tasks
         self.kanban_client = FakeKanban()
+        # The case's project declares that verify checks find (#941).
+        self.project_registry = declaring_registry(FIND_VERIFY_SYNTHESIZE)
 
 
 @pytest.fixture

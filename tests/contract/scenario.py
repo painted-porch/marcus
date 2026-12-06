@@ -115,19 +115,22 @@ class _Driver:
         root: Path,
         tasks: List[Dict[str, Any]],
         case: Optional[str] = None,
+        declare: bool = True,
     ) -> Any:
+        options: Dict[str, Any] = {
+            "mode": "new_project",
+            "provider": "sqlite",
+            "project_root": str(root / name),
+            "tasks": tasks,
+        }
+        if declare:
+            options["task_type_registrations"] = REGISTRATIONS
         return self.call(
             "create_project",
             {
                 "project_name": f"contract-{name}",
                 "description": f"Contract suite, {name} scenario.",
-                "options": {
-                    "mode": "new_project",
-                    "provider": "sqlite",
-                    "project_root": str(root / name),
-                    "tasks": tasks,
-                    "task_type_registrations": REGISTRATIONS,
-                },
+                "options": options,
             },
             case,
         )
@@ -193,6 +196,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _decline(driver, roots)
     _blocker(driver, roots)
     _fence(driver, roots, record)
+    _undeclared(driver, roots, record)
     _around_the_board(driver, data_dir)
     return record
 
@@ -349,6 +353,9 @@ def _chain(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None
     record.facts["producer_pulls_its_verify"] = driver.pull("finder", "nothing_offered")
     record.facts["same_vendor_pulls_the_verify"] = driver.pull("same-vendor")
     record.facts["checker_offer"] = driver.pull("checker")
+    record.facts["verifier_context"] = driver.call(
+        "get_task_context", {"task_id": "chain-verify"}, "verifier"
+    )
     driver.report(
         "checker",
         "chain-verify",
@@ -533,6 +540,44 @@ def _fence(driver: _Driver, roots: Path, record: Record) -> None:
         "completed",
         evidence={"answer": "current"},
         lease_epoch=second.get("lease_epoch"),
+    )
+
+
+def _undeclared(driver: _Driver, roots: Path, record: Record) -> None:
+    """A find and a verify on a project that declares no types (#941).
+
+    The kernel knows no extension's type names, so these are ordinary
+    cards: no evidence gate, no self-check exclusion, no handoff.
+    """
+    project = str(
+        driver.seed(
+            "undeclared",
+            roots,
+            [
+                {
+                    "id": "plain-find",
+                    "name": "Find",
+                    "task_type": "find",
+                    "inputs": {"query": "an invented excerpt"},
+                },
+                {
+                    "id": "plain-verify",
+                    "name": "Verify",
+                    "task_type": "verify",
+                    "depends_on": ["plain-find"],
+                },
+            ],
+            declare=False,
+        )["project_id"]
+    )
+    driver.register("plain-author", project, "vendor-c")
+    driver.pull("plain-author")
+    record.facts["undeclared_close_without_evidence"] = driver.report(
+        "plain-author", "plain-find", "completed", evidence={"answer": "kept here"}
+    )
+    record.facts["undeclared_author_pulls_the_verify"] = driver.pull("plain-author")
+    record.facts["undeclared_verify_close_without_evidence"] = driver.report(
+        "plain-author", "plain-verify", "completed"
     )
 
 

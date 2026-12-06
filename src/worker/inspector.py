@@ -621,8 +621,8 @@ class Inspector:
             Descriptive message about progress, by default ""
         evidence : Optional[Dict[str, Any]], optional
             Typed evidence payload (issue #737). Required by the
-            server when completing a find, verify, or synthesize
-            task; also carries an approval decision. Omitted from the
+            server when completing a card of a task type the project
+            declares; also carries an approval decision. Omitted from the
             call when None.
 
         Returns

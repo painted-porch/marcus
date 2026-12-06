@@ -394,7 +394,8 @@ class Task:
     recovery_info: Optional["RecoveryInfo"] = None
 
     # System-of-record fields (issue #737). task_type says what the task
-    # IS (find, verify, approve, synthesize, implement); inputs is the
+    # IS, in the project's own words (the citation verifier's are find,
+    # verify, approve and synthesize); inputs is the
     # payload the board writes for the task (e.g. the claim a verify task
     # checks, never the upstream agent's raw output); output_schema is the
     # contract evidence must match before the task may close.

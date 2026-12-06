@@ -30,6 +30,7 @@ from src.marcus_mcp.coordinator.eligibility import (
     refusal_key,
     refusals_collection,
 )
+from tests.utils.task_types import FIND_VERIFY_SYNTHESIZE, declaring_registry
 
 pytestmark = pytest.mark.unit
 
@@ -81,10 +82,16 @@ def _make_worker(
 
 
 def _make_state(tasks: List[Task], workers: List[WorkerStatus]) -> Mock:
-    """Build a Mock server state holding tasks and registered workers."""
+    """Build a Mock server state holding tasks and registered workers.
+
+    The board's project declares that verify checks find: from issue
+    #941 the kernel applies the self-check exclusion only to a type the
+    project declares as a verifier.
+    """
     state = Mock()
     state.project_tasks = tasks
     state.agent_status = {w.worker_id: w for w in workers}
+    state.project_registry = declaring_registry(FIND_VERIFY_SYNTHESIZE)
     return state
 
 
@@ -196,13 +203,11 @@ class TestRegisteredVerifyShapedTypes:
         assert reason == ""
 
     @pytest.mark.asyncio
-    async def test_an_unregistered_project_still_honors_the_literal_pair(
-        self,
-    ) -> None:
-        """A registry present but with no registration for "verify" at
-        all must fall back to the literal "find" producer -- the
-        existing find/verify chain must not regress just because a
-        real ProjectRegistry is now in play."""
+    async def test_an_undeclared_verify_card_is_ordinary(self) -> None:
+        """Issue #941: a card named "verify" on a project that declares
+        nothing is offered like any other card, even to the author of
+        the "find" card it depends on. The kernel knows no extension's
+        type names; only a declaration makes a card a verifier."""
         find = _make_task(
             "find-1",
             task_type="find",
@@ -215,8 +220,7 @@ class TestRegisteredVerifyShapedTypes:
 
         eligible, reason = is_eligible(author, verify, state)
 
-        assert eligible is False
-        assert "author" in reason
+        assert (eligible, reason) == (True, "")
 
     @pytest.mark.asyncio
     async def test_a_registered_type_unrelated_to_verification_is_unaffected(

@@ -54,6 +54,40 @@ def task_type_registration(
     return project.task_type_registrations.get(task_type)
 
 
+def verified_task_type(
+    task_type: str, state: Any, project_id: Optional[str]
+) -> Optional[str]:
+    """Return the task type that ``task_type`` checks, as declared.
+
+    A project says one of its card types checks another with
+    ``task_type_registrations[task_type]["verifies_task_type"]``.  That
+    declaration is the only thing that makes a card a verifier: the
+    kernel then keeps the checked card's author (and that author's
+    vendor) off it (K12) and gives it a context of its own ``inputs``
+    alone.  Issue #941 removed the literal ``"verify"`` fallback, so the
+    kernel knows no extension's type names.
+
+    Parameters
+    ----------
+    task_type : str
+        The card's type.
+    state : Any
+        Marcus server state, passed through to the registration lookup.
+    project_id : Optional[str]
+        The card's own project id (``task.project_id``). ``None`` falls
+        back to the server's active project.
+
+    Returns
+    -------
+    Optional[str]
+        The checked type, or ``None`` when the project declares no type
+        that ``task_type`` verifies.
+    """
+    registration = task_type_registration(task_type, state, project_id)
+    checked = registration.get("verifies_task_type") if registration else None
+    return str(checked) if checked else None
+
+
 def project_declares_phase_order(state: Any, project_id: Optional[str]) -> bool:
     """Return whether a project has opted into ADR-0013 K1/K3 phase order.
 

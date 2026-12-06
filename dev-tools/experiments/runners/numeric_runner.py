@@ -46,11 +46,34 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.core.project_registry import ProjectConfig, ProjectRegistry  # noqa: E402
+from src.core.project_registry import (  # noqa: E402
+    ProjectRegistry,
+    register_sqlite_board,
+)
 from src.integrations.providers.sqlite_kanban import SQLiteKanban  # noqa: E402
 
 #: One task spec: (role, task_data without dependencies, depends-on roles).
 TaskSpec = Tuple[str, Dict[str, Any], List[str]]
+
+#: The board's ADR-0013 K2 task-type declaration (issue #941).
+#:
+#: The kernel gates a card's completion, keeps a checked card's author off
+#: its check, and records and hands off evidence only for the types the
+#: card's project declares. It used to apply those rules to ``find``,
+#: ``verify`` and ``synthesize`` by name, which this runner relied on.
+#: The declaration keeps exactly those rules: each card's own
+#: ``output_schema`` names its required fields, so ``required`` is empty
+#: here, and a card with no schema must still carry some evidence.
+#: ``approve`` is left undeclared: the approval rule is the kernel's own
+#: and never gated evidence, and declaring it would start to.
+TASK_TYPE_REGISTRATIONS: Dict[str, Dict[str, Any]] = {
+    "find": {"evidence_schema": {"type": "object", "required": []}},
+    "verify": {
+        "evidence_schema": {"type": "object", "required": []},
+        "verifies_task_type": "find",
+    },
+    "synthesize": {"evidence_schema": {"type": "object", "required": []}},
+}
 
 
 def sample_approvals(case_ids: List[str], rate: float, seed: int) -> Set[str]:
@@ -343,17 +366,26 @@ async def seed_cases(
 async def register_board(
     project_id: str, db_path: str, registry: "ProjectRegistry | None" = None
 ) -> str:
-    """Register a seeded board in Marcus's project registry.
+    """Register a seeded board, with its task-type declaration.
 
     Seeding writes tasks straight into the SQLite board, which
     bypasses ``create_project``. Without this step the registry never
-    learns the board exists. Idempotent on the pair of project name
-    and absolute db path, so re-seeding never duplicates an entry.
+    learns the board exists, and the kernel applies none of the card
+    rules :data:`TASK_TYPE_REGISTRATIONS` declares.
+
+    Registration is the kernel's own ``register_sqlite_board``: the
+    board is registered under ``project_id`` itself, because every card
+    carries that id and the kernel finds a card's declaration by it;
+    registering again changes nothing; and a board this runner
+    registered before under a generated UUID is migrated to that id,
+    keeping its active status, instead of being registered twice; and
+    the declaration lands on the entry in every case (issue #941).
 
     Parameters
     ----------
     project_id : str
-        The board's project id, also the kanban project name.
+        The board's project id, also the kanban project name and the
+        id every seeded card carries.
     db_path : str
         SQLite board file; stored absolute so the entry stays valid
         from any working directory.
@@ -363,30 +395,21 @@ async def register_board(
     Returns
     -------
     str
-        The registry project id.
+        The registry project id, which is ``project_id``.
+
+    Raises
+    ------
+    StateConflictError
+        ``project_id`` is already registered to a different board file.
     """
-    absolute = str(Path(db_path).resolve())
-    registry = registry or ProjectRegistry()
-    await registry.initialize()
-
-    for existing in await registry.list_projects(provider="sqlite"):
-        cfg = existing.provider_config
-        if cfg.get("project_name") == project_id and cfg.get("db_path") == absolute:
-            return existing.id
-
-    config = ProjectConfig(
-        id="",
+    return await register_sqlite_board(
+        project_id,
+        db_path,
         name=f"{project_id} - Main Board",
-        provider="sqlite",
-        provider_config={
-            "db_path": absolute,
-            "project_name": project_id,
-            "attachments_dir": str(Path(absolute).parent / "attachments"),
-            "project_id": project_id,
-        },
         tags=["auto-created", "sqlite", "numeric-verifier"],
+        registry=registry,
+        task_type_registrations=TASK_TYPE_REGISTRATIONS,
     )
-    return await registry.add_project(config)
 
 
 def build_parser() -> argparse.ArgumentParser:

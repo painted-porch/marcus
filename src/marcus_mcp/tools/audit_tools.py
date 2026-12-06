@@ -293,7 +293,10 @@ async def export_case(case_id: str, state: Any) -> Dict[str, Any]:
                     "principal": worked_by["principal"],
                 }
             )
-        if task.task_type == "synthesize" and evidence.get("answer"):
+        # The case's answer is the ``answer`` its cards reported, the
+        # latest card's winning; the kernel does not know which card
+        # type an extension renders its answer on (#941).
+        if evidence.get("answer"):
             answer = evidence["answer"]
 
     task_ids = {t.id for t in tasks}
