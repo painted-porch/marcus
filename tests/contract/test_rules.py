@@ -46,6 +46,16 @@ class TestSeedSpec:
             created["task_ids"]
         )
 
+    def test_a_dependency_on_a_board_card_stays_on_that_card(
+        self, record: Record
+    ) -> None:
+        """A generated id never takes a board card's id and steals its edges.
+
+        ``Upstream`` holds the id ``Foo`` would be generated with; ``Bar``
+        depends on ``Upstream`` and must still depend on it, not on ``Foo``.
+        """
+        assert record.facts["generated_id_edges"] == {"Bar": ["Upstream"]}
+
 
 class TestTaskTypeDeclaration:
     """Section 5: a declaration is validated before anything is written."""

@@ -750,6 +750,195 @@ class TestFoundInReviewOfPR790:
         )
 
 
+class TestFoundInReviewOfPR1041:
+    """Untracked files at the task's own paths survive a refused landing."""
+
+    @pytest.mark.asyncio
+    async def test_a_refused_landing_keeps_an_untracked_file_at_the_tasks_path(
+        self, session: _Session
+    ) -> None:
+        """Codex P1, second pass on PR #1041: the task's own paths too.
+
+        Main moved on, so the landing is three-way. The main checkout holds
+        an untracked ``output.json`` and the task adds one. The apply
+        refuses the collision and the reply says main was left unchanged,
+        but the rollback's ``git clean`` over the task's paths deleted the
+        file that was there before the landing began.
+        """
+        # Arrange
+        baseline = _git(session.worktree, "rev-parse", "HEAD")
+        _commit(session.repo, "other.txt", "main moved on\n", "main moved on")
+        keepsake = session.repo / "output.json"
+        keepsake.write_text('{"operator": "kept"}\n')
+        _commit(session.worktree, "output.json", '{"agent": "task"}\n', "card C")
+
+        # Act
+        result = await _merge_agent_branch_to_main(
+            session.agent_id, "card-c", session.state, baseline_commit=baseline
+        )
+
+        # Assert
+        assert result is not None and result["success"] is False
+        assert keepsake.read_text() == '{"operator": "kept"}\n'
+
+    @pytest.mark.asyncio
+    async def test_a_failed_commit_restores_an_untracked_file_it_overwrote(
+        self, session: _Session
+    ) -> None:
+        """A landing that wrote over an untracked file puts it back on failure.
+
+        The agent has integrated main, so its files are copied over as they
+        stand, replacing the untracked ``output.json`` in the main checkout.
+        The landing commit then fails (a hook refuses it) and the rollback's
+        hard reset removes the staged file. The untracked original, bytes
+        and mode, must be back where it was.
+        """
+        # Arrange
+        baseline = _git(session.worktree, "rev-parse", "HEAD")
+        _commit(session.worktree, "output.json", '{"agent": "task"}\n', "card C")
+        keepsake = session.repo / "output.json"
+        keepsake.write_text('{"operator": "kept"}\n')
+        keepsake.chmod(0o640)
+        hook = session.repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+
+        # Act
+        result = await _merge_agent_branch_to_main(
+            session.agent_id, "card-c", session.state, baseline_commit=baseline
+        )
+
+        # Assert
+        assert result is not None and result["success"] is False
+        assert (keepsake.read_text(), keepsake.stat().st_mode & 0o777) == (
+            '{"operator": "kept"}\n',
+            0o640,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_refused_landing_keeps_an_untracked_symlink(
+        self, session: _Session
+    ) -> None:
+        """An untracked symbolic link at the task's path comes back as a link."""
+        # Arrange
+        baseline = _git(session.worktree, "rev-parse", "HEAD")
+        _commit(session.repo, "other.txt", "main moved on\n", "main moved on")
+        link = session.repo / "output.json"
+        link.symlink_to("README.md")
+        _commit(session.worktree, "output.json", '{"agent": "task"}\n', "card C")
+
+        # Act
+        result = await _merge_agent_branch_to_main(
+            session.agent_id, "card-c", session.state, baseline_commit=baseline
+        )
+
+        # Assert
+        assert result is not None and result["success"] is False
+        assert link.is_symlink() and os.readlink(link) == "README.md"
+
+    @pytest.mark.asyncio
+    async def test_unreadable_untracked_files_refuse_before_writing(
+        self, session: _Session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """If git cannot list them, nothing lands rather than risk one."""
+        # Arrange
+        import src.marcus_mcp.tools.task as task_module
+
+        baseline = _git(session.worktree, "rev-parse", "HEAD")
+        _commit(session.worktree, "output.json", '{"agent": "task"}\n', "card C")
+        main_before = _git(session.repo, "rev-parse", "main")
+        monkeypatch.setattr(task_module, "_snapshot_untracked", lambda *_: None)
+
+        # Act
+        result = await _merge_agent_branch_to_main(
+            session.agent_id, "card-c", session.state, baseline_commit=baseline
+        )
+
+        # Assert
+        assert result is not None
+        assert (
+            result["success"],
+            result["detail"],
+            _git(session.repo, "rev-parse", "main"),
+        ) == (
+            False,
+            "untracked files unreadable",
+            main_before,
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_untracked_file_refuses_the_landing(
+        self, session: _Session
+    ) -> None:
+        """Codex P1 on PR #1043: a file Marcus cannot read fails closed.
+
+        ``git ls-files`` lists a mode-000 untracked file, but reading it
+        raises. That exception used to escape to a handler that treats a
+        failed merge as no merge at all, so the card closed with nothing
+        landed. It must be an explicit refusal with main untouched.
+        """
+        # Arrange
+        baseline = _git(session.worktree, "rev-parse", "HEAD")
+        _commit(session.worktree, "output.json", '{"agent": "task"}\n', "card C")
+        keepsake = session.repo / "output.json"
+        keepsake.write_text('{"operator": "kept"}\n')
+        keepsake.chmod(0o000)
+        main_before = _git(session.repo, "rev-parse", "main")
+
+        # Act
+        try:
+            result = await _merge_agent_branch_to_main(
+                session.agent_id, "card-c", session.state, baseline_commit=baseline
+            )
+        finally:
+            keepsake.chmod(0o644)
+
+        # Assert
+        assert result is not None
+        assert (
+            result["success"],
+            result["detail"],
+            _git(session.repo, "rev-parse", "main"),
+            keepsake.read_text(),
+        ) == (
+            False,
+            "untracked files unreadable",
+            main_before,
+            '{"operator": "kept"}\n',
+        )
+
+    def test_a_restore_that_fails_on_one_file_still_restores_the_rest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A rollback never raises out of the restore; the rest come back.
+
+        An exception here would also reach the fail-open handler and close
+        the card with nothing landed, so a file that cannot be written is
+        logged and the other files are still put back.
+        """
+        # Arrange
+        import src.marcus_mcp.tools.task as task_module
+
+        real_open = open
+
+        def refuse_one(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if str(path).endswith("a.txt"):
+                raise PermissionError("denied")
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr("builtins.open", refuse_one)
+        snapshot = {
+            "a.txt": ("file", (b"a\n", 0o644)),
+            "b.txt": ("file", (b"b\n", 0o644)),
+        }
+
+        # Act
+        task_module._restore_untracked(tmp_path, snapshot)
+
+        # Assert
+        assert (tmp_path / "b.txt").read_bytes() == b"b\n"
+
+
 class TestTheDeletionSweepIsNarrow:
     """Absence from the tip is not by itself a deletion (Codex P1, #790)."""
 

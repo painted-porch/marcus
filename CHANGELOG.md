@@ -188,6 +188,14 @@ The contract suite checks the three answers against the board file.
   Resolved against the working directory instead, the registry pointed at a different, empty file: a project registered as `scratch/board.db` showed 0 cards where the board held 2 (live check in `~/marcus-experiments/release-942/registry-path-check/`).
   The numerical verifier's manifest records the file the board opened, by the same rule.
   Found by Codex on the release merge, PR #1041.
+- A seeded card's generated id (`seed-<n>-<slug>`) is never one already on the board (`src/integrations/seeded_tasks.py`).
+  When it was, the post-creation remap rewrote every edge naming that id onto the new card, so a dependency on the existing card was silently moved: `Bar`, declared to wait for `Upstream` (id `seed-1-foo`), waited for the new `Foo` instead, and could start before `Upstream` finished (live check in `~/marcus-experiments/release-942/codex-1041-round2/`).
+  The contract already promised the edge (section 4), so the contract version is unchanged; the contract suite now checks it.
+  Found by Codex on the release merge, PR #1041.
+- A refused landing of a task's files onto main puts back any untracked file that was already at one of the task's paths, byte for byte and with its mode (`_merge_card_range` in `src/marcus_mcp/tools/task.py`).
+  The rollback's `git reset --hard` and its `git clean` over the task's paths could not tell such a file from one the landing wrote, so the refusal said "Main was left unchanged" while the file was gone: an untracked `output.json` in the main checkout was deleted when an agent's own `output.json` failed to land (live check in `~/marcus-experiments/release-942/codex-1041-round2/`).
+  If Marcus cannot list or read those files, nothing is landed and the card is blocked, never closed: an unreadable file used to raise into a handler that treats a failed merge as no merge, and the card closed with nothing landed.
+  Found by Codex on the release merge, PR #1041.
 
 ### Changed
 - The rescue sweep lands one task's work, not a whole session branch (#796, ADR-0012 D2).

@@ -337,8 +337,12 @@ def build_seeded_tasks(
     # outside that set (Codex P2 on PR #919: a caller id spelled like
     # another card's would-be synthetic id gave both cards one id, and
     # the post-creation dependency remap then turned the second card's
-    # edge into a self-dependency).
+    # edge into a self-dependency). Ids already on the board are taken
+    # too (Codex P2, second pass on PR #1041): the remap rewrites every
+    # edge naming a generated id, so a generated id equal to an existing
+    # card's id silently redirected edges into that card onto this one.
     caller_ids = {str(spec["id"]) for spec in specs if spec.get("id")}
+    taken = caller_ids | {task.id for task in existing_tasks}
     ids: Dict[str, str] = {}
     for i, spec in enumerate(specs):
         if spec.get("id"):
@@ -346,7 +350,7 @@ def build_seeded_tasks(
             continue
         candidate = f"seed-{i + 1}-{_slug(spec['name'])}"
         bump = 0
-        while candidate in caller_ids:
+        while candidate in taken:
             bump += 1
             candidate = f"seed-{i + 1}-{bump}-{_slug(spec['name'])}"
         ids[spec["name"].strip()] = candidate
