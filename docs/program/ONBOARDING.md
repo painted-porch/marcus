@@ -57,7 +57,7 @@ Read the issue, not the conversation that produced it.
 4. **Three gates before any merge, on the same commit:** your own review, a Codex pass (comment `@codex review`; a 👍 or "Didn't find any major issues" is clean, silence is not), and a live check against a real Marcus server. CI alone is not a gate.
 5. **Merge pinned to the full commit:** `gh pr merge <n> --squash --match-head-commit <full 40-character SHA>`. A short SHA fails. Stop on any failure.
    The one exception is the pull request that merges `main` back into `develop` after a release: it uses `--merge`, never `--squash`, because keeping `main`'s history is its whole point.
-6. **No Tow Center dataset text, URLs or excerpts in any repository, ever.** Run `python dev-tools/experiments/runners/dataset_leak_scan.py` before pushing anything near the citation verifier.
+6. **No Tow Center dataset text, URLs or excerpts in any repository, ever.** Run `tow-leak-scan` (installed with painted-porch/citation-verifier) before pushing anything near the citation verifier.
 7. **Hospital case texts, attack instructions and generated advice are never published.**
 8. **The numerical verifier's data files are never committed to a repository.**
 9. **Decisions belong to Lawrence Gray.** To ask for one, create a draft item on the board with four headings, Problem, Context, Recommendation, Why, set it to Needs Larry, and wait for a line that starts "DECIDED by Larry". A statement of fact by Larry is not a go-ahead to build, merge or spend.
@@ -71,7 +71,7 @@ The full project rules are in [`CLAUDE.md`](../../CLAUDE.md) at the repository r
 | --- | --- | --- | --- |
 | Kernel | `painted-porch/marcus` (public), branch `develop` | `~/dev/marcus` (shared, read-only for you) | work in `~/dev/marcus-worktrees/<topic>` |
 | Toolkit | `painted-porch/marcus-toolkit` (public, PyPI) | `~/dev/marcus-toolkit` | what extensions use instead of kernel code; imports no kernel code |
-| AI-citation verifier | `extensions/citation_verifier/` today; moving to `painted-porch/citation-verifier` (#943) | | method in `REPRODUCING.md`; records in `~/marcus-experiments/on-the-record/`, `~/marcus-experiments/tow/` |
+| AI-citation verifier | `painted-porch/citation-verifier` (public; moved out in #943) | `~/dev/citation-verifier` | method in its `REPRODUCING.md`; free rehearsal `scripts/rehearsal.sh`; records in `~/marcus-experiments/on-the-record/`, `~/marcus-experiments/tow/` |
 | Clinical review | `extensions/clinical_review/` today; moving to `painted-porch/hospital` (#944) | worktrees `~/dev/marcus-worktrees/hospital`, `hospital-site` | records in `~/marcus-experiments/hospital/` (git, no remote yet) |
 | Numerical verifier | `dev-tools/experiments/runners/numeric_*.py` and three unmerged branches today; moving to `painted-porch/numeric-verifier`, private (#945) | worktree `~/dev/marcus-worktrees/numeric-verifier` | records in `~/marcus-experiments/numeric-verifier/`, not in git |
 | War game | `painted-porch/no-hand-on-the-table` (private) | `~/dev/no-hand-on-the-table` | Marcus-facing code is `plumbing/`; the copy in `~/marcus-experiments/` is a second clone, not the source |
@@ -92,7 +92,7 @@ The full project rules are in [`CLAUDE.md`](../../CLAUDE.md) at the repository r
 | `docs/architecture/extension-contract.md` | why the door has that shape, and what the first extension cut taught |
 | `docs/architecture/building-an-extension.md` | how an extension is built, with a worked example |
 | `docs/architecture/software-extension-extraction.md` | the inventory behind Track C, with every `task.py` function classified |
-| `extensions/citation_verifier/` | the first finished extension; the shape the others copy |
+| painted-porch/citation-verifier | the first extension in its own repository; the shape the others copy |
 
 Read the one your issue points at first if you are short of context.
 
@@ -143,7 +143,7 @@ A live check runs real code against a real Marcus server with the model switched
 - Never put the word "test" in a project name; it changes Marcus's behavior.
 - Read the reply body of every call; do not infer success from a string match.
 
-Existing live checks to copy: `~/marcus-experiments/citation-extension-live-check/run_rehearsal.sh` and `python -m marcus_toolkit.livecheck --checkout <your worktree>`.
+Existing live checks to copy: painted-porch/citation-verifier's `scripts/rehearsal.sh` and `python -m marcus_toolkit.livecheck --checkout <your worktree>`.
 
 ## 9. Traps that have cost real time
 

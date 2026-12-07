@@ -59,6 +59,6 @@ A fifty-case pilot runs first.
 
 ## Where to read more
 
-The full design, protocol, and patch outline: `docs/design/system-of-record.md`.
+The full design, protocol, and patch outline: [`docs/design/system-of-record.md`](https://github.com/painted-porch/citation-verifier/blob/main/docs/design/system-of-record.md) in painted-porch/citation-verifier.
 The implementation issue with file-level steps and verification procedure: the system-of-record issue in this repository.
 Why the market does not sell this layer: `docs/design/the-cobbled-together-stack.md`.

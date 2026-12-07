@@ -88,10 +88,13 @@ repos:
 
       # Tow dataset protection (#737): the Tow Center keeps its excerpts
       # out of crawlers, so no excerpt, ground-truth URL, or headline may
-      # enter the repository. Runs only when the local dataset exists.
+      # enter the repository. The scanner lives with the citation verifier
+      # (painted-porch/citation-verifier, #943); install it to run this
+      # hook (`pip install -e <citation-verifier clone>`). It runs only when
+      # the scanner is installed and the local dataset exists.
       - id: tow-dataset-leak-scan
         name: No Tow dataset text in the repository
-        entry: python dev-tools/experiments/runners/dataset_leak_scan.py
+        entry: bash -c 'if command -v tow-leak-scan >/dev/null 2>&1; then tow-leak-scan "$@"; else echo "tow-leak-scan not installed (painted-porch/citation-verifier); skipping the Tow dataset leak scan"; fi' --
         language: system
         types: [text]
         exclude: '^(\.mypy_cache/|\.pytest_cache/|__pycache__/)'
