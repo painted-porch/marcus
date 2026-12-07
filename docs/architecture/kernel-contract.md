@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.2.1**
+**Contract version: 2.2.2**
 
 ## What this is, briefly
 
@@ -21,6 +21,7 @@ Version 2.0.4 (issue #1024) closes the last of them: `query_project_history` ans
 Version 2.1.0 (issue #1024) adds the conversation logs and the agent-event log to what a reader may read from a data directory (section 8); they are now written there instead of into the code checkout.
 Version 2.2.0 (issue #941) removes the kernel's built-in task-type names: every rule a card's type selects now follows the project's declaration and nothing else (sections 5 and 6).
 Version 2.2.1 (issue #942) writes down where `add_project` finds a SQLite board named by a relative `db_path`: in the data directory, where the board itself opens it (section 3).
+Version 2.2.2 (issue #943) changes wording only: the worked example of a task-type declaration now names the citation verifier's own repository, `painted-porch/citation-verifier`, where it moved.
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -81,6 +82,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.2.2 | #943 | PATCH. Wording only. The worked example of a task-type declaration (section 5) names the citation verifier at its own repository, `painted-porch/citation-verifier`, instead of the path it left in this one. No tool, argument, reply or rule changed. |
 | 2.2.1 | #942 | PATCH. `add_project` resolves a relative `db_path` against the server's data directory, the rule the SQLite board itself opens a relative path by; it resolved it against the server's working directory, so it could register a different, empty file than the board the extension had written, and refuse the same board named both ways as two boards. An absolute `db_path` is unchanged. Found by Codex on the first release's merge (PR #1041). |
 | 2.2.0 | #941 | MINOR. The kernel no longer recognises `find`, `verify` and `synthesize` by name. A type the project does not declare is an ordinary card: no evidence gate, no self-check exclusion, and its evidence is neither recorded nor handed off (sections 5 and 6). A card whose declared type verifies another gets its own `inputs` alone from `get_task_context`, whatever the type is called; the kernel already did this for a type named `verify`, which is what every extension's verifier is called, and section 3 now says so. `export_case`'s `summary.answer` is the `answer` a case's card reported, whatever its type, where before only a card named `synthesize` counted. Known gap 4 of 2.1.0 is closed and removed (section 9). |
 | 2.1.0 | #1024 | MINOR. Section 8 names `logs/conversations/` and `logs/agent_events/` and the keys a reader may rely on in them. The kernel writes them under its data directory; before 2.1.0 it wrote them into the code checkout (`<checkout>/logs/`), and a run made with an older kernel keeps them there. |
@@ -581,7 +583,7 @@ It is validated before anything is written, by `validate_task_type_registrations
 | `injected_checks` | list of `{name, description}` | the injected checks; allowed only when `checks_injectable` is `true` |
 | `requires_source_tree` | boolean | `false` says the type's work produces no source files (ADR-0013 K3) |
 
-The citation verifier's declaration is the worked example, `TASK_TYPE_REGISTRATIONS` in `extensions/citation_verifier/citation_verifier/runner.py`:
+The citation verifier's declaration is the worked example, `TASK_TYPE_REGISTRATIONS` in `citation_verifier/runner.py` of [painted-porch/citation-verifier](https://github.com/painted-porch/citation-verifier):
 
 ```json
 {"find":   {"evidence_schema": {"type": "object", "required": ["headline", "publisher", "date", "url"]}},

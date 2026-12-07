@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 - Each in-repository extension's README states the kernel release it runs against (release checklist step 8, #942): the citation verifier's gains a "Kernel release" section, and the clinical review extension gets its first README.
 
+### Removed
+- The AI-citation verifier moved to its own public repository, [painted-porch/citation-verifier](https://github.com/painted-porch/citation-verifier) (#943), with its history.
+It no longer lives under `extensions/citation_verifier/`, and nothing in this repository imports it.
+Its tests, `REPRODUCING.md`, the On the Record design notes (`docs/design/system-of-record.md`, `docs/design/on-the-record-as-built.md`, `docs/design/research/tow-*.md`) and their figures moved with it.
+The Tow dataset leak scanner moved too: it is `tow-leak-scan` in that package, and this repository's pre-commit hook runs it when it is installed.
+In the moved copy the extension reaches Marcus only through `marcus-toolkit` and pins kernel release `v0.4.0`; its CI runs the free rehearsal against that release.
+Kernel contract 2.2.2 is a wording-only PATCH: the task-type declaration's worked example names the new repository.
+
 ## [0.4.0] - 2026-12-06
 
 The first kernel release.

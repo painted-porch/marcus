@@ -61,7 +61,7 @@ On their own, the engines got **7 in 10 answers wrong**, and **51% of the links 
 Then we ran the same engines through Marcus, which fetched every cited page, checked it, and refused the ones that didn't hold up.
 The result: **0 fabricated links reached the reader**, because the fakes get caught, not fixed.
 See it case by case: **[On the Record →](https://marcus-ai.dev/on-the-record/)**
-Run the whole study yourself, step by step: **[REPRODUCING.md](REPRODUCING.md)**
+Run the whole study yourself, step by step: **[REPRODUCING.md](https://github.com/painted-porch/citation-verifier/blob/main/REPRODUCING.md)** in [painted-porch/citation-verifier](https://github.com/painted-porch/citation-verifier)
 
 Checking news links was just an easy thing to measure.
 The same board handles any claim a script can check: code against its tests, a number against its source document, or a legal citation against the court record.

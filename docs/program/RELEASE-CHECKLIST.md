@@ -35,7 +35,7 @@ Record each result, with its exact output, under `~/marcus-experiments/release-<
    | Extension | Command | Pass |
    | --- | --- | --- |
    | Toolkit live check (painted-porch/marcus-toolkit) | `python -m marcus_toolkit.livecheck --checkout <candidate> --out <dir>` | `VERDICT` `PASS: true`, 13 of 13 checks, including "the server made zero model calls" |
-   | Citation verifier (`extensions/citation_verifier`) | `~/marcus-experiments/citation-extension-live-check/run_rehearsal.sh <candidate> <label>` | `verdict: PASS`: 13 of 13 chain cards done, 4 bundles, 0 paid hosts |
+   | Citation verifier (painted-porch/citation-verifier) | in a clone of it: `KERNEL_PYTHON=<candidate env python> EXT_PYTHON=<fresh env with only the extension> scripts/rehearsal.sh <candidate>` | `verdict: PASS`: 13 of 13 chain cards done, 4 bundles, 0 paid hosts |
    | Clinical review (`extensions/clinical_review`) | `python -m clinical_review.rehearsal --checkout <candidate> --cases ~/marcus-experiments/hospital/cases/manifest.json --out <dir>` | `PASS: true`, 13 of 13 checks, zero model calls |
    | System of record (`dev-tools/experiments/runners/rehearse_system_of_record.py`) | `python ~/marcus-experiments/task-types-941/sor_check.py <candidate>` (seeds, starts a model-free server, drives) | `ALL CHECKS PASSED` |
    | Numerical verifier (`dev-tools/experiments/runners/numeric_*.py`) | No rehearsal exists yet; #955 builds one. Until it lands, run `python ~/marcus-experiments/task-types-941/legacy_check.py <candidate>`, which checks the runner's board registration and task-type declaration on a real server | one registry entry, declared, active |

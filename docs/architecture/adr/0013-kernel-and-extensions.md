@@ -382,6 +382,6 @@ K1's test, that no kernel change is justified by one consumer alone, is the guar
 - #735, #677, #647, the software-building verification bugs that K4's evidence rests on
 - #299, domain-agnostic coordination, which K1 and K3 retire
 - #792, merged as `dc996a6f`, which placed all kernel state under one root
-- #737 and `docs/design/on-the-record-as-built.md`, where K12's existing mechanism (`filter_eligible_tasks`) and its "no one checks their own work" guarantee are already shipped
-- The full-200 readout (`docs/design/research/tow-full-200-readout-2026-10-16.md`), whose Condition B/C comparison K12's evidence rests on, and corrects a prior reading of
+- #737 and [`docs/design/on-the-record-as-built.md`](https://github.com/painted-porch/citation-verifier/blob/main/docs/design/on-the-record-as-built.md) (in painted-porch/citation-verifier since #943), where K12's existing mechanism (`filter_eligible_tasks`) and its "no one checks their own work" guarantee are already shipped
+- The full-200 readout ([`docs/design/research/tow-full-200-readout-2026-10-16.md`](https://github.com/painted-porch/citation-verifier/blob/main/docs/design/research/tow-full-200-readout-2026-10-16.md) in painted-porch/citation-verifier), whose Condition B/C comparison K12's evidence rests on, and corrects a prior reading of
 - [arXiv 2609.12039](https://arxiv.org/abs/2609.12039), "Reality Is the Final Verifier," cited by K4 and K12 as supporting vocabulary, not as evidence
