@@ -1,6 +1,7 @@
 painted-porch/termite-mound (private)
-566d34a4d3f1f9fdf12998f26955b581841fd0e6
-copied from site/the-first-pellet/ on branch main, 2026-12-06T10:15Z
+ee27752421d0c9e2e5f0ac1da56fb423998a8e9c
+copied from site/the-first-pellet/ on branch page-vision (pull request #12, reviewed, not yet merged), 2026-12-08
 This directory is a copy. Edit site/ in that repository, rebuild with site/build.py and copy again; do not edit here.
 The front page's card for this file is site/front-page-card.html in the same repository.
 media/first-pellet.mp4 is the video for the LinkedIn post, not part of that repository's site folder. It is cut from the same run records by make_video.py in the experiment's linkedin folder (Sonnet 5.5 and Haiku 5.5 on an empty board), 2026-12-06.
+media/first-pellet-pillars.mp4 is the video for the LinkedIn post of 9 December (Sonnet 5.5 seeing its own spot, then the whole row, seed 1). media/first-pellet.mp4 is the earlier cut, kept because Buffer once held its address.
