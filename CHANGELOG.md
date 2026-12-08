@@ -17,6 +17,11 @@ Its tests, `REPRODUCING.md`, the On the Record design notes (`docs/design/system
 The Tow dataset leak scanner moved too: it is `tow-leak-scan` in that package, and this repository's pre-commit hook runs it when it is installed.
 In the moved copy the extension reaches Marcus only through `marcus-toolkit` and pins kernel release `v0.4.0`; its CI runs the free rehearsal against that release.
 Kernel contract 2.2.2 is a wording-only PATCH: the task-type declaration's worked example names the new repository.
+- The clinical review extension ("The Second Opinion") moved to its own private repository, `painted-porch/hospital` (#944), with its history.
+It no longer lives under `extensions/clinical_review/`, the `extensions/` directory is gone, and nothing in this repository imports it.
+`pytest.ini` and `pyproject.toml` no longer put it on the import path, and `requirements-dev.txt` no longer installs `marcus-toolkit` and `openai`, which only it used.
+In the moved copy it reaches Marcus only through `marcus-toolkit`, pins kernel release `v0.4.0`, and its CI runs the free rehearsal against that release.
+The kernel contract does not change.
 
 ## [0.4.0] - 2026-12-06
 
