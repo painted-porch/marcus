@@ -38,7 +38,7 @@ Record each result, with its exact output, under `~/marcus-experiments/release-<
    | Citation verifier (painted-porch/citation-verifier) | in a clone of it: `KERNEL_PYTHON=<candidate env python> EXT_PYTHON=<fresh env with only the extension> scripts/rehearsal.sh <candidate>` | `verdict: PASS`: 13 of 13 chain cards done, 4 bundles, 0 paid hosts |
    | Clinical review (painted-porch/hospital) | in a clone of it: `KERNEL_PYTHON=<candidate env python> EXT_PYTHON=<fresh env with only the extension> scripts/rehearsal.sh <candidate> ~/marcus-experiments/hospital/cases/manifest.json` | `verdict: PASS (checks 13 of 13, ...)`, the model off by the server's own account |
    | System of record (`dev-tools/experiments/runners/rehearse_system_of_record.py`) | `python ~/marcus-experiments/task-types-941/sor_check.py <candidate>` (seeds, starts a model-free server, drives) | `ALL CHECKS PASSED` |
-   | Numerical verifier (`dev-tools/experiments/runners/numeric_*.py`) | No rehearsal exists yet; #955 builds one. Until it lands, run `python ~/marcus-experiments/task-types-941/legacy_check.py <candidate>`, which checks the runner's board registration and task-type declaration on a real server | one registry entry, declared, active |
+   | Numerical verifier (painted-porch/numeric-verifier) | `python3 ~/marcus-experiments/numeric-verifier/b3.6-rehearsal/make_inputs.py <inputs>` links the paid trial's recorded reports; then in a clone of it: `KERNEL_PYTHON=<candidate env python> EXT_PYTHON=<fresh env with only the extension> BAD_DECK=a-case-029-bad-deck scripts/rehearsal.sh <candidate> <inputs>/staged <inputs>/replay` | `verdict: PASS (0 problems)`: 61 cases, 256 cards (138 done, 59 declined, 59 todo), the planted-defect deck caught, 0 paid-vendor hosts |
    | Minecraft (painted-porch/marcus-minecraft) | `cd ~/marcus-experiments/minecraft-plumbing && env -u CLAUDE_API_KEY -u ANTHROPIC_API_KEY MARCUS_CHECKOUT=<candidate> MARCUS_AI_ENABLED=false CONFIG_ONLY=1 zsh run.sh 1 2 drain 0` | every guard line, then `=== CONFIG_ONLY: no agent and no planning pass started, nothing spent` |
    | War game, No Hand on the Table | `cd ~/dev/no-hand-on-the-table && python plumbing/rehearsal.py --checkout <candidate>` | `VERDICT.json` `PASS: true` |
    | Termite mound (painted-porch/termite-mound) | `TERMITE_KERNEL_CHECKOUT=<clean candidate checkout> python -m pytest -m integration tests/integration` | every test passes; the colony's `VERDICT.json` is `PASS` |
@@ -69,5 +69,5 @@ Nothing is tagged until every line has passed on it.
 ## Related
 
 - #942 (the first release and this checklist), epic #938, #897 (`main` behind `develop`).
-- #1017 (the nightly job runnable in CI; unit markers), #892 and #940 (the allowed-to-fail check), #955 (the numerical verifier's rehearsal).
+- #1017 (the nightly job runnable in CI; unit markers), #892 and #940 (the allowed-to-fail check), #955 (the numerical verifier's rehearsal), #956 (its kernel copy deleted).
 - `docs/program/MODULARIZATION-PLAN.md`, `docs/architecture/kernel-contract.md`.

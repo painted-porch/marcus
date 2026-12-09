@@ -22,6 +22,12 @@ It no longer lives under `extensions/clinical_review/`, the `extensions/` direct
 `pytest.ini` and `pyproject.toml` no longer put it on the import path, and `requirements-dev.txt` no longer installs `marcus-toolkit` and `openai`, which only it used.
 In the moved copy it reaches Marcus only through `marcus-toolkit`, pins kernel release `v0.4.0`, and its CI runs the free rehearsal against that release.
 The kernel contract does not change.
+- The numerical-report verifier moved to its own private repository, `painted-porch/numeric-verifier` (#945), with its history; this repository's copy is deleted (#956).
+Deleted: its eleven runners (`dev-tools/experiments/runners/numeric_*.py`), their tests (`tests/unit/experiments/test_numeric_*.py`), its preregistered protocol (`dev-tools/experiments/numeric-verifier-PROTOCOL.md`), and the bounded-retry module `src/marcus_mcp/tools/verification_retry.py` with its test, which nothing called.
+`requirements-dev.txt` no longer installs `pyarrow` and `scikit-learn`, which only it used.
+In the moved copy it seeds its board over MCP through `marcus-toolkit` and pins kernel release `v0.4.0`; its free rehearsal matched this repository's copy card for card on 256 cards (#955).
+The bounded retry is not rebuilt; that is parked as painted-porch/numeric-verifier#4.
+The kernel contract does not change.
 
 ## [0.4.0] - 2026-12-06
 

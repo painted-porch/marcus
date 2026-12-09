@@ -71,7 +71,7 @@ A step that turns out bigger than three days while it is being done is split the
 | Kernel | `painted-porch/marcus`, mixed with everything below | `painted-porch/marcus`, kernel only, with a contract spec and contract tests |
 | AI-citation verifier | moved in #943 (was `extensions/citation_verifier/` in the kernel repository) | `painted-porch/citation-verifier` (public) |
 | Clinical review ("The Second Opinion") | moved in #944 (was `extensions/clinical_review/` in the kernel repository) | `painted-porch/hospital` (private), and its records in `painted-porch/hospital-records` (private) |
-| Numerical verifier | `dev-tools/experiments/runners/numeric_*.py` plus three unmerged branches | `painted-porch/numeric-verifier` (private), data files never committed |
+| Numerical verifier | moved in #945 (was `dev-tools/experiments/runners/numeric_*.py` plus three unmerged branches in the kernel repository; the kernel's copy deleted in #956) | `painted-porch/numeric-verifier` (private), data files never committed |
 | War game ("No Hand on the Table") | `painted-porch/no-hand-on-the-table` | unchanged, pins a kernel release |
 | Minecraft | `painted-porch/marcus-minecraft` | unchanged, last kernel import removed, pins a kernel release |
 | Software building | tangled through the kernel's `src/` | `painted-porch/marcus-software` (public) |
