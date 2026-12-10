@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="canonical" href="https://marcus-ai.dev/piano-movers/">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="On the Record">
+<meta property="og:url" content="https://marcus-ai.dev/piano-movers/">
+<meta property="og:title" content="Ants carry furniture through a maze without a word. So did thirty AI agents.">
+<meta property="og:description" content="Thirty copies of an AI model carried a T-shaped load through two narrow openings, coordinating only through a shared board. They got it out as often as agents following the real ants' habits. Every run is on the record.">
+<meta property="og:image" content="https://marcus-ai.dev/piano-movers/share-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="900">
+<meta property="og:image:alt" content="Piano Movers. Ants carry furniture through a maze without a word. So did thirty AI agents. AI agents got the load out in 5 of 5 runs; agents following the real ants' habits in 4 of 5; agents pulling at random in 0 of 5.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Piano Movers">
+<meta name="twitter:description" content="Ants carry furniture through a maze without a word. So did thirty AI agents, coordinating only through a shared board.">
+<meta name="twitter:image" content="https://marcus-ai.dev/piano-movers/share-card.png">
+<title>Piano Movers</title>
+<meta name="description" content="Thirty AI agents carry a T-shaped load through a maze the way ants do, coordinating only through a shared board, with no leader and no talking.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&family=Courier+Prime:wght@400;700&display=swap">
+<link rel="stylesheet" href="otr.css">
+<style>
+
+  html,body{height:100%;overflow-x:hidden;}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);}
+  #scroller{height:100%;overflow-y:auto;scroll-behavior:smooth;}
+  section.panel{min-height:100svh;display:flex;align-items:center;position:relative;
+    justify-content:center;padding:64px 20px 48px;box-sizing:border-box;}
+  section.panel + section.panel::before{content:"";position:absolute;top:0;left:24px;right:24px;
+    height:1px;background:var(--line);}
+  .inner{width:100%;max-width:640px;display:flex;flex-direction:column;gap:22px;}
+  .eyebrow{font-family:var(--mono);font-size:13px;letter-spacing:3px;text-transform:uppercase;color:var(--red);}
+  h1,h2{margin:0;font-weight:600;line-height:1.05;text-wrap:balance;letter-spacing:-.01em;}
+  h1{font-size:clamp(38px,8.5vw,66px);}
+  h2{font-size:clamp(28px,6.5vw,44px);}
+  p{margin:0;font-size:18px;line-height:1.62;color:var(--body);max-width:62ch;}
+  p.lead{font-size:clamp(18px,2.6vw,20px);line-height:1.58;max-width:60ch;}
+  p.standfirst{font-size:18px;line-height:1.55;color:var(--ink);max-width:60ch;font-weight:500;}
+  p.byline{font-size:14px;line-height:1.5;color:var(--mute);max-width:62ch;}
+  p.foot{font-size:15px;line-height:1.62;color:var(--mute);max-width:62ch;}
+  b,strong{color:var(--ink);font-weight:600;}
+
+  .rules{display:flex;flex-direction:column;gap:12px;}
+  .rule{display:flex;gap:14px;align-items:baseline;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:16px 18px;}
+  .rule b{font-size:16.5px;} .rule small{display:block;font-size:14.5px;color:var(--mute);margin-top:4px;line-height:1.62;}
+  .rule .n{font-family:var(--mono);color:var(--violet);font-size:14px;font-weight:700;}
+
+  .vs{display:flex;gap:16px;align-items:stretch;flex-wrap:wrap;}
+  .vs .side{flex:1;min-width:220px;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:18px;display:flex;flex-direction:column;gap:6px;}
+  .vs .side.l{border-top:3px solid var(--green);} .vs .side.r{border-top:3px solid var(--red);}
+  .vs .n{font-family:var(--mono);font-weight:700;font-size:clamp(44px,9vw,64px);font-variant-numeric:tabular-nums;line-height:1;}
+  .vs .l .n{color:var(--green);} .vs .r .n{color:var(--red);}
+  .vs .tag{font-family:var(--mono);font-size:12.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--mute);}
+  .vs .lbl{font-size:14.5px;color:var(--mute);line-height:1.45;}
+
+  figure{margin:0;display:flex;flex-direction:column;gap:10px;}
+  figcaption{font-size:14.5px;color:var(--mute);line-height:1.5;}
+
+  /* a replay slot: a well as wide as the column, as tall as the run's frame */
+  .anim{position:relative;width:100%;background:var(--inner);border:1px solid var(--line2);
+    border-radius:4px;overflow:hidden;}
+  .anim iframe{position:absolute;inset:0;width:100%;height:100%;border:0;display:block;background:transparent;}
+  .anim .fallback{position:absolute;inset:0;display:none;align-items:center;justify-content:center;
+    padding:18px 22px;box-sizing:border-box;text-align:center;font-size:15.5px;line-height:1.5;color:var(--mute);}
+  .anim.missing iframe{display:none;}
+  .anim.missing .fallback{display:flex;}
+
+  /* score bars: one scale for the whole page, a range and its median, every value written out */
+  .bars{display:flex;flex-direction:column;gap:7px;}
+  .bars .gh{font-family:var(--mono);font-size:12.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--mute);
+    border-bottom:1px dotted rgba(32,28,22,.34);padding-bottom:5px;margin-top:10px;}
+  .bars .gh:first-child{margin-top:0;}
+  .brow{display:grid;grid-template-columns:132px 1fr 104px;gap:10px;align-items:center;}
+  .brow .who{font-family:var(--mono);font-size:13.5px;color:var(--ink);line-height:1.2;}
+  .brow .track{height:16px;background:var(--inner);border-radius:2px;position:relative;}
+  .brow .bar{position:absolute;top:0;bottom:0;border-radius:2px;min-width:4px;}
+  .brow .bar.read{background:var(--green);} .brow .bar.shuf{background:var(--amber);} .brow .bar.hid{background:var(--dim);}
+  .brow .mid{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--ink);}
+  .brow .ref{position:absolute;top:0;bottom:0;width:1px;background:rgba(32,28,22,.34);}
+  .brow .val{font-family:var(--mono);font-size:13.5px;font-variant-numeric:tabular-nums;text-align:right;color:var(--ink);white-space:nowrap;}
+  .axis{display:grid;grid-template-columns:132px 1fr 104px;gap:10px;}
+  .axis .scale{position:relative;height:34px;font-family:var(--mono);font-size:11.5px;line-height:1.25;color:var(--mute);}
+  .axis .scale span{position:absolute;top:4px;white-space:nowrap;}
+  .axis .scale span::before{content:"";position:absolute;left:0;top:-4px;height:5px;width:1px;background:rgba(32,28,22,.5);}
+  .axis .scale span i{font-style:normal;display:block;padding-left:5px;}
+
+  /* small multiples: one strip a run */
+  .strips{display:flex;flex-direction:column;gap:6px;}
+  .strips .gh{font-family:var(--mono);font-size:12.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--mute);
+    border-bottom:1px dotted rgba(32,28,22,.34);padding-bottom:5px;margin-top:12px;}
+  .strips .gh:first-child{margin-top:0;}
+  .strip{display:grid;grid-template-columns:92px 1fr;gap:10px;align-items:end;}
+  .strip .who{font-family:var(--mono);font-size:12.5px;color:var(--ink);line-height:1.25;padding-bottom:3px;}
+  .strip .who b{display:block;font-size:15px;}
+  .strip svg{display:block;width:100%;height:auto;}
+
+  p.correction-line{border-left:2px solid var(--red);padding-left:10px;}
+  .problem .ledg-sub + .ledg-stat{margin-top:24px;}
+  .problem .ledg-stat + .ledg-sub{margin-top:10px;}
+
+  .typed{background:var(--inner);border:1px solid var(--line);border-radius:4px;padding:14px 16px;
+    font-family:var(--mono);font-size:13.5px;line-height:1.6;color:var(--body);overflow-wrap:anywhere;}
+  .typed p{font:inherit;color:inherit;max-width:none;margin:0 0 .8em;} .typed p:last-child{margin-bottom:0;}
+
+  blockquote.say{margin:0;border-top:1px solid var(--ink);border-bottom:1px solid var(--ink);padding:22px 0 24px;}
+  blockquote.say p{font-family:var(--sans);font-style:italic;font-weight:500;color:var(--ink);
+    font-size:clamp(26px,5.6vw,38px);line-height:1.18;letter-spacing:-.005em;max-width:24ch;text-wrap:balance;}
+  blockquote.say footer{font-family:var(--mono);font-size:12.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--mute);margin-top:14px;}
+
+  .links{display:flex;flex-wrap:wrap;gap:10px;}
+  .plink{font-family:var(--mono);font-size:13.5px;color:var(--ink);text-decoration:none;border:1px solid var(--line2);border-radius:3px;padding:7px 13px;}
+  .plink:hover{border-color:var(--ink);background:var(--panel);}
+  .plink.go{background:var(--ink);color:var(--bg);border-color:var(--ink);}
+  .cta{background:var(--panel2);border:1px solid var(--line2);border-radius:6px;padding:20px 22px;}
+  .dots{position:fixed;right:10px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:8px;z-index:5;}
+  .dots a{width:8px;height:8px;border-radius:50%;background:var(--line2);display:block;}
+  .dots a.on{background:var(--ink);}
+  .dots a:focus-visible{outline:2px solid var(--ink);outline-offset:2px;}
+  @media (max-width:640px){ .leaders .row{flex-direction:column;align-items:flex-start;gap:2px;} .leaders .row .v{white-space:normal;} }
+  @media (max-width:560px){ .dots{display:none;} #otr-bar .otr-label{display:none;} h1{font-size:clamp(32px,8vw,66px);}
+    #otr-bar .brand{letter-spacing:.06em;white-space:nowrap;}
+    .brow,.axis{grid-template-columns:92px 1fr 88px;gap:8px;} .brow .who,.brow .val{font-size:12.5px;}
+    .axis .scale{font-size:10.5px;} .strip{grid-template-columns:70px 1fr;gap:8px;} .strip .who{font-size:11.5px;} .strip .who b{font-size:13.5px;} }
+  @media (prefers-reduced-motion: reduce){ *{transition:none !important;} #scroller{scroll-behavior:auto;} }
+
+
+  .reals{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0 6px;align-items:start;}
+  .reals .col{display:flex;flex-direction:column;gap:14px;}
+  .reals h3{font-family:var(--mono);font-size:13px;font-weight:400;letter-spacing:.18em;text-transform:uppercase;color:var(--red);margin:0;}
+  .reals figure{margin:0;}
+  @media (max-width:560px){ .reals{grid-template-columns:1fr;} }
+  .reals .yt{position:relative;aspect-ratio:16/9;background:var(--inner);border:1px solid var(--line);}
+  .reals .yt iframe{position:absolute;inset:0;width:100%;height:100%;border:0;}
+  .reals figcaption{margin-top:6px;}
+  .credit{font-family:var(--mono);font-size:12.5px;color:var(--mute);line-height:1.45;margin-top:10px;}
+  .key{display:flex;flex-wrap:wrap;gap:6px 16px;font-family:var(--mono);font-size:13px;color:var(--mute);margin-top:6px;}
+  .key i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px;vertical-align:-1px;}
+  .tally{display:flex;flex-direction:column;gap:9px;margin:4px 0;}
+  .trow{display:grid;grid-template-columns:170px auto 62px 1fr;gap:12px;align-items:center;}
+  .trow .who{font-family:var(--mono);font-size:13.5px;color:var(--ink);line-height:1.2;}
+  .trow .cells{display:flex;gap:4px;flex-wrap:wrap;}
+  .trow .val{font-family:var(--mono);font-size:13.5px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap;}
+  .trow .note{font-family:var(--mono);font-size:12.5px;color:var(--mute);}
+  .tally i,.tkey i{display:inline-block;width:18px;height:18px;border-radius:3px;box-sizing:border-box;}
+  .tally i.ok,.tkey i.ok{background:var(--green);}
+  .tally i.no,.tkey i.no{border:1.5px solid rgba(32,28,22,.45);background:transparent;}
+  .tally i.run{border:1.5px dashed var(--amber);background:transparent;}
+  .tkey{display:flex;flex-wrap:wrap;gap:6px 18px;font-family:var(--mono);font-size:12.5px;color:var(--mute);margin-top:4px;}
+  .tkey i{width:12px;height:12px;vertical-align:-1px;margin-right:6px;}
+  .stacks{display:flex;flex-direction:column;gap:9px;}
+  .leaders .row > span:first-child{white-space:nowrap;flex:none;margin-right:14px;} .leaders .row .v{text-align:right;white-space:normal;}
+  .srow{display:grid;grid-template-columns:205px 1fr;gap:12px;align-items:center;}
+  .srow .who{font-family:var(--mono);font-size:13.5px;color:var(--ink);line-height:1.2;}
+  .stack{display:flex;height:24px;gap:2px;}
+  .seg{display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:12.5px;font-weight:700;color:#f6f4ec;border-radius:2px;min-width:2px;}
+  .seg.out,.tkey i.out{background:var(--green);} .seg.in,.tkey i.in{background:var(--red);}
+  .seg.same,.tkey i.same{background:rgba(32,28,22,.13);} .seg.same{color:var(--ink);}
+  @media (max-width:640px){
+    .trow{grid-template-columns:1fr auto;row-gap:4px;} .trow .who{grid-column:1 / -1;} .trow .note{grid-column:1 / -1;}
+    .srow{grid-template-columns:1fr;gap:4px;} .leaders .row .v{text-align:left;} }
+
+</style>
+</head>
+<body>
+<div id="otr-bar">
+  <span class="brand">PIANO MOVERS</span>
+  <span style="display:flex;gap:8px;align-items:center;">
+    <span class="otr-label">Put it on the record →</span>
+    <a class="github-button" href="https://github.com/painted-porch/marcus" data-icon="octicon-star" data-show-count="true" data-size="large" data-color-scheme="no-preference: light; light: light; dark: light;" target="_blank" rel="noopener" aria-label="Star painted-porch/marcus on GitHub">Star</a>
+  </span>
+</div>
+<div class="otr-frame" aria-hidden="true"></div>
+<nav class="dots" id="dots" aria-label="Sections"></nav>
+<div id="scroller">
+
+<section class="panel" id="p0"><div class="inner">
+  <div class="mh-block">
+    <div class="mh"><span class="mh-brand">Piano Movers</span><span class="mh-file">File № 6 · Dec 2026</span></div>
+    <div class="rule-strong" style="margin-top:9px"></div><div class="rule-hair"></div>
+  </div>
+  
+  <span class="eyebrow">An experiment, with every run on the record</span>
+  <h1>Ants carry furniture through a maze without a word. <span class="grad">So did thirty AI agents.</span></h1>
+  <p class="standfirst">Marcus is open-source software for running AI agents as a team. The agents never message each other. They share one board, take their work from it, and write down what they did. This page puts that to a test that ants pass every day: carrying something too big for any one of them through a gap it barely fits.</p>
+  <p class="byline">By Lawrence Gray, PhD, Gray Labs, who built Marcus. The puzzle, and the films of real ants and people on this page, come from a 2025 study by Ofer Feinerman's lab at the Weizmann Institute of Science, published in <i>PNAS</i>. Its authors took no part in this work, and nothing here implies their endorsement. Every run on this page left a record, and <a href="record.html">the record page</a> lists each one with what it cost.</p>
+  <div class="problem">
+    <span class="ledg-tag">Thirty AI agents · one T-shaped load · two narrow openings</span>
+    <div class="ledg-sub"><b>Picture thirty movers and one awkward piece of furniture.</b> The load is shaped like a T, and it has to pass through two narrow openings, one in each of two walls. Each mover is an AI agent, which is one copy of an AI model making its own choices. An agent holds the load at one place, and once a second it chooses to pull, hold on or let go. Nobody can talk. In the first version an agent knows only what its own grip feels, the way an ant does.</div>
+    <div class="ledg-stat"><span class="ledg-num green">5 of 5</span><span class="ledg-cap">runs got the load out when each agent felt only its own grip. That is as well as agents following the real ants' habits (4 of 5), and far better than agents that pulled at random (0 of 5).</span></div>
+    <div class="ledg-sub">Then I let each agent see the whole load as well: where it was, how it moved, and where every other agent was pulling. The same colony got the load out 0 times in 5. It pushed the load into a dead end, and there most agents held still, each waiting for somebody else to move it.</div>
+  </div>
+</div></section>
+
+<section class="panel" id="p1"><div class="inner">
+  <span class="eyebrow">The real experiment</span>
+  <h2>Ants and people, carrying the same T through the same slits</h2>
+  <p>In 2025 Ofer Feinerman's lab gave ants and people the same puzzle. It is a version of the piano movers' problem, the old question of how to get a big, awkward object through a narrow door. A T-shaped load starts in a room. Between it and the way out stand two walls, each with one slit, and the T fits through a slit only when it is turned the right way.</p>
+  <p>Groups of ants got better at it the larger they were. People did not. A group of people who were not allowed to speak or gesture did 32% worse than one person alone, by the authors' measure, and the authors call that silent group the fair comparison to ants, because both have to go by feeling the load move.</p>
+  <p>The authors also wrote down a model of a single ant, with two habits. An ant that has just grabbed the load knows the way out for about 11 seconds. After that, an ant that feels the load move tends to pull the same way. A group of simulated ants with those two habits solves the puzzle.</p>
+  <div class="reals">
+    <div class="col"><h3>Ants</h3>
+      <figure><div class="yt"><iframe src="https://www.youtube-nocookie.com/embed/wUw_NWk4rOA" title="One ant: from the real experiment (Feinerman lab)" loading="lazy" allow="encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe></div><figcaption><b>One ant.</b> A single ant tries the puzzle alone.</figcaption></figure>
+      <figure><div class="yt"><iframe src="https://www.youtube-nocookie.com/embed/ZNLtl6KdC34" title="A small group of ants: from the real experiment (Feinerman lab)" loading="lazy" allow="encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe></div><figcaption><b>A small group of ants.</b> A few ants carry the T together.</figcaption></figure>
+      <figure><div class="yt"><iframe src="https://www.youtube-nocookie.com/embed/x85O9tRgyeQ" title="A large group of ants: from the real experiment (Feinerman lab)" loading="lazy" allow="encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe></div><figcaption><b>A large group of ants.</b> Many ants carry it. Ant groups did better the larger they were.</figcaption></figure>
+    </div>
+    <div class="col"><h3>People</h3>
+      <figure><div class="yt"><iframe src="https://www.youtube-nocookie.com/embed/s7W-r8LNqfI" title="One person: from the real experiment (Feinerman lab)" loading="lazy" allow="encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe></div><figcaption><b>One person.</b> One person, using memory and a plan, did better than one ant.</figcaption></figure>
+      <figure><div class="yt"><iframe src="https://www.youtube-nocookie.com/embed/LZNdl6jOm0k" title="A large group of people: from the real experiment (Feinerman lab)" loading="lazy" allow="encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe></div><figcaption><b>A large group of people.</b> Twenty-six people carry a larger copy together.</figcaption></figure>
+    </div>
+  </div>
+  <p class="credit">Videos: Ofer Feinerman's lab, Weizmann Institute of Science, shown from the lab's own YouTube channel. From T. Dreyer, A. Haluts, A. Korman, N. Gov, E. Fonio and O. Feinerman, "Comparing cooperative geometric puzzle solving in ants versus humans", <i>PNAS</i> 122(1), e2414274121 (2025), <a href="https://doi.org/10.1073/pnas.2414274121" target="_blank" rel="noopener">doi.org/10.1073/pnas.2414274121 ↗</a>. They are the authors' work, not ours.</p>
+</div></section>
+
+<section class="panel" id="p2"><div class="inner">
+  <span class="eyebrow">The setup</span>
+  <h2>The same puzzle, on a Marcus board</h2>
+  <p>I rebuilt the puzzle as a simulation from the ants' version in the paper: the room, the two slits, the load and how it slides and turns when it is pulled. The load has 15 places where an agent can hold it. Thirty agents share those places, and one turn is one second.</p>
+  <div class="rules">
+    <div class="rule"><span class="n">1</span><span><b>Each place on the load is a card on a Marcus board.</b>
+      <small>An agent with nothing to do asks the board for a card. Nobody hands one out. An agent holds the load only where it took a card.</small></span></div>
+    <div class="rule"><span class="n">2</span><span><b>Each second, what an agent's grip feels is written on the board, and the agent reads it there.</b>
+      <small>It says which way the load is moving at that place, how hard it tugs, and, for an agent that has just arrived, which way the next opening lies.</small></span></div>
+    <div class="rule"><span class="n">3</span><span><b>The agent writes its answer on the board: pull in a direction, hold on, or let go.</b>
+      <small>Then the simulation moves the load one second and the next turn begins.</small></span></div>
+    <div class="rule"><span class="n">4</span><span><b>No agent can message another.</b>
+      <small>All any agent knows about the others comes through the load and the board.</small></span></div>
+  </div>
+  <p>This is everything an AI agent is told, in the version where it feels only its own grip. Each second, a message with the numbers its grip feels follows it.</p>
+  <div class="typed"><p>You are an ant. Together with other ants you are carrying a large, rigid, T-shaped piece of food back to your nest.</p><p>The food is in a walled arena. Between the food and the nest are two walls, each with one opening in its middle, and the food is wider than either opening is long, so it has to be turned and steered to get through.</p><p>You hold the food in your jaws at one place on its edge and stand outside it. You can pull the food toward yourself, in any direction up to 52 degrees either side of straight out from the food at your place. You can also hold on without pulling, or let go.</p><p>You cannot see, hear or talk to the other ants, and you cannot see the walls or the food as a whole. Each second you feel only this, at your own grip:<br>- which way the food is moving there, and how fast;<br>- how hard it tugs at you, measured in ant-pulls (one ant&#x27;s full pull is 1);<br>- if you have just grabbed on: which way the next opening is. Ants that have just arrived know this for about 11 seconds and then forget it.</p><p>Directions are in degrees counter-clockwise from straight out from the food at your place, as seen from above: 0 is straight out, 52 is as far one way as you can pull, -52 as far the other way.</p><p>Each second, choose what to do for the next second. Think briefly, in at most two short sentences, then end your answer with one line in exactly one of these forms:<br>ACTION: PULL &lt;degrees&gt;<br>ACTION: HOLD<br>ACTION: LET GO</p></div>
+  <p class="foot">These instructions were fixed before the counted runs and did not change during them. A result on this page is a result about these instructions as much as about any model.</p>
+</div></section>
+
+<section class="panel" id="p3"><div class="inner">
+  <div><div class="record-cap"><div class="rc-title">Exhibit A:<span class="rc-sub"> two colonies with no AI in them</span></div><div class="rc-meta">30 agents each · 10 runs · no model, no cost</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div></div>
+  <p>Before any AI could be judged, I needed to know what a colony with no intelligence does in the same setup. So the first agents are a few lines of code each. In one colony every agent plays the ant from the paper's model: a newcomer pulls toward the next opening, and after that it tends to pull the way it feels the load move. In the other, every agent rolls dice. It arrives and lets go just as often, but it pulls in a random direction and ignores both the way out and the motion.</p>
+  <figure><div class="anim" data-anim style="aspect-ratio:640/430"><iframe src="replay/rule.html" title="Replay: thirty agents following the real ants' habits" loading="lazy" scrolling="no"></iframe><div class="fallback">Thirty agents following the ants' habits carry the load out of the maze.</div></div><figcaption>A replay of a real run, not an animation of a rule: 30 agents following the real ants' habits (no AI). Seed 3. It ended out of the maze, after 526 turns.</figcaption><div class="key"><span><i style="background:#c27c1a"></i>just arrived, knows the way</span><span><i style="background:#9c2b25"></i>pulling</span><span><i style="background:#8f887a"></i>holding on</span><span><i style="background:rgba(138,90,22,.5)"></i>path of the load</span></div></figure>
+  <div class="vs"><div class="side l"><span class="tag">The ants' habits</span><span class="n">4 of 5</span><span class="lbl">runs got the load out within 900 seconds, in 200 to 595 turns.</span></div><div class="side r"><span class="tag">Pure chance</span><span class="n">0 of 5</span><span class="lbl">runs got the load out. In two of the five the load never reached the second room.</span></div></div>
+  <p><b>Chance almost never solves this puzzle, and the ants' two habits usually do.</b> Luck alone would split ten runs this unevenly about 1 time in 42. So an AI colony that solves is doing something, and the fair question is whether it does as well as the ants' habits.</p>
+</div></section>
+
+<section class="panel" id="p4"><div class="inner">
+  <div><div class="record-cap"><div class="rc-title">Exhibit B:<span class="rc-sub"> AI agents that feel only their own grip</span></div><div class="rc-meta">Claude Haiku 5.5, thinking off · 5 runs · $1.59</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div></div>
+  <p>Then I replaced each few lines of code with an AI model. Every second, each holding agent asks Claude Haiku 5.5, with its thinking turned off, what to do, given the instructions above and what its grip feels. It is not given the ants' habits.</p>
+  <figure><div class="anim" data-anim style="aspect-ratio:640/430"><iframe src="replay/grip.html" title="Replay: AI agents that feel only their grip" loading="lazy" scrolling="no"></iframe><div class="fallback">Thirty AI agents that feel only their grip carry the load out.</div></div><figcaption>A replay of a real run, not an animation of a rule: 30 AI agents asking Claude Haiku 5.5 with thinking off, each feeling only its own grip. Seed 5. It ended out of the maze, after 537 turns, $0.33 of model calls.</figcaption><div class="key"><span><i style="background:#c27c1a"></i>just arrived, knows the way</span><span><i style="background:#9c2b25"></i>pulling</span><span><i style="background:#8f887a"></i>holding on</span><span><i style="background:rgba(138,90,22,.5)"></i>path of the load</span></div></figure>
+  <div class="tally" role="img" aria-label="The ants&#x27; habits: 4 of 5 got the load out. Pure chance: 0 of 5 got the load out. AI, feeling its grip: 5 of 5 got the load out."><div class="trow"><span class="who">The ants' habits</span><span class="cells"><i class="ok" title="Seed 1: out in 200 turns"></i><i class="no" title="Seed 2: not out after 900 turns (turn limit)"></i><i class="ok" title="Seed 3: out in 526 turns"></i><i class="ok" title="Seed 4: out in 427 turns"></i><i class="ok" title="Seed 5: out in 595 turns"></i></span><span class="val">4 of 5</span><span class="note">no AI</span></div><div class="trow"><span class="who">Pure chance</span><span class="cells"><i class="no" title="Seed 1: not out after 900 turns (turn limit)"></i><i class="no" title="Seed 2: not out after 900 turns (turn limit)"></i><i class="no" title="Seed 3: not out after 900 turns (turn limit)"></i><i class="no" title="Seed 4: not out after 900 turns (turn limit)"></i><i class="no" title="Seed 5: not out after 900 turns (turn limit)"></i></span><span class="val">0 of 5</span><span class="note">no AI</span></div><div class="trow"><span class="who">AI, feeling its grip</span><span class="cells"><i class="ok" title="Seed 1: out in 614 turns"></i><i class="ok" title="Seed 2: out in 599 turns"></i><i class="ok" title="Seed 3: out in 250 turns"></i><i class="ok" title="Seed 4: out in 496 turns"></i><i class="ok" title="Seed 5: out in 537 turns"></i></span><span class="val">5 of 5</span><span class="note">Claude Haiku 5.5</span></div><div class="tkey" aria-hidden="true"><span><i class="ok"></i>got the load out</span><span><i class="no"></i>did not</span></div></div>
+  <p><b>The AI agents did as well as the ants' habits.</b> They got the load out in all five runs, at about the same speed: the middle AI run took 537 turns, and the middle rule run about 476. Against pure chance, luck would give a gap this big about 1 time in 252. Nobody gave them the ants' habits, and the board told them only what an ant could feel.</p>
+</div></section>
+
+<section class="panel" id="p5"><div class="inner">
+  <div><div class="record-cap"><div class="rc-title">Exhibit C:<span class="rc-sub"> let them see the whole load</span></div><div class="rc-meta">Claude Haiku 5.5, thinking off · 10 runs · $10.82</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div></div>
+  <p>An ant cannot see the load it carries. An AI agent can be shown it. So I gave each agent more to go on and changed nothing else. In one setting each agent also saw the whole load: where it was, which way it pointed and moved, and where every other agent held it and pulled. In another, each agent saw the whole room, the walls as well as the load.</p>
+  <figure><div class="anim" data-anim style="aspect-ratio:640/430"><iframe src="replay/load-stuck.html" title="Replay: AI agents that see the whole load" loading="lazy" scrolling="no"></iframe><div class="fallback">Thirty AI agents that see the whole load push it into the dead end and hold still there.</div></div><figcaption>A replay of a real run, not an animation of a rule: 30 AI agents asking Claude Haiku 5.5 with thinking off, each seeing the whole load. Seed 1. It ended stopped by its spending limit after 891 turns, $0.99 of model calls.</figcaption><div class="key"><span><i style="background:#c27c1a"></i>just arrived, knows the way</span><span><i style="background:#9c2b25"></i>pulling</span><span><i style="background:#8f887a"></i>holding on</span><span><i style="background:rgba(138,90,22,.5)"></i>path of the load</span></div></figure>
+  <div class="tally" role="img" aria-label="AI, feeling its grip: 5 of 5 got the load out. AI, seeing the load: 0 of 5 got the load out. AI, seeing the room: 1 of 5 got the load out."><div class="trow"><span class="who">AI, feeling its grip</span><span class="cells"><i class="ok" title="Seed 1: out in 614 turns"></i><i class="ok" title="Seed 2: out in 599 turns"></i><i class="ok" title="Seed 3: out in 250 turns"></i><i class="ok" title="Seed 4: out in 496 turns"></i><i class="ok" title="Seed 5: out in 537 turns"></i></span><span class="val">5 of 5</span><span class="note">from Exhibit B</span></div><div class="trow"><span class="who">AI, seeing the load</span><span class="cells"><i class="no" title="Seed 1: not out after 891 turns (spending limit)"></i><i class="no" title="Seed 2: not out after 829 turns (spending limit)"></i><i class="no" title="Seed 3: not out after 661 turns (spending limit)"></i><i class="no" title="Seed 4: not out after 620 turns (spending limit)"></i><i class="no" title="Seed 5: not out after 754 turns (spending limit)"></i></span><span class="val">0 of 5</span><span class="note">Claude Haiku 5.5</span></div><div class="trow"><span class="who">AI, seeing the room</span><span class="cells"><i class="no" title="Seed 1: not out after 668 turns (spending limit)"></i><i class="no" title="Seed 2: not out after 676 turns (spending limit)"></i><i class="no" title="Seed 3: not out after 806 turns (spending limit)"></i><i class="ok" title="Seed 4: out in 222 turns"></i><i class="no" title="Seed 5: not out after 812 turns (spending limit)"></i></span><span class="val">1 of 5</span><span class="note">Claude Haiku 5.5</span></div><div class="tkey" aria-hidden="true"><span><i class="ok"></i>got the load out</span><span><i class="no"></i>did not</span></div></div>
+  <p><b>More to see made the team worse.</b> Seeing the whole load, the colony got it out 0 times in 5. That is worse than the ants' habits, a gap luck would give about 1 time in 42, and no better than chance. Seeing the walls too, it got out one time in 5.</p>
+  <p>The record shows what went wrong. These colonies pushed the load into the dead end, a pocket beside the first slit that the T can enter but not pass through. Once it was there, the agents held still. In the dead end they chose to hold on 13,409 times in 19,063, and their reasons say why.</p>
+  <blockquote class="say"><p>"The load is nearly stationary and everyone is holding without pulling, so the group is stalled. I don't know where the opening is, and pulling blindly risks wedging the load, so I'll hold and wait for the others to move it."</p>
+    <footer>Claude Haiku 5.5 · an agent seeing the whole load, in the dead end</footer></blockquote>
+  <p>Every agent waited for another agent to move first, and for long stretches none did.</p>
+  <p class="foot">The colonies that did not solve were stopped by their spending limits, $1.00 for a colony seeing the load and $1.40 for one seeing the room, after 620 to 891 turns, so some might have got out with more time. To be fair to them I also judged every colony at turn 620, before any limit stopped one, and the comparison comes out the same.</p>
+</div></section>
+
+<section class="panel" id="p6"><div class="inner">
+  <div><div class="record-cap"><div class="rc-title">Exhibit D:<span class="rc-sub"> the dead end, asked again</span></div><div class="rc-meta">Haiku 5.5, Sonnet 5.5, Opus 5.5, Fable 5.2 · 60 jammed moments · $14.85</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div></div>
+  <p>Perhaps Haiku was simply not clever enough. To test that without paying for whole colonies, I took 60 real moments when an agent was stuck in the dead end, sent each one word for word to stronger models, three times each, and tested every answer in the simulation. Does the move draw the load back out of the pocket, or push it deeper?</p>
+  <figure><div class="stacks" role="img" aria-label="Out of 180 answers each. Haiku 5.5, thinking off: 29 drew it out, 117 made no difference, 34 pushed it deeper; Haiku 5.5, thinking on: 48 drew it out, 73 made no difference, 59 pushed it deeper; Sonnet 5.5, thinking off: 48 drew it out, 77 made no difference, 55 pushed it deeper; Sonnet 5.5, thinking on: 51 drew it out, 54 made no difference, 75 pushed it deeper; Opus 5.5: 41 drew it out, 39 made no difference, 100 pushed it deeper; Fable 5.2: 32 drew it out, 48 made no difference, 100 pushed it deeper."><div class="srow"><span class="who">Haiku 5.5, thinking off</span><span class="stack"><span class="seg out" style="width:16.11%">29</span><span class="seg same" style="width:65.00%">117</span><span class="seg in" style="width:18.89%">34</span></span></div><div class="srow"><span class="who">Haiku 5.5, thinking on</span><span class="stack"><span class="seg out" style="width:26.67%">48</span><span class="seg same" style="width:40.56%">73</span><span class="seg in" style="width:32.78%">59</span></span></div><div class="srow"><span class="who">Sonnet 5.5, thinking off</span><span class="stack"><span class="seg out" style="width:26.67%">48</span><span class="seg same" style="width:42.78%">77</span><span class="seg in" style="width:30.56%">55</span></span></div><div class="srow"><span class="who">Sonnet 5.5, thinking on</span><span class="stack"><span class="seg out" style="width:28.33%">51</span><span class="seg same" style="width:30.00%">54</span><span class="seg in" style="width:41.67%">75</span></span></div><div class="srow"><span class="who">Opus 5.5</span><span class="stack"><span class="seg out" style="width:22.78%">41</span><span class="seg same" style="width:21.67%">39</span><span class="seg in" style="width:55.56%">100</span></span></div><div class="srow"><span class="who">Fable 5.2</span><span class="stack"><span class="seg out" style="width:17.78%">32</span><span class="seg same" style="width:26.67%">48</span><span class="seg in" style="width:55.56%">100</span></span></div><div class="tkey" aria-hidden="true"><span><i class="out"></i>drew the load back out</span><span><i class="same"></i>no difference</span><span><i class="in"></i>pushed it deeper</span></div></div><figcaption>Each bar is 180 answers, 60 moments asked three times each, half with the whole load in view and half with the whole room. Each answer was tested for one second in the simulation against the agent simply holding on.</figcaption></figure>
+  <p><b>The strongest models pushed the load deeper.</b> Claude Opus 5.5 pushed it deeper in 100 of 180 answers and drew it out in 41. Claude Fable 5.2 pushed it deeper in 100 and drew it out in 32. Their reasons were alike: the nest is ahead, so pull toward it. From the dead end, ahead is deeper. The way out of this puzzle starts by backing away from the goal.</p>
+  <p>Thinking first changed how often an agent acted, not which way it went. Haiku with thinking off held still in most of these moments. Every other model pulled in most of them.</p>
+  <p class="foot">One second is a short horizon. A pull that drives the load deeper for a second might start a turn that frees it later, and this test cannot see that. All 60 moments came from Haiku colonies, so a stronger colony might not have jammed the same way.</p>
+</div></section>
+
+<section class="panel" id="p7"><div class="inner">
+  <div><div class="record-cap"><div class="rc-title">Exhibit E:<span class="rc-sub"> three agents that never wait</span></div><div class="rc-meta">Claude Haiku 5.5 and three rule agents · 12 runs · $11.84</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div></div>
+  <p>If the agents stall because each one waits for another to move first, then a few agents that never wait should get them going. So I put three of the rule agents from Exhibit A among 27 AI agents, and changed nothing in the AI's instructions. As a check, in other runs the same three agents only held on and never pulled.</p>
+  <div class="tally" role="img" aria-label="Three rule agents: 2 of 6 got the load out. Three that only hold: 0 of 6 got the load out. No extra agents: 1 of 10 got the load out."><div class="trow"><span class="who">Three rule agents</span><span class="cells"><i class="ok" title="Seed 1: out in 412 turns"></i><i class="no" title="Seed 2: not out after 540 turns (spending limit)"></i><i class="no" title="Seed 3: not out after 710 turns (spending limit)"></i><i class="ok" title="Seed 1: out in 164 turns"></i><i class="no" title="Seed 2: not out after 900 turns (turn limit)"></i><i class="no" title="Seed 3: not out after 825 turns (spending limit)"></i></span><span class="val">2 of 6</span><span class="note">pull by the ants' habits</span></div><div class="trow"><span class="who">Three that only hold</span><span class="cells"><i class="no" title="Seed 1: not out after 854 turns (spending limit)"></i><i class="no" title="Seed 2: not out after 656 turns (spending limit)"></i><i class="no" title="Seed 3: not out after 707 turns (spending limit)"></i><i class="no" title="Seed 1: not out after 884 turns (spending limit)"></i><i class="no" title="Seed 2: not out after 900 turns (turn limit)"></i><i class="no" title="Seed 3: not out after 830 turns (spending limit)"></i></span><span class="val">0 of 6</span><span class="note">the check</span></div><div class="trow"><span class="who">No extra agents</span><span class="cells"><i class="no" title="Seed 1: not out after 891 turns (spending limit)"></i><i class="no" title="Seed 2: not out after 829 turns (spending limit)"></i><i class="no" title="Seed 3: not out after 661 turns (spending limit)"></i><i class="no" title="Seed 4: not out after 620 turns (spending limit)"></i><i class="no" title="Seed 5: not out after 754 turns (spending limit)"></i><i class="no" title="Seed 1: not out after 668 turns (spending limit)"></i><i class="no" title="Seed 2: not out after 676 turns (spending limit)"></i><i class="no" title="Seed 3: not out after 806 turns (spending limit)"></i><i class="ok" title="Seed 4: out in 222 turns"></i><i class="no" title="Seed 5: not out after 812 turns (spending limit)"></i></span><span class="val">1 of 10</span><span class="note">from Exhibit C</span></div><div class="tkey" aria-hidden="true"><span><i class="ok"></i>got the load out</span><span><i class="no"></i>did not</span></div></div>
+  <p><b>It did not clearly help.</b> With three rule agents the colony got out two times in six, against none in six when they only held on. Luck alone gives a gap that size about 1 time in 4. When the load did leave the dead end, the rule agents were holding it no more often than the agents that never pulled, so the AI agents were not simply waiting for a push.</p>
+</div></section>
+
+<section class="panel" id="p8"><div class="inner">
+  <div><div class="record-cap"><div class="rc-title">Exhibit F:<span class="rc-sub"> let them think first</span></div><div class="rc-meta">Claude Haiku 5.5, thinking at high effort · 2 single runs · $4.86</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div></div>
+  <p>Every AI colony so far had its thinking turned off. Last, I ran one colony feeling only its grip and one seeing the whole load with Haiku thinking hard before every answer. These are single runs, so they are a first look and not a counted result.</p>
+  <figure><div class="anim" data-anim style="aspect-ratio:640/430"><iframe src="replay/think-load.html" title="Replay: thinking AI agents that see the whole load" loading="lazy" scrolling="no"></iframe><div class="fallback">Thirty thinking AI agents that see the whole load get it stuck in the second room, then carry it out.</div></div><figcaption>A replay of a real run, not an animation of a rule: 30 AI agents asking Claude Haiku 5.5 with thinking at high effort, each seeing the whole load. Seed 1. It ended out of the maze, after 819 turns, $4.41 of model calls.</figcaption><div class="key"><span><i style="background:#c27c1a"></i>just arrived, knows the way</span><span><i style="background:#9c2b25"></i>pulling</span><span><i style="background:#8f887a"></i>holding on</span><span><i style="background:rgba(138,90,22,.5)"></i>path of the load</span></div></figure>
+  <div class="leaders">
+    <div class="row"><span>Feeling its grip</span><span class="v ok">out in 217 turns · thinking off took 250 to 614</span></div>
+    <div class="row"><span>Seeing the whole load</span><span class="v ok">out in 819 turns · thinking off got out 0 times in 5</span></div>
+    
+  </div>
+  <p><b>Thinking made the agents act.</b> Feeling only its grip, a thinking agent pulled in 61 of every 100 answers, against 40 with thinking off. Seeing the whole load, it pulled in 38 against 22. Feeling only its grip, the thinking colony was faster than any colony with thinking off. Seeing the whole load, a colony got the load out for the first time, but only after 675 turns stuck in the second room, long past turn 620, where I judged the others.</p>
+  <p>One run of each cannot show that thinking is the reason. It does show that a colony seeing the whole load can get out.</p>
+  <p class="foot">Before the counted runs I made single trials with Claude Sonnet 5.5, thinking off, one in each setting. Feeling its grip it got out in 450 turns, and seeing the whole load in 290. Seeing the whole room it was still in the dead end when I stopped it after 897 turns and $25.87. The record page lists them.</p>
+</div></section>
+
+<section class="panel" id="p9"><div class="inner">
+  <span class="eyebrow">What this says about Marcus</span>
+  <h2>The board coordinated them, and what they saw decided the rest</h2>
+  <div class="rules">
+    <div class="rule"><span class="n">1</span><span><b>A shared board was enough to coordinate thirty AI agents on a physical task.</b>
+      <small>They never exchanged a message. Feeling only their grip through the board, they got the load out in every run, as well as agents following the real ants' habits.</small></span></div>
+    <div class="rule"><span class="n">2</span><span><b>What each agent can see decides what the team does.</b>
+      <small>Same model, same board, same puzzle. Feeling its grip, the colony got out 5 times in 5. Seeing the whole load, 0 times in 5. More information is not better by default. It depends on the work.</small></span></div>
+    <div class="rule"><span class="n">3</span><span><b>A team can stall while every member acts sensibly.</b>
+      <small>Each agent's choice to hold and wait was reasonable on its own. Thirty such choices left the load where it was. Nobody was in charge, and nobody broke the tie.</small></span></div>
+    <div class="rule"><span class="n">4</span><span><b>A stronger model was not the fix.</b>
+      <small>Asked the same jammed moments, the strongest models pulled hard toward the goal and drove the load deeper.</small></span></div>
+    <div class="rule"><span class="n">5</span><span><b>The board said why.</b>
+      <small>Every decision was a line on the board with its reason beside it. I did not have to guess what thirty agents were thinking when they stopped.</small></span></div>
+  </div>
+  <p>If you run AI agents as a team, test what each one can see. A view that makes each agent more careful can leave the whole team waiting.</p>
+</div></section>
+
+<section class="panel" id="p10"><div class="inner">
+  <span class="eyebrow">What this does not show</span>
+  <h2>The limits, plainly</h2>
+  <p><b>It is a simulation.</b> The room, the load and the physics are rebuilt from the paper's model, not filmed. My version of the puzzle is easier than the paper's, for reasons I have not yet found, so its rule agents solve it more often than the paper's ants would.</p>
+  <p><b>Five runs a setting finds only large differences.</b> The chances quoted on this page are not corrected for making several comparisons. The thinking runs and the Sonnet runs were made once each.</p>
+  <p><b>Money stopped the runs that did not solve.</b> Each colony had a spending limit, and the colonies that could see more spent theirs before turn 900. Judged at turn 620, before any limit stopped a run, the comparisons come out the same.</p>
+  <p><b>It is one set of instructions.</b> Different wording could change every AI result on this page.</p>
+  <p><b>The groups are small.</b> The paper's most striking result is about large groups of ants. I tried one large colony, 100 rule agents on a load with 120 places, and the board could not keep up. A turn that should take a second took 15 seconds at turn 40 and 101 seconds by turn 120, because the version of Marcus I used reads back every mark ever written each time an agent asks (<a href="https://github.com/painted-porch/marcus/issues/1028" target="_blank" rel="noopener">issue #1028</a>). AI colonies that large wait on that fix.</p>
+  <div class="cta">
+    <div class="links">
+      <a class="plink go" href="record.html">The record: every run and its cost →</a>
+      <a class="plink" href="../the-first-pellet/">The First Pellet →</a>
+      <a class="plink" href="../termites-dont-hold-meetings/">Termites Don't Hold Meetings →</a>
+      <a class="plink" href="https://github.com/painted-porch/marcus" target="_blank" rel="noopener">Marcus on GitHub ↗</a>
+    </div>
+    <p class="foot" style="margin-top:14px">The replays are drawn from each run's own record of every turn and are not animations of a rule. The models are Anthropic's Claude Haiku 5.5, Claude Sonnet 5.5, Claude Opus 5.5 and Claude Fable 5.2, called through the public API as shipped. Anthropic took no part in this work, and nothing here implies its endorsement. All the model calls behind this page cost $101.63 together. Contact: <a href="mailto:info@graylabs.ai">info@graylabs.ai</a>.</p>
+  </div>
+</div></section>
+
+</div>
+<script>
+(function(){
+  "use strict";
+  var panels = Array.prototype.slice.call(document.querySelectorAll(".panel"));
+  var dots = document.getElementById("dots");
+  panels.forEach(function(p, i){
+    var a = document.createElement("a");
+    a.href = "#" + p.id;
+    a.setAttribute("aria-label", "Section " + (i + 1));
+    dots.appendChild(a);
+  });
+  var links = Array.prototype.slice.call(dots.children);
+  var io = new IntersectionObserver(function(entries){
+    entries.forEach(function(entry){
+      if (!entry.isIntersecting) { return; }
+      var i = panels.indexOf(entry.target);
+      links.forEach(function(l, k){ l.classList.toggle("on", k === i); });
+    });
+  }, {threshold: 0.3});
+  panels.forEach(function(p){ io.observe(p); });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-anim]"), function(box){
+    var frame = box.querySelector("iframe");
+    if (!frame || !window.fetch) { return; }
+    fetch(frame.getAttribute("src"), {method: "HEAD"}).then(function(r){
+      if (!r.ok) { box.classList.add("missing"); }
+    }).catch(function(){ box.classList.add("missing"); });
+  });
+})();
+</script>
+<script data-goatcounter="https://graylabs.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+<script async defer src="https://buttons.github.io/buttons.js"></script>
+</body>
+</html>
