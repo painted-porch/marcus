@@ -75,7 +75,7 @@ A step that turns out bigger than three days while it is being done is split the
 | War game ("No Hand on the Table") | `painted-porch/no-hand-on-the-table` | unchanged, pins a kernel release |
 | Minecraft | `painted-porch/marcus-minecraft` | unchanged, last kernel import removed, pins a kernel release |
 | Software building | tangled through the kernel's `src/` | `painted-porch/marcus-software` (public) |
-| Website, marcus-ai.dev | `gh-pages` branch of the kernel repository | `painted-porch/marcus-site` |
+| Website, marcus-ai.dev | moved in #947 (was the `gh-pages` branch of the kernel repository, which is kept as history) | `painted-porch/marcus-site` (public) |
 | Toolkit | `painted-porch/marcus-toolkit`, on PyPI | unchanged, pins a kernel release instead of a commit |
 
 Experiment records stay outside every repository, in `~/marcus-experiments/`.
