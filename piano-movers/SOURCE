@@ -1,5 +1,5 @@
 piano-movers (local repository, not yet on GitHub)
-62fce8c850acc143151bd0077d34dd4f81c85b07
-built by site/build.py --publish and copied from site/piano-movers/, 2026-12-10T00:56Z
+9a15c7635df4cea6ce79fb2e96b648c1bf0715a7
+built by site/build.py --publish and copied from site/piano-movers/, 2026-12-10T05:41Z
 This directory is a copy. Edit site/ in that repository, rebuild with site/build.py --publish and copy again; do not edit here.
 The front-page card comes from site/front-page-card.html in that repository.

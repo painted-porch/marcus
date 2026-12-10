@@ -129,6 +129,7 @@
   @media (prefers-reduced-motion: reduce){ *{transition:none !important;} #scroller{scroll-behavior:auto;} }
 
 
+  .leaders .nw{white-space:nowrap;}
   .reals{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0 6px;align-items:start;}
   .reals .col{display:flex;flex-direction:column;gap:14px;}
   .reals h3{font-family:var(--mono);font-size:13px;font-weight:400;letter-spacing:.18em;text-transform:uppercase;color:var(--red);margin:0;}
@@ -281,15 +282,16 @@
 </div></section>
 
 <section class="panel" id="p8"><div class="inner">
-  <div><div class="record-cap"><div class="rc-title">Exhibit F:<span class="rc-sub"> let them think first</span></div><div class="rc-meta">Claude Haiku 5.5, thinking at high effort · 2 single runs · $4.86</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div></div>
-  <p>Every AI colony so far had its thinking turned off. Last, I ran one colony feeling only its grip and one seeing the whole load with Haiku thinking hard before every answer. These are single runs, so they are a first look and not a counted result.</p>
+  <div><div class="record-cap"><div class="rc-title">Exhibit F:<span class="rc-sub"> let them think first</span></div><div class="rc-meta">Claude Haiku 5.5, thinking at high effort · 3 single runs · $14.83</div></div><div class="record-rule" style="margin-top:9px"></div><div class="record-rule d"></div></div>
+  <p>Every AI colony so far had its thinking turned off. Last, I ran one colony of each kind with Haiku thinking hard before every answer. These are single runs, so they are a first look and not a counted result.</p>
   <figure><div class="anim" data-anim style="aspect-ratio:640/430"><iframe src="replay/think-load.html" title="Replay: thinking AI agents that see the whole load" loading="lazy" scrolling="no"></iframe><div class="fallback">Thirty thinking AI agents that see the whole load get it stuck in the second room, then carry it out.</div></div><figcaption>A replay of a real run, not an animation of a rule: 30 AI agents asking Claude Haiku 5.5 with thinking at high effort, each seeing the whole load. Seed 1. It ended out of the maze, after 819 turns, $4.41 of model calls.</figcaption><div class="key"><span><i style="background:#c27c1a"></i>just arrived, knows the way</span><span><i style="background:#9c2b25"></i>pulling</span><span><i style="background:#8f887a"></i>holding on</span><span><i style="background:rgba(138,90,22,.5)"></i>path of the load</span></div></figure>
   <div class="leaders">
-    <div class="row"><span>Feeling its grip</span><span class="v ok">out in 217 turns · thinking off took 250 to 614</span></div>
-    <div class="row"><span>Seeing the whole load</span><span class="v ok">out in 819 turns · thinking off got out 0 times in 5</span></div>
-    
+    <div class="row"><span>Feeling its grip</span><span class="v ok"><span class="nw">out in 217 turns</span> · <span class="nw">thinking off: 250 to 614</span></span></div>
+    <div class="row"><span>Seeing the whole load</span><span class="v ok"><span class="nw">out in 819 turns</span> · <span class="nw">thinking off: 0 of 5</span></span></div>
+    <div class="row"><span>Seeing the whole room</span><span class="v"><span class="nw">no money left at turn 842</span> · <span class="nw">thinking off: 1 of 5</span></span></div>
   </div>
-  <p><b>Thinking made the agents act.</b> Feeling only its grip, a thinking agent pulled in 61 of every 100 answers, against 40 with thinking off. Seeing the whole load, it pulled in 38 against 22. Feeling only its grip, the thinking colony was faster than any colony with thinking off. Seeing the whole load, a colony got the load out for the first time, but only after 675 turns stuck in the second room, long past turn 620, where I judged the others.</p>
+  <p><b>Thinking made the agents act.</b> Feeling only its grip, a thinking agent pulled in 61 of every 100 answers, against 40 with thinking off. Seeing the whole load, it pulled in 38 against 22. Seeing the whole room, 83 against 38. Feeling only its grip, the thinking colony was faster than any colony with thinking off. Seeing the whole load, a colony got the load out for the first time, but only after 675 turns stuck in the second room, long past turn 620, where I judged the others.</p>
+  <p>Seeing the whole room, the thinking colony took the load into the dead end at turn 3, and the load spent 839 turns there before the money ran out. Acting more helped only where the load could move.</p>
   <p>One run of each cannot show that thinking is the reason. It does show that a colony seeing the whole load can get out.</p>
   <p class="foot">Before the counted runs I made single trials with Claude Sonnet 5.5, thinking off, one in each setting. Feeling its grip it got out in 450 turns, and seeing the whole load in 290. Seeing the whole room it was still in the dead end when I stopped it after 897 turns and $25.87. The record page lists them.</p>
 </div></section>
@@ -319,7 +321,7 @@
   <p><b>Five runs a setting finds only large differences.</b> The chances quoted on this page are not corrected for making several comparisons. The thinking runs and the Sonnet runs were made once each.</p>
   <p><b>Money stopped the runs that did not solve.</b> Each colony had a spending limit, and the colonies that could see more spent theirs before turn 900. Judged at turn 620, before any limit stopped a run, the comparisons come out the same.</p>
   <p><b>It is one set of instructions.</b> Different wording could change every AI result on this page.</p>
-  <p><b>The groups are small.</b> The paper's most striking result is about large groups of ants. I tried one large colony, 100 rule agents on a load with 120 places, and the board could not keep up. A turn that should take a second took 15 seconds at turn 40 and 101 seconds by turn 120, because the version of Marcus I used reads back every mark ever written each time an agent asks (<a href="https://github.com/painted-porch/marcus/issues/1028" target="_blank" rel="noopener">issue #1028</a>). AI colonies that large wait on that fix.</p>
+  <p><b>The groups are small.</b> The paper's most striking result is about large groups of ants. I tried one large colony, 100 rule agents on a load with 120 places, and the board could not keep up. A turn that should take a second took about 5 seconds in its first 50 turns and about 276 seconds in turns 151 to 200, because the version of Marcus I used reads back every mark ever written each time an agent asks (<a href="https://github.com/painted-porch/marcus/issues/1028" target="_blank" rel="noopener">issue #1028</a>). AI colonies that large wait on that fix.</p>
   <div class="cta">
     <div class="links">
       <a class="plink go" href="record.html">The record: every run and its cost →</a>
@@ -327,7 +329,7 @@
       <a class="plink" href="../termites-dont-hold-meetings/">Termites Don't Hold Meetings →</a>
       <a class="plink" href="https://github.com/painted-porch/marcus" target="_blank" rel="noopener">Marcus on GitHub ↗</a>
     </div>
-    <p class="foot" style="margin-top:14px">The replays are drawn from each run's own record of every turn and are not animations of a rule. The models are Anthropic's Claude Haiku 5.5, Claude Sonnet 5.5, Claude Opus 5.5 and Claude Fable 5.2, called through the public API as shipped. Anthropic took no part in this work, and nothing here implies its endorsement. All the model calls behind this page cost $101.63 together. Contact: <a href="mailto:info@graylabs.ai">info@graylabs.ai</a>.</p>
+    <p class="foot" style="margin-top:14px">The replays are drawn from each run's own record of every turn and are not animations of a rule. The models are Anthropic's Claude Haiku 5.5, Claude Sonnet 5.5, Claude Opus 5.5 and Claude Fable 5.2, called through the public API as shipped. Anthropic took no part in this work, and nothing here implies its endorsement. All the model calls behind this page cost $111.61 together. Contact: <a href="mailto:info@graylabs.ai">info@graylabs.ai</a>.</p>
   </div>
 </div></section>
 
