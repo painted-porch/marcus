@@ -77,7 +77,7 @@ The full project rules are in [`CLAUDE.md`](../../CLAUDE.md) at the repository r
 | War game | `painted-porch/no-hand-on-the-table` (private) | `~/dev/no-hand-on-the-table` | Marcus-facing code is `plumbing/`; the copy in `~/marcus-experiments/` is a second clone, not the source |
 | Minecraft | `painted-porch/marcus-minecraft` (private), a fork of YC's harness | `~/marcus-experiments/minecraft-harness` | push to the `marcus-minecraft` remote, never `origin` (YC's); run `npx prettier --write` before every push |
 | Termite mound | `painted-porch/termite-mound` (private) | `~/dev/termite-mound` | its integration tests are its rehearsal; point `TERMITE_KERNEL_CHECKOUT` at a clean kernel checkout |
-| Website, marcus-ai.dev | `gh-pages` branch of `painted-porch/marcus` today; moving to its own repository (#947) | | `painted-porch/on-the-record` is a stale copy, not the source |
+| Website, marcus-ai.dev | `painted-porch/marcus-site` (public; moved out in #947) | `~/dev/marcus-site` | publish from that checkout, branch `gh-pages`; topic worktrees are worktrees of it; the kernel's own `gh-pages` branch is kept as history and serves nothing; `painted-porch/on-the-record` is a stale copy, not the source |
 | Software building | tangled through the kernel's `src/` today; moving to `painted-porch/marcus-software` (#924) | | |
 | Experiment records | none, by design | `~/marcus-experiments/<run>/` | durable; each run's `RESULTS.md` is its record |
 
