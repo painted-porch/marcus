@@ -37,7 +37,7 @@ Deleted: its eleven runners (`dev-tools/experiments/runners/numeric_*.py`), thei
 In the moved copy it seeds its board over MCP through `marcus-toolkit` and pins kernel release `v0.4.0`; its free rehearsal matched this repository's copy card for card on 256 cards (#955).
 The bounded retry is not rebuilt; that is parked as painted-porch/numeric-verifier#4.
 The kernel contract does not change.
-- `src/ttt2/`, a tic-tac-toe game that Marcus worker agents committed into this repository during an experiment on 2025-10-07, is deleted with its 249 tests (`tests/unit/ttt2/`, `tests/unit/moves/`, `tests/unit/input/`) (#948).
+- `src/ttt2/`, a tic-tac-toe game that Marcus worker agents committed into this repository during an experiment on 2025-10-07, is deleted with its tests (`tests/unit/ttt2/`, `tests/unit/moves/`, `tests/unit/input/`, `tests/unit/validation/`, `tests/integration/test_player_move_flow.py`: 265 unit tests and 4 integration tests) (#948).
 Nothing in the server, the `marcus` launcher, `dev-tools/` or `scripts/` imported it.
 The kernel contract does not change.
 
