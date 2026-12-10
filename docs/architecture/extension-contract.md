@@ -9,7 +9,7 @@ This document explains why the door between the two has its shape, what each pie
 The door itself, versioned, with every tool's arguments and reply, is specified in [`kernel-contract.md`](kernel-contract.md); where the two disagree, that document is right.
 
 It was written from the first cut, the AI-citation verifier (then `extensions/citation_verifier/` in this repository, since #943 its own repository, [painted-porch/citation-verifier](https://github.com/painted-porch/citation-verifier)), packaged on 2026-11-07 after Larry chose it as the first extension (ADR-0013 K11).
-The numerical-report verifier is next, once its owner rebases it off its unmerged branch.
+Two more have moved out since, each to its own private repository: the clinical review (`painted-porch/hospital`, #944) and the numerical-report verifier (`painted-porch/numeric-verifier`, #945).
 The software-building extension is the large cut this contract is meant to constrain.
 
 ## Glossary

@@ -168,7 +168,9 @@ The kernel only ever sees the `task_type` string on the board and the `evidence`
 ### Why this matters: a documented counter-example
 
 The numerical-report verifier's own proof-of-concept did **not** follow this model, because K2's registration did not exist yet when it was built.
-Its code imports a verification function by name directly into the kernel's own source tree and calls it unconditionally for every task matching the kernel's hardcoded task-type list — with no project scoping at all, so a second such extension on the same server would collide with it.
+Its code imported a verification function by name directly into the kernel's own source tree and called it unconditionally for every task matching the kernel's hardcoded task-type list — with no project scoping at all, so a second such extension on the same server would have collided with it.
+That hook was never merged, and its branch was retired in #956.
+The verifier that moved to `painted-porch/numeric-verifier` follows this model instead: it declares its card types when it seeds its project over MCP, and imports no kernel code.
 This is exactly the failure mode K2 exists to close.
 If you find yourself writing an `import` of your own verification code into anything under `src/marcus_mcp/`, stop — that is the sign you need a registration, not a shortcut around one.
 
@@ -210,4 +212,4 @@ This is enforced at the point the kernel decides what to offer (`filter_eligible
 - `CLAUDE.md`'s `MULTIAGENCY_PROCLAMATION` section — the Three Agent Invariants in full
 - #818 — the issue this guide answers
 - The AI-citation verifier ([painted-porch/citation-verifier](https://github.com/painted-porch/citation-verifier): `citation_verifier/runner.py`, `citation_verifier/worker_common.py`), this guide's worked example
-- The numerical-report verifier's proof-of-concept — this guide's counter-example of what registration replaces
+- The numerical-report verifier's proof-of-concept — this guide's counter-example of what registration replaces; its rebuilt form, `painted-porch/numeric-verifier` (private), is the same verifier done the registered way
