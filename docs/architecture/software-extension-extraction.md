@@ -629,6 +629,7 @@ Package by package:
 | `src/cli/` | Kernel and dead | `approvals.py` is the human approval CLI (a kernel client); `analyze_task_redundancy.py` is referenced nowhere. |
 | `src/config/` | Mostly kernel | `decomposer_config.py`, `outcome_coverage_config.py` and `hybrid_inference_config.py` are decomposer settings; `marcus_config.py` is mixed only through its `HybridInferenceSettings` section. |
 | `src/core/` | Mostly kernel; 5 software, 5 mixed, 5 dead | `phase_dependency_enforcer.py`, `task_classification.py`, `task_graph_validator.py`, `code_analyzer.py` and `ai_powered_task_assignment.py` are software; `context.py` and `assignment_lease.py` are mixed (below). |
+| `src/cost_tracking/` | Kernel, with two software modules | Classified in §4: the transport is kernel, `worker_ingester.py` and `worker_intent.py` move with step 1.1 (#958). |
 | `src/detection/` | Software building | Picks a "mode" from PRD keywords and scores design/development/testing phases; its result is only logged as a warning (`nlp_tools.py:416-417`). |
 | `src/enhancements/` | Dead | `configurable_pm_agent.py` imports `src.legacy.marcus_mvp`, which does not exist, so it cannot even be imported. |
 | `src/integrations/` | Kernel and software, two mixed | Providers, the factory, `kanban_interface` and `seeded_tasks` are kernel; ten decomposer and verification helpers are software; `nlp_tools.py` and `ai_analysis_engine.py` are mixed. |
