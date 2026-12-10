@@ -8,6 +8,8 @@ First written 2026-11-06 against `develop` (issue #862).
 Revised 2026-11-14 against `develop` at `b33dad5f`, after Lawrence Gray decided on 2026-11-13 that software-building verification becomes a `verify` card owned by a verifier agent rather than an in-process gate behind a shim (Program board item `PVTI_lADODj3MGM4BqP6DzhIeyPo`).
 That decision removes this document's one unbuilt prerequisite and changes the sizing and the order; §2 carries the new basis and §3 follows it.
 Every line range in §5 was regenerated from the file's own syntax tree on this pass, and every reference cited in the revised sections was re-read on `b33dad5f`.
+Extended 2026-12-10 against `develop` at `1043b638` (issue #948): §8 classifies every `src/` package and top-level folder the first two passes did not cover, and finds that the decomposer is several times larger than §1 counted.
+§8 prices that and the kernel couplings it found; the table below is unchanged until Lawrence Gray decides where the new steps go.
 
 ## Summary
 
@@ -587,6 +589,195 @@ The draft said the merge could simply move to the verify card's close; the evide
 The draft left the verifier's rejection path unordered; closing a card releases its holder (`task.py:8475`) and `request_task_redo` refuses a caller holding nothing, so the order is now stated explicitly (§2).
 The draft did not say what re-checks repaired work, and its first answer to that was wrong too: it recommended a successor verify card, which cannot inherit the original's downstream edges because the seeded path is add-only, so downstream work would start on top of rejected work.
 The protocol now keeps one stable gating card and names the kernel change that makes it work, which is the status half of #803.
+
+## 8. Every other package and folder (#948)
+
+Sections 1 to 5 inventoried seven concerns and every function of `task.py`.
+They did not cover the rest of `src/`, or the folders at the top of the repository, so "the kernel repository holds only kernel code" could not be checked.
+This section closes that gap.
+The evidence, one line per module and per folder, is in `docs/architecture/src-classification.md`; this section is the summary and what it changes.
+
+### How it was done
+
+An import graph was built with Python's own parser, so imports inside functions count, along with string references such as `patch("src.x.y")`.
+`src/` and the `marcus` launcher contain no dynamic imports, so the graph is complete.
+From the real entry points (the `marcus` launcher and the three server mains) it gives, for every module, whether the server can reach it and the shortest chain of imports that does.
+Every module was then read and put in one of four buckets against ADR-0013 K1, "the kernel owns the board and nothing that presumes a domain", judged from the code and never from the name.
+**Kernel** is what every project needs whatever its domain.
+**Software building** presumes the job is building software, and moves to `painted-porch/marcus-software`.
+**Mixed** holds both, and the evidence names which parts are which.
+**Dead** is reached by nothing live: not the server, not the launcher, not a script anyone runs; a module's own tests do not make it live.
+Every claim that turns a verdict into a defect or a deletion below was re-checked against the code.
+
+### The result
+
+Over the 207 `src/` modules not already classified in §1 to §5 (112,343 lines):
+
+| Verdict | Modules | Lines | Share of lines |
+| --- | --- | --- | --- |
+| Kernel | 95 | 45,501 | 40% |
+| Software building | 45 | 26,644 | 24% |
+| Mixed | 18 | 19,961 | 18% |
+| Dead | 49 | 20,237 | 18% |
+
+Package by package:
+
+| Package | Verdict | Evidence, in one line |
+| --- | --- | --- |
+| `src/ai/` (outside `validation/`) | Software building, with dead parts | The PRD parser (`advanced/prd/advanced_parser.py`, 5,443 lines) and the provider layer serve only decomposition, spec coverage and validation; `core/`, `decisions/`, `enrichment/`, `learning/` are never constructed. |
+| `src/analysis/` | Kernel (3 modules), the rest dead | `aggregator.py` and `query_api.py` are the read path behind `query_project_history`; the other 9 modules' only user is a CLI last changed 2026-03-09. |
+| `src/cli/` | Kernel and dead | `approvals.py` is the human approval CLI (a kernel client); `analyze_task_redundancy.py` is referenced nowhere. |
+| `src/config/` | Mostly kernel | `decomposer_config.py`, `outcome_coverage_config.py` and `hybrid_inference_config.py` are decomposer settings; `marcus_config.py` is mixed only through its `HybridInferenceSettings` section. |
+| `src/core/` | Mostly kernel; 5 software, 5 mixed, 5 dead | `phase_dependency_enforcer.py`, `task_classification.py`, `task_graph_validator.py`, `code_analyzer.py` and `ai_powered_task_assignment.py` are software; `context.py` and `assignment_lease.py` are mixed (below). |
+| `src/detection/` | Software building | Picks a "mode" from PRD keywords and scores design/development/testing phases; its result is only logged as a warning (`nlp_tools.py:416-417`). |
+| `src/enhancements/` | Dead | `configurable_pm_agent.py` imports `src.legacy.marcus_mvp`, which does not exist, so it cannot even be imported. |
+| `src/integrations/` | Kernel and software, two mixed | Providers, the factory, `kanban_interface` and `seeded_tasks` are kernel; ten decomposer and verification helpers are software; `nlp_tools.py` and `ai_analysis_engine.py` are mixed. |
+| `src/intelligence/` | Mixed | `DependencyGraph` (`dependency_inferer.py:63`) is the kernel's; the regex and Claude dependency inference around it presume the design-implement-test-deploy order. |
+| `src/learning/` | Dead | Constructed only when the provider is Planka (`server.py:194`), and its one working method runs from a monitoring loop nothing starts. |
+| `src/logging/` | Kernel | Logging infrastructure with no domain content. |
+| `src/marcus_mcp/` (outside `tools/task.py`, `tools/nlp.py`) | Mostly kernel | Six of `coordinator/`'s modules (5,107 of its 8,908 lines) are the decomposer and a verification check; `tools/code_metrics.py` is Track C; `client.py`, `client_manager.py` and `dual_transport_server.py` are dead. |
+| `src/modes/` | Dead, with two software modules | The creator/enricher/adaptive "modes" design was abandoned; `basic_adaptive.py` is constructed in two places and none of its methods is ever called. |
+| `src/monitoring/` | Kernel and mixed | `assignment_monitor.py` is kernel; `project_monitor.py` is built only under Planka and its monitoring loop has no caller. |
+| `src/orchestration/` | Dead | Its only importer is the dead `modes` registry. |
+| `src/quality/` | Software building | Grades a project from GitHub commits and test coverage; reached only through the monitoring loop nothing starts. |
+| `src/reports/` | Dead | Report templates that nothing renders. |
+| `src/telemetry/` | Kernel (`events.py` mixed) | Product analytics with no domain content apart from a few software event types. |
+| `src/ttt2/` | Dead | A tic-tac-toe game Marcus agents committed during an experiment on 2025-10-07; its tests are in `tests/unit/ttt2/`, `tests/unit/moves/` and `tests/unit/input/`. |
+| `src/utils/` | Kernel and software | `json_parser.py` is kernel; `structured_llm.py` serves only the planner. |
+| `src/visualization/` | Kernel, two dead | `board_renderer`, `live_board` and `board_simulator` back `marcus board` in the launcher; `stall_dashboard` and `causal_analyzer` are used only by one dev-tools script. |
+| `src/worker/` | Kernel | `inspector.py` is an MCP client that behaves like an agent; 15 dev-tools scripts and `cli/approvals.py` use it, and the server does not. |
+| `src/workflow/` | Dead | An empty package. |
+
+The top-level folders:
+
+| Folder | Verdict | Evidence, in one line |
+| --- | --- | --- |
+| `dev-tools/` | Mixed | `experiments/` is the software runner behind the `/marcus` skill, apart from the kernel release rehearsal; `diagnostics/`, `examples/` and `utilities/` each split between kernel board tools, software tools and dead one-offs. |
+| `skills/` | Software building | `skills/marcus` writes a PRD for the decomposer and runs agents in git worktrees whose work is merged to `main`, which is K1's "runner that puts workers on a machine"; `skills/epictetus` grades code. |
+| `scripts/` | Kernel and dead | `bump-version.sh`, `validate_build.sh`, `monitor_false_positives.py` and `backfill_run_close_state.py` are repository tooling; the other five are one-off scripts referenced nowhere. |
+| `prompts/` | Mixed | `Agent_prompt.md` is the worker contract; its checkpoint, git-workflow and commit sections are software duty text. |
+| `assets/` | Kernel | The dashboard demo video the README links. |
+| `config/` | Dead | Nothing loads it, and its `mcp.json` launches `marcus_mcp_server.py`, which no longer exists. |
+| `demo/` | Dead | Talk material; one stale link from `LOCAL_DEVELOPMENT.md`. |
+| `examples/` | Dead | Referenced nowhere since 2025-11-08. |
+| `experiments/` | Dead | A snake-game prompt nothing runs; one link from `LOCAL_DEVELOPMENT.md`. |
+| `implementation/` | Dead | The output of an agent run (a browser game) committed by accident. |
+
+**Two corrections to #948's own text.**
+`src/visualization/` is not imported by nothing: the `marcus` launcher imports three of its modules for `marcus board`.
+`src/worker/` (926 lines) is also unreached by the server and was missing from the issue's list.
+
+### What this changes for Track C: the decomposer is several times larger than §1 counted
+
+§1 sized decomposition at 8 to 12 days over three files of about 3,900 lines (`tools/nlp.py`, `nlp_base.py`, `nlp_task_utils.py`).
+The decomposer the server actually runs also includes, none of it named in §1 to §5:
+
+| Part | Lines |
+| --- | --- |
+| The software half of `src/integrations/nlp_tools.py` (contract-first decomposition, shared-foundation synthesis, feature adding, design phase, scaffold) | about 4,000 of 4,919 |
+| `src/ai/advanced/prd/` (the PRD parser and outcome extractor) | 5,868 |
+| `src/marcus_mcp/coordinator/` decomposer chain (`decomposer`, `dependency_wiring`, `graph_augmentation`, `outcome_coverage` and its augmenter, `spec_coverage_augmenter`) | 5,018 |
+| `src/integrations/` decomposer helpers (`composition_synthesis`, `contract_validation`, `documentation_tasks`, `adaptive_documentation`, `integration_verification`, `spec_coverage`, `enhanced_task_classifier`) | 3,367 |
+| The LLM provider layer it calls (`src/ai/providers/`, `src/utils/structured_llm.py`) | 3,532 |
+| `src/core/` lifecycle and graph rules (`phase_dependency_enforcer`, `task_classification`, `task_graph_validator`), `src/intelligence/dependency_inferer_hybrid.py`, three `src/config/` settings modules | 2,285 |
+
+That is about 24,000 lines against the 3,900 §1 priced.
+Most of it imports only itself and kernel models, so it can travel as one unit with step 7.5 (#992); the cost is in the places the kernel calls into it, which follow.
+
+**Kernel code that calls software-building code, beyond what §1 to §6 already list.**
+Each of these has to be cut before the decomposer can leave, and each is the same kind of work §5's tangled functions are.
+
+1. **The kernel's seed path runs through the decomposer's class.**
+   `create_tasks` (a contract tool) builds `NaturalLanguageProjectCreator` and calls its `create_tasks_on_board` (`tools/nlp.py:2096-2135`), and a seeded `create_project` runs all of `create_project_from_description` (`tools/nlp.py:1323`, `1435`), which skips decomposition with early returns.
+   So `nlp_tools.py` cannot leave as a file: its kernel half (board-scope setup, the planning record, the About card, the seed branch) has to be lifted into kernel code first.
+2. **Software dependency inference runs on every `request_next_task`.**
+   `core/context.py` (about 600 of its 1,437 lines) infers dependencies and expected interfaces from API, schema and frontend keywords, called from `tools/task.py:4039`, and with hybrid inference on it makes Claude calls through `dependency_inferer_hybrid.py`.
+3. **The kernel's refresh loop plans dependencies with an LLM.**
+   `server.py:1634-1663` calls `wire_cross_parent_dependencies` from `refresh_project_state`.
+4. **The lease-expiry loop assumes git.**
+   `core/assignment_lease.py` runs `git status` inside the lease loop and writes git pickup commands into every recovery handoff; `has_commit_based_recovery` defaults to `True` (`core/project_registry.py:98`), so the kernel assumes a repository unless a project opts out.
+5. **The claim rule special-cases a software label.**
+   `deps_allow_claim` (`core/task_claimability.py:55`) treats `type:integration` specially, and the drain verdict (`coordinator/drain.py`) and the gridlock detector share it, so a door-visible kernel signal carries a software-verification rule.
+6. **Two contract tools carry software content.**
+   `get_task_context` delivers the `pre_fork_synthesis` foundation contract and "your code" guidance (`tools/context.py:759`, `799`).
+   `log_artifact`'s filesystem mode writes to fixed `docs/` paths and refuses to overwrite git-tracked files (`tools/attachment.py:21`); §6 named `log_artifact` and left it unscoped.
+7. **The kernel's `Task` carries software-shaped fields.**
+   `responsibility`, `output_paths`, `validation_spec`, `provides`/`requires`, and `task_type` defaulting to `"implement"` (`core/models.py`) exist for the decomposer and the gates.
+8. **The kernel needs one class from `src/intelligence/`.**
+   `DependencyGraph` (`intelligence/dependency_inferer.py:63`) is kernel and must move into kernel code before the package can leave.
+
+**Where each finding lands.**
+Several extend a step that already exists, so no new step is needed for them:
+
+| Finding | Carried by |
+| --- | --- |
+| The decomposer closure above moves as one unit | step 7.5, #992 |
+| `ai_analysis_engine.generate_task_instructions` (TDD duty text in every reply) and `prompts/Agent_prompt.md`'s git sections | steps 8b.2 and 8b.3, #995 and #996 |
+| `context.py`'s inference in the `request_next_task` reply (coupling 2) | step 8b.3, #996 |
+| `ai_powered_task_assignment.py` and `modes/adaptive/basic_adaptive.py` | step 8b.4, #997 |
+| `code_analyzer.py`, `github_mcp_interface.py`, `tools/code_metrics.py`, `quality/project_quality_assessor.py` | step 8b.1, #994 |
+| The lease loop's git probe and handoff commands (coupling 4) | step 4.5, #972 |
+| `server.py` clearing the validation retry during lease recovery | step 5.4, #976 |
+| `dev-tools/experiments/`, `skills/marcus`, `skills/epictetus`, the software scripts in `dev-tools/examples/`, `diagnostics/` and `utilities/` | step 9.3, #1002 |
+
+Couplings 1, 3, 5, 6, 7 and 8 have no step.
+They are new work for Track C, and where they go in the program's single sequence is Lawrence Gray's decision.
+
+**The price, on §1's assumptions.**
+These are estimates of the same kind as the Summary's, not measurements.
+
+| Work | Engineer-days |
+| --- | --- |
+| Moving the decomposer closure with step 7.5 (tests move with it; imports rewritten) | 4-7 |
+| Coupling 2 inside step 8b.3, coupling 4 inside step 4.5, and the smaller additions to 8b.1 and 8b.4 | 4-6 |
+| Coupling 1: a kernel seed path that does not build the decomposer's creator | 2-3 |
+| Coupling 3: dependency planning out of the refresh loop | 1 |
+| Coupling 5: the `type:integration` claim rule, with a contract version bump for the drain signal | 1-2 |
+| Coupling 6: `get_task_context` and `log_artifact` lose their software content (contract change) | 2-3 |
+| Coupling 7: software fields off the kernel `Task`, carried in the seed spec's `inputs` instead | 2-3 |
+| Coupling 8: `DependencyGraph` into kernel code | 0.5-1 |
+| **Added to Track C** | **16.5-26** |
+
+On top of the Summary's 42-65, that is about 58-91 engineer-days for the whole extraction.
+
+**Step 9.4 (#1003) is priced at under one day, so it needs no further split.**
+After the carriers above, what is left for 9.4 is `quality/board_quality_validator.py`, the software half of `monitoring/project_monitor.py`, `src/detection/` and `modes/enricher/basic_enricher.py`.
+None of them changes anything a user sees: the first two never run, and the last two only log a warning or are never called.
+The recommendation is to delete them rather than move them, in this order: `detection/` (its result is only logged), then `basic_enricher`, then the monitoring and quality pair together, since one is reached only through the other.
+
+### Dead code, and the pull requests that delete it
+
+Each deletion is its own small pull request, with the evidence that nothing uses it.
+A module that is imported on a live path but never runs is deleted together with the lines that import it.
+
+| Pull request | What it deletes | Lines |
+| --- | --- | --- |
+| 1 | `src/ttt2/` and its tests in `tests/unit/ttt2/`, `tests/unit/moves/`, `tests/unit/input/` | 1,241 |
+| 2 | The abandoned modes design: `src/modes/` (creator, enricher apart from `basic_enricher`), `src/orchestration/`, `src/enhancements/` | about 5,400 |
+| 3 | `src/core/`'s five: `adaptive_dependencies`, `error_strategies`, `memory_advanced`, `models/task_execution_order`, `workspace`; with them the `memory.use_v2_predictions` branch in `server.py:362-363`, which imports a module that does not exist and crashes startup when the flag is on | 2,822 |
+| 4 | `src/ai/`'s never-built engines (`core/`, `decisions/`, `enrichment/`, `learning/`, `providers/protocols.py`), `src/intelligence/`'s `intelligent_task_generator` and `prd_parser`, and `src/learning/` with its Planka-only construction in `server.py` | about 5,600 |
+| 5 | `src/marcus_mcp/client.py`, `client_manager.py`, `dual_transport_server.py`, and `src/integrations/providers/planka_kanban.py` | 1,363 |
+| 6 | `src/visualization/stall_dashboard.py`, `causal_analyzer.py` and their one script, `dev-tools/diagnostics/analyze_stall.py` | 730 and the script |
+| 7 | Root folders `config/`, `examples/`, `experiments/`, `implementation/`; `src/reports/`, `src/workflow/`; the dead scripts in `scripts/` and `dev-tools/`; and the stale pointers to them (mypy overrides for `examples.multi_agent_demo` in `pyproject.toml`, three docs pages pointing at moved examples, `config_marcus.anthropic.json`, which is byte-identical to `config_marcus.example.json`) | about 7,500 |
+
+Four candidates are held for a decision rather than deleted: `demo/` (talk material), `src/cli/analyze_task_redundancy.py` with the `src/analysis/` modules only it uses, `src/marcus_mcp/agent_server.py` (deliberately kept in step with the tool list in #712 and #800, but nothing launches it), and `scripts/backfill_run_close_state.py` (a comment calls it periodic; nothing schedules it).
+
+### Defects found on the way
+
+These are not classification questions; they were found because the classification had to read every module.
+
+- **Thirteen registered tools fail on every call.**
+  `tools/predictions.py` (`predict_completion_time`, `predict_task_outcome`, `predict_blockage_probability`, `predict_cascade_effects`, `get_task_assignment_score`), `tools/analytics.py` (`get_system_metrics`, `get_agent_metrics`, `get_project_metrics`, `get_task_metrics`) and `tools/code_metrics.py` (the four `get_code_*` tools) read `state.current_project`, `state._project_contexts`, `state.get_project_context` or `state.get_current_project_context`.
+  None of the four exists on `MarcusServer`, which has no `__getattr__`, and git history shows none ever did; a live call returns an `AttributeError`.
+  Their tests replace the server with a stand-in object, so they pass.
+  Repairing or deleting the nine operator tools is a decision; the four `get_code_*` tools leave with step 8b.1 either way.
+- **The AI part of task ranking never runs.**
+  `ai_powered_task_assignment.py` checks the server's AI engine for `check_deployment_safety`, `analyze_task_assignment` and `predict_task_impact`; no class in `src/` defines any of them, so every task gets the fallback score of 0.5 and the ranking is decided by skill, priority and the dependency score alone.
+  Step 8b.4 (#997) removes this ranking anyway, so removing it changes no offer.
+- **The development guidelines point at a dead module.**
+  The repository's `CLAUDE.md` tells developers to use `with_retry`, `with_circuit_breaker` and `with_fallback` from `src/core/error_strategies.py`, which nothing imports; every retry in use comes from `src/core/resilience.py`.
+- **A subtask helper bypasses the board interface.**
+  `coordinator/subtask_assignment.py`'s `_mark_checklist_item_complete` starts a Planka server from a hard-coded path in one person's home directory, outside every provider.
 
 ## Related
 
