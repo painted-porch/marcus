@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.2.3**
+**Contract version: 2.2.4**
 
 ## What this is, briefly
 
@@ -23,6 +23,7 @@ Version 2.2.0 (issue #941) removes the kernel's built-in task-type names: every 
 Version 2.2.1 (issue #942) writes down where `add_project` finds a SQLite board named by a relative `db_path`: in the data directory, where the board itself opens it (section 3).
 Version 2.2.2 (issue #943) changes wording only: the worked example of a task-type declaration now names the citation verifier's own repository, `painted-porch/citation-verifier`, where it moved.
 Version 2.2.3 (issue #948) changes wording only: section 3.2 no longer lists nine operator tools, outside the door, that were deleted because every call to them failed.
+Version 2.2.4 (issue #1087) writes down that a card has one holder at a time (section 6) and makes the kernel keep it when agents' calls overlap: a card is confirmed with the board at the moment it is handed out.
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -83,6 +84,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.2.4 | #1087 | PATCH. The kernel now keeps "one holder at a time" (section 6, written down in this version) when agents' calls overlap. `request_next_task` chose a card from a reading of the board that other agents' calls could outrun, so a card another agent had been given and had finished in the meantime could be offered again: with ten agents calling with no pause, 18 to 99 of 337 cards were offered to two, three or four agents. Before a card is handed out, the board is now asked for that card again. No tool, argument or reply changes. |
 | 2.2.3 | #948 | PATCH. Wording only. Section 3.2 no longer lists nine operator tools (`predict_completion_time`, `predict_task_outcome`, `predict_blockage_probability`, `predict_cascade_effects`, `get_task_assignment_score`, `get_system_metrics`, `get_agent_metrics`, `get_project_metrics`, `get_task_metrics`), and the operator count in section 3 is 21, not 30. They were outside the door, every call to them failed, and they are deleted. No contract tool, argument, reply or rule changed. |
 | 2.2.2 | #943 | PATCH. Wording only. The worked example of a task-type declaration (section 5) names the citation verifier at its own repository, `painted-porch/citation-verifier`, instead of the path it left in this one. No tool, argument, reply or rule changed. |
 | 2.2.1 | #942 | PATCH. `add_project` resolves a relative `db_path` against the server's data directory, the rule the SQLite board itself opens a relative path by; it resolved it against the server's working directory, so it could register a different, empty file than the board the extension had written, and refuse the same board named both ways as two boards. An absolute `db_path` is unchanged. Found by Codex on the first release's merge (PR #1041). |
@@ -619,6 +621,11 @@ An approval card is offered only to an agent registered with `principal: "human"
 **Dependencies.**
 A card is offered only when every card it depends on is done.
 A declined or blocked dependency keeps it unclaimable, except for a best-effort integration card.
+
+**One holder at a time.**
+A card is offered only while the board says it is to do.
+A card an agent holds is not offered to another agent, and a card that is done is not offered again unless it is sent back with `request_task_redo`.
+The kernel asks the board for the card again at the moment it hands it out, so this holds however many agents ask at once.
 
 **Leases and fencing.**
 A claim is a lease that expires when the holder goes silent; the card is then offered again with a higher `lease_epoch`.

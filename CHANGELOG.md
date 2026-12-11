@@ -58,6 +58,13 @@ On a project that declares phase order, the gate scanned every card on the board
 The board is now grouped by feature label once per call, and each card's questions are answered from that record.
 On a 999-card board of three-card features, one pull's search took 503 ms and now takes 17 ms; at 201 cards, 24 ms and now 3.6 ms.
 The cards the gate lets through, and the hold reason it records, are the same: 3,000 random boards gave identical output before and after.
+- A card is no longer handed to more than one agent when agents call at once (#1087, part 4 of #1026; kernel contract 2.2.4).
+A pull chose its card from a reading of the board that other agents' calls could outrun: a card another agent had been given and had finished in the meantime was held by nobody, still looked to do in the reading, and was handed out again.
+With ten agents calling with no pause on a 337-card board, 18 to 99 cards were handed to two, three or four agents, and most of them were closed twice.
+The fault is old. Kernel 0.4.1 and earlier have it and do not show it, because a close there takes longer than the gap the fault needs; #1085 made closes fast and so made it show.
+Before a card is handed out, the board is now asked for that one card again. A card it does not confirm is corrected in the server's reading, and the search runs again.
+The contract now states the rule, "one holder at a time" (section 6), and the contract suite runs ten agents at once against a real server to hold the kernel to it.
+The server-wide assignment lock stays as it is: with the lock removed entirely the server answered the same number of calls a second, so narrowing it would buy nothing.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.
