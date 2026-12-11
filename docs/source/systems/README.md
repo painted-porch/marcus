@@ -143,9 +143,6 @@ Dynamic service discovery and health management.
 
 ## ⚙️ **Operations Systems**
 
-### **[22 - Operational Modes](operations/22-operational-modes.md)**
-Different operation modes (development, staging, production) with appropriate configurations.
-
 ### **[28 - Configuration Management](infrastructure/28-configuration-management.md)**
 Dynamic configuration system with environment-based overrides.
 

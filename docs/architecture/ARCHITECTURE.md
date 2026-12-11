@@ -167,16 +167,13 @@ src/ai/
 - Token tracking and cost monitoring
 - Fallback strategies for API failures
 
-### 2.5 **Orchestration & Workflow** (`src/orchestration/`, `src/workflow/`)
+### 2.5 **Workflow** (`src/workflow/`)
 
 Coordinates multi-step processes and task execution.
 
 ```
 src/workflow/
 └── project_workflow.py ............ Complete project workflow orchestration
-
-src/orchestration/
-└── (hybrid_tools.py) .............. Workflow utilities
 ```
 
 **Workflow Features:**
@@ -260,10 +257,8 @@ Different operational modes for Marcus.
 
 ```
 src/modes/
-├── adaptive/ ..................... Adaptive mode (learns from execution)
-├── creator/ ...................... Creator mode (task generation)
-├── enricher/ ..................... Enricher mode (context enhancement)
-└── mode_registry.py .............. Mode discovery and loading
+├── adaptive/ ..................... Adaptive mode rule table
+└── enricher/ ..................... `basic_enricher.py`, which rewrites tasks `add_feature` creates
 ```
 
 ### 2.11 **Cross-Cutting Concerns**

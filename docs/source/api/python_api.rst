@@ -24,7 +24,6 @@ Modules are organized by package:
 * **intelligence/** - Memory and learning
 * **integrations/** - External service integrations
 * **marcus_mcp/** - MCP server implementation
-* **orchestration/** - Task orchestration
 * **worker/** - Worker management
 * **And 20+ more packages...**
 

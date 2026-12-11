@@ -26,7 +26,7 @@ The Worker Support system is Marcus's sophisticated infrastructure for enabling 
 ### Key Classes
 
 #### Inspector
-**Note**: The `Inspector` class in `src/worker/inspector.py` is designed FOR TESTING Marcus, not for use by production AI agents. Production worker infrastructure lives in `src/enhancements/worker_agent_support.py` in the `WorkerAgentManager` class.
+**Note**: The `Inspector` class in `src/worker/inspector.py` is designed FOR TESTING Marcus, not for use by production AI agents.
 
 The `Inspector` class provides a high-level interface for testing and validating Marcus workflows:
 
