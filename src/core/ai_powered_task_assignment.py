@@ -380,7 +380,16 @@ class AITaskAssignmentEngine:
         return any(keyword in task_lower for keyword in keywords)
 
     def _first_task_by_id(self) -> Dict[str, Task]:
-        """Map each task id to the first project task that carries it."""
+        """
+        Map each task id to the first project task that carries it.
+
+        Returns
+        -------
+        Dict[str, Task]
+            Task id to task. Where two project tasks share an id, the
+            earlier one in ``project_tasks``, which is the one a scan for
+            that id would find.
+        """
         task_by_id: Dict[str, Task] = {}
         for project_task in self.project_tasks:
             task_by_id.setdefault(project_task.id, project_task)
@@ -419,7 +428,14 @@ class AITaskAssignmentEngine:
         return True
 
     def _count_completed(self) -> int:
-        """Count the project's finished tasks, in one pass over the board."""
+        """
+        Count the project's finished tasks, in one pass over the board.
+
+        Returns
+        -------
+        int
+            How many of ``project_tasks`` have the status DONE.
+        """
         return sum(1 for t in self.project_tasks if t.status == TaskStatus.DONE)
 
     def _detect_project_phase(self) -> str:
