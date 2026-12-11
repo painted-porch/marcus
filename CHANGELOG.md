@@ -43,6 +43,9 @@ Nothing in the server, the `marcus` launcher, `dev-tools/` or `scripts/` importe
 Nothing in the server, the `marcus` launcher, `dev-tools/` or `scripts/` imported any of it, and `src/enhancements/configurable_pm_agent.py` could not be imported at all, because it imports `src.legacy.marcus_mvp`, which does not exist.
 `src/modes/enricher/basic_enricher.py` and `src/modes/adaptive/` stay; the first runs on every `add_feature` call.
 The page that documented the design, `docs/source/systems/operations/22-operational-modes.md`, is deleted with it.
+- Four servers and clients that nothing launches are deleted (#948): `src/marcus_mcp/agent_server.py` (a restricted stdio server), `src/marcus_mcp/dual_transport_server.py`, `src/marcus_mcp/client.py` and `src/marcus_mcp/client_manager.py`, 453 lines in all.
+The only console script is `marcus = src.marcus_mcp.server:cli_main`, the `marcus` launcher runs `-m src.marcus_mcp.server`, and `--multi` is handled inside `server.py`; no script or documentation page named any of the four.
+Agents are unaffected: the tools an agent may call are still set by `ROLE_TOOLS["agent"]` and the tool groups.
 The kernel contract does not change.
 
 ## [0.4.0] - 2026-12-06
