@@ -5,17 +5,66 @@ This module upgrades the basic task assignment logic to use
 Phase 1-4 AI capabilities for intelligent task selection.
 """
 
+import hashlib
 import logging
-from collections import defaultdict
-from typing import Any, Dict, List, Optional, Set
+import time
+from collections import OrderedDict, defaultdict
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.ai.types import AssignmentContext
-from src.core.models import Priority, Task, TaskStatus
+from src.config.hybrid_inference_config import HybridInferenceConfig
+from src.core.models import Priority, Task, TaskStatus, board_is_seeded
 from src.integrations.ai_analysis_engine import AIAnalysisEngine
 from src.intelligence.dependency_inferer import DependencyGraph
 from src.intelligence.dependency_inferer_hybrid import HybridDependencyInferer
 
 logger = logging.getLogger(__name__)
+
+# Inferred dependency graphs, remembered per board (issue #1027).
+#
+# A new engine, and with it a new inferer, is built on every pull, so
+# nothing the inferer remembers survives to the next one. Inference compares
+# every pair of cards, and with the model on it also asks the model, so
+# repeating it on each pull cost seconds per pull on a board of 100 cards.
+# The guess is made from the cards' words, not their status, so one board
+# needs it once. Entries expire so that a guess that fell back to patterns
+# during a passing model failure is made again.
+_INFERRED_GRAPH_TTL_SECONDS = 600.0
+_INFERRED_GRAPH_MAX_BOARDS = 16
+_inferred_graphs: "OrderedDict[str, Tuple[float, DependencyGraph]]" = OrderedDict()
+
+
+def _board_signature(tasks: List[Task], config: HybridInferenceConfig) -> str:
+    """Return a key for everything the inferred graph of a board depends on.
+
+    Parameters
+    ----------
+    tasks : List[Task]
+        The cards of the board.
+    config : HybridInferenceConfig
+        The limits and thresholds the inference runs under.
+
+    Returns
+    -------
+    str
+        A digest of each card's id, name, description, labels and declared
+        dependencies, and of the config. A card's status is left out on
+        purpose: closing a card changes no word the guess is made from.
+    """
+    digest = hashlib.sha256(repr(sorted(vars(config).items())).encode())
+    for task in sorted(tasks, key=lambda t: t.id):
+        digest.update(
+            repr(
+                (
+                    task.id,
+                    task.name,
+                    task.description,
+                    sorted(task.labels or []),
+                    sorted(task.dependencies or []),
+                )
+            ).encode()
+        )
+    return digest.hexdigest()
 
 
 class AITaskAssignmentEngine:
@@ -34,11 +83,17 @@ class AITaskAssignmentEngine:
         ai_engine: Any,
         project_tasks: List[Task],
         ai_analysis_engine: Optional[AIAnalysisEngine] = None,
+        hybrid_inference_config: Optional[HybridInferenceConfig] = None,
     ):
         self.ai_engine = ai_engine
         self.project_tasks = project_tasks
-        # Use hybrid dependency inferer for better accuracy with fewer API calls
-        self.dependency_inferer = HybridDependencyInferer(ai_analysis_engine)
+        # Use hybrid dependency inferer for better accuracy with fewer API calls.
+        # The configured limits are passed on: built without them, this
+        # inferer ran under the defaults whatever ``hybrid_inference`` said,
+        # so ``max_tasks_for_inference`` could not cap a pull (issue #1027).
+        self.dependency_inferer = HybridDependencyInferer(
+            ai_analysis_engine, hybrid_inference_config
+        )
 
     async def find_optimal_task_for_agent(
         self,
@@ -156,18 +211,44 @@ class AITaskAssignmentEngine:
             )
         return graph
 
+    async def _inferred_graph(self) -> DependencyGraph:
+        """Infer the board's dependency graph, once per board.
+
+        Returns
+        -------
+        DependencyGraph
+            The graph inferred for the board's current cards. A later pull
+            on the same cards gets the remembered graph; see
+            ``_inferred_graphs``.
+        """
+        key = _board_signature(self.project_tasks, self.dependency_inferer.config)
+        remembered = _inferred_graphs.get(key)
+        now = time.monotonic()
+        if remembered is not None and now - remembered[0] < _INFERRED_GRAPH_TTL_SECONDS:
+            _inferred_graphs.move_to_end(key)
+            return remembered[1]
+        graph = await self.dependency_inferer.infer_dependencies(self.project_tasks)
+        _inferred_graphs[key] = (now, graph)
+        _inferred_graphs.move_to_end(key)
+        while len(_inferred_graphs) > _INFERRED_GRAPH_MAX_BOARDS:
+            _inferred_graphs.popitem(last=False)
+        return graph
+
     async def _analyze_dependencies(self, tasks: List[Task]) -> Dict[str, float]:
         """Phase 2: Analyze task dependencies and prioritize unblocking tasks."""
         dependency_scores = {}
 
         # Build dependency graph: from declared edges when the board
         # is explicitly wired; inference only fills in missing ones.
-        if any(t.dependencies for t in self.project_tasks):
+        # A seeded board is explicitly wired even when it declares no edge
+        # at all: its seed says what depends on what, and "nothing" is an
+        # answer, not a gap to fill from the cards' names (issue #1027).
+        if board_is_seeded(self.project_tasks) or any(
+            t.dependencies for t in self.project_tasks
+        ):
             dependency_graph = self._build_explicit_graph()
         else:
-            dependency_graph = await self.dependency_inferer.infer_dependencies(
-                self.project_tasks
-            )
+            dependency_graph = await self._inferred_graph()
 
         # The critical path is a property of the graph, not of any one
         # task, so compute it once (not once per task) and look up
@@ -411,14 +492,20 @@ async def find_optimal_task_for_agent_ai_powered(
     available_tasks: List[Task],
     assigned_task_ids: Set[str],
     ai_engine: Any,
+    hybrid_inference_config: Optional[HybridInferenceConfig] = None,
 ) -> Optional[Task]:
     """
     AI-powered task assignment to replace the basic version.
 
     This should be called from request_next_task in marcus_mcp_server.py
+
+    ``hybrid_inference_config`` carries the server's ``hybrid_inference``
+    settings to the dependency inferer the ranking uses (issue #1027).
     """
     # Initialize AI assignment engine
-    assignment_engine = AITaskAssignmentEngine(ai_engine, project_tasks)
+    assignment_engine = AITaskAssignmentEngine(
+        ai_engine, project_tasks, hybrid_inference_config=hybrid_inference_config
+    )
 
     # Find optimal task
     optimal_task = await assignment_engine.find_optimal_task_for_agent(

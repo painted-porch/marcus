@@ -22,6 +22,12 @@ The subject goes into the storage query beside the project and the kind, with an
 Measured with one agent and a 5,000-line log: with 1,000 marks over 80 subjects a one-subject read took 11.7 ms and now takes 5.5 ms; with 4,000 marks, 28.9 ms and now 6.5 ms.
 A read still returns every mark on the subject it asks for, so it grows with that one subject's own history.
 The index is created the first time an existing database is opened, which takes a moment on a large one.
+- A pull on a seeded board no longer guesses dependencies between its cards (#1027).
+`request_next_task` ran dependency inference twice on every call, comparing every pair of cards by name, so a pull took 3.4 seconds on a 100-card board and 7.6 seconds on a 150-card board, and the first pull twice that.
+A board whose cards were all put on it through `create_project(options.tasks)` or `create_tasks(options.tasks)` declares its dependencies in its seed, so nothing is inferred for it: the same pulls now take 150 ms and 171 ms, and hand out the same cards.
+The kernel's own `About:` card does not count against a board being seeded.
+- For a board that was not seeded and declares no dependency, the pull's ranking infers once per board, not once per pull, and runs under the configured `hybrid_inference` limits.
+It built its own inferer with the defaults, so `hybrid_inference.max_tasks_for_inference` could not cap it.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.

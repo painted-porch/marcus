@@ -8,7 +8,7 @@ including tasks, workers, assignments, and project state tracking.
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone  # noqa: F401
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 
 class TaskStatus(Enum):
@@ -660,3 +660,42 @@ class ProjectRisk:
     impact: str
     mitigation_strategy: str
     identified_at: datetime
+
+
+#: ``Task.source_type`` of a card put on the board exactly as written, through
+#: ``create_project(options.tasks)`` or ``create_tasks(options.tasks)``.
+SEEDED_SOURCE_TYPE = "seeded"
+
+#: ``Task.source_type`` of the one card the kernel adds to every created
+#: project, ``About: <project name>``. It is finished when it is made and no
+#: agent ever works it.
+ABOUT_SOURCE_TYPE = "project_about"
+
+
+def board_is_seeded(tasks: Sequence["Task"]) -> bool:
+    """Report whether every card on a board came from a seed spec.
+
+    A seed spec states each card's dependencies (``depends_on``), so on a
+    seeded board the declared dependencies are all there are and nothing
+    should be guessed from the cards' names (issue #1027).
+
+    Parameters
+    ----------
+    tasks : Sequence[Task]
+        The cards of one board.
+
+    Returns
+    -------
+    bool
+        True when there is at least one seeded card and every card is seeded.
+        A board with one card from anywhere else is not a seeded board, and
+        neither is an empty one. The kernel's own About card is not counted
+        either way: every created project carries one, so counting it would
+        make every real seeded board look unseeded.
+    """
+    origins = [
+        getattr(task, "source_type", None)
+        for task in tasks
+        if getattr(task, "source_type", None) != ABOUT_SOURCE_TYPE
+    ]
+    return bool(origins) and all(origin == SEEDED_SOURCE_TYPE for origin in origins)

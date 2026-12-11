@@ -10485,6 +10485,24 @@ async def report_blocker(
 # Helper functions for task assignment
 
 
+def _hybrid_inference_config() -> Any:
+    """Return the server's configured dependency-inference limits.
+
+    The pull's ranking builds its own dependency inferer. Until issue #1027
+    it was built with the defaults, so ``hybrid_inference`` settings such as
+    ``max_tasks_for_inference`` did not reach it.
+
+    Returns
+    -------
+    Any
+        A ``HybridInferenceConfig`` built from the loaded settings.
+    """
+    from src.config.hybrid_inference_config import HybridInferenceConfig
+    from src.config.marcus_config import get_config
+
+    return HybridInferenceConfig.from_settings(get_config().hybrid_inference)
+
+
 def _tasks_for_dependency_analysis(state: Any, agent_id: str) -> List[Task]:
     """Return the tasks dependency analysis should see for ``agent_id``.
 
@@ -11283,6 +11301,7 @@ async def _find_optimal_task_original_logic(
                     available_tasks=available_tasks,
                     assigned_task_ids=all_assigned_ids,
                     ai_engine=state.ai_engine,
+                    hybrid_inference_config=_hybrid_inference_config(),
                 )
 
                 if optimal_task:
