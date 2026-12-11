@@ -6621,6 +6621,36 @@ def _resolve_completed_task(
     return task
 
 
+def _as_board(card: Optional[Task]) -> List[Task]:
+    """Return a one-card board, or an empty one, for the helpers that take a board."""
+    return [card] if card is not None else []
+
+
+async def _parent_on_board(state: Any, task: Task) -> List[Task]:
+    """Read a subtask's parent from the board, as a board of at most one card.
+
+    ``_should_validate_completion`` looks a subtask's parent up on the board
+    to use the parent's labels. It needs that one card, not the board.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task : Task
+        The card being closed.
+
+    Returns
+    -------
+    List[Task]
+        The parent in a list when ``task`` is a subtask and its parent is on
+        the board; otherwise an empty list.
+    """
+    parent_id = getattr(task, "parent_task_id", None)
+    if not (getattr(task, "is_subtask", False) and parent_id):
+        return []
+    return _as_board(await _board_card(state, str(parent_id)))
+
+
 def _should_validate_completion(task: Task, board_tasks: List[Task]) -> bool:
     """Decide whether a completed task needs validation (issue #557).
 
@@ -6833,31 +6863,53 @@ async def count_epoch_collisions(state: Any, task_ids: Set[str]) -> int:
     return total
 
 
-async def _board_tasks_for_fence(state: Any) -> List[Task]:
-    """Read the board's tasks for the fence, tolerating a board failure.
+async def _board_card(
+    state: Any, task_id: str, tolerate_failure: bool = False
+) -> Optional[Task]:
+    """Read one card from the board's own record, by its id.
 
-    The fence needs the task only to name it on the reconciliation card,
-    so a board read that fails must not turn into a failed completion.
+    A close needs the board's current account of the card being closed in
+    three places: the completion fence, the validation gate, and the moment a
+    completion is accepted. Each used to read the whole board to find it, so
+    a close on a 241-card board rebuilt 728 cards to change one (issue
+    #1085). The board can be asked for the one card.
 
     Parameters
     ----------
     state : Any
         Marcus server state.
+    task_id : str
+        The card's id.
+    tolerate_failure : bool
+        When True, a board read that fails gives None. The fence needs the
+        card only to name it on a reconciliation card, so a failed read must
+        not become a failed completion. Left False, the failure is raised.
 
     Returns
     -------
-    List[Task]
-        The board's tasks, or an empty list.
+    Optional[Task]
+        The card, or None when there is no board, the board has no such
+        card, or the board is scoped to a project the card is not in. The
+        whole-board read this replaces was filtered by the board's project,
+        so the same cards stay visible.
     """
     kanban_client = getattr(state, "kanban_client", None)
     if kanban_client is None:
-        return []
+        return None
     try:
-        tasks = await kanban_client.get_all_tasks()
-    except Exception as exc:  # noqa: BLE001 - naming the card is optional
-        logger.debug("[fence] could not read the board: %s", exc)
-        return []
-    return list(tasks or [])
+        card: Optional[Task] = await kanban_client.get_task_by_id(task_id)
+    except Exception as exc:  # noqa: BLE001 - see tolerate_failure
+        if not tolerate_failure:
+            raise
+        logger.debug("[fence] could not read card %s from the board: %s", task_id, exc)
+        return None
+    if card is None:
+        return None
+    board_project = getattr(kanban_client, "project_id", None)
+    if isinstance(board_project, str) and board_project:
+        if getattr(card, "project_id", None) != board_project:
+            return None
+    return card
 
 
 async def _record_refused_attempt(
@@ -7244,14 +7296,7 @@ async def maybe_open_reconciliation_card(
         # objects in ``get_all_tasks()``, and the record is persisted on
         # the board. Look there before concluding there was no contest
         # (Codex P2 on PR #794).
-        board_task = next(
-            (
-                candidate
-                for candidate in await _board_tasks_for_fence(state)
-                if str(getattr(candidate, "id", "")) == task_id
-            ),
-            None,
-        )
+        board_task = await _board_card(state, task_id, tolerate_failure=True)
         attempts = [
             dict(a)
             for a in (
@@ -7350,14 +7395,7 @@ async def _fence_stale_epoch(
     # finding nothing. Re-read the board, or both reports finish with the
     # refusal stored and no card scheduled (Codex P2 on PR #794).
     if not _task_is_terminal(task):
-        fresh = next(
-            (
-                candidate
-                for candidate in await _board_tasks_for_fence(state)
-                if str(getattr(candidate, "id", "")) == task_id
-            ),
-            None,
-        )
+        fresh = await _board_card(state, task_id, tolerate_failure=True)
         if fresh is not None and _task_is_terminal(fresh):
             logger.info(
                 "[fence] Task %s finished while this refusal was being "
@@ -7863,7 +7901,7 @@ async def _record_progress(
                 state,
                 _resolve_completed_task(
                     task_id,
-                    await _board_tasks_for_fence(state),
+                    _as_board(await _board_card(state, task_id, tolerate_failure=True)),
                     getattr(state, "project_tasks", None) or [],
                 ),
                 task_id,
@@ -8089,11 +8127,14 @@ async def _record_progress(
             # CRITICAL: Fetch fresh task from Kanban to get current labels
             # state.project_tasks has stale data from project initialization
             # Labels are added AFTER task creation, so we need fresh data.
-            # #557: get_all_tasks() returns only parent tasks; subtasks
-            # are resolved from state.project_tasks by the helper below.
-            fresh_tasks = await state.kanban_client.get_all_tasks()
+            # #557: the board holds only parent tasks; subtasks are
+            # resolved from state.project_tasks by the helper below.
+            # #1085: the card is read by its id. The whole board was read
+            # here to find this one card.
             task = _resolve_completed_task(
-                task_id, fresh_tasks, getattr(state, "project_tasks", []) or []
+                task_id,
+                _as_board(await _board_card(state, task_id)),
+                getattr(state, "project_tasks", []) or [],
             )
 
             logger.info(
@@ -8244,7 +8285,9 @@ async def _record_progress(
                 # validator; typed tasks were judged by their schema
                 # in the typed-evidence gate above.
                 should_validate = task.task_type == "implement" and (
-                    _should_validate_completion(task, fresh_tasks)
+                    _should_validate_completion(
+                        task, await _parent_on_board(state, task)
+                    )
                 )
                 logger.info(
                     f"VALIDATION GATE: Task {task_id} ({task.name}) - "

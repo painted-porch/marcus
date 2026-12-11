@@ -27,6 +27,7 @@ from src.marcus_mcp.tools.task import (
     _run_product_smoke_gate,
     report_task_progress,
 )
+from tests.utils.board_mocks import cards_by_id
 
 pytestmark = pytest.mark.unit
 
@@ -90,6 +91,7 @@ def _make_state(
     state.initialize_kanban = AsyncMock()
     state.kanban_client = Mock()
     state.kanban_client.get_all_tasks = AsyncMock(return_value=[task])
+    cards_by_id(state.kanban_client)
     state.kanban_client.update_task = AsyncMock()
     state.kanban_client.update_task_progress = AsyncMock()
     state.kanban_client._load_workspace_state = Mock(
