@@ -46,6 +46,9 @@ The page that documented the design, `docs/source/systems/operations/22-operatio
 - Four servers and clients that nothing launches are deleted (#948): `src/marcus_mcp/agent_server.py` (a restricted stdio server), `src/marcus_mcp/dual_transport_server.py`, `src/marcus_mcp/client.py` and `src/marcus_mcp/client_manager.py`, 453 lines in all.
 The only console script is `marcus = src.marcus_mcp.server:cli_main`, the `marcus` launcher runs `-m src.marcus_mcp.server`, and `--multi` is handled inside `server.py`; no script or documentation page named any of the four.
 Agents are unaffected: the tools an agent may call are still set by `ROLE_TOOLS["agent"]` and the tool groups.
+- The task-redundancy command and the analysis modules only it used are deleted with their tests (#948): `src/cli/analyze_task_redundancy.py`, `src/analysis/ai_engine.py`, `src/analysis/analyzers/`, `src/analysis/helpers/` and `src/analysis/storage/`, 2,816 lines in all.
+Nothing imported the command or ran it; the server, the `marcus` launcher and Cato use only `src/analysis/aggregator.py` and `src/analysis/query_api.py`, which stay.
+`src/cost_tracking/operations.py` loses the eight cost labels that only this code could produce (`analyze_task_redundancy` and the seven `post_analysis*` keys).
 The kernel contract does not change.
 
 ## [0.4.0] - 2026-12-06
