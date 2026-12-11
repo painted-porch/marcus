@@ -62,17 +62,12 @@ The resilience system is deeply integrated into Marcus's core systems:
    - Ensures context data is never lost even if storage fails
    - Falls back to logging warnings when persistence unavailable
 
-2. **Memory System (`src/core/memory_advanced.py`)**
-   - Protects ML prediction services with fallbacks
-   - Returns error objects when prediction services fail
-   - Maintains agent profiles even with storage issues
-
-3. **Event System (`src/core/events.py`)**
+2. **Event System (`src/core/events.py`)**
    - Uses `resilient_persistence` for event storage
    - Logs warnings when events cannot be persisted
    - Ensures event processing continues without storage
 
-4. **Dependency Inference (`src/intelligence/dependency_inferer_hybrid.py`)**
+3. **Dependency Inference (`src/intelligence/dependency_inferer_hybrid.py`)**
    - Applies retry logic to AI service calls
    - Falls back to heuristic methods when AI unavailable
    - Maintains dependency detection even with service failures
