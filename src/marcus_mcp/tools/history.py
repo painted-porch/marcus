@@ -478,10 +478,10 @@ async def query_project_history(
 
 async def list_project_history_files(state: Any) -> dict[str, Any]:
     """
-    List all projects with available history data from SQLite and conversation logs.
+    List all projects that have stored history.
 
-    Queries both SQLite database (decisions/artifacts) and conversation logs
-    to find all projects with execution history.
+    A project has history when a decision or an artifact in the history store
+    is stamped with it. No conversation log is read.
 
     Parameters
     ----------
@@ -524,26 +524,19 @@ async def list_project_history_files(state: Any) -> dict[str, Any]:
 
         persistence = ProjectHistoryPersistence()
 
-        # Get all unique project IDs from conversation logs
-        project_ids = await persistence._get_all_project_ids_from_conversations()
+        # A project has history when a decision or an artifact is stamped
+        # with it. This used to be read out of every conversation log, and
+        # each project's task ids out of them a second time (issue #1028).
+        project_ids = await persistence.list_project_ids()
 
         if not project_ids:
-            logger.debug("No projects found in conversation logs")
+            logger.debug("No project has stored history")
             return {"success": True, "projects": [], "count": 0}
 
         projects = []
 
-        # For each project, check SQLite for decisions and artifacts
         for project_id in project_ids:
             try:
-                # Get task IDs for this project
-                task_ids = await persistence._get_task_ids_from_conversations(
-                    project_id
-                )
-
-                if not task_ids:
-                    continue
-
                 # Query decisions and artifacts from SQLite
                 decisions = await persistence.load_decisions(
                     project_id, limit=10000, offset=0

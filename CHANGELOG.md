@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A read of a project's marks, decisions or artifacts no longer re-reads the run's whole conversation log (#1028).
+`ProjectHistoryPersistence` found a project's rows two ways: by the `project_id` stamped on each row, and by task id, with the project's task ids read out of every conversation log on every call.
+The second way made each read slower with every line the run logged: measured on one board with one agent, 7 ms with a 100-line log and 68 ms with a 16,000-line log.
+A read now uses the stamp alone and costs the same however long the run has been going: 4.5 ms at both sizes.
+An extension of 100 agents that each read the marks every few seconds had stalled on this.
+- `append_decision` and `append_artifact` stamp each row with the project it is appended to, instead of trusting the object they are handed to carry it.
+Every caller already set it; the store no longer depends on that.
+- `list_project_history_files` lists the projects stamped on stored rows, read from the store.
+It used to read every conversation log twice per project, and left out a project whose rows named no task, such as one holding only project-level marks.
+
+### Upgrade notes
+- History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.
+Run it against a data directory that holds such history: first without `--apply`, which only reports, then with it.
+It stamps a row only when it has no stamp and the logs name its task under exactly one project, never rewrites an existing stamp, and copies the database before it writes.
+Data directories created by Marcus 0.4.0 or later need nothing.
+- Cato, the dashboard, must be at its `develop` branch from painted-porch/cato#55 on. Earlier versions replaced `ProjectHistoryPersistence._get_task_ids_from_conversations` by name, and that method is gone.
+
 ## [0.4.1] - 2026-12-11
 
 The kernel repository after step 23 of the modularization program (#948).

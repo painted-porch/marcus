@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from src.core.paths import marcus_logs_dir, marcus_state_dir
+from src.core.paths import marcus_state_dir
 
 logger = logging.getLogger(__name__)
 
@@ -417,18 +417,13 @@ class ProjectHistoryPersistence:
             # code checkout meant a live check with its own data
             # directory accumulated marcus.db and project_history/ inside
             # a git worktree (issue #792).
-            # The conversation logs it scans moved there too (issue
-            # #1024): they are part of the kernel's door, and in the
-            # checkout one run's logs were read by the next.
             self.marcus_root = Path(__file__).parent.parent.parent
             data_dir = marcus_state_dir()
-            self.logs_dir = marcus_logs_dir()
         else:
             # An explicit root keeps the historical layout, which the
             # analysis tools pass directly.
             self.marcus_root = Path(marcus_root)
             data_dir = self.marcus_root / "data"
-            self.logs_dir = self.marcus_root / "logs"
 
         self.history_dir = data_dir / "project_history"
         self.history_dir.mkdir(parents=True, exist_ok=True)
@@ -515,10 +510,13 @@ class ProjectHistoryPersistence:
         self._atomic_write_json(decisions_file, data)
 
         # ALSO write to SQLite (for queryable storage)
+        # The row is stamped with the project it is appended to, whatever
+        # the object carries: a read finds a project's rows by this stamp
+        # alone (issue #1028).
         await self._backend.store(
             collection="decisions",
             key=decision.decision_id,
-            data=decision.to_dict(),
+            data={**decision.to_dict(), "project_id": project_id},
         )
 
         logger.info(f"Appended decision {decision.decision_id} to project {project_id}")
@@ -578,10 +576,11 @@ class ProjectHistoryPersistence:
         self._atomic_write_json(artifacts_file, data)
 
         # ALSO write to SQLite (for queryable storage)
+        # Stamped with the project it is appended to, as decisions are.
         await self._backend.store(
             collection="artifacts",
             key=artifact.artifact_id,
-            data=artifact.to_dict(),
+            data={**artifact.to_dict(), "project_id": project_id},
         )
 
         logger.info(f"Appended artifact {artifact.artifact_id} to project {project_id}")
@@ -611,10 +610,6 @@ class ProjectHistoryPersistence:
 
         logger.info(f"Saved snapshot for project {snapshot.project_id}")
 
-    #: Task ids per storage query; stays under SQLite's historical 999
-    #: bound-variable limit with room for the other parameters.
-    _TASK_ID_CHUNK = 500
-
     async def _load_project_rows(
         self,
         collection: str,
@@ -624,23 +619,19 @@ class ProjectHistoryPersistence:
         where: Optional[dict[str, Any]] = None,
     ) -> list[dict[str, Any]]:
         """
-        Load the rows of ``collection`` that belong to ``project_id``, paged.
+        Load the rows of ``collection`` stamped with ``project_id``, paged.
 
-        A row belongs to the project when its stamped ``project_id``
-        matches, or when its ``task_id`` is one of the project's tasks
-        according to the conversation logs. The second clause is the
-        pre-stamp safety net: it loads rows written before ``project_id``
-        was stamped and rows stamped with another project while a task of
-        this one was being worked. The first clause is the only route for
-        a project-level opinion (``task_id`` None).
+        A row belongs to the project it is stamped with, and to no other.
+        Every write stamps it (ADR-0013 K6), so the filter, the order and
+        the page are all cut in storage, and a read costs the same however
+        long the run has been going.
 
-        Both clauses run as storage prefilters, so a shared database full
-        of other projects' rows is never scanned in Python (Codex P2 on PR
-        #800: the backend used to apply its limit before the project
-        filter, and a project's rows behind enough newer foreign rows came
-        back as an empty page). Each clause fetches ``limit + offset``
-        rows, which is enough for the union's newest ``limit + offset`` to
-        be exact; the union is ordered newest first and then paged.
+        Until issue #1028 a second route also loaded rows by task id, with
+        the project's task ids read out of every conversation log on every
+        call. That made each read slower with each line the run logged: 85
+        ms at the end of an hour against 6.6 ms without the logs. Rows
+        written before stamping existed are stamped once instead, by
+        ``scripts/backfill_history_project_ids.py``.
 
         Parameters
         ----------
@@ -653,51 +644,39 @@ class ProjectHistoryPersistence:
         offset : int
             Rows to skip, newest first
         where : Optional[dict[str, Any]]
-            Extra storage prefilter, ANDed with the project clauses and
-            pushed into storage with them, so a page is cut from matching
-            rows. A caller that filters the returned page instead gets a
-            page of whatever was newest, which is why ``kind`` arrives
-            here rather than being applied afterwards (#881).
+            Extra storage prefilter, ANDed with the project and pushed into
+            storage with it, so a page is cut from matching rows. A caller
+            that filters the returned page instead gets a page of whatever
+            was newest, which is why ``kind`` arrives here rather than
+            being applied afterwards (#881).
 
         Returns
         -------
         list[dict[str, Any]]
-            Raw rows, newest first, deduplicated by storage key
+            Raw rows, newest first
         """
-        page_limit = min(limit, 10000)
-        fetch = page_limit + offset
-        extra = dict(where or {})
-        rows = await self._backend.query(
-            collection, where={"project_id": project_id, **extra}, limit=fetch
+        rows: list[dict[str, Any]] = await self._backend.query(
+            collection,
+            where={"project_id": project_id, **dict(where or {})},
+            limit=min(limit, 10000),
+            offset=offset,
         )
-        project_task_ids = sorted(
-            await self._get_task_ids_from_conversations(project_id)
-        )
-        for start in range(0, len(project_task_ids), self._TASK_ID_CHUNK):
-            chunk = project_task_ids[start : start + self._TASK_ID_CHUNK]
-            rows.extend(
-                await self._backend.query(
-                    collection, where={"task_id": chunk, **extra}, limit=fetch
-                )
-            )
+        return rows
 
-        seen: set[str] = set()
-        unique: list[dict[str, Any]] = []
-        for row in rows:
-            key = str(row.get("_key", ""))
-            if key in seen:
-                continue
-            seen.add(key)
-            unique.append(row)
-        # Newest first, with the key breaking same-second ties: the same
-        # total order the backends page by, so the union of each clause's
-        # newest ``fetch`` rows contains the union's newest ``fetch`` rows
-        # and paging never overlaps.
-        unique.sort(
-            key=lambda r: (str(r.get("_stored_at", "")), str(r.get("_key", ""))),
-            reverse=True,
-        )
-        return unique[offset : offset + page_limit]
+    async def list_project_ids(self) -> list[str]:
+        """
+        Name every project that has stored history.
+
+        Returns
+        -------
+        list[str]
+            The project ids stamped on any decision or artifact, each once,
+            sorted. Read from the store; no conversation log is opened.
+        """
+        found: set[str] = set()
+        for collection in ("decisions", "artifacts"):
+            found.update(await self._backend.distinct_values(collection, "project_id"))
+        return sorted(found)
 
     async def load_decisions(
         self,
@@ -878,101 +857,3 @@ class ProjectHistoryPersistence:
             for d in self.history_dir.iterdir()
             if d.is_dir() and not d.name.startswith(".")
         ]
-
-    async def _get_task_ids_from_conversations(self, project_id: str) -> set[str]:
-        """
-        Extract task IDs for a project from conversation logs.
-
-        Parameters
-        ----------
-        project_id : str
-            Project identifier
-
-        Returns
-        -------
-        set[str]
-            Set of task IDs found in project conversations
-        """
-        task_ids: set[str] = set()
-
-        try:
-            conversations_dir = self.logs_dir / "conversations"
-            if not conversations_dir.exists():
-                logger.debug("No conversations directory found")
-                return task_ids
-
-            # Find all conversation JSONL files and filter by project_id
-            for log_file in conversations_dir.glob("conversations_*.jsonl"):
-                try:
-                    with open(log_file, "r") as f:
-                        for line in f:
-                            if not line.strip():
-                                continue
-                            try:
-                                entry = json.loads(line)
-                                # Check if this message is for our project
-                                metadata = entry.get("metadata", {})
-                                if metadata.get("project_id") == project_id:
-                                    # Extract task_id if present
-                                    if "task_id" in metadata:
-                                        task_ids.add(str(metadata["task_id"]))
-                            except json.JSONDecodeError:
-                                continue
-                except Exception as e:
-                    logger.debug(f"Error reading {log_file}: {e}")
-                    continue
-
-            logger.debug(
-                f"Found {len(task_ids)} task IDs for project {project_id} "
-                f"from conversations"
-            )
-            return task_ids
-
-        except Exception as e:
-            logger.warning(f"Error loading task IDs from conversations: {e}")
-            return task_ids
-
-    async def _get_all_project_ids_from_conversations(self) -> set[str]:
-        """
-        Extract all unique project IDs from conversation logs.
-
-        Returns
-        -------
-        set[str]
-            Set of all project IDs found in conversation logs
-        """
-        project_ids: set[str] = set()
-
-        try:
-            conversations_dir = self.logs_dir / "conversations"
-            if not conversations_dir.exists():
-                logger.debug("No conversations directory found")
-                return project_ids
-
-            # Scan all conversation JSONL files
-            for log_file in conversations_dir.glob("conversations_*.jsonl"):
-                try:
-                    with open(log_file, "r") as f:
-                        for line in f:
-                            if not line.strip():
-                                continue
-                            try:
-                                entry = json.loads(line)
-                                # Extract project_id from metadata
-                                metadata = entry.get("metadata", {})
-                                if "project_id" in metadata:
-                                    project_ids.add(str(metadata["project_id"]))
-                            except json.JSONDecodeError:
-                                continue
-                except Exception as e:
-                    logger.debug(f"Error reading {log_file}: {e}")
-                    continue
-
-            logger.debug(
-                f"Found {len(project_ids)} unique project IDs from conversations"
-            )
-            return project_ids
-
-        except Exception as e:
-            logger.warning(f"Error loading project IDs from conversations: {e}")
-            return project_ids
