@@ -26,8 +26,8 @@ The index is created the first time an existing database is opened, which takes 
 `request_next_task` ran dependency inference twice on every call, comparing every pair of cards by name, so a pull took 3.4 seconds on a 100-card board and 7.6 seconds on a 150-card board, and the first pull twice that.
 A board whose cards were all put on it through `create_project(options.tasks)` or `create_tasks(options.tasks)` declares its dependencies in its seed, so nothing is inferred for it: the same pulls now take 150 ms and 171 ms, and hand out the same cards.
 The kernel's own `About:` card does not count against a board being seeded.
-- For a board that was not seeded and declares no dependency, the pull's ranking infers once per board, not once per pull, and runs under the configured `hybrid_inference` limits.
-It built its own inferer with the defaults, so `hybrid_inference.max_tasks_for_inference` could not cap it.
+- The pull's ranking runs its dependency inference under the configured `hybrid_inference` limits.
+It built its own inferer with the defaults, so `hybrid_inference.max_tasks_for_inference` could not cap a pull on a board that was not seeded.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.

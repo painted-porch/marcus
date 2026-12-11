@@ -9,8 +9,8 @@ seconds.
 
 A seeded board, one whose cards were put on it exactly as written through
 ``create_project(options.tasks)``, already says what depends on what. Nothing
-is guessed for it. A board that was not seeded still infers, with the
-configured limits, once per board and not once per pull.
+is guessed for it. A board that was not seeded still infers, as before, now
+under the configured limits.
 """
 
 from datetime import datetime, timezone
@@ -61,12 +61,6 @@ def _empty_graph() -> Mock:
     graph = Mock(spec=DependencyGraph)
     graph.get_critical_path = Mock(return_value=[])
     return graph
-
-
-@pytest.fixture(autouse=True)
-def _fresh_inference_cache() -> None:
-    """Each test starts with no inferred graph remembered."""
-    assignment._inferred_graphs.clear()
 
 
 class TestBoardIsSeeded:
@@ -153,69 +147,6 @@ class TestRankingOnASeededBoard:
         await engine._analyze_dependencies(tasks)
 
         engine.dependency_inferer.infer_dependencies.assert_awaited_once()
-
-
-class TestInferenceIsDoneOncePerBoard:
-    """A board that infers pays for it once, not on every pull."""
-
-    @pytest.mark.asyncio
-    async def test_two_pulls_on_the_same_board_infer_once(self) -> None:
-        """Each pull builds a new engine; the inferred graph is remembered."""
-        tasks = [_task("a", False), _task("b", False)]
-        infer = AsyncMock(return_value=_empty_graph())
-        with patch.object(
-            assignment.HybridDependencyInferer, "infer_dependencies", infer
-        ):
-            await AITaskAssignmentEngine(Mock(), tasks)._analyze_dependencies(tasks)
-            await AITaskAssignmentEngine(Mock(), tasks)._analyze_dependencies(tasks)
-
-        assert infer.await_count == 1
-
-    @pytest.mark.asyncio
-    async def test_a_changed_card_name_infers_again(self) -> None:
-        """The guess is made from the cards' words, so new words mean a new guess."""
-        infer = AsyncMock(return_value=_empty_graph())
-        before = [_task("a", False), _task("b", False)]
-        after = [_task("a", False), _task("b", False, name="Test the API")]
-        with patch.object(
-            assignment.HybridDependencyInferer, "infer_dependencies", infer
-        ):
-            await AITaskAssignmentEngine(Mock(), before)._analyze_dependencies(before)
-            await AITaskAssignmentEngine(Mock(), after)._analyze_dependencies(after)
-
-        assert infer.await_count == 2
-
-    @pytest.mark.asyncio
-    async def test_a_changed_status_does_not_infer_again(self) -> None:
-        """Closing a card changes no word the guess is made from."""
-        infer = AsyncMock(return_value=_empty_graph())
-        tasks = [_task("a", False), _task("b", False)]
-        with patch.object(
-            assignment.HybridDependencyInferer, "infer_dependencies", infer
-        ):
-            await AITaskAssignmentEngine(Mock(), tasks)._analyze_dependencies(tasks)
-            tasks[0].status = TaskStatus.DONE
-            await AITaskAssignmentEngine(Mock(), tasks)._analyze_dependencies(tasks)
-
-        assert infer.await_count == 1
-
-    @pytest.mark.asyncio
-    async def test_a_remembered_graph_expires(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A guess that fell back during a model failure is made again later."""
-        infer = AsyncMock(return_value=_empty_graph())
-        tasks = [_task("a", False), _task("b", False)]
-        clock = {"now": 1000.0}
-        monkeypatch.setattr(assignment.time, "monotonic", lambda: clock["now"])
-        with patch.object(
-            assignment.HybridDependencyInferer, "infer_dependencies", infer
-        ):
-            await AITaskAssignmentEngine(Mock(), tasks)._analyze_dependencies(tasks)
-            clock["now"] += assignment._INFERRED_GRAPH_TTL_SECONDS + 1
-            await AITaskAssignmentEngine(Mock(), tasks)._analyze_dependencies(tasks)
-
-        assert infer.await_count == 2
 
 
 class TestTheConfiguredLimitsReachTheRanking:
