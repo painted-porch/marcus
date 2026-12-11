@@ -68,6 +68,12 @@ The decomposer that turns a product description into tasks is `src/ai/advanced/p
 The learners and the assessor were reached only from `ProjectMonitor.start_monitoring`, a loop nothing starts, and from `trigger_project_completion_learning`, which nothing calls.
 `ProjectMonitor`, which is built only when the board is a Planka board, no longer loads a pattern file at construction; `get_project_state`, the part `refresh_project_state` uses, is unchanged.
 The page `docs/source/systems/intelligence/17-learning-systems.md` is deleted with it.
+- Folders and files that nothing uses are deleted (#948).
+Top-level folders: `config/` (five JSON files nothing loads; its `mcp.json` launched `marcus_mcp_server.py`, which no longer exists), `demo/` (talk material), and `implementation/` (a browser game an agent run left behind).
+In `src/`: `src/reports/` (two report templates nothing renders) and `src/workflow/` (an empty package).
+`config_marcus.anthropic.json`, a byte-for-byte copy of `config_marcus.example.json` that nothing referenced.
+Scripts referenced nowhere: `scripts/backfill_task_names.py`, `add_test_markers.py`, `dump_gotcha_criteria.py`, `inspect_gap_routing.py` and `smoke_test_design_autocomplete.py`; `dev-tools/experiments/analysis/analyze_subtask_agent_distribution.py`; `dev-tools/diagnostics/demo_validation_real_llm.py`; `dev-tools/examples/test_label_filtering.py`, `test_kanban_labels_direct.py`, `README_LABEL_TESTING.md` and `test_mcp_get_details.py`; and `dev-tools/web-console/IMPLEMENTATION_PLAN.md`.
+`pyproject.toml` loses three type-checker overrides for `examples.multi_agent_demo`, a folder that is not in the repository.
 The kernel contract does not change.
 
 ## [0.4.0] - 2026-12-06

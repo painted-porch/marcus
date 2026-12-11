@@ -625,8 +625,8 @@ DEFAULT_SEED.extend(
             0.30,
             "default",
         ),
-        # Marcus's built-in default config (src/config/settings.py:111,
-        # config/pm_agent_config.json:57) sets model to this non-canonical
+        # Marcus's built-in default config (src/config/settings.py:111)
+        # sets model to this non-canonical
         # identifier. Keep a compat seed so v_event_cost's inner join
         # doesn't drop events that record_usage stamped with the literal
         # configured string. Priced as Sonnet 3.5 (Codex P2 on PR #510).

@@ -27,4 +27,3 @@ Subpackages
    src.monitoring
    src.visualization
    src.worker
-   src.workflow

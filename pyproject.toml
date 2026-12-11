@@ -139,18 +139,6 @@ disallow_untyped_defs = true
 strict = true
 
 [[tool.mypy.overrides]]
-module = "examples.multi_agent_demo.implementation.app.models.*"
-disable_error_code = ["misc"]
-
-[[tool.mypy.overrides]]
-module = "examples.multi_agent_demo.implementation.app.routes.*"
-disable_error_code = ["misc"]
-
-[[tool.mypy.overrides]]
-module = "examples.multi_agent_demo.implementation.tests.*"
-disable_error_code = ["misc"]
-
-[[tool.mypy.overrides]]
 module = "src.marcus_mcp.server"
 disable_error_code = ["misc", "unused-ignore"]
 warn_unused_ignores = false
