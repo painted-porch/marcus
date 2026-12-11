@@ -11,12 +11,13 @@ DEBUG for whoever asks for it.
 import logging
 from pathlib import Path
 from typing import List
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from src.config.settings import Settings
 from src.core.models import Task, TaskStatus
+from src.core.task_claimability import COORDINATOR_ASSIGNEE
 from src.marcus_mcp.tools.task import _SearchTally, find_optimal_task_for_agent
 from tests.utils.pull_boards import (
     AGENT,
@@ -302,3 +303,66 @@ class TestTheLaterFiltersAreCounted:
         summary = self._summary(_lines(caplog, logging.INFO))
         assert "1 can be offered" in summary
         assert "1 held by an agent" in summary
+
+    async def _search(
+        self,
+        state: Mock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> str:
+        """Run one search on a prepared state and return its summary line."""
+        caplog.clear()
+        with (
+            caplog.at_level(logging.INFO, logger=SEARCH),
+            patch.object(Settings, "is_subtasks_enabled", return_value=False),
+        ):
+            await find_optimal_task_for_agent(AGENT, state)
+        return self._summary(_lines(caplog, logging.INFO))
+
+    @pytest.mark.asyncio
+    async def test_a_card_the_coordinator_owns_is_counted(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A card assigned to the coordinator itself is never offered."""
+        owned = card("b")
+        owned.assigned_to = COORDINATOR_ASSIGNEE
+        state = search_state([card("a"), owned], tmp_path)
+
+        summary = await self._search(state, caplog)
+
+        assert "1 can be offered" in summary
+        assert "1 the coordinator's" in summary
+
+    @pytest.mark.asyncio
+    async def test_a_card_whose_file_is_locked_is_counted(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A card that declares a file another card holds is passed over."""
+        locked = card("b")
+        locked.source_context = {"declared_files": ["src/app.py"]}
+        state = search_state([card("a"), locked], tmp_path)
+        state.file_lock_registry = Mock()
+        state.file_lock_registry.any_held = Mock(return_value=True)
+        state.file_lock_registry.held_by = Mock(
+            return_value=Mock(task_id="other", agent_id="agent-2")
+        )
+
+        summary = await self._search(state, caplog)
+
+        assert "1 can be offered" in summary
+        assert "1 file-locked" in summary
+
+    @pytest.mark.asyncio
+    async def test_a_card_this_agent_may_not_be_offered_is_counted(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A card the eligibility filter refuses this agent is counted as such."""
+        state = search_state([card("a"), card("b")], tmp_path)
+
+        with patch(
+            "src.marcus_mcp.coordinator.eligibility.filter_eligible_tasks",
+            side_effect=lambda agent, tasks, state: [t for t in tasks if t.id != "b"],
+        ):
+            summary = await self._search(state, caplog)
+
+        assert "1 can be offered" in summary
+        assert "1 not for this agent" in summary
