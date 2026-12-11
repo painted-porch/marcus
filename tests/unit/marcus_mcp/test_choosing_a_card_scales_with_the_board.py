@@ -28,8 +28,10 @@ from tests.utils.pull_boards import (
     CardFactory,
     card,
     chain_board,
+    feature_board,
     flat_board,
     hand_out,
+    one_feature_board,
     pull,
     release_board,
     search_state,
@@ -70,6 +72,7 @@ class Shape:
 
     build: Callable[[int, CardFactory], List[Task]]
     subtasks_enabled: bool = True
+    phase_order: bool = False
 
 
 SHAPES: Dict[str, Shape] = {
@@ -82,6 +85,10 @@ SHAPES: Dict[str, Shape] = {
     # With the subtask feature off, subtask cards go through the ordinary
     # search, which looks up each one's parent.
     "subtasks-feature-off": Shape(subtask_board, subtasks_enabled=False),
+    # A project that declares phase order runs the phase gate, which asks
+    # of every card what the rest of its feature has finished (#1094).
+    "phases-by-feature": Shape(feature_board, phase_order=True),
+    "phases-one-feature": Shape(one_feature_board, phase_order=True),
 }
 
 
@@ -91,6 +98,7 @@ async def _choose(shape: Shape, size: int, tmp_path: Path) -> Optional[str]:
         shape.build(size, counted_card),
         tmp_path,
         subtasks_enabled=shape.subtasks_enabled,
+        phase_order=shape.phase_order,
     )
     return chosen
 
@@ -134,6 +142,8 @@ class TestTheSameCardIsChosen:
             ("subtasks", "p0-s0"),
             ("subtasks-blocked", None),
             ("subtasks-feature-off", "p0-s0"),
+            ("phases-by-feature", "f0-i"),
+            ("phases-one-feature", "i0"),
         ],
     )
     async def test_the_board_hands_out_the_card_it_always_did(

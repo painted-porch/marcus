@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from src.config.settings import Settings
 from src.core.models import Priority, Task, TaskStatus, WorkerStatus
+from src.core.project_registry import ProjectConfig, ProjectRegistry
 from src.marcus_mcp.coordinator.drain import DrainVerdict, compute_board_drain
 from src.marcus_mcp.coordinator.subtask_manager import SubtaskManager
 from src.marcus_mcp.tools.task import find_optimal_task_for_agent
@@ -158,6 +159,54 @@ def subtask_blocked_board(size: int, make: CardFactory = card) -> List[Task]:
     return _decomposed(size, TaskStatus.BLOCKED, make)
 
 
+def feature_board(size: int, make: CardFactory = card) -> List[Task]:
+    """Features of three cards: design done, then implementation, then tests.
+
+    Each feature has its own label, so on a project that declares phase
+    order the implementation card can be handed out and the test card is
+    held until it is finished.
+    """
+    cards: List[Task] = []
+    for f in range(size // 3):
+        labels = [f"feature-{f}"]
+        cards += [
+            make(f"f{f}-d", TaskStatus.DONE, name=f"Design feature {f}", labels=labels),
+            make(f"f{f}-i", name=f"Implement feature {f}", labels=labels),
+            make(f"f{f}-t", name=f"Test feature {f}", labels=labels),
+        ]
+    return cards
+
+
+def one_feature_board(size: int, make: CardFactory = card) -> List[Task]:
+    """One feature holding every card: a tenth designed, the rest to build.
+
+    Every card shares one label, the worst case for a check that compares
+    each card with every card of its feature. Two implementation cards are
+    in progress, so on a project that declares phase order the test cards
+    are held behind them.
+    """
+    labels = ["feature-all"]
+    designed = max(1, size // 10)
+    cards = [
+        make(f"d{i}", TaskStatus.DONE, name=f"Design part {i}", labels=labels)
+        for i in range(designed)
+    ]
+    cards += [
+        make(f"w{i}", TaskStatus.IN_PROGRESS, name=f"Implement part {i}", labels=labels)
+        for i in range(2)
+    ]
+    rest = size - designed - 2
+    cards += [
+        make(f"i{i}", name=f"Implement piece {i}", labels=labels)
+        for i in range(rest // 2)
+    ]
+    cards += [
+        make(f"t{i}", name=f"Test piece {i}", labels=labels)
+        for i in range(rest - rest // 2)
+    ]
+    return cards
+
+
 # ---------------------------------------------------------------------------
 # The server state a pull reads, and one pull's search.
 # ---------------------------------------------------------------------------
@@ -171,7 +220,9 @@ class EngineWithoutAModel:
     """
 
 
-def search_state(tasks: List[Task], tmp_path: Path) -> Mock:
+def search_state(
+    tasks: List[Task], tmp_path: Path, *, phase_order: bool = False
+) -> Mock:
     """Assemble the server state a pull reads to choose a card.
 
     Parameters
@@ -180,6 +231,9 @@ def search_state(tasks: List[Task], tmp_path: Path) -> Mock:
         The board.
     tmp_path : Path
         A directory for the real subtask manager's state file.
+    phase_order : bool
+        Whether ``PROJECT`` declares phase order (design before
+        implementation before tests), which switches the phase gate on.
 
     Returns
     -------
@@ -188,6 +242,17 @@ def search_state(tasks: List[Task], tmp_path: Path) -> Mock:
         subtask manager; no leases, no file locks and no task-type registry.
     """
     state = Mock()
+    registry = Mock(spec=ProjectRegistry)
+    project = ProjectConfig(
+        id=PROJECT,
+        name="Pull boards",
+        provider="sqlite",
+        provider_config={},
+        enforce_phase_order=phase_order,
+    )
+    registry.get_project_sync = Mock(return_value=project)
+    registry.get_active_project_sync = Mock(return_value=project)
+    state.project_registry = registry
     state.project_tasks = tasks
     state.tasks_being_assigned = set()
     state.assignment_persistence = Mock()
@@ -222,7 +287,11 @@ def search_state(tasks: List[Task], tmp_path: Path) -> Mock:
 
 
 async def hand_out(
-    tasks: List[Task], tmp_path: Path, *, subtasks_enabled: bool = True
+    tasks: List[Task],
+    tmp_path: Path,
+    *,
+    subtasks_enabled: bool = True,
+    phase_order: bool = False,
 ) -> Optional[str]:
     """Run one pull's search for a card and return the id it hands out.
 
@@ -235,20 +304,26 @@ async def hand_out(
     subtasks_enabled : bool
         Whether the server's subtask feature is on. Off, subtask cards go
         through the ordinary search.
+    phase_order : bool
+        Whether the project declares phase order.
 
     Returns
     -------
     Optional[str]
         The chosen card's id, or None when nothing can be handed out.
     """
-    state = search_state(tasks, tmp_path)
+    state = search_state(tasks, tmp_path, phase_order=phase_order)
     with patch.object(Settings, "is_subtasks_enabled", return_value=subtasks_enabled):
         chosen = await find_optimal_task_for_agent(AGENT, state)
     return chosen.id if chosen is not None else None
 
 
 async def pull(
-    tasks: List[Task], tmp_path: Path, *, subtasks_enabled: bool = True
+    tasks: List[Task],
+    tmp_path: Path,
+    *,
+    subtasks_enabled: bool = True,
+    phase_order: bool = False,
 ) -> "tuple[Optional[str], DrainVerdict]":
     """Choose a card and count the board, as one pull does.
 
@@ -260,13 +335,15 @@ async def pull(
         A directory for the subtask manager's state file.
     subtasks_enabled : bool
         Whether the server's subtask feature is on.
+    phase_order : bool
+        Whether the project declares phase order.
 
     Returns
     -------
     tuple[Optional[str], DrainVerdict]
         The chosen card's id (or None) and the board's drain verdict.
     """
-    state = search_state(tasks, tmp_path)
+    state = search_state(tasks, tmp_path, phase_order=phase_order)
     with patch.object(Settings, "is_subtasks_enabled", return_value=subtasks_enabled):
         chosen = await find_optimal_task_for_agent(AGENT, state)
         verdict = await compute_board_drain(state, PROJECT)
