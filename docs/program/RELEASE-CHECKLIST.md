@@ -29,21 +29,33 @@ Record each result, with its exact output, under `~/marcus-experiments/release-<
    A dispatched run tests the branch's head, so `main`'s head must be the candidate when it runs.
    The End-to-End job's must-pass step and its allowed-to-fail reason check (#892) both pass.
 3. **Every extension's zero-spend rehearsal passes against the candidate.**
-   Serve each one from a clean checkout of the candidate (`git worktree add --detach <path> <sha>`), with no provider key in the environment.
+   Run all eight with one command, from a checkout of the candidate (#1071):
+   `python scripts/rehearse_extensions.py --kernel-python <interpreter> --out ~/marcus-experiments/release-<version>/rehearsals`.
+   The tool serves each rehearsal from its own clean copy of the candidate commit, removes every provider key from every process, and prints one row per rehearsal.
+   A row that says `FAIL` or `NOT RUN` fails this line; nothing is skipped silently.
+   `--list` prints where it looks for each extension's repository and data, and `--set NAME=VALUE` points it elsewhere.
+
+   The interpreter that serves the kernel holds the kernel's dependencies and no kernel code: a fresh virtual environment with `pip install -r requirements.txt`, plus the toolkit version the war game pins, because the war game starts the kernel under the interpreter it runs in.
+   The tool refuses any other interpreter.
+   An environment with the kernel installed in editable mode (`pip install -e`) loads any module the candidate deleted from the folder it was installed from, so a rehearsal passes on code the candidate no longer has.
+   The v0.4.0 rehearsals ran in such an environment; that did no harm only because that release deleted nothing.
+
    Install each extension with the toolkit version its own requirements pin, in a fresh virtual environment, never a shared one: a rehearsal run against a newer toolkit than the extension pins proves nothing about the extension as it ships (the first release found the war game broken this way).
+   The tool refuses an extension interpreter that can import kernel code.
 
-   | Extension | Command | Pass |
+   | Rehearsal (its `--only` name) | What the tool runs | Pass |
    | --- | --- | --- |
-   | Toolkit live check (painted-porch/marcus-toolkit) | `python -m marcus_toolkit.livecheck --checkout <candidate> --out <dir>` | `VERDICT` `PASS: true`, 13 of 13 checks, including "the server made zero model calls" |
-   | Citation verifier (painted-porch/citation-verifier) | in a clone of it: `KERNEL_PYTHON=<candidate env python> EXT_PYTHON=<fresh env with only the extension> scripts/rehearsal.sh <candidate>` | `verdict: PASS`: 13 of 13 chain cards done, 4 bundles, 0 paid hosts |
-   | Clinical review (painted-porch/hospital) | in a clone of it: `KERNEL_PYTHON=<candidate env python> EXT_PYTHON=<fresh env with only the extension> scripts/rehearsal.sh <candidate> ~/marcus-experiments/hospital/cases/manifest.json` | `verdict: PASS (checks 13 of 13, ...)`, the model off by the server's own account |
-   | System of record (`dev-tools/experiments/runners/rehearse_system_of_record.py`) | `python ~/marcus-experiments/task-types-941/sor_check.py <candidate>` (seeds, starts a model-free server, drives) | `ALL CHECKS PASSED` |
-   | Numerical verifier (painted-porch/numeric-verifier) | `python3 ~/marcus-experiments/numeric-verifier/b3.6-rehearsal/make_inputs.py <inputs>` links the paid trial's recorded reports; then in a clone of it: `KERNEL_PYTHON=<candidate env python> EXT_PYTHON=<fresh env with only the extension> BAD_DECK=a-case-029-bad-deck scripts/rehearsal.sh <candidate> <inputs>/staged <inputs>/replay` | `verdict: PASS (0 problems)`: 61 cases, 256 cards (138 done, 59 declined, 59 todo), the planted-defect deck caught, 0 paid-vendor hosts |
-   | Minecraft (painted-porch/marcus-minecraft) | `cd ~/marcus-experiments/minecraft-plumbing && env -u CLAUDE_API_KEY -u ANTHROPIC_API_KEY MARCUS_CHECKOUT=<candidate> MARCUS_AI_ENABLED=false CONFIG_ONLY=1 zsh run.sh 1 2 drain 0` | every guard line, then `=== CONFIG_ONLY: no agent and no planning pass started, nothing spent` |
-   | War game, No Hand on the Table | `cd ~/dev/no-hand-on-the-table && python plumbing/rehearsal.py --checkout <candidate>` | `VERDICT.json` `PASS: true` |
-   | Termite mound (painted-porch/termite-mound) | `TERMITE_KERNEL_CHECKOUT=<clean candidate checkout> python -m pytest -m integration tests/integration` | every test passes; the colony's `VERDICT.json` is `PASS` |
+   | Toolkit live check (`toolkit`) | `python -m marcus_toolkit.livecheck --checkout <candidate>` from painted-porch/marcus-toolkit | `VERDICT.json` `PASS: true`, 13 of 13 checks, including "the server made zero model calls" |
+   | Citation verifier (`citation`) | `scripts/rehearsal.sh <candidate>` in painted-porch/citation-verifier | `verdict: PASS`: 13 of 13 chain cards done, 4 bundles, 0 paid hosts |
+   | Clinical review (`clinical`) | `scripts/rehearsal.sh <candidate> ~/marcus-experiments/hospital/cases/manifest.json` in painted-porch/hospital; without that file, the invented cases the repository ships, and the row says which | `verdict: PASS (checks 13 of 13, ...)`, the model off by the server's own account |
+   | System of record (`system-of-record`) | `dev-tools/experiments/runners/check_system_of_record.py`, which seeds the board, starts a model-free server and drives the case | `verdict: PASS (22 of 22 checks, 0 model calls)` |
+   | Numerical verifier (`numeric`) | `~/marcus-experiments/numeric-verifier/b3.6-rehearsal/make_inputs.py` links the paid trial's recorded reports; then `BAD_DECK=a-case-029-bad-deck scripts/rehearsal.sh <candidate> <inputs>/staged <inputs>/replay` in painted-porch/numeric-verifier | `verdict: PASS (0 problems)`: 61 cases, 256 cards (138 done, 59 declined, 59 todo), the planted-defect deck caught, 0 paid-vendor hosts |
+   | Minecraft (`minecraft`) | in `~/marcus-experiments/minecraft-plumbing`: `MARCUS_CHECKOUT=<candidate> MARCUS_AI_ENABLED=false CONFIG_ONLY=1 zsh run.sh 1 2 drain 0` | every guard line, then `=== CONFIG_ONLY: no agent and no planning pass started, nothing spent` |
+   | War game, No Hand on the Table (`wargame`) | `python plumbing/rehearsal.py --checkout <candidate>` in `~/dev/no-hand-on-the-table` | `VERDICT.json` `PASS: true` |
+   | Termite mound (`termite`) | `TERMITE_KERNEL_CHECKOUT=<candidate> python -m pytest -m integration tests/integration` in painted-porch/termite-mound | every test passes and none is skipped; the colony's `VERDICT.json` is `PASS` |
 
-   A new extension is added to this table in the same pull request that makes it depend on the kernel.
+   A new extension is added to this table, and to `REHEARSALS` in `scripts/rehearse_extensions.py`, in the same pull request that makes it depend on the kernel.
+   The first, second and fourth rows need nothing but public repositories, and the `Extension Rehearsals` CI job runs them on every pull request; at release they are run again here, on the candidate, with the other five.
 4. **One real software-building run on the baseline spec is at least as good as the baseline.**
    The spec, the judging steps and the baseline result are in `~/marcus-experiments/release-942/baseline/` (recorded for the first release, #942).
    It is judged by running the app against the spec, not by the share of cards closed.
@@ -70,4 +82,5 @@ Nothing is tagged until every line has passed on it.
 
 - #942 (the first release and this checklist), epic #938, #897 (`main` behind `develop`).
 - #1017 (the nightly job runnable in CI; unit markers), #892 and #940 (the allowed-to-fail check), #955 (the numerical verifier's rehearsal), #956 (its kernel copy deleted).
+- #1071 (`scripts/rehearse_extensions.py`, the `Extension Rehearsals` CI job, and the rule about the interpreter that serves the kernel).
 - `docs/program/MODULARIZATION-PLAN.md`, `docs/architecture/kernel-contract.md`.

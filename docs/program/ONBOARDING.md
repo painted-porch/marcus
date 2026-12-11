@@ -55,6 +55,8 @@ Read the issue, not the conversation that produced it.
 2. **Pull requests target `develop`, never `main`.** `main` is for releases.
 3. **No paid model run without an `APPROVED by Larry <date>` line** on the run's board item. Name the cost and wait.
 4. **Three gates before any merge, on the same commit:** your own review, a Codex pass (comment `@codex review`; a 👍 or "Didn't find any major issues" is clean, silence is not), and a live check against a real Marcus server. CI alone is not a gate.
+   A pull request that deletes or moves kernel code, or changes anything the kernel contract describes, has a larger live check: every extension's rehearsal, run with `python scripts/rehearse_extensions.py --kernel-python <interpreter>` (#1071; section 8 says which interpreter).
+   CI's `Extension Rehearsals` job runs three of the eight on every pull request and is required to merge; the other five need private repositories or local data and run only on your machine.
 5. **Merge pinned to the full commit:** `gh pr merge <n> --squash --match-head-commit <full 40-character SHA>`. A short SHA fails. Stop on any failure.
    The one exception is the pull request that merges `main` back into `develop` after a release: it uses `--merge`, never `--squash`, because keeping `main`'s history is its whole point.
 6. **No Tow Center dataset text, URLs or excerpts in any repository, ever.** Run `tow-leak-scan` (installed with painted-porch/citation-verifier) before pushing anything near the citation verifier.
@@ -145,6 +147,17 @@ A live check runs real code against a real Marcus server with the model switched
 
 Existing live checks to copy: painted-porch/citation-verifier's `scripts/rehearsal.sh` and `python -m marcus_toolkit.livecheck --checkout <your worktree>`.
 
+### Every extension's rehearsal, in one command
+
+An extension's rehearsal is its own live check: its full run against a real kernel server with the model off.
+`python scripts/rehearse_extensions.py --kernel-python <interpreter>` runs all eight against the commit your worktree is on and prints one `PASS`, `FAIL` or `NOT RUN` row for each (#1071).
+It rehearses a commit, so commit first; it refuses a worktree with uncommitted changes.
+`--only toolkit,citation,system-of-record` runs the three CI runs, `--list` shows where it looks for each extension, and `--set NAME=VALUE` points it elsewhere.
+
+The interpreter you pass must hold the kernel's dependencies and no kernel code, and the tool refuses one that does not.
+Make it once: a fresh virtual environment, `pip install -r requirements.txt`, then `pip install marcus-toolkit==<the version the war game pins>`.
+An environment where Marcus is installed in editable mode will not do: it loads any module your branch deleted from the folder Marcus was installed from, and the rehearsal passes on code your branch no longer has.
+
 ## 9. Traps that have cost real time
 
 | Trap | What to do |
@@ -154,6 +167,7 @@ Existing live checks to copy: painted-porch/citation-verifier's `scripts/rehears
 | zsh does not split `$VAR` into words | use arrays, or quote and split explicitly |
 | `pgrep -f` matches its own shell | kill the Python process, not its wrapper |
 | A pull request in a merge conflict gets no CI runs | "no checks reported" is not green |
+| Your branch deletes a module, and tests that still import it pass on your machine | the Python environment has Marcus installed in editable mode from another checkout, which serves the missing module from there. Run the tests and the rehearsals under an interpreter that holds the kernel's dependencies and no kernel code; `scripts/rehearse_extensions.py` refuses any other |
 | The shared root `~/dev/marcus` may be behind `develop` | read code from your worktree at `origin/develop` |
 | A test passes on your machine and fails in CI | your machine has an untracked `config_marcus.json` and AI keys that CI does not. Prove a test the way CI runs it: from a fresh worktree, with no `config_marcus.json` and every AI key unset, and quote pytest's pass/fail summary line (#1017) |
 | A push to `develop` is green, but the nightly Test Suite is red | the end-to-end job runs only on the nightly schedule, not on a push or a pull request. Check the latest scheduled run with `gh run list --workflow "Test Suite" --event schedule --limit 3` |
@@ -176,3 +190,4 @@ Existing live checks to copy: painted-porch/citation-verifier's `scripts/rehears
 | Cato | the dashboard that reads a kernel's data |
 | Simon | Lawrence Gray's decision journal, the `simon` command |
 | Codex | the automated reviewer, asked with `@codex review` on a pull request |
+| Rehearsal | an extension's full run against a real kernel server with the model off and every provider key removed; it costs nothing |
