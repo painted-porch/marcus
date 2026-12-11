@@ -13,10 +13,10 @@ Error Framework
    :undoc-members:
    :show-inheritance:
 
-Error Strategies
-----------------
+Resilience Patterns
+-------------------
 
-.. automodule:: src.core.error_strategies
+.. automodule:: src.core.resilience
    :members:
    :undoc-members:
    :show-inheritance:

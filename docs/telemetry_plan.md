@@ -855,7 +855,7 @@ coordination_event = {
 This telemetry integrates with Marcus's comprehensive error framework (`src/core/error_framework.py`):
 - Maps all 6 error categories (Transient, Configuration, Business Logic, Integration, Security, System)
 - Captures all 4 severity levels (Low, Medium, High, Critical)
-- Tracks recovery strategies from `src/core/error_strategies.py` (retry, circuit breaker, fallback)
+- Tracks recovery strategies from `src/core/resilience.py` (retry, circuit breaker, fallback)
 - Uses ErrorContext for operation tracking and correlation IDs
 - Captures remediation suggestion effectiveness
 

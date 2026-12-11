@@ -344,21 +344,21 @@ FILE_MANAGEMENT:
   RETRY AND RESILIENCE PATTERNS:
   ```python
   # Add retries for network operations
-  from src.core.error_strategies import with_retry, RetryConfig
+  from src.core.resilience import with_retry, RetryConfig
 
   @with_retry(RetryConfig(max_attempts=3, base_delay=1.0))
   async def call_external_service():
       return await service.call()
 
   # Add circuit breakers for external dependencies
-  from src.core.error_strategies import with_circuit_breaker
+  from src.core.resilience import with_circuit_breaker
 
   @with_circuit_breaker("kanban_service")
   async def sync_with_kanban():
       return await kanban.sync()
 
   # Add fallbacks for critical operations
-  from src.core.error_strategies import with_fallback
+  from src.core.resilience import with_fallback
 
   async def use_cached_data():
       return load_from_cache()

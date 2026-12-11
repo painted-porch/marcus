@@ -49,6 +49,12 @@ Agents are unaffected: the tools an agent may call are still set by `ROLE_TOOLS[
 - The task-redundancy command and the analysis modules only it used are deleted with their tests (#948): `src/cli/analyze_task_redundancy.py`, `src/analysis/ai_engine.py`, `src/analysis/analyzers/`, `src/analysis/helpers/` and `src/analysis/storage/`, 2,816 lines in all.
 Nothing imported the command or ran it; the server, the `marcus` launcher and Cato use only `src/analysis/aggregator.py` and `src/analysis/query_api.py`, which stay.
 `src/cost_tracking/operations.py` loses eight cost labels nothing else produces: the seven `post_analysis*` keys this code emitted, and `analyze_task_redundancy`, which nothing emitted.
+- Five modules of `src/core/` that nothing imports are deleted with their tests (#948): `adaptive_dependencies.py`, `error_strategies.py`, `memory_advanced.py`, `workspace.py` and `models/task_execution_order.py`, 2,822 lines in all.
+The last of them could not be imported at all, because `src/core/models.py` hides the `models/` folder.
+`CLAUDE.md` told developers to take `with_retry`, `with_circuit_breaker` and `with_fallback` from `error_strategies.py`; it now names `src/core/resilience.py`, where every retry and fallback in use comes from.
+The `memory.use_v2_predictions` setting is retired: turning it on made the server import `src.core.memory_enhanced`, which does not exist, so startup crashed.
+A config file that still has the key loads as before; the key is ignored and a warning says to remove it.
+The page `docs/source/systems/infrastructure/14-workspace-isolation.md`, which documented the never-wired `workspace.py`, is deleted.
 The kernel contract does not change.
 
 ## [0.4.0] - 2026-12-06

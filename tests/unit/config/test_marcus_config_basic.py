@@ -208,6 +208,31 @@ class TestMarcusConfigBasic:
         config_no_name = MarcusConfig._from_dict(data_without_name)
         assert config_no_name.default_project_name is None
 
+    def test_retired_use_v2_predictions_key_is_accepted_and_ignored(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A config that still carries ``memory.use_v2_predictions`` loads.
+
+        The flag was retired with the module it switched on (#948). Every
+        example config shipped it, so existing files must keep loading:
+        the key is dropped with a warning instead of raising.
+        """
+        data = {
+            "memory": {
+                "learning_rate": 0.2,
+                "min_samples": 5,
+                "use_v2_predictions": True,
+            }
+        }
+
+        with caplog.at_level("WARNING", logger="src.config.marcus_config"):
+            config = MarcusConfig._from_dict(data)
+
+        assert config.memory.learning_rate == 0.2
+        assert config.memory.min_samples == 5
+        assert not hasattr(config.memory, "use_v2_predictions")
+        assert "use_v2_predictions" in caplog.text
+
     def test_all_top_level_settings_extracted(self, tmp_path: Path) -> None:
         """Test that all top-level settings are extracted correctly."""
         config_file = tmp_path / "test_config.json"

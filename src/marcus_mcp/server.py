@@ -358,17 +358,9 @@ class MarcusServer:
 
         # Memory system for learning and prediction
         if config_loader.features.memory:
-            # Check if we should use enhanced memory
-            if config_loader.memory.use_v2_predictions:
-                from src.core.memory_enhanced import MemoryEnhanced
+            from src.core.memory import Memory
 
-                self.memory = MemoryEnhanced(
-                    events=self.events, persistence=self.persistence
-                )
-            else:
-                from src.core.memory import Memory
-
-                self.memory = Memory(events=self.events, persistence=self.persistence)
+            self.memory = Memory(events=self.events, persistence=self.persistence)
 
             # Apply memory-specific settings
             if config_loader.memory.learning_rate:

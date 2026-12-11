@@ -133,9 +133,6 @@ Publish/subscribe system for loose coupling and scalability.
 ### **[06 - MCP Server](architecture/06-mcp-server.md)**
 Model Context Protocol server implementation for AI agent integration.
 
-### **[14 - Workspace Isolation](infrastructure/14-workspace-isolation.md)**
-Secure isolation between agents and projects.
-
 ### **[15 - Service Registry](architecture/15-service-registry.md)**
 Dynamic service discovery and health management.
 

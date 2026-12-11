@@ -5,11 +5,10 @@ Comprehensive integration test for all enhanced features improvements.
 Tests:
 1. Event system performance (fire-and-forget mode)
 2. Graceful degradation with resilience patterns
-3. Enhanced memory predictions with confidence
-4. Context dependency inference
-5. Granular configuration
-6. Visibility integration with events
-7. API endpoints for context and memory
+3. Context dependency inference
+4. Granular configuration
+5. Visibility integration with events
+6. API endpoints for context and memory
 """
 
 import asyncio
@@ -27,7 +26,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from src.core.context import Context
 from src.core.events import Events, EventTypes
 from src.core.memory import Memory
-from src.core.memory_advanced import MemoryAdvanced
 from src.core.models import Priority, Task, TaskStatus, WorkerStatus
 from src.core.persistence import MemoryPersistence, Persistence
 from src.core.resilience import RetryConfig, with_fallback, with_retry
@@ -48,8 +46,8 @@ class TestEnhancedFeaturesComplete:
         # Create context system
         context = Context(events=events, persistence=persistence)
 
-        # Create enhanced memory system
-        memory = MemoryAdvanced(events=events, persistence=persistence)
+        # Create memory system
+        memory = Memory(events=events, persistence=persistence)
 
         yield {
             "persistence": persistence,
@@ -123,80 +121,6 @@ class TestEnhancedFeaturesComplete:
 
         result = await failing_operation()
         assert result == "fallback_value"
-
-    @pytest.mark.asyncio
-    async def test_enhanced_memory_predictions(self, setup_environment):
-        """Test memory predictions with confidence intervals"""
-        memory = setup_environment["memory"]
-
-        # Create test agent and task
-        agent_id = "test_agent"
-        task = Task(
-            id="test_task",
-            name="Complex API Task",
-            description="Build complex API",
-            status=TaskStatus.TODO,
-            priority=Priority.HIGH,
-            assigned_to=None,
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
-            due_date=None,
-            estimated_hours=20.0,  # Complex task
-            labels=["api", "complex"],
-            dependencies=[],
-        )
-
-        # Record some history
-        for i in range(10):
-            # Create a unique task for each iteration
-            test_task = Task(
-                id=f"task_{i}",
-                name=f"Test Task {i}",
-                description="Test task",
-                status=TaskStatus.TODO,
-                priority=Priority.MEDIUM,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-                due_date=None,
-                estimated_hours=5.0 + i * 0.5,
-                labels=["test", "api"] if i % 2 == 0 else ["test", "backend"],
-                dependencies=[],
-            )
-
-            await memory.record_task_start(agent_id, test_task)
-            await memory.record_task_completion(
-                agent_id=agent_id,
-                task_id=test_task.id,
-                success=i > 2,  # First 3 fail, rest succeed
-                actual_hours=5.0 + i * 0.5,
-                blockers=["database"] if i < 3 else [],
-            )
-
-        # Get enhanced predictions
-        predictions = await memory.predict_task_outcome_v2(agent_id, task)
-
-        # Debug: print prediction details
-        print(f"Predictions: {predictions}")
-        print(f"Agent history length: {len(memory.episodic['outcomes'])}")
-
-        # Check enhanced fields
-        assert "confidence" in predictions
-        assert "confidence_interval" in predictions
-        assert "complexity_factor" in predictions
-        assert "risk_analysis" in predictions
-
-        # Confidence should be moderate with 10 samples
-        assert 0.4 < predictions["confidence"] < 0.8
-
-        # Complexity factor should be high (20 hours vs ~7.5 average)
-        assert predictions["complexity_factor"] > 2.0
-
-        # Should identify database as risk
-        risk_factors = [
-            r["description"] for r in predictions["risk_analysis"]["factors"]
-        ]
-        assert any("database" in risk for risk in risk_factors)
 
     @pytest.mark.asyncio
     async def test_dependency_inference(self, setup_environment):
