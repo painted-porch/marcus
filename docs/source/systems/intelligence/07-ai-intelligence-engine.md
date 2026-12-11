@@ -164,7 +164,7 @@ The AI Intelligence Engine is invoked at key points in the Marcus workflow:
 ```python
 # Called from create_project MCP tool
 # Handles PRD parsing and task generation
-# See: src/intelligence/prd_parser.py and intelligent_task_generator.py
+# See: src/ai/advanced/prd/advanced_parser.py
 ```
 
 **Note**: PRD parsing is handled by separate intelligence modules (`PRDParser`, `IntelligentTaskGenerator`), not directly by `AIAnalysisEngine`. See System 23 (Task Management Intelligence) for details.

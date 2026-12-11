@@ -9,7 +9,6 @@ import logging
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set
 
-from src.ai.core.ai_engine import MarcusAIEngine
 from src.ai.types import AssignmentContext
 from src.core.models import Priority, Task, TaskStatus
 from src.integrations.ai_analysis_engine import AIAnalysisEngine
@@ -32,7 +31,7 @@ class AITaskAssignmentEngine:
 
     def __init__(
         self,
-        ai_engine: MarcusAIEngine,
+        ai_engine: Any,
         project_tasks: List[Task],
         ai_analysis_engine: Optional[AIAnalysisEngine] = None,
     ):
@@ -411,7 +410,7 @@ async def find_optimal_task_for_agent_ai_powered(
     project_tasks: List[Task],
     available_tasks: List[Task],
     assigned_task_ids: Set[str],
-    ai_engine: MarcusAIEngine,
+    ai_engine: Any,
 ) -> Optional[Task]:
     """
     AI-powered task assignment to replace the basic version.

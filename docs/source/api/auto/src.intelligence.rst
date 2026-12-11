@@ -14,5 +14,3 @@ Submodules
 
    src.intelligence.dependency_inferer
    src.intelligence.dependency_inferer_hybrid
-   src.intelligence.intelligent_task_generator
-   src.intelligence.prd_parser

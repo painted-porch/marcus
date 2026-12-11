@@ -60,6 +60,11 @@ The kernel contract does not change.
 Each read a server attribute (`current_project`, `_project_contexts`, `get_project_context` or `get_current_project_context`) that `MarcusServer` has never had, so every call answered `'MarcusServer' object has no attribute ...`; no test called any of them.
 The predictions an agent sees in a `request_next_task` reply come straight from `src/core/memory.py` and are unchanged.
 Kernel contract 2.2.3 is a wording-only PATCH: section 3.2 no longer lists the nine, which were operator tools outside the door, and no contract tool, argument, reply or rule changed.
+- The AI engines that were designed and never built into the server are deleted with their tests (#948): `src/ai/core/` (`MarcusAIEngine`), `src/ai/decisions/`, `src/ai/enrichment/`, `src/ai/learning/`, and `src/intelligence/intelligent_task_generator.py` and `prd_parser.py`, 3,813 lines in all.
+Nothing ever constructed `MarcusAIEngine`; the server's engine is `AIAnalysisEngine` in `src/integrations/ai_analysis_engine.py`, which is untouched.
+`src/ai/types.py` keeps `AssignmentContext`, the one type still used, and `src/ai/__init__.py` stops re-exporting the deleted engines.
+The decomposer that turns a product description into tasks is `src/ai/advanced/prd/advanced_parser.py`, which is untouched; the deleted `prd_parser.py` was an older one nothing called.
+The kernel contract does not change.
 
 ## [0.4.0] - 2026-12-06
 
