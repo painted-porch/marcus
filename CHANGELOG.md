@@ -42,6 +42,13 @@ It fetched the rows of a read in one hand-off and then each card's labels and de
 One read is now one hand-off on one connection, with the labels and dependencies of all its cards fetched together.
 A pull took 36 ms at 50 cards and 122 ms at 201, and now takes 14 ms and 28 ms.
 What a read returns is unchanged, including the order of each card's labels.
+- Choosing a card reads the board once, not once per candidate card (#1091, part 5 of #1026).
+Three checks scanned every card again for each card they looked at: whether a card has subtasks, asked twice per card, and the ranking's count of finished cards and its project phase.
+Finding a subtask's parent and checking a subtask's dependencies scanned the board once per subtask as well.
+A pull therefore did work that grew with the square of the board: on a 1,000-card board one pull looked at about 2 million cards to answer the subtask question alone.
+Each answer is now worked out once per pull and looked up per card.
+For 8 times the cards a pull read a card's fields 42 to 53 times as often, and now reads them 8 times as often; a pull on a 1,000-card board cost the server 374 ms of processor time and now costs 58 ms.
+Which card is handed out is unchanged.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.
