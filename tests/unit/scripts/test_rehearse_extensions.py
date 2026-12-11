@@ -224,6 +224,11 @@ class TestJudges:
         """The scripts end with ``verdict: PASS (...)``."""
         assert tool.judge_verdict_line("noise\n" + PASS_LINE + "\n").passed
 
+    def test_verdict_line_detail_is_what_the_script_counted(self) -> None:
+        """The row repeats the script's own counts, without the word PASS."""
+        detail = tool.judge_verdict_line(PASS_LINE + "\n").detail
+        assert detail == "done 13 of 13 chain cards, bundles 4, paid hosts 0"
+
     def test_verdict_line_fail_is_a_fail(self) -> None:
         """A FAIL verdict is never read as a pass."""
         assert not tool.judge_verdict_line("    verdict: FAIL (2 problems)\n").passed

@@ -362,7 +362,12 @@ def judge_verdict_line(output: str) -> Verdict:
     if not found:
         return Verdict(False, "no verdict line in the output")
     word, rest = found[-1]
-    return Verdict(word == "PASS", f"{word}{rest}".strip())
+    counted = rest.strip()
+    if counted.startswith("(") and counted.endswith(")"):
+        counted = counted[1:-1]
+    if word == "PASS":
+        return Verdict(True, counted or "PASS")
+    return Verdict(False, f"FAIL ({counted})" if counted else "FAIL")
 
 
 def judge_verdict_file(path: Path) -> Verdict:
