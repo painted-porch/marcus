@@ -34,7 +34,7 @@ A Dead row that says "(domain ...)" records what the code is about, for a reader
 
 ### `src/ai/`
 
-Software building 11 (9,101 lines); mixed 1 (333 lines); dead 10 (2,401 lines).
+Software building 12 (9,182 lines); mixed 1 (333 lines); dead 9 (2,320 lines).
 
 | Module | Lines | Verdict | What it does | Evidence |
 | --- | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ Software building 11 (9,101 lines); mixed 1 (333 lines); dead 10 (2,401 lines).
 | `src/ai/providers/llm_abstraction.py` | 808 | Software building | Provider selection/fallback; `analyze` + task-semantic wrappers | Live callers: integrations/ai_analysis_engine.py:1881 (decomposer, dependency_wiring), nlp_tools.py:3693, spec_coverage.py:56, validation/work_analyzer.py:117 |
 | `src/ai/providers/local_provider.py` | 687 | Software building | Ollama/local OpenAI-compatible provider + task prompts | Same callers as llm_abstraction; semantic prompts local_provider.py:515-656 |
 | `src/ai/providers/openai_provider.py` | 562 | Software building | OpenAI provider + task prompts | Same callers as llm_abstraction; semantic prompts openai_provider.py:289-391 |
-| `src/ai/providers/protocols.py` | 81 | Dead | `LLMAnalyzeClient` Protocol for type hints | graph: unreachable; `LLMAnalyzeClient` used nowhere in src, dev-tools, scripts |
+| `src/ai/providers/protocols.py` | 81 | Software building | `LLMAnalyzeClient` Protocol for type hints | `LLMAnalyzeClient` is not used in src, but it is the signature the shared test helper `make_analyze_mock` is written against (tests/unit/conftest.py:22, tests/unit/ai/test_analyze_mock_helper.py:12); it follows the provider layer |
 | `src/ai/types.py` | 333 | Mixed | Dataclasses for the AI assignment pipeline | KERNEL: AssignmentContext (built at ai_powered_task_assignment.py:213); DEAD: AnalysisContext, AIInsights, HybridAnalysis, RuleBasedResult, AIOptimizationResult, AssignmentDecision (used only by dead ai_engine/hybrid_framework) |
 
 ### `src/analysis/`
@@ -424,11 +424,11 @@ Dead 1 (1,642 lines).
 
 | Module | Lines | Verdict | What it does | Evidence |
 | --- | --- | --- | --- | --- |
-| `demo/` | 1,642 | Dead | Talk material for an April 2026 conference: slide corrections, presentation guide, origin story | only LOCAL_DEVELOPMENT.md:363 links origin_story.docx as "read architecture"; 2026-03-16 to 2026-03-20 |
+| `demo/` | 1,642 | Dead | Talk material for an April 2026 conference: slide corrections, presentation guide, origin story | only LOCAL_DEVELOPMENT.md:363 links origin_story.docx as "read architecture"; 2026-03-16 to 2026-03-20; deleted by decision of 2026-12-10 |
 
 ### `dev-tools/`
 
-Kernel 10 (4,820 lines); software building 12 (18,209 lines); mixed 3 (3,834 lines); dead 8 (4,171 lines).
+Kernel 10 (4,820 lines); software building 14 (19,119 lines); mixed 3 (3,834 lines); dead 6 (3,261 lines).
 
 | Module | Lines | Verdict | What it does | Evidence |
 | --- | --- | --- | --- | --- |
@@ -438,7 +438,7 @@ Kernel 10 (4,820 lines); software building 12 (18,209 lines); mixed 3 (3,834 lin
 | `dev-tools/diagnostics/demo_validation_real_llm.py` | 128 | Dead | Runs real-LLM validation on deliberately broken code | imports src.ai.validation.work_analyzer; referenced nowhere; 2026-03-17 (domain SOFTWARE BUILDING) |
 | `dev-tools/diagnostics/diagnose_task_descriptions.py` | 290 | Software building | Traces project description to task, subtask and agent instruction text on a Planka board | imports coordinator.subtask_manager and providers.planka_kanban; docstring "Instructions generated for agents"; 2026-03-09 |
 | `dev-tools/diagnostics/query_memory_data.py` | 108 | Kernel | Reads task-completion outcomes from the memory store | imports src.core.persistence; documented only in dev-tools/diagnostics/README.md; 2026-03-09 |
-| `dev-tools/diagnostics/view_experiment_data.py` | 125 | Dead | Reads MLflow runs of a "User Management API" experiment from `./mlruns` | imports mlflow (not a core dependency); only its own folder README; 2025-10-25 (domain SOFTWARE BUILDING) |
+| `dev-tools/diagnostics/view_experiment_data.py` | 125 | Software building | Reads MLflow runs of a "User Management API" experiment from `./mlruns` | reads the MLflow runs the experiment runners write (dev-tools/experiments/runners/run_single_agent_experiment.py and analysis/compare_experiments.py import mlflow); documented in dev-tools/diagnostics/README.md; moves with the experiment tooling in step 9.3 (#1002) |
 | `dev-tools/diagnostics/{preview_project_plan, show_ai_input}.py` | 376 | Software building | Run the PRD parser on a prose description and print the task plan or the AI's input | both import src.ai.advanced.prd.advanced_parser; listed in dev-tools/README.md; 2025-11-02, 2026-03-09 |
 | `dev-tools/examples/agent_select_project.py` | 235 | Kernel | Agent selects an existing project and pulls tasks | create_project with empty description and `mode: select_project` (agent_select_project.py:97); 2025-10-25 |
 | `dev-tools/examples/autonomous_agent_workflow.py` | 304 | Mixed | Full agent loop demo | register/request/report loop: KERNEL; project creation from a prose "todo application" spec (autonomous_agent_workflow.py:151): SOFTWARE BUILDING; 2025-11-02 |
@@ -454,7 +454,7 @@ Kernel 10 (4,820 lines); software building 12 (18,209 lines); mixed 3 (3,834 lin
 | `dev-tools/experiments/runners/{run_comparison_experiment, run_single_agent_experiment}.py` | 1,826 | Software building | Single-agent vs multi-agent build comparisons; the single-agent one launches `claude` on a templated build prompt | run_comparison_experiment.py:96 shells out to run_experiment.py; tests/unit/mcp/test_parallel_sqlite.py:39 imports it; 2026-11-03 |
 | `dev-tools/experiments/runners/{run_experiment, session_launcher, worker_host, harness, marcus_client}.py` | 2,770 | Software building | The runner behind `/marcus`: lays out an experiment dir, creates the project from `project_spec.md`, starts N coding-agent CLIs in tmux, one git worktree each | worker_host.py docstring "tmux, worktrees, and the harness command"; called by skills/marcus/SKILL.md:282; 7 unit test files in tests/unit/experiments; 2026-12-02 |
 | `dev-tools/experiments/scoring/` | 1,736 | Software building | Scores a built project's code quality, docs and architecture (rule-based and LLM) and compares Marcus vs single agent | llm_score_project.py docstring "evaluate code quality"; uses skills/epictetus/rubric.md; referenced by dev-tools/README.md only; 2026-03-18 |
-| `dev-tools/experiments/single-agent-datetime-api-prompt{,-v2}.md` | 785 | Dead | Two prompts asking one agent to build a datetime API | referenced nowhere; 2025-10-25 (domain SOFTWARE BUILDING) |
+| `dev-tools/experiments/single-agent-datetime-api-prompt{,-v2}.md` | 785 | Software building | Two prompts asking one agent to build a datetime API | the single-agent baseline prompts the experiment protocol tells the operator to paste (dev-tools/experiments/docs/EXPERIMENT-PROTOCOL.md:34-38, SCORING-GUIDE.md:289); move with the experiment tooling in step 9.3 (#1002) |
 | `dev-tools/experiments/templates/` | 347 | Software building | `session_prompt.md` (per-chore worker header), `config.yaml.template`, `seed_tasks.example.yaml`, two single-agent build prompts | session_launcher.py:75 and run_experiment.py:86 read them; config template carries tech stack and decomposer; 2026-11-03 |
 | `dev-tools/experiments/test_projects/` | 1,403 | Software building | Two experiment designs (parallel coordination, reliability decay) with build specs and configs | referenced only inside dev-tools/experiments (README, FILE_INVENTORY, analyze_reliability_decay.py); 2026-03-18; near-dead |
 | `dev-tools/experiments/testing/` | 3,226 | Mixed | Optimal-agent-count checks | analyze_100_tasks.py + 100_independent_tasks.json: KERNEL (scheduler only, testing/analyze_100_tasks.py imports coordinator.scheduler); create_and_analyze_project.py, test_optimal_agents.py: SOFTWARE BUILDING (read a `project_spec` and create the project from prose); 2026-03-20 |
@@ -462,25 +462,25 @@ Kernel 10 (4,820 lines); software building 12 (18,209 lines); mixed 3 (3,834 lin
 | `dev-tools/utilities/create_fresh_project.py + example_project_description.txt` | 236 | Software building | Creates a "Simple Weather API" project from prose via create_project | docstring "Creates a Simple Weather API project"; dev-tools/README.md; 2026-03-09 |
 | `dev-tools/utilities/run_through_board.py` | 202 | Kernel | Spawns fake agents that pull and complete every task, to exercise the board | register_agent and request_next_task only (run_through_board.py:52,63); in dev-tools/utilities/README.md; 2026-03-09 |
 | `dev-tools/utilities/setup_marcus_project.sh` | 69 | Kernel | Makes a directory, copies the worker contract into CLAUDE.md and registers the Marcus MCP server | setup_marcus_project.sh:23 hard-codes `$HOME/dev/marcus/prompts/Agent_prompt.md`; dev-tools/README.md:109; 2025-10-25 |
-| `dev-tools/utilities/test_subtask_fixes.sh` | 55 | Dead | Moves `data/marcus_state/subtasks.json` aside and prints manual steps for an old subtask fix | referenced nowhere; pre-dates the data-dir move (#792); 2025-10-25 |
+| `dev-tools/utilities/test_subtask_fixes.sh` | 55 | Dead | Moves `data/marcus_state/subtasks.json` aside and prints manual steps for an old subtask fix | documented in dev-tools/utilities/README.md, but it moves `data/marcus_state/subtasks.json`, a path from before the data-directory move (#792); left for step 9.3 (#1002), which sorts dev-tools/; 2025-10-25 |
 | `dev-tools/utilities/{clear_board, delete_projects, manage_projects_interactive}.py + README_manage_projects.md` | 1,498 | Kernel | Planka board and project administration (clear cards, delete projects) | Planka-only through kanban-mcp at a hard-coded local path (clear_board.py:59, delete_projects.py:256); clear_board in dev-tools/README.md; 2026-03-09 to 2026-03-16 |
 | `dev-tools/web-console/IMPLEMENTATION_PLAN.md` | 2,081 | Dead | A plan for a web console that was never built | referenced only from docs/archive/* (5 archived plans); 2026-03-09 |
 
 ### `examples/`
 
-Dead 1 (733 lines).
+Kernel 1 (733 lines).
 
 | Module | Lines | Verdict | What it does | Evidence |
 | --- | --- | --- | --- | --- |
-| `examples/` | 733 | Dead | Three scripts that read a finished project's history through src.analysis (instruction gaps, completion check) | referenced nowhere; 2025-11-08 (domain KERNEL: the record, `query_project_history`) |
+| `examples/` | 733 | Kernel | Three scripts that read a finished project's history through src.analysis (instruction gaps, completion check) | sample scripts for the kernel's record: all three use only src.analysis.aggregator and src.analysis.query_api, the read path behind `query_project_history`, and still import; no document links them; 2025-11-08 |
 
 ### `experiments/`
 
-Dead 1 (1,218 lines).
+Software building 1 (1,218 lines).
 
 | Module | Lines | Verdict | What it does | Evidence |
 | --- | --- | --- | --- | --- |
-| `experiments/` | 1,218 | Dead | Single-agent trial runner (`claude --dangerously-skip-permissions` on a snake or pomodoro build prompt) and its README | only LOCAL_DEVELOPMENT.md:362 links the snake prompt as "explore examples"; nothing runs it; 2026-03-16 (domain SOFTWARE BUILDING) |
+| `experiments/` | 1,218 | Software building | Single-agent trial runner (`claude --dangerously-skip-permissions` on a snake or pomodoro build prompt) and its README | LOCAL_DEVELOPMENT.md:360-362 sends a new user here for example prompts (a snake game, a pomodoro timer); the trial runner has its own README; moves with the experiment tooling in step 9.3 (#1002); 2026-03-16 |
 
 ### `implementation/`
 
