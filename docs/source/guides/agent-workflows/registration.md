@@ -291,7 +291,7 @@ risk_factors = {
 ---
 
 ## 📊 **Stage 5: Memory Integration & Learning Preparation**
-**System**: `01-memory-system.md` (Multi-Tier Memory) + `17-learning-systems.md` (Learning)
+**System**: `01-memory-system.md` (Multi-Tier Memory)
 
 ### What Is Memory Integration?
 Marcus has a **four-tier memory system** (Working, Episodic, Semantic, Procedural) that learns from every interaction. When an agent registers, Marcus updates its memory to improve future agent coordination.

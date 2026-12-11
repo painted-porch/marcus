@@ -279,7 +279,7 @@ estimated_completion = calculate_project_completion_date(
 ---
 
 ## 🧠 **Stage 4: Memory Integration & Performance Learning**
-**System**: `01-memory-system.md` (Multi-Tier Memory) + `17-learning-systems.md` (Learning Systems)
+**System**: `01-memory-system.md` (Multi-Tier Memory)
 
 ### What Is Performance Learning?
 Marcus uses its **four-tier memory system** to learn from every progress report, building patterns about agent performance, task complexity, and project coordination that improve future assignments.
@@ -385,7 +385,7 @@ procedural_memory.reinforce_procedure("progress_tracking", {
 ---
 
 ## ⚡ **Stage 5: Predictive Analytics & Timeline Updates**
-**System**: `17-learning-systems.md` (Predictive Systems) + `23-task-management-intelligence.md` (Task Intelligence)
+**System**: `23-task-management-intelligence.md` (Task Intelligence)
 
 ### What Is Predictive Analytics?
 Using the progress data, Marcus generates **intelligent predictions** about task completion, potential blockers, cascade effects, and project timeline adjustments.

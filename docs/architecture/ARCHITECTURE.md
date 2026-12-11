@@ -278,12 +278,8 @@ src/cost_tracking/
 - Cost attribution by task
 - Budget monitoring
 
-#### **Learning & Intelligence** (`src/learning/`, `src/intelligence/`)
+#### **Intelligence** (`src/intelligence/`)
 ```
-src/learning/
-├── (pattern learning)
-└── pattern_learning_init.py
-
 src/intelligence/
 └── (dependency inference and smart analysis)
 ```
