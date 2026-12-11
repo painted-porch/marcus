@@ -51,6 +51,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 # The only XML read is the test report pytest itself just wrote.
 import xml.etree.ElementTree as ElementTree  # nosec B405
@@ -1211,18 +1212,70 @@ def failure_tail(outcome: Outcome, lines: int = 40) -> str:
     return "\n".join(recorded.read_text(errors="replace").splitlines()[-lines:])
 
 
-def _stop_group(process: "subprocess.Popen[str]", how: int) -> None:
-    """Signal a command and every process it started."""
+def _signal_group(group: int, how: int) -> None:
+    """Send a signal to every process in a group, if any is left."""
     try:
-        os.killpg(process.pid, how)
+        os.killpg(group, how)
     except ProcessLookupError:
         pass
 
 
+def _group_alive(group: int) -> bool:
+    """Report whether any process of a group still exists."""
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _end_group(process: "subprocess.Popen[str]", grace: float) -> str:
+    """Stop a command and every process it started, and collect its output.
+
+    The command is asked to stop and given ``grace`` seconds. Whatever is
+    still alive in its process group then is killed. That the command itself
+    exited proves nothing about what it started: a server whose output goes
+    to a log file can ignore the request and outlive it, holding its port.
+
+    Parameters
+    ----------
+    process : subprocess.Popen[str]
+        The command, started in its own session.
+    grace : float
+        Seconds between asking and killing.
+
+    Returns
+    -------
+    str
+        The output not yet read.
+    """
+    group = process.pid
+    _signal_group(group, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    output: Optional[str] = None
+    try:
+        output, _ = process.communicate(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+    while _group_alive(group) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if _group_alive(group):
+        _signal_group(group, signal.SIGKILL)
+    if output is None:
+        output, _ = process.communicate()
+    return output
+
+
 def run_process(
-    argv: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: int
+    argv: Sequence[str],
+    cwd: Path,
+    env: Mapping[str, str],
+    timeout: int,
+    grace: float = 20.0,
 ) -> Completed:
-    """Run one command to its end, or stop it and everything it started.
+    """Run one command to its end, leaving nothing it started behind.
 
     Parameters
     ----------
@@ -1234,12 +1287,16 @@ def run_process(
         Its whole environment.
     timeout : int
         Seconds before it is stopped.
+    grace : float
+        Seconds a stopped command, and anything it left running, is given
+        to exit before it is killed.
 
     Returns
     -------
     Completed
         Its exit status and output; status 124 when it was stopped, 127 when
-        the command could not be started.
+        the command could not be started. When it returns, no process the
+        command started is still running.
     """
     try:
         process = subprocess.Popen(
@@ -1256,22 +1313,19 @@ def run_process(
         return Completed(127, f"could not start {argv[0]}: {error}\n")
     try:
         output, _ = process.communicate(timeout=timeout)
-        return Completed(process.returncode, output)
     except subprocess.TimeoutExpired:
-        # A rehearsal starts a kernel server; stopping only the script would
-        # leave that server holding its port.
-        _stop_group(process, signal.SIGTERM)
-        try:
-            output, _ = process.communicate(timeout=20)
-        except subprocess.TimeoutExpired:
-            _stop_group(process, signal.SIGKILL)
-            output, _ = process.communicate()
-        return Completed(124, output)
+        return Completed(124, _end_group(process, grace))
     except KeyboardInterrupt:
         # The command runs in its own session, so the terminal's interrupt
-        # does not reach it; pass it on before leaving.
-        _stop_group(process, signal.SIGTERM)
+        # does not reach it; stop it before leaving.
+        _end_group(process, grace)
         raise
+    if _group_alive(process.pid):
+        # The command ended and left something running, such as a server it
+        # forgot to stop, which would hold its port and its checkout.
+        _end_group(process, grace)
+        output += "rehearse_extensions: stopped processes this command left running\n"
+    return Completed(process.returncode, output)
 
 
 def _list_rehearsals() -> str:
