@@ -607,18 +607,19 @@ Every module was then read and put in one of four buckets against ADR-0013 K1, "
 **Software building** presumes the job is building software, and moves to `painted-porch/marcus-software`.
 **Mixed** holds both, and the evidence names which parts are which.
 **Dead** is reached by nothing live: not the server, not the launcher, not a script anyone runs; a module's own tests do not make it live.
-Every claim that turns a verdict into a defect or a deletion below was re-checked against the code.
+Code that is imported on a live path but that no call ever reaches, and a registered tool whose every call fails, are dead by the same test.
+Every deletion below was checked mechanically: a script compares a branch with `develop` and lists each file that still imports a module the branch removes, and each suspect tool was called on a running server.
 
 ### The result
 
-Over the 207 `src/` modules not already classified in §1 to §5 (112,343 lines):
+Over the 207 rows of `src/` not already classified in §1 to §5 (205 modules, with `src/ttt2/` and the report templates counted as one row each; 112,343 lines):
 
-| Verdict | Modules | Lines | Share of lines |
+| Verdict | Rows | Lines | Share of lines |
 | --- | --- | --- | --- |
-| Kernel | 95 | 45,501 | 40% |
-| Software building | 45 | 26,644 | 24% |
+| Kernel | 94 | 44,995 | 40% |
+| Software building | 43 | 25,077 | 22% |
 | Mixed | 18 | 19,961 | 18% |
-| Dead | 49 | 20,237 | 18% |
+| Dead | 52 | 22,310 | 20% |
 
 Package by package:
 
@@ -632,20 +633,20 @@ Package by package:
 | `src/cost_tracking/` | Kernel, with two software modules | Classified in §4: the transport is kernel, `worker_ingester.py` and `worker_intent.py` move with step 1.1 (#958). |
 | `src/detection/` | Software building | Picks a "mode" from PRD keywords and scores design/development/testing phases; its result is only logged as a warning (`nlp_tools.py:416-417`). |
 | `src/enhancements/` | Dead | `configurable_pm_agent.py` imports `src.legacy.marcus_mvp`, which does not exist, so it cannot even be imported. |
-| `src/integrations/` | Kernel and software, two mixed | Providers, the factory, `kanban_interface` and `seeded_tasks` are kernel; ten decomposer and verification helpers are software; `nlp_tools.py` and `ai_analysis_engine.py` are mixed. |
+| `src/integrations/` | Kernel and software, two mixed | Providers, the factory, `kanban_interface` and `seeded_tasks` are kernel; ten decomposer and verification helpers are software; `nlp_tools.py` and `ai_analysis_engine.py` are mixed; `providers/planka_kanban.py` is a superseded adapter that one diagnostic script still builds. |
 | `src/intelligence/` | Mixed | `DependencyGraph` (`dependency_inferer.py:63`) is the kernel's; the regex and Claude dependency inference around it presume the design-implement-test-deploy order. |
 | `src/learning/` | Dead | Constructed only when the provider is Planka (`server.py:194`), and its one working method runs from a monitoring loop nothing starts. |
 | `src/logging/` | Kernel | Logging infrastructure with no domain content. |
-| `src/marcus_mcp/` (outside `tools/task.py`, `tools/nlp.py`) | Mostly kernel | Six of `coordinator/`'s modules (5,107 of its 8,908 lines) are the decomposer and a verification check; `tools/code_metrics.py` is Track C; `client.py`, `client_manager.py` and `dual_transport_server.py` are dead. |
-| `src/modes/` | Dead, with two software modules | The creator/enricher/adaptive "modes" design was abandoned; `basic_adaptive.py` is constructed in two places and none of its methods is ever called. |
+| `src/marcus_mcp/` (outside `tools/task.py`, `tools/nlp.py`) | Mostly kernel | Seven of `coordinator/`'s modules (5,107 of its 8,908 lines) are the decomposer chain and a verification check; `tools/code_metrics.py` is Track C; nothing launches `client.py`, `client_manager.py`, `dual_transport_server.py` or `agent_server.py`; `tools/predictions.py` and `tools/analytics.py` hold nine tools whose every call fails. |
+| `src/modes/` | Dead, with two software modules | The creator/enricher/adaptive "modes" design was abandoned; `enricher/basic_enricher.py` still rewrites every task that `add_feature` creates, and `adaptive/basic_adaptive.py` is constructed in two places with none of its methods ever called. |
 | `src/monitoring/` | Kernel and mixed | `assignment_monitor.py` is kernel; `project_monitor.py` is built only under Planka and its monitoring loop has no caller. |
 | `src/orchestration/` | Dead | Its only importer is the dead `modes` registry. |
-| `src/quality/` | Software building | Grades a project from GitHub commits and test coverage; reached only through the monitoring loop nothing starts. |
+| `src/quality/` | Dead | Grades a project from GitHub commits and test coverage, which is software building by content; its only callers are the monitoring loop nothing starts and the dead learner. |
 | `src/reports/` | Dead | Report templates that nothing renders. |
 | `src/telemetry/` | Kernel (`events.py` mixed) | Product analytics with no domain content apart from a few software event types. |
-| `src/ttt2/` | Dead | A tic-tac-toe game Marcus agents committed during an experiment on 2025-10-07; its tests are in `tests/unit/ttt2/`, `tests/unit/moves/` and `tests/unit/input/`. |
+| `src/ttt2/` | Dead | A tic-tac-toe game Marcus agents committed during an experiment on 2025-10-07; its tests are in `tests/unit/ttt2/`, `tests/unit/moves/`, `tests/unit/input/`, `tests/unit/validation/` and `tests/integration/test_player_move_flow.py`. |
 | `src/utils/` | Kernel and software | `json_parser.py` is kernel; `structured_llm.py` serves only the planner. |
-| `src/visualization/` | Kernel, two dead | `board_renderer`, `live_board` and `board_simulator` back `marcus board` in the launcher; `stall_dashboard` and `causal_analyzer` are used only by one dev-tools script. |
+| `src/visualization/` | Kernel | `board_renderer`, `live_board` and `board_simulator` back `marcus board` in the launcher; `stall_dashboard` and `causal_analyzer` draw the replay of the documented stall diagnostic, `dev-tools/diagnostics/analyze_stall.py`. |
 | `src/worker/` | Kernel | `inspector.py` is an MCP client that behaves like an agent; 15 dev-tools scripts and `cli/approvals.py` use it, and the server does not. |
 | `src/workflow/` | Dead | An empty package. |
 
@@ -708,7 +709,8 @@ Each of these has to be cut before the decomposer can leave, and each is the sam
    `DependencyGraph` (`intelligence/dependency_inferer.py:63`) is kernel and must move into kernel code before the package can leave.
 
 **Where each finding lands.**
-Several extend a step that already exists, so no new step is needed for them:
+Several extend a step that already exists.
+The six couplings with no step were filed as new steps on 2026-12-10, each placed before the step it blocks (decided by Lawrence Gray, 2026-12-10), which makes the program's sequence 84 steps:
 
 | Finding | Carried by |
 | --- | --- |
@@ -716,13 +718,19 @@ Several extend a step that already exists, so no new step is needed for them:
 | `ai_analysis_engine.generate_task_instructions` (TDD duty text in every reply) and `prompts/Agent_prompt.md`'s git sections | steps 8b.2 and 8b.3, #995 and #996 |
 | `context.py`'s inference in the `request_next_task` reply (coupling 2) | step 8b.3, #996 |
 | `ai_powered_task_assignment.py` and `modes/adaptive/basic_adaptive.py` | step 8b.4, #997 |
-| `code_analyzer.py`, `github_mcp_interface.py`, `tools/code_metrics.py`, `quality/project_quality_assessor.py` | step 8b.1, #994 |
+| `code_analyzer.py`, `github_mcp_interface.py`, `tools/code_metrics.py` | step 8b.1, #994 |
+| `modes/enricher/basic_enricher.py`, which the feature adder calls for every task `add_feature` creates | step 7.5, #992, with the decomposer closure |
 | The lease loop's git probe and handoff commands (coupling 4) | step 4.5, #972 |
 | `server.py` clearing the validation retry during lease recovery | step 5.4, #976 |
-| `dev-tools/experiments/`, `skills/marcus`, `skills/epictetus`, the software scripts in `dev-tools/examples/`, `diagnostics/` and `utilities/` | step 9.3, #1002 |
+| `dev-tools/experiments/`, `skills/marcus`, `skills/epictetus`, the software scripts in `dev-tools/examples/`, `diagnostics/` and `utilities/`, and with `diagnostics/diagnose_task_descriptions.py` the superseded `providers/planka_kanban.py` it builds | step 9.3, #1002 |
+| Coupling 7: software fields on the kernel `Task` | new step 7.2a, #1057, after step 7.2 |
+| Coupling 1: the seed path through the decomposer's class | new step 7.4a, #1058, before step 7.5 |
+| Coupling 3: dependency planning in the refresh | new step 7.4b, #1059, before step 7.5 |
+| Coupling 8: `DependencyGraph` into kernel code | new step 7.4c, #1060, before step 7.5 |
+| Coupling 5: the `type:integration` claim rule | new step 8b.3a, #1061, after step 8b.3 |
+| Coupling 6: `get_task_context` and `log_artifact` content | new step 8b.3b, #1062, after step 8b.3 |
 
-Couplings 1, 3, 5, 6, 7 and 8 have no step.
-They are new work for Track C, and where they go in the program's single sequence is Lawrence Gray's decision.
+Couplings 5 and 6 sit beside step 8b.3 because all three change the door, and they share one contract version bump.
 
 **The price, on §1's assumptions.**
 These are estimates of the same kind as the Summary's, not measurements.
@@ -742,9 +750,10 @@ These are estimates of the same kind as the Summary's, not measurements.
 On top of the Summary's 42-65, that is about 58-91 engineer-days for the whole extraction.
 
 **Step 9.4 (#1003) is priced at under one day, so it needs no further split.**
-After the carriers above, what is left for 9.4 is `quality/board_quality_validator.py`, the software half of `monitoring/project_monitor.py`, `src/detection/` and `modes/enricher/basic_enricher.py`.
-None of them changes anything a user sees: the first two never run, and the last two only log a warning or are never called.
-The recommendation is to delete them rather than move them, in this order: `detection/` (its result is only logged), then `basic_enricher`, then the monitoring and quality pair together, since one is reached only through the other.
+After the carriers above and the deletions below, what is left for 9.4 is `src/detection/`.
+It runs on the prose `create_project` path and its result is only logged as a warning (`nlp_tools.py:416-417`), so removing it changes no board.
+The decision of 2026-12-10 is to delete it rather than move it.
+It waits for step 9.4 instead of joining the deletions below because the prose path needs a language model, so a zero-spend live check cannot exercise the change.
 
 ### Dead code, and the pull requests that delete it
 
@@ -753,25 +762,34 @@ A module that is imported on a live path but never runs is deleted together with
 
 | Pull request | What it deletes | Lines |
 | --- | --- | --- |
-| 1 | `src/ttt2/` and its tests in `tests/unit/ttt2/`, `tests/unit/moves/`, `tests/unit/input/` | 1,241 |
-| 2 | The abandoned modes design: `src/modes/` (creator, enricher apart from `basic_enricher`), `src/orchestration/`, `src/enhancements/` | about 5,400 |
-| 3 | `src/core/`'s five: `adaptive_dependencies`, `error_strategies`, `memory_advanced`, `models/task_execution_order`, `workspace`; with them the `memory.use_v2_predictions` branch in `server.py:362-363`, which imports a module that does not exist and crashes startup when the flag is on | 2,822 |
-| 4 | `src/ai/`'s never-built engines (`core/`, `decisions/`, `enrichment/`, `learning/`, `providers/protocols.py`), `src/intelligence/`'s `intelligent_task_generator` and `prd_parser`, and `src/learning/` with the one line that builds it (`monitoring/project_monitor.py:156`, reached only under Planka); `src/ai/__init__.py` stops re-exporting the deleted engines | about 5,600 |
-| 5 | `src/marcus_mcp/client.py`, `client_manager.py`, `dual_transport_server.py`, and `src/integrations/providers/planka_kanban.py` | 1,363 |
-| 6 | `src/visualization/stall_dashboard.py`, `causal_analyzer.py` and their one script, `dev-tools/diagnostics/analyze_stall.py` | 730 and the script |
-| 7 | Root folders `config/`, `examples/`, `experiments/`, `implementation/`; `src/reports/`, `src/workflow/`; the dead scripts in `scripts/` and `dev-tools/`; and the stale pointers to them (mypy overrides for `examples.multi_agent_demo` in `pyproject.toml`, three docs pages pointing at moved examples, `config_marcus.anthropic.json`, which is byte-identical to `config_marcus.example.json`) | about 7,500 |
+| 1 | `src/ttt2/` and its tests in `tests/unit/ttt2/`, `tests/unit/moves/`, `tests/unit/input/`, `tests/unit/validation/` and `tests/integration/test_player_move_flow.py` | 1,241 |
+| 2 | The abandoned modes design: `src/modes/creator/`, `src/modes/enricher/` apart from `basic_enricher`, `src/orchestration/`, `src/enhancements/` | about 5,400 |
+| 3 | `src/core/`'s five: `adaptive_dependencies`, `error_strategies`, `memory_advanced`, `models/task_execution_order`, `workspace`; with them the `memory.use_v2_predictions` branch in `server.py:362-363`, which imports a module that does not exist and crashes startup when the flag is on; `CLAUDE.md` then points at `resilience.py` | 2,822 |
+| 4 | `src/ai/`'s never-built engines (`core/`, `decisions/`, `enrichment/`, `learning/`, `providers/protocols.py`) and `src/intelligence/`'s `intelligent_task_generator` and `prd_parser`; `src/ai/__init__.py` stops re-exporting the deleted engines | about 3,900 |
+| 5 | The project-completion learning path, which never runs: `src/learning/`, `src/quality/`, and the three methods of `monitoring/project_monitor.py` that are their only callers | about 3,500 |
+| 6 | The servers and clients nothing launches: `src/marcus_mcp/client.py`, `client_manager.py`, `dual_transport_server.py` and `agent_server.py` | 453 |
+| 7 | Root folders `config/`, `demo/`, `examples/`, `experiments/`, `implementation/`; `src/reports/`, `src/workflow/`; the dead scripts in `scripts/` and `dev-tools/`; and the stale pointers to them (mypy overrides for `examples.multi_agent_demo` in `pyproject.toml`, the docs pages pointing at moved examples, `config_marcus.anthropic.json`, which is byte-identical to `config_marcus.example.json`) | about 9,100 |
+| 8 | `src/cli/analyze_task_redundancy.py` and the nine `src/analysis/` modules only it uses | 2,816 |
+| 9 | The nine operator tools whose every call fails: `tools/predictions.py` and `tools/analytics.py`, with their registrations and their `OPERATOR_TOOLS` entries | 1,151 and the registrations |
 
-Four candidates are held for a decision rather than deleted: `demo/` (talk material), `src/cli/analyze_task_redundancy.py` with the `src/analysis/` modules only it uses, `src/marcus_mcp/agent_server.py` (deliberately kept in step with the tool list in #712 and #800, but nothing launches it), and `scripts/backfill_run_close_state.py` (a comment calls it periodic; nothing schedules it).
+Four candidates were held for Lawrence Gray, who decided on 2026-12-10: `demo/` (talk material), `src/cli/analyze_task_redundancy.py` with its `src/analysis/` modules, and `src/marcus_mcp/agent_server.py` are deleted (pull requests 7, 8 and 6); `scripts/backfill_run_close_state.py` is kept as kernel tooling.
+The same decision deletes the nine operator tools (pull request 9) instead of repairing them.
+
+Two things that look dead are not deleted here.
+`src/visualization/stall_dashboard.py` and `causal_analyzer.py` are reached by neither the server nor the launcher, but `dev-tools/diagnostics/analyze_stall.py`, a documented diagnostic, draws its replay with them, so they are kernel.
+`src/integrations/providers/planka_kanban.py` is superseded by `providers/planka.py`, but `dev-tools/diagnostics/diagnose_task_descriptions.py` still builds it; it goes when step 9.3 (#1002) rewrites or retires that script.
 
 ### Defects found on the way
 
 These are not classification questions; they were found because the classification had to read every module.
 
-- **Thirteen registered tools fail on every call.**
-  `tools/predictions.py` (`predict_completion_time`, `predict_task_outcome`, `predict_blockage_probability`, `predict_cascade_effects`, `get_task_assignment_score`), `tools/analytics.py` (`get_system_metrics`, `get_agent_metrics`, `get_project_metrics`, `get_task_metrics`) and `tools/code_metrics.py` (the four `get_code_*` tools) read `state.current_project`, `state._project_contexts`, `state.get_project_context` or `state.get_current_project_context`.
-  None of the four exists on `MarcusServer`, which has no `__getattr__`, and git history shows none ever did; a live call returns an `AttributeError`.
+- **Eleven registered tools fail on every call, and two more answer with invented numbers.**
+  `tools/predictions.py` (`predict_completion_time`, `predict_task_outcome`, `predict_blockage_probability`, `predict_cascade_effects`, `get_task_assignment_score`), `tools/analytics.py` (`get_system_metrics`, `get_agent_metrics`, `get_project_metrics`, `get_task_metrics`) and two tools of `tools/code_metrics.py` (`get_code_metrics`, `get_repository_metrics`) read `state.current_project`, `state._project_contexts`, `state.get_project_context` or `state.get_current_project_context`.
+  None of the four exists on `MarcusServer`, which has no `__getattr__`, and git history shows none ever did; a call to each on a running server returned `'MarcusServer' object has no attribute ...`.
   Their tests replace the server with a stand-in object, so they pass.
-  Repairing or deleting the nine operator tools is a decision; the four `get_code_*` tools leave with step 8b.1 either way.
+  The other two tools of `tools/code_metrics.py`, `get_code_review_metrics` and `get_code_quality_metrics`, never read the server at all: they return `success: true` with numbers written into the source (78.5% coverage, 156 reviews), for any repository name, including one that does not exist.
+  The nine operator tools are deleted (decided 2026-12-10, pull request 9).
+  The four `get_code_*` tools were due to move with step 8b.1 (#994); whether to delete them instead is a separate decision for Lawrence Gray.
 - **The AI part of task ranking never runs.**
   `ai_powered_task_assignment.py` checks the server's AI engine for `check_deployment_safety`, `analyze_task_assignment` and `predict_task_impact`; no class in `src/` defines any of them, so every task gets the fallback score of 0.5 and the ranking is decided by skill, priority and the dependency score alone.
   Step 8b.4 (#997) removes this ranking anyway, so removing it changes no offer.

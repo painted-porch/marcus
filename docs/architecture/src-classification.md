@@ -24,8 +24,10 @@ Every claim that turns a verdict into a defect or a deletion was re-checked agai
 Modules already classified elsewhere are not repeated: `src/ai/validation/`, `src/integrations/nlp_base.py`, `src/integrations/nlp_task_utils.py` (sections 1 and 2), `src/marcus_mcp/tools/task.py` and `tools/nlp.py` (sections 1 and 5), and `src/cost_tracking/` (section 4).
 Empty `__init__.py` files follow their package and are listed only where a reader gave them a row.
 
-"Reachable but never runs" appears in several Dead rows: the module is imported on a live path, but no code path ever calls into it.
+"Never runs" appears in several Dead rows: the module is imported on a live path, but no code path ever calls into it.
 Such a module is deleted together with the lines that import it, in its own pull request.
+Two Dead rows are tool modules that are registered but whose every call fails.
+A Dead row that says "(domain ...)" records what the code is about, for a reader who wonders where it would have gone.
 
 
 ## `src/` packages
@@ -194,7 +196,7 @@ Kernel 13 (7,396 lines); software building 10 (5,037 lines); mixed 2 (6,856 line
 | `src/integrations/providers/github_kanban.py` | 569 | Kernel | GitHub Projects as a board provider (best-effort per K1 policy). | Built by kanban_factory for "github"; treats GitHub as a board, not as code. |
 | `src/integrations/providers/linear_kanban.py` | 500 | Kernel | Linear as a board provider (best-effort). | Built by kanban_factory (kanban_factory.py:71). |
 | `src/integrations/providers/planka.py` | 438 | Kernel | Planka provider the factory actually builds. | kanban_factory.py:60; also tools/project_management.py:867 (`discover_planka_projects`). |
-| `src/integrations/providers/planka_kanban.py` | 995 | Dead | Older Planka `KanbanInterface` adapter, `PlankaKanban`. | Never constructed in src (only re-exported, providers/__init__.py:6); dead except dev-tools/diagnostics/diagnose_task_descriptions.py:44. |
+| `src/integrations/providers/planka_kanban.py` | 995 | Dead | Older Planka `KanbanInterface` adapter, `PlankaKanban`. | Superseded: the factory builds `Planka` from providers/planka.py (kanban_factory.py:60). `PlankaKanban` is only re-exported (providers/__init__.py:6) and built by one software-building diagnostic, dev-tools/diagnostics/diagnose_task_descriptions.py:44, so it is deleted when step 9.3 (#1002) rewrites or retires that script, not before. |
 | `src/integrations/providers/sqlite_kanban.py` | 2,008 | Kernel | SQLite board, the one supported provider. | `marcus` launcher (marcus:543), kanban_factory, tools/nlp.py:377. |
 | `src/integrations/seeded_tasks.py` | 399 | Kernel | Builds and validates `Task` objects from an explicit seed list. | `build_seeded_tasks` (:293) called by `create_tasks` (nlp.py:2120) and the seed branch (nlp_tools.py:401). |
 | `src/integrations/spec_coverage.py` | 351 | Software building | LLM spec-feature extraction and `spec_gap` task synthesis. | `check_spec_coverage` (:260), reached only via spec_coverage_augmenter from advanced_parser.py:685. |
@@ -234,12 +236,12 @@ Kernel 4 (2,284 lines).
 
 ### `src/marcus_mcp/`
 
-Kernel 34 (17,198 lines); software building 8 (5,590 lines); mixed 4 (2,936 lines); dead 3 (368 lines).
+Kernel 31 (15,962 lines); software building 8 (5,590 lines); mixed 4 (2,936 lines); dead 6 (1,604 lines).
 
 | Module | Lines | Verdict | What it does | Evidence |
 | --- | --- | --- | --- | --- |
 | `src/marcus_mcp/__init__.py` | 10 | Kernel | Package docstring only. | No code; server.py is imported as `src.marcus_mcp.server`. |
-| `src/marcus_mcp/agent_server.py` | 85 | Kernel | Restricted stdio server exposing only agent tools. | `AGENT_ALLOWED_TOOLS` (:23), kept in step with #712/#800; nothing launches it (uncertain, see notes). |
+| `src/marcus_mcp/agent_server.py` | 85 | Dead | Restricted stdio server exposing only agent tools. | Nothing launches it: `pyproject.toml` has one console script (`marcus = src.marcus_mcp.server:cli_main`), the launcher runs `-m src.marcus_mcp.server`, and no doc or script names it; its only importer is one test of the tool list (tests/unit/marcus_mcp/test_give_opinion_stdio.py:12). Kept in step with #712/#800 by hand; deleted by decision of 2026-12-10. |
 | `src/marcus_mcp/audit.py` | 265 | Kernel | `AuditLogger` for client actions and usage. | Used by handlers.py, tools/audit_tools.py, tools/auth.py. |
 | `src/marcus_mcp/client.py` | 89 | Dead | `SimpleMarcusClient` stdio client. | Unreachable; only tests/integration/test_marcus_integration.py:13 imports it. |
 | `src/marcus_mcp/client_manager.py` | 183 | Dead | Per-session role-based tool permissions. | Unreachable and no importer anywhere; imports tools/auth `ROLE_TOOLS` (:13). |
@@ -269,18 +271,18 @@ Kernel 34 (17,198 lines); software building 8 (5,590 lines); mixed 4 (2,936 line
 | `src/marcus_mcp/tool_groups.py` | 189 | Kernel | Tool-name sets per HTTP endpoint. | Imported by server.py:88; lists Track C names among others (:25, :127). |
 | `src/marcus_mcp/tools/__init__.py` | 53 | Kernel | Re-export index of tool functions. | Imported by handlers.py; only Track C name re-exported is `add_feature`. |
 | `src/marcus_mcp/tools/agent.py` | 415 | Kernel | `register_agent`, `get_agent_status` (contract), `list_registered_agents` (operator). | No software vocabulary; `record_from_worker` persistence (:15). Body agrees with tier. |
-| `src/marcus_mcp/tools/analytics.py` | 582 | Kernel | `get_system/agent/project/task_metrics` (operator). | Domain-free, but every call reads `state._project_contexts` (:57), which `MarcusServer` never defines (see notes). |
+| `src/marcus_mcp/tools/analytics.py` | 582 | Dead | `get_system/agent/project/task_metrics` (operator). | Registered, but every call fails: all four read `state._project_contexts`, `state.current_project` or `state.get_project_context` (:57, :150, :268, :277, :416), which `MarcusServer` never defines; a live call returns `AttributeError` (domain KERNEL; deleted by decision of 2026-12-10). |
 | `src/marcus_mcp/tools/attachment.py` | 683 | Mixed | `log_artifact` (contract). | Kernel: content-addressed mode (:128, no `project_root`). Software: `docs/` paths (:21) and `git ls-files` guard (:226). |
 | `src/marcus_mcp/tools/audit_tools.py` | 386 | Kernel | `get_usage_report` (operator), `export_case` (contract). | Board and refusal records only. Body agrees with tier. |
 | `src/marcus_mcp/tools/auth.py` | 358 | Kernel | `authenticate` (operator) and role tool lists. | `ROLE_TOOLS` (:14). Body agrees with tier. |
 | `src/marcus_mcp/tools/board_health.py` | 324 | Kernel | `check_board_health`, `check_task_dependencies` (operator). | `BoardHealthAnalyzer` (:11); cycle and order checks. Body agrees with tier. |
-| `src/marcus_mcp/tools/code_metrics.py` | 483 | Software building | `get_code/repository/code_review/code_quality_metrics` (Track C). | "code metrics from GitHub, including commit statistics, PR metrics" (:4); also reads nonexistent `state._project_contexts` (:67). |
+| `src/marcus_mcp/tools/code_metrics.py` | 483 | Software building | `get_code/repository/code_review/code_quality_metrics` (Track C). | "code metrics from GitHub, including commit statistics, PR metrics" (:4). `get_code_metrics` and `get_repository_metrics` read nonexistent `state._project_contexts` (:67, :99, :214) and fail on every call; `get_code_review_metrics` (:256) and `get_code_quality_metrics` (:333) return numbers written into the source as `success: true`, for any input. |
 | `src/marcus_mcp/tools/context.py` | 1,581 | Mixed | `log_decision`, `give_opinion`, `get_task_context` (contract). | Kernel: those three plus transitive context. Software: `_collect_foundation_contract` (:799), `_inject_usage_guidance` "your code" text (:650-795). |
 | `src/marcus_mcp/tools/cost_tracking.py` | 128 | Kernel | `get_cost_summary` (contract). | `CostAggregator` (:23). Body agrees with tier. |
 | `src/marcus_mcp/tools/diagnostics.py` | 271 | Kernel | `diagnose_project`, `capture_stall_snapshot`, `replay_snapshot_conversations` (operator). | `task_diagnostics` (:11); `diagnose_task_blockage` (:98) has no caller. |
 | `src/marcus_mcp/tools/easter_eggs.py` | 297 | Kernel | Novelty replies for `ping` and `create_project` names. | system.py:44, nlp.py:1103; no domain presumption. |
 | `src/marcus_mcp/tools/history.py` | 591 | Kernel | `query_project_history` (contract), `list_project_history_files` (operator). | `ProjectHistoryQuery` (:18). Body agrees with tier. |
-| `src/marcus_mcp/tools/predictions.py` | 569 | Kernel | `predict_*` and `get_task_assignment_score` (operator). | Domain-free, but every call reads `state.current_project` / `get_project_context` (:43, :53), absent on `MarcusServer` (see notes). |
+| `src/marcus_mcp/tools/predictions.py` | 569 | Dead | `predict_*` and `get_task_assignment_score` (operator). | Registered, but every call fails: all five read `state.current_project`, `state.get_project_context` or `state.get_current_project_context` (:43, :53, :134, :221, :311, :409), absent on `MarcusServer`; a live call returns `AttributeError` (domain KERNEL; deleted by decision of 2026-12-10). |
 | `src/marcus_mcp/tools/project.py` | 521 | Kernel | `get_project_status` (contract) and refresh. | `resolve_caller_project` (:14), `find_stranded_assignments` (:15). Body agrees with tier. |
 | `src/marcus_mcp/tools/project_management.py` | 1,424 | Kernel | Project administration tools (operator) and `add_project` (contract). | Registry and provider config only; "smoke gate" appears only in a comment (:293). |
 | `src/marcus_mcp/tools/project_stall_analyzer.py` | 757 | Kernel | Stall snapshot, conversation replay and dependency-lock view. | Behind `capture_stall_snapshot` (diagnostics.py:15); also dev-tools/diagnostics/analyze_stall.py. |
@@ -324,12 +326,12 @@ Dead 2 (831 lines).
 
 ### `src/quality/`
 
-Software building 2 (1,567 lines).
+Dead 2 (1,567 lines).
 
 | Module | Lines | Verdict | What it does | Evidence |
 | --- | --- | --- | --- | --- |
-| `src/quality/board_quality_validator.py` | 637 | Software building | Scores task descriptions, phase/component/type labels, estimates | REQUIRED_LABEL_CATEGORIES board_quality_validator.py:51 is the decomposer's label scheme; only caller project_pattern_learner.py:149 |
-| `src/quality/project_quality_assessor.py` | 930 | Software building | Grades a finished project from GitHub commits, PRs, test coverage | _collect_github_data project_quality_assessor.py:426; only caller ProjectMonitor completion path (project_monitor.py:1279) |
+| `src/quality/board_quality_validator.py` | 637 | Dead | Scores task descriptions, phase/component/type labels, estimates | never runs: its only importer is the dead learner (learning/project_pattern_learner.py:21, constructed :86, called :149) (domain SOFTWARE BUILDING: REQUIRED_LABEL_CATEGORIES board_quality_validator.py:51 is the decomposer's label scheme) |
+| `src/quality/project_quality_assessor.py` | 930 | Dead | Grades a finished project from GitHub commits, PRs, test coverage | never runs: its only callers are `_handle_project_completion` (project_monitor.py:1279) and `trigger_project_completion_learning` (:1437); the first is reached only from the `start_monitoring` loop, which nothing starts, and the second has no caller (domain SOFTWARE BUILDING: _collect_github_data project_quality_assessor.py:426) |
 
 ### `src/reports/`
 
@@ -357,7 +359,7 @@ Dead 1 (1,241 lines).
 
 | Module | Lines | Verdict | What it does | Evidence |
 | --- | --- | --- | --- | --- |
-| `src/ttt2/ (11 .py files + README)` | 1,241 | Dead | Tic-tac-toe game an experiment's agents committed into the repo | commits 64350241/59136002/5009fa2f (2025-10-07, "feat(task-1616…)"); no importer outside src/ttt2 except tests/unit/ttt2, tests/unit/moves, tests/unit/input |
+| `src/ttt2/ (11 .py files + README)` | 1,241 | Dead | Tic-tac-toe game an experiment's agents committed into the repo | commits 64350241/59136002/5009fa2f (2025-10-07, "feat(task-1616…)"); no importer outside src/ttt2 except its own tests: tests/unit/ttt2, tests/unit/moves, tests/unit/input, tests/unit/validation and tests/integration/test_player_move_flow.py |
 
 ### `src/utils/`
 
@@ -370,16 +372,16 @@ Kernel 1 (293 lines); software building 1 (309 lines).
 
 ### `src/visualization/`
 
-Kernel 4 (1,044 lines); dead 2 (730 lines).
+Kernel 6 (1,774 lines).
 
 | Module | Lines | Verdict | What it does | Evidence |
 | --- | --- | --- | --- | --- |
 | `src/visualization/__init__.py` | 33 | Kernel | Package stub; every re-export commented out, `__all__` empty | loaded as the package of the three launcher modules below |
 | `src/visualization/board_renderer.py` | 328 | Kernel | Rich terminal board: Backlog / In Progress / Blocked / Done columns | `marcus board` (marcus:544); columns keyed on TaskStatus only (board_renderer.py:29-34) |
 | `src/visualization/board_simulator.py` | 504 | Kernel | Fake agents claim and finish seeded tasks so the board animates | `marcus board --demo` (marcus:765); mechanism generic, default seed data is a software project (board_simulator.py:46 "Recipe Sharing App") |
-| `src/visualization/causal_analyzer.py` | 57 | Dead | Stub returning empty analysis (original removed in e1bad09) | only importer stall_dashboard.py:14 |
+| `src/visualization/causal_analyzer.py` | 57 | Kernel | Stub returning empty analysis (original removed in e1bad09) | only importer stall_dashboard.py:14, so it follows it |
 | `src/visualization/live_board.py` | 179 | Kernel | Polls a provider and redraws the board in place | `marcus board --watch` and `--demo` (marcus:545, marcus:769); reads only Task/TaskStatus |
-| `src/visualization/stall_dashboard.py` | 673 | Dead | Rich dashboard for stall snapshots | dead except dev-tools/diagnostics/analyze_stall.py:102; the capture_stall_snapshot tool does not use it |
+| `src/visualization/stall_dashboard.py` | 673 | Kernel | Rich dashboard for stall snapshots | not reached by the server or the launcher; rendered by `dev-tools/diagnostics/analyze_stall.py replay` (analyze_stall.py:102), the stall diagnostic documented in dev-tools/README.md, dev-tools/diagnostics/README.md and docs/source/systems/project-management/52-gridlock-detection.md; no software vocabulary; the capture_stall_snapshot tool does not use it |
 
 ### `src/worker/`
 
