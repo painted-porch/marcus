@@ -56,6 +56,10 @@ The `memory.use_v2_predictions` setting is retired: turning it on made the serve
 A config file that still has the key loads as before; the key is ignored and a warning says to remove it.
 The page `docs/source/systems/infrastructure/14-workspace-isolation.md`, which documented the never-wired `workspace.py`, is deleted.
 The kernel contract does not change.
+- Nine operator tools that failed on every call are deleted (#948): `predict_completion_time`, `predict_task_outcome`, `predict_blockage_probability`, `predict_cascade_effects` and `get_task_assignment_score` (`src/marcus_mcp/tools/predictions.py`), and `get_system_metrics`, `get_agent_metrics`, `get_project_metrics` and `get_task_metrics` (`src/marcus_mcp/tools/analytics.py`), with their registrations on both transports and their entries in the tool groups and the role allow-list.
+Each read a server attribute (`current_project`, `_project_contexts`, `get_project_context` or `get_current_project_context`) that `MarcusServer` has never had, so every call answered `'MarcusServer' object has no attribute ...`; no test called any of them.
+The predictions an agent sees in a `request_next_task` reply come straight from `src/core/memory.py` and are unchanged.
+Kernel contract 2.2.3 is a wording-only PATCH: section 3.2 no longer lists the nine, which were operator tools outside the door, and no contract tool, argument, reply or rule changed.
 
 ## [0.4.0] - 2026-12-06
 

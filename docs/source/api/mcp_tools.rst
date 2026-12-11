@@ -134,40 +134,6 @@ Natural Language Features
 .. autofunction:: add_feature
 
 
-Prediction Tools
-----------------
-
-AI-powered predictions for project and task outcomes. Available to human operators.
-
-.. currentmodule:: src.marcus_mcp.tools.predictions
-
-.. autofunction:: predict_completion_time
-
-.. autofunction:: predict_task_outcome
-
-.. autofunction:: predict_blockage_probability
-
-.. autofunction:: predict_cascade_effects
-
-.. autofunction:: get_task_assignment_score
-
-
-Analytics Tools
----------------
-
-Metrics and analytics for agents, tasks, and projects. Available to human operators.
-
-.. currentmodule:: src.marcus_mcp.tools.analytics
-
-.. autofunction:: get_system_metrics
-
-.. autofunction:: get_agent_metrics
-
-.. autofunction:: get_project_metrics
-
-.. autofunction:: get_task_metrics
-
-
 Code Metrics Tools
 ------------------
 

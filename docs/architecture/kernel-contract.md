@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.2.2**
+**Contract version: 2.2.3**
 
 ## What this is, briefly
 
@@ -22,6 +22,7 @@ Version 2.1.0 (issue #1024) adds the conversation logs and the agent-event log t
 Version 2.2.0 (issue #941) removes the kernel's built-in task-type names: every rule a card's type selects now follows the project's declaration and nothing else (sections 5 and 6).
 Version 2.2.1 (issue #942) writes down where `add_project` finds a SQLite board named by a relative `db_path`: in the data directory, where the board itself opens it (section 3).
 Version 2.2.2 (issue #943) changes wording only: the worked example of a task-type declaration now names the citation verifier's own repository, `painted-porch/citation-verifier`, where it moved.
+Version 2.2.3 (issue #948) changes wording only: section 3.2 no longer lists nine operator tools, outside the door, that were deleted because every call to them failed.
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -82,6 +83,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.2.3 | #948 | PATCH. Wording only. Section 3.2 no longer lists nine operator tools (`predict_completion_time`, `predict_task_outcome`, `predict_blockage_probability`, `predict_cascade_effects`, `get_task_assignment_score`, `get_system_metrics`, `get_agent_metrics`, `get_project_metrics`, `get_task_metrics`), and the operator count in section 3 is 21, not 30. They were outside the door, every call to them failed, and they are deleted. No contract tool, argument, reply or rule changed. |
 | 2.2.2 | #943 | PATCH. Wording only. The worked example of a task-type declaration (section 5) names the citation verifier at its own repository, `painted-porch/citation-verifier`, instead of the path it left in this one. No tool, argument, reply or rule changed. |
 | 2.2.1 | #942 | PATCH. `add_project` resolves a relative `db_path` against the server's data directory, the rule the SQLite board itself opens a relative path by; it resolved it against the server's working directory, so it could register a different, empty file than the board the extension had written, and refuse the same board named both ways as two boards. An absolute `db_path` is unchanged. Found by Codex on the first release's merge (PR #1041). |
 | 2.2.0 | #941 | MINOR. The kernel no longer recognises `find`, `verify` and `synthesize` by name. A type the project does not declare is an ordinary card: no evidence gate, no self-check exclusion, and its evidence is neither recorded nor handed off (sections 5 and 6). A card whose declared type verifies another gets its own `inputs` alone from `get_task_context`, whatever the type is called; the kernel already did this for a type named `verify`, which is what every extension's verifier is called, and section 3 now says so. `export_case`'s `summary.answer` is the `answer` a case's card reported, whatever its type, where before only a card named `synthesize` counted. Known gap 4 of 2.1.0 is closed and removed (section 9). |
@@ -117,7 +119,7 @@ The tiers are `CONTRACT_TOOLS`, `OPERATOR_TOOLS` and `LEAVING_WITH_TRACK_C` in `
 | Tier | Count | What it means for an extension |
 | --- | --- | --- |
 | Contract | 20 | Rely on it. Specified below; a change bumps the version. |
-| Operator | 30 | Kernel code a person running a server uses. Do not depend on it. |
+| Operator | 21 | Kernel code a person running a server uses. Do not depend on it. |
 | Leaving with Track C | 5 | Software-building tools moving to `marcus-software`. Do not depend on it. |
 
 ### 3.1 Contract tools
@@ -524,9 +526,6 @@ They are served and they work, but they can change in any release, and an extens
 | Project administration | `list_projects`, `select_project`, `switch_project`, `get_current_project`, `remove_project`, `update_project`, `sync_projects`, `discover_planka_projects` |
 | Board administration and health | `unassign_task`, `list_registered_agents`, `get_all_board_tasks`, `check_task_dependencies`, `check_assignment_health`, `check_board_health`, `get_usage_report`, `get_optimal_agent_count`, `list_project_history_files` |
 | Diagnostics | `diagnose_project`, `capture_stall_snapshot`, `replay_snapshot_conversations` |
-| Board analytics | `predict_completion_time`, `predict_task_outcome`, `predict_blockage_probability`, `predict_cascade_effects`, `get_task_assignment_score`, `get_system_metrics`, `get_agent_metrics`, `get_project_metrics`, `get_task_metrics` |
-
-The board analytics tools read only the board, so they stay kernel for now; issue #948 classifies the packages they live in.
 
 ### 3.3 Leaving with Track C
 
