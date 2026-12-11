@@ -98,6 +98,8 @@ The experiment launcher's client (`dev-tools/experiments/runners/marcus_client.p
 The client now uses the address as given and follows a 307 or 308 redirect itself, once, to the same host only, so either form works on either kind of install.
 Found by line 4 of the release checklist for this release, before anything was spent.
 Extensions were never affected: `marcus-toolkit` follows redirects.
+- The Version Gate on pull requests to `main` compares the version with the last tagged release, not with the version `main` already carries (#948).
+A release candidate is merged to `main` before it is tagged, so when a candidate fails its checklist and a second one is made under the same version, the old comparison refused it.
 
 ## [0.4.0] - 2026-12-06
 

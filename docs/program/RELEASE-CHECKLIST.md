@@ -75,6 +75,7 @@ Nothing is tagged until every line has passed on it.
 3. Make the candidate: on a branch from `develop`, merge `main` in, keeping `develop`'s tree wherever `develop` supersedes `main`, and merge that branch to `main` with a merge commit, so `main`'s own history is kept. `main`'s new head is the candidate.
 4. Run every line of the checklist on the candidate.
    If a line fails, the fix goes to `develop` and step 3 is repeated; the failed candidate is never tagged.
+   The new candidate keeps the version: the Version Gate on pull requests to `main` compares with the last tagged release, not with the version `main` already carries from the failed candidate.
 5. Tag the candidate as `v<version>` and publish a GitHub release whose notes link every line's evidence.
 6. Move the toolkit's CI pin (`MARCUS_REF` in painted-porch/marcus-toolkit's `.github/workflows/ci.yml`) to the tag.
 7. Merge `main` back into `develop`, so the next release starts from a `develop` that contains it.
