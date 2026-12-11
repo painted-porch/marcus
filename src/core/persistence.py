@@ -51,6 +51,9 @@ except ImportError:
 #: A JSON field name as it may appear in a ``where`` prefilter.
 _FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
+#: A limit that means "every row" where an API takes a row count.
+_ALL_ROWS = 2**31 - 1
+
 
 def _where_values(expected: Any) -> List[Any]:
     """Return the list of acceptable values behind one ``where`` entry."""
@@ -119,6 +122,32 @@ class PersistenceBackend:
             Number of matching rows to skip, newest first.
         """
         raise NotImplementedError
+
+    async def distinct_values(self, collection: str, field: str) -> List[str]:
+        """Return the distinct values of one field across a collection.
+
+        Parameters
+        ----------
+        collection : str
+            Collection to read.
+        field : str
+            A top-level JSON field of its rows, such as ``project_id``.
+
+        Returns
+        -------
+        List[str]
+            Each non-null value once, as text, sorted. A row with the field
+            null or absent contributes nothing.
+
+        Notes
+        -----
+        This default reads every row of the collection. A backend that can
+        answer in storage overrides it.
+        """
+        if not _FIELD_NAME.match(field):
+            raise ValueError(f"invalid field name: {field!r}")
+        rows = await self.query(collection, limit=_ALL_ROWS)
+        return sorted({str(row[field]) for row in rows if row.get(field) is not None})
 
     async def delete(self, collection: str, key: str) -> None:
         """Delete data from a collection."""
@@ -666,6 +695,36 @@ class SQLitePersistence(PersistenceBackend):
                 return items
 
         return await asyncio.get_event_loop().run_in_executor(None, _query)
+
+    async def distinct_values(self, collection: str, field: str) -> List[str]:
+        """Return the distinct values of one field, answered in SQL.
+
+        Parameters
+        ----------
+        collection : str
+            Collection to read.
+        field : str
+            A top-level JSON field of its rows. Checked to be an identifier,
+            as ``where`` field names are, because it becomes part of the SQL.
+
+        Returns
+        -------
+        List[str]
+            Each non-null value once, as text, sorted.
+        """
+        if not _FIELD_NAME.match(field):
+            raise ValueError(f"invalid field name: {field!r}")
+        path = f"json_extract(data, '$.{field}')"
+        sql = (
+            f"SELECT DISTINCT {path} FROM persistence "  # nosec B608
+            f"WHERE collection = ? AND {path} IS NOT NULL"
+        )
+
+        def _distinct() -> List[str]:
+            with sqlite3.connect(self.db_path) as conn:
+                return sorted(str(row[0]) for row in conn.execute(sql, (collection,)))
+
+        return await asyncio.get_event_loop().run_in_executor(None, _distinct)
 
     async def delete(self, collection: str, key: str) -> None:
         """Delete data from SQLite."""
