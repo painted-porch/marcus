@@ -12,6 +12,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Set
 
+from src.core.models import ABOUT_SOURCE_TYPE
 from src.core.project_history import Decision as HistoryDecision
 from src.core.project_history import (
     ProjectHistoryPersistence,
@@ -228,7 +229,7 @@ def _about_card_id(tasks: List[Any], project_name: Optional[str]) -> Optional[st
             if getattr(task, "name", None) == exact:
                 return str(task.id)
     for task in tasks:
-        if getattr(task, "source_type", None) == "project_about" or str(
+        if getattr(task, "source_type", None) == ABOUT_SOURCE_TYPE or str(
             getattr(task, "name", "")
         ).startswith("About: "):
             return str(task.id)

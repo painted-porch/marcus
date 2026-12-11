@@ -10,7 +10,8 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set
 
 from src.ai.types import AssignmentContext
-from src.core.models import Priority, Task, TaskStatus
+from src.config.hybrid_inference_config import HybridInferenceConfig
+from src.core.models import Priority, Task, TaskStatus, board_is_seeded
 from src.integrations.ai_analysis_engine import AIAnalysisEngine
 from src.intelligence.dependency_inferer import DependencyGraph
 from src.intelligence.dependency_inferer_hybrid import HybridDependencyInferer
@@ -34,11 +35,17 @@ class AITaskAssignmentEngine:
         ai_engine: Any,
         project_tasks: List[Task],
         ai_analysis_engine: Optional[AIAnalysisEngine] = None,
+        hybrid_inference_config: Optional[HybridInferenceConfig] = None,
     ):
         self.ai_engine = ai_engine
         self.project_tasks = project_tasks
-        # Use hybrid dependency inferer for better accuracy with fewer API calls
-        self.dependency_inferer = HybridDependencyInferer(ai_analysis_engine)
+        # Use hybrid dependency inferer for better accuracy with fewer API calls.
+        # The configured limits are passed on: built without them, this
+        # inferer ran under the defaults whatever ``hybrid_inference`` said,
+        # so ``max_tasks_for_inference`` could not cap a pull (issue #1027).
+        self.dependency_inferer = HybridDependencyInferer(
+            ai_analysis_engine, hybrid_inference_config
+        )
 
     async def find_optimal_task_for_agent(
         self,
@@ -162,7 +169,12 @@ class AITaskAssignmentEngine:
 
         # Build dependency graph: from declared edges when the board
         # is explicitly wired; inference only fills in missing ones.
-        if any(t.dependencies for t in self.project_tasks):
+        # A seeded board is explicitly wired even when it declares no edge
+        # at all: its seed says what depends on what, and "nothing" is an
+        # answer, not a gap to fill from the cards' names (issue #1027).
+        if board_is_seeded(self.project_tasks) or any(
+            t.dependencies for t in self.project_tasks
+        ):
             dependency_graph = self._build_explicit_graph()
         else:
             dependency_graph = await self.dependency_inferer.infer_dependencies(
@@ -411,14 +423,20 @@ async def find_optimal_task_for_agent_ai_powered(
     available_tasks: List[Task],
     assigned_task_ids: Set[str],
     ai_engine: Any,
+    hybrid_inference_config: Optional[HybridInferenceConfig] = None,
 ) -> Optional[Task]:
     """
     AI-powered task assignment to replace the basic version.
 
     This should be called from request_next_task in marcus_mcp_server.py
+
+    ``hybrid_inference_config`` carries the server's ``hybrid_inference``
+    settings to the dependency inferer the ranking uses (issue #1027).
     """
     # Initialize AI assignment engine
-    assignment_engine = AITaskAssignmentEngine(ai_engine, project_tasks)
+    assignment_engine = AITaskAssignmentEngine(
+        ai_engine, project_tasks, hybrid_inference_config=hybrid_inference_config
+    )
 
     # Find optimal task
     optimal_task = await assignment_engine.find_optimal_task_for_agent(

@@ -822,7 +822,9 @@ class TestFindOptimalTaskForAgentAIPowered:
             )
 
             assert result == sample_tasks[0]
-            MockEngine.assert_called_once_with(mock_ai_engine, sample_tasks)
+            MockEngine.assert_called_once_with(
+                mock_ai_engine, sample_tasks, hybrid_inference_config=None
+            )
             mock_engine_instance.find_optimal_task_for_agent.assert_called_once()
 
     @pytest.mark.asyncio
