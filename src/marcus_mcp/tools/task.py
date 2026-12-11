@@ -4359,9 +4359,19 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                         str(state.workspace_manager.project_config.main_workspace or "")
                         or None
                     )
-                if _project_root_for_baseline:
-                    _capture_baseline_commit(
-                        assignment, _project_root_for_baseline, agent_id=agent_id
+                # A card whose type declares no source tree has no commit
+                # range to scope, so no git is started for it (issue #1084).
+                # For the others git runs off the event loop: it is two
+                # programs of about 40 ms each, and run inline they stopped
+                # every other agent's call while they ran.
+                if _project_root_for_baseline and _task_needs_source_tree(
+                    optimal_task, state
+                ):
+                    await asyncio.to_thread(
+                        _capture_baseline_commit,
+                        assignment,
+                        _project_root_for_baseline,
+                        agent_id=agent_id,
                     )
 
                 agent = state.agent_status[agent_id]
@@ -8577,9 +8587,18 @@ async def _record_progress(
                     "commit check does not apply (ADR-0012 D11).",
                     task_id,
                 )
-            if _project_root and not _is_reconciliation:
-                _commit_ok = _verify_agent_has_commits(
-                    agent_id, _project_root, baseline_commit=_card_baseline
+            # A card whose type declares no source tree is closed with
+            # evidence, not commits: there is no branch to check or merge,
+            # so neither starts a git program for it (issue #1084).
+            _needs_source_tree = _task_needs_source_tree(task, state)
+            if _project_root and not _is_reconciliation and _needs_source_tree:
+                # Off the event loop, so one agent's git does not stop
+                # another agent's call while it runs.
+                _commit_ok = await asyncio.to_thread(
+                    _verify_agent_has_commits,
+                    agent_id,
+                    _project_root,
+                    baseline_commit=_card_baseline,
                 )
                 if _commit_ok is False:
                     _scope = (
@@ -8652,8 +8671,12 @@ async def _record_progress(
             # response is still returned to the caller at the end
             # of the function so the runner sees the merge_conflict
             # error explicitly.
-            merge_result = await _merge_agent_branch_to_main(
-                agent_id, task_id, state, baseline_commit=_card_baseline
+            merge_result = (
+                await _merge_agent_branch_to_main(
+                    agent_id, task_id, state, baseline_commit=_card_baseline
+                )
+                if _needs_source_tree
+                else None
             )
             if merge_result and not merge_result.get("success"):
                 # Bug #651: don't mark the kanban DONE on merge fail.
@@ -10483,6 +10506,38 @@ async def report_blocker(
 
 
 # Helper functions for task assignment
+
+
+def _task_needs_source_tree(task: Any, state: Any) -> bool:
+    """Report whether a card's declared type has source code behind it.
+
+    A project declares its card types when it is created, and a type may say
+    ``requires_source_tree: false`` (ADR-0013 K3): its cards are closed with
+    evidence, not with commits. For such a card the pull records no baseline
+    commit and the close neither looks for commits nor merges a branch, so no
+    ``git`` program is started for it (issue #1084).
+
+    Parameters
+    ----------
+    task : Any
+        The card.
+    state : Any
+        Marcus server state, read for the project registry.
+
+    Returns
+    -------
+    bool
+        False only when the card's type is declared with
+        ``requires_source_tree: false``. A type that does not say, a type the
+        project never declared and a server with no registry all return
+        True, which keeps the behaviour they had.
+    """
+    registration = task_type_registration(
+        getattr(task, "task_type", None) or "",
+        state,
+        getattr(task, "project_id", None),
+    )
+    return not (registration and registration.get("requires_source_tree") is False)
 
 
 def _hybrid_inference_config() -> Any:

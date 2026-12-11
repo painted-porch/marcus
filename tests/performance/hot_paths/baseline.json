@@ -1,5 +1,5 @@
 {
-  "kernel_commit": "ab4464cdb770235f52434d16f5180b2a8e3e6c41",
+  "kernel_commit": "eea7c6cccb9cc4a8292891f564c239d4a37fdae0",
   "seconds_measured_on": "GitHub Actions, Linux x86_64",
   "time_margin": 2.0,
   "time_floor_seconds": 0.02,
@@ -7,7 +7,7 @@
     "request_next_task @ 50 cards": {
       "calls": 3,
       "counts": {
-        "git_launches": 6,
+        "git_launches": 0,
         "other_processes": 0,
         "full_board_reads": 3,
         "cards_rebuilt": 159,
@@ -22,7 +22,7 @@
     "report_task_progress(completed) @ 50 cards": {
       "calls": 3,
       "counts": {
-        "git_launches": 6,
+        "git_launches": 0,
         "other_processes": 0,
         "full_board_reads": 9,
         "cards_rebuilt": 465,
@@ -52,7 +52,7 @@
     "request_next_task @ 241 cards": {
       "calls": 5,
       "counts": {
-        "git_launches": 10,
+        "git_launches": 0,
         "other_processes": 0,
         "full_board_reads": 5,
         "cards_rebuilt": 1220,
@@ -67,7 +67,7 @@
     "report_task_progress(completed) @ 241 cards": {
       "calls": 5,
       "counts": {
-        "git_launches": 10,
+        "git_launches": 0,
         "other_processes": 0,
         "full_board_reads": 15,
         "cards_rebuilt": 3640,
