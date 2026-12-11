@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, TypeVar, Union
 
 from src.core.error_framework import ErrorContext, StateConflictError, ValidationError
+from src.core.event_loop_utils import EventLoopLockManager
 from src.core.models import Priority, Task, TaskStatus
 from src.core.paths import resolve_data_path
 from src.integrations.kanban_interface import KanbanInterface, KanbanProvider
@@ -309,6 +310,11 @@ class SQLiteKanban(KanbanInterface):
         # so multiple experiments can share one DB file
         self.project_id: Optional[str] = config.get("project_id")
         self.board_id: Optional[str] = config.get("board_id")
+
+        # Reads of many cards take turns (issue #1098); see
+        # ``_read_many_tasks``. One lock per event loop, because a board
+        # object can outlive the loop it was first used in.
+        self._many_card_reads = EventLoopLockManager()
 
         # Workspace state — used by validation to find project_root
         self._project_root: Optional[str] = config.get("project_root")
@@ -750,7 +756,7 @@ class SQLiteKanban(KanbanInterface):
                 params.append(self.project_id)
             return conn.execute(sql, params).fetchall()
 
-        return await self._read_tasks(_query)
+        return await self._read_many_tasks(_query)
 
     async def get_task_blockers(self, task_id: str) -> List[Dict[str, Any]]:
         """Return the blocker records recorded against a task.
@@ -805,7 +811,7 @@ class SQLiteKanban(KanbanInterface):
                 ).fetchall()
             return conn.execute("SELECT * FROM tasks").fetchall()
 
-        return await self._read_tasks(_query)
+        return await self._read_many_tasks(_query)
 
     async def get_task_by_id(self, task_id: str) -> Optional[Task]:
         """Get a specific task by ID.
@@ -1878,6 +1884,39 @@ class SQLiteKanban(KanbanInterface):
             f"'{column_name}', defaulting to TODO"
         )
         return TaskStatus.TODO
+
+    async def _read_many_tasks(
+        self, query: Callable[[sqlite3.Connection], List[sqlite3.Row]]
+    ) -> List[Task]:
+        """Run a read that returns many cards, one such read at a time.
+
+        Fetching a row gives up Python's interpreter lock, and the thread
+        must win it back before it can keep the row. A read of a whole board
+        does that once per card. One read alone wins the lock back at once;
+        several at once, each in its own worker thread, fight each other and
+        the server's main thread for it on every row. With ten agents pulling
+        together, a read of 337 cards that takes a millisecond alone took a
+        third of a second, the server spent six times the processor time on
+        the same work, and it answered fewer calls the more agents called
+        (issue #1098).
+
+        So reads of many cards queue. Each still begins after its caller
+        asked for it and returns that caller's own cards; only when it runs
+        changes. A read of one card (``get_task_by_id``) fetches one row,
+        does not have this cost, and is not queued.
+
+        Parameters
+        ----------
+        query : Callable[[sqlite3.Connection], List[sqlite3.Row]]
+            Returns the rows of the tasks table to rebuild.
+
+        Returns
+        -------
+        List[Task]
+            One card per row, in the order the query returned them.
+        """
+        async with self._many_card_reads.get_lock():
+            return await self._read_tasks(query)
 
     async def _read_tasks(
         self, query: Callable[[sqlite3.Connection], List[sqlite3.Row]]

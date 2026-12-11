@@ -65,6 +65,12 @@ The fault is old. Kernel 0.4.1 and earlier have it and do not show it, because a
 Before a card is handed out, the board is now asked for that one card again. A card it does not confirm is corrected in the server's reading, and the search runs again.
 The contract now states the rule, "one holder at a time" (section 6), and the contract suite runs ten agents at once against a real server to hold the kernel to it.
 The server-wide assignment lock stays as it is: with the lock removed entirely the server answered the same number of calls a second, so narrowing it would buy nothing.
+- Reads of the whole board take turns, so the server answers more calls with more agents, not fewer (#1098, part 8 of #1026).
+Every pull reads the whole board in a worker thread, and each row fetched gives up Python's interpreter lock and must win it back.
+Ten such reads at once fought each other for it: a read of 337 cards that takes a millisecond alone took a third of a second, and ten agents cost the server six times the processor time of one for the same work.
+Reads of many cards now queue on the SQLite board; a read of one card does not.
+On a 337-card board the server answered 81, 49, 38 and 30 calls a second with 1, 10, 30 and 100 agents, and now answers 80, 134, 101 and 106; its processor time for the run was 14, 82, 120 and 182 seconds and is now 14, 18, 20 and 25.
+With readings no longer slow, the claim check (#1087) refused no chosen card in any run; it had refused 379 for 337 handed out.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.
