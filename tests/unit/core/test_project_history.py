@@ -8,6 +8,7 @@ for decisions, artifacts, and project snapshots.
 import json
 import tempfile
 from collections.abc import Generator
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -489,7 +490,7 @@ class TestProjectHistoryPersistence:
         decisions = await persistence.load_decisions("proj_test")
 
         assert len(decisions) == 1
-        assert decisions[0] == sample_decision
+        assert decisions[0] == replace(sample_decision, project_id="proj_test")
 
     @pytest.mark.asyncio
     async def test_load_artifacts_deserializes_correctly(
@@ -506,7 +507,7 @@ class TestProjectHistoryPersistence:
         artifacts = await persistence.load_artifacts("proj_test")
 
         assert len(artifacts) == 1
-        assert artifacts[0] == sample_artifact
+        assert artifacts[0] == replace(sample_artifact, project_id="proj_test")
 
     @pytest.mark.asyncio
     async def test_load_snapshot_deserializes_correctly(
@@ -588,10 +589,10 @@ class TestProjectHistoryPersistence:
 
         # Verify everything matches
         assert len(decisions) == 1
-        assert decisions[0] == sample_decision
+        assert decisions[0] == replace(sample_decision, project_id="proj_test")
 
         assert len(artifacts) == 1
-        assert artifacts[0] == sample_artifact
+        assert artifacts[0] == replace(sample_artifact, project_id="proj_test")
 
         assert snapshot == sample_snapshot
 

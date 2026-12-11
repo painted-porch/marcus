@@ -305,21 +305,26 @@ class TestProjectHistoryPersistence:
         assert [d.decision_id for d in decisions] == ["dec_target"]
 
     @pytest.mark.asyncio
-    async def test_load_decisions_keeps_the_task_id_safety_net_for_mis_stamped_rows(
+    async def test_load_decisions_leaves_out_a_row_stamped_with_another_project(
         self,
         persistence: ProjectHistoryPersistence,
         temp_db: Path,
     ) -> None:
-        """A row stamped with another project but made on our task still loads."""
+        """The stamp decides the project, whatever a conversation log says.
+
+        A read used to scan every conversation log for the project's task
+        ids and load rows by task id as well (issue #1028). A row belongs
+        to the project it is stamped with, and to no other.
+        """
         import json
 
         persistence.db_path = temp_db
         persistence._backend = SQLitePersistence(db_path=temp_db)
         await persistence._backend.store(
             "decisions",
-            "dec_mis",
+            "dec_other",
             {
-                "decision_id": "dec_mis",
+                "decision_id": "dec_other",
                 "task_id": "task_001",
                 "agent_id": "agent_001",
                 "timestamp": "2026-11-03T12:00:00+00:00",
@@ -331,61 +336,65 @@ class TestProjectHistoryPersistence:
         )
         conversations_dir = persistence.marcus_root / "logs" / "conversations"
         conversations_dir.mkdir(parents=True, exist_ok=True)
-        with open(conversations_dir / "conversations_mis.jsonl", "w") as f:
-            f.write(
-                json.dumps(
-                    {
-                        "metadata": {
-                            "project_id": "test_project_001",
-                            "task_id": "task_001",
-                        },
-                        "message": "mis-stamped",
-                    }
-                )
-                + "\n"
-            )
+        with open(conversations_dir / "conversations_other.jsonl", "w") as f:
+            entry = {
+                "metadata": {"project_id": "test_project_001", "task_id": "task_001"},
+                "message": "names our project for the other project's row",
+            }
+            f.write(json.dumps(entry) + "\n")
 
         decisions = await persistence.load_decisions("test_project_001")
 
-        assert [d.decision_id for d in decisions] == ["dec_mis"]
+        assert [d.decision_id for d in decisions] == []
 
     @pytest.mark.asyncio
-    async def test_load_decisions_still_matches_task_scoped_rows_by_task_id(
+    async def test_load_decisions_leaves_out_a_row_with_no_project_stamp(
         self,
         persistence: ProjectHistoryPersistence,
         temp_db: Path,
         sample_decisions: list[dict[str, Any]],
     ) -> None:
-        """Rows with no project_id still load through the task-id filter."""
-        # Arrange: strip project_id from a stored row, keep its task in the logs
+        """A row from before stamping is not guessed at on every read.
+
+        ``scripts/backfill_history_project_ids.py`` stamps such rows once,
+        from the conversation logs, and they load from then on.
+        """
         persistence.db_path = temp_db
         persistence._backend = SQLitePersistence(db_path=temp_db)
         legacy = dict(sample_decisions[0])
         legacy["project_id"] = None
         await persistence._backend.store("decisions", legacy["decision_id"], legacy)
-        conversations_dir = persistence.marcus_root / "logs" / "conversations"
-        conversations_dir.mkdir(parents=True, exist_ok=True)
-        import json
 
-        with open(conversations_dir / "conversations_legacy.jsonl", "w") as f:
-            f.write(
-                json.dumps(
-                    {
-                        "metadata": {
-                            "project_id": "test_project_001",
-                            "task_id": "task_001",
-                        },
-                        "message": "legacy",
-                    }
-                )
-                + "\n"
-            )
-
-        # Act
         decisions = await persistence.load_decisions("test_project_001")
 
-        # Assert
-        assert "dec_1_123.456" in [d.decision_id for d in decisions]
+        assert "dec_1_123.456" not in [d.decision_id for d in decisions]
+
+    @pytest.mark.asyncio
+    async def test_load_decisions_reads_no_conversation_log(
+        self,
+        persistence: ProjectHistoryPersistence,
+        temp_db: Path,
+        sample_decisions: list[dict[str, Any]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A read costs the same however long the run's logs have grown."""
+        persistence.db_path = temp_db
+        persistence._backend = SQLitePersistence(db_path=temp_db)
+        conversations_dir = persistence.marcus_root / "logs" / "conversations"
+        conversations_dir.mkdir(parents=True, exist_ok=True)
+        (conversations_dir / "conversations_big.jsonl").write_text("{}\n" * 10)
+        globbed: list[str] = []
+        real_glob = Path.glob
+
+        def counting_glob(self: Path, pattern: str, **kwargs: Any) -> Any:
+            globbed.append(pattern)
+            return real_glob(self, pattern, **kwargs)
+
+        monkeypatch.setattr(Path, "glob", counting_glob)
+
+        await persistence.load_decisions("test_project_001")
+
+        assert [g for g in globbed if g.startswith("conversations_")] == []
 
     @pytest.mark.asyncio
     async def test_load_decisions_timezone_aware(
@@ -964,129 +973,124 @@ class TestErrorHandling:
         assert "artifacts" in str(exc_info.value)
 
 
-class TestConversationLogQueries:
-    """Test suite for querying project IDs from conversation logs."""
+class TestAppendStampsTheProject:
+    """A row is stamped with the project it was appended to (issue #1028).
+
+    A read finds a project's rows by that stamp alone, so the write must
+    never leave it to whoever built the row.
+    """
 
     @pytest.mark.asyncio
-    async def test_get_all_project_ids_from_conversations(
+    async def test_append_decision_stamps_a_decision_that_names_no_project(
         self, persistence: ProjectHistoryPersistence
     ) -> None:
-        """Test extracting all unique project IDs from conversation logs."""
+        """The project argument is stored on the row."""
+        decision = Decision(
+            decision_id="dec_unstamped",
+            task_id="task_1",
+            agent_id="agent_1",
+            timestamp=datetime(2026, 12, 11, tzinfo=timezone.utc),
+            what="w",
+            why="y",
+            impact="i",
+        )
+
+        await persistence.append_decision("proj_x", "Project X", decision)
+
+        loaded = await persistence.load_decisions("proj_x")
+        assert [d.decision_id for d in loaded] == ["dec_unstamped"]
+
+    @pytest.mark.asyncio
+    async def test_append_decision_stamps_over_another_project_on_the_decision(
+        self, persistence: ProjectHistoryPersistence
+    ) -> None:
+        """The project appended to wins over one carried on the object."""
+        decision = Decision(
+            decision_id="dec_other",
+            task_id="task_1",
+            agent_id="agent_1",
+            timestamp=datetime(2026, 12, 11, tzinfo=timezone.utc),
+            what="w",
+            why="y",
+            impact="i",
+            project_id="some_other_project",
+        )
+
+        await persistence.append_decision("proj_x", "Project X", decision)
+
+        assert await persistence.list_project_ids() == ["proj_x"]
+
+    @pytest.mark.asyncio
+    async def test_append_artifact_stamps_an_artifact_that_names_no_project(
+        self, persistence: ProjectHistoryPersistence
+    ) -> None:
+        """Artifacts are stamped the same way."""
+        artifact = ArtifactMetadata(
+            artifact_id="art_unstamped",
+            task_id="task_1",
+            agent_id="agent_1",
+            timestamp=datetime(2026, 12, 11, tzinfo=timezone.utc),
+            filename="notes.md",
+            artifact_type="documentation",
+            relative_path="docs/notes.md",
+            absolute_path="/project/docs/notes.md",
+            description="notes",
+        )
+
+        await persistence.append_artifact("proj_x", "Project X", artifact)
+
+        loaded = await persistence.load_artifacts("proj_x")
+        assert [a.artifact_id for a in loaded] == ["art_unstamped"]
+
+
+class TestListProjectIds:
+    """The projects that have history are the ones stamped on its rows."""
+
+    @pytest.mark.asyncio
+    async def test_list_project_ids_names_every_stamped_project_once(
+        self, persistence: ProjectHistoryPersistence, temp_db: Path
+    ) -> None:
+        """Decisions and artifacts both count, and a project is named once."""
+        persistence.db_path = temp_db
+        persistence._backend = SQLitePersistence(db_path=temp_db)
+        backend = persistence._backend
+        await backend.store("decisions", "d1", {"project_id": "proj_b", "what": "x"})
+        await backend.store("decisions", "d2", {"project_id": "proj_b", "what": "y"})
+        await backend.store(
+            "artifacts", "a1", {"project_id": "proj_a", "filename": "f"}
+        )
+
+        assert await persistence.list_project_ids() == ["proj_a", "proj_b"]
+
+    @pytest.mark.asyncio
+    async def test_list_project_ids_ignores_rows_with_no_stamp(
+        self, persistence: ProjectHistoryPersistence, temp_db: Path
+    ) -> None:
+        """A row from before stamping names no project."""
+        persistence.db_path = temp_db
+        persistence._backend = SQLitePersistence(db_path=temp_db)
+        await persistence._backend.store("decisions", "d1", {"what": "unstamped"})
+        await persistence._backend.store("decisions", "d2", {"project_id": None})
+
+        assert await persistence.list_project_ids() == []
+
+    @pytest.mark.asyncio
+    async def test_list_project_ids_does_not_read_the_conversation_logs(
+        self, persistence: ProjectHistoryPersistence, temp_db: Path
+    ) -> None:
+        """A project named only in a log, with no stored history, is not listed."""
         import json
 
-        # Arrange - create conversation logs with multiple projects
+        persistence.db_path = temp_db
+        persistence._backend = SQLitePersistence(db_path=temp_db)
         conversations_dir = persistence.marcus_root / "logs" / "conversations"
         conversations_dir.mkdir(parents=True, exist_ok=True)
+        entry = {"metadata": {"project_id": "log_only", "task_id": "t1"}}
+        (conversations_dir / "conversations_x.jsonl").write_text(
+            json.dumps(entry) + "\n"
+        )
 
-        # Create multiple log files with different projects
-        conv_file1 = conversations_dir / "conversations_20250101.jsonl"
-        conv_file2 = conversations_dir / "conversations_20250102.jsonl"
-
-        # File 1: projects A and B
-        with open(conv_file1, "w") as f:
-            f.write(
-                json.dumps(
-                    {
-                        "metadata": {"project_id": "proj_a", "task_id": "task_1"},
-                        "message": "Test",
-                    }
-                )
-                + "\n"
-            )
-            f.write(
-                json.dumps(
-                    {
-                        "metadata": {"project_id": "proj_b", "task_id": "task_2"},
-                        "message": "Test",
-                    }
-                )
-                + "\n"
-            )
-
-        # File 2: projects B and C (B should appear only once)
-        with open(conv_file2, "w") as f:
-            f.write(
-                json.dumps(
-                    {
-                        "metadata": {"project_id": "proj_b", "task_id": "task_3"},
-                        "message": "Test",
-                    }
-                )
-                + "\n"
-            )
-            f.write(
-                json.dumps(
-                    {
-                        "metadata": {"project_id": "proj_c", "task_id": "task_4"},
-                        "message": "Test",
-                    }
-                )
-                + "\n"
-            )
-
-        # Act
-        project_ids = await persistence._get_all_project_ids_from_conversations()
-
-        # Assert
-        assert len(project_ids) == 3
-        assert "proj_a" in project_ids
-        assert "proj_b" in project_ids
-        assert "proj_c" in project_ids
-
-    @pytest.mark.asyncio
-    async def test_get_all_project_ids_no_conversations(
-        self, persistence: ProjectHistoryPersistence
-    ) -> None:
-        """Test when no conversation logs exist."""
-        # Act
-        project_ids = await persistence._get_all_project_ids_from_conversations()
-
-        # Assert
-        assert len(project_ids) == 0
-
-    @pytest.mark.asyncio
-    async def test_get_all_project_ids_handles_malformed_lines(
-        self, persistence: ProjectHistoryPersistence
-    ) -> None:
-        """Test that malformed JSON lines are skipped gracefully."""
-        import json
-
-        # Arrange - create conversation log with some malformed lines
-        conversations_dir = persistence.marcus_root / "logs" / "conversations"
-        conversations_dir.mkdir(parents=True, exist_ok=True)
-
-        conv_file = conversations_dir / "conversations_test.jsonl"
-        with open(conv_file, "w") as f:
-            # Valid line
-            f.write(
-                json.dumps(
-                    {
-                        "metadata": {"project_id": "proj_good", "task_id": "task_1"},
-                        "message": "Valid",
-                    }
-                )
-                + "\n"
-            )
-            # Malformed JSON
-            f.write("{ this is not valid json }\n")
-            # Another valid line
-            f.write(
-                json.dumps(
-                    {
-                        "metadata": {"project_id": "proj_good2", "task_id": "task_2"},
-                        "message": "Valid",
-                    }
-                )
-                + "\n"
-            )
-
-        # Act
-        project_ids = await persistence._get_all_project_ids_from_conversations()
-
-        # Assert - should get both valid projects despite malformed line
-        assert len(project_ids) == 2
-        assert "proj_good" in project_ids
-        assert "proj_good2" in project_ids
+        assert await persistence.list_project_ids() == []
 
 
 class TestArtifactPersistenceRoundtrip:

@@ -19,10 +19,12 @@ import subprocess
 import threading
 import time
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from src.core.ai_powered_task_assignment import find_optimal_task_for_agent_ai_powered
+from src.core.kanban_project_scope import bound_project_id
 
 # Issue #629: claimability rules live in src/core/task_claimability.py so
 # the availability filter here and the gridlock detector share one rule
@@ -3853,6 +3855,119 @@ async def _frontier_for_agent(agent_id: str, state: Any) -> Optional[Dict[str, i
     }
 
 
+#: How many chosen cards in a row one pull may have refused by the board
+#: before it answers that no card is ready.
+_CLAIM_ATTEMPTS = 12
+
+
+def _correct_the_reading(state: Any, task_id: str, on_board: Optional[Task]) -> None:
+    """Make the server's reading of one card agree with the board.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state; ``project_tasks`` is the reading.
+    task_id : str
+        The card the board was just asked for.
+    on_board : Optional[Task]
+        What the board answered: the card, or None when it has no such card.
+        A card the board no longer holds leaves the reading; otherwise the
+        reading's copy takes the board's status and assignee, and keeps
+        whatever the server holds for it in memory only.
+    """
+    reading = getattr(state, "project_tasks", None) or []
+    if on_board is None:
+        state.project_tasks = [t for t in reading if t.id != task_id]
+        return
+    for held in reading:
+        if held.id == task_id:
+            held.status = on_board.status
+            held.assigned_to = on_board.assigned_to
+
+
+async def _confirm_card_is_still_free(
+    agent_id: str, state: Any, chosen: Optional[Task]
+) -> Optional[Task]:
+    """Hand a chosen card on only if the board still says it is to do.
+
+    A pull reads the board, then chooses a card from that reading. Other
+    agents' calls run between the two, so the reading can be out of date by
+    the time a card is chosen: a card that another agent was given AND
+    finished in the meantime is held by nobody, and the reading still shows
+    it to do. The search then hands it out a second time. With ten agents
+    calling as fast as they could, 18 to 99 of 337 cards were handed to two,
+    three or four agents (issue #1087).
+
+    The board is the record, so it is asked for the one chosen card again,
+    here, after the search has reserved it and before anything is written. A
+    reserved card cannot be chosen by another pull, so a card the board
+    confirms here is still free when the assignment is written. A card the
+    board does not confirm is released, the reading is corrected for that
+    card, and the search runs again on the corrected reading.
+
+    Parameters
+    ----------
+    agent_id : str
+        The agent the card was chosen for.
+    state : Any
+        Marcus server state.
+    chosen : Optional[Task]
+        The card the search chose and reserved in
+        ``state.tasks_being_assigned``, or None.
+
+    Returns
+    -------
+    Optional[Task]
+        ``chosen`` when the board confirms it; another card, chosen from the
+        corrected reading and confirmed the same way; or None when no card
+        is ready, or ``_CLAIM_ATTEMPTS`` chosen cards in a row were refused.
+        A subtask is returned unchecked: subtasks are kept in the server's
+        memory, which the server's own writes keep current, and are not
+        cards on the board.
+
+    Raises
+    ------
+    Exception
+        Whatever the board raised when it could not be read. The card's
+        reservation is released first. A board that cannot be read cannot
+        confirm a card, and the assignment write that follows would fail on
+        the same board.
+    """
+    refused: List[str] = []
+    while chosen is not None and not chosen.is_subtask:
+        try:
+            on_board = await _board_card(state, chosen.id)
+        except Exception:
+            state.tasks_being_assigned.discard(chosen.id)
+            raise
+        if on_board is not None and on_board.status == TaskStatus.TODO:
+            break
+        state.tasks_being_assigned.discard(chosen.id)
+        _correct_the_reading(state, chosen.id, on_board)
+        refused.append(chosen.id)
+        logger.debug(
+            "Card %s was chosen for %s from a reading of the board that is out "
+            "of date: the board now says %s. Not handed out.",
+            chosen.id,
+            agent_id,
+            on_board.status.value if on_board is not None else "it has no such card",
+        )
+        if len(refused) >= _CLAIM_ATTEMPTS:
+            chosen = None
+            break
+        chosen = await find_optimal_task_for_agent(agent_id, state)
+    if refused:
+        logger.info(
+            "Claim check for %s: the board refused %d chosen card(s) the "
+            "server's reading still showed to do (first: %s); %s.",
+            agent_id,
+            len(refused),
+            refused[0],
+            f"handed out {chosen.id}" if chosen is not None else "nothing handed out",
+        )
+    return chosen
+
+
 async def request_next_task(agent_id: str, state: Any) -> Any:
     """
     Agents call this to request their next optimal task.
@@ -3999,6 +4114,12 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 await state.refresh_project_state()
                 optimal_task = await find_optimal_task_for_agent(agent_id, state)
                 _mark("task_selection_after_recovery")
+
+        # The search chose from a reading of the board that other agents'
+        # calls may have outrun. Nothing is written for a card until the
+        # board itself confirms it is still to do (issue #1087).
+        optimal_task = await _confirm_card_is_still_free(agent_id, state, optimal_task)
+        _mark("claim_check")
 
         if optimal_task:
             try:
@@ -4359,9 +4480,19 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                         str(state.workspace_manager.project_config.main_workspace or "")
                         or None
                     )
-                if _project_root_for_baseline:
-                    _capture_baseline_commit(
-                        assignment, _project_root_for_baseline, agent_id=agent_id
+                # A card whose type declares no source tree has no commit
+                # range to scope, so no git is started for it (issue #1084).
+                # For the others git runs off the event loop: it is two
+                # programs of about 40 ms each, and run inline they stopped
+                # every other agent's call while they ran.
+                if _project_root_for_baseline and _task_needs_source_tree(
+                    optimal_task, state
+                ):
+                    await asyncio.to_thread(
+                        _capture_baseline_commit,
+                        assignment,
+                        _project_root_for_baseline,
+                        agent_id=agent_id,
                     )
 
                 agent = state.agent_status[agent_id]
@@ -6611,6 +6742,36 @@ def _resolve_completed_task(
     return task
 
 
+def _as_board(card: Optional[Task]) -> List[Task]:
+    """Return a one-card board, or an empty one, for the helpers that take a board."""
+    return [card] if card is not None else []
+
+
+async def _parent_on_board(state: Any, task: Task) -> List[Task]:
+    """Read a subtask's parent from the board, as a board of at most one card.
+
+    ``_should_validate_completion`` looks a subtask's parent up on the board
+    to use the parent's labels. It needs that one card, not the board.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task : Task
+        The card being closed.
+
+    Returns
+    -------
+    List[Task]
+        The parent in a list when ``task`` is a subtask and its parent is on
+        the board; otherwise an empty list.
+    """
+    parent_id = getattr(task, "parent_task_id", None)
+    if not (getattr(task, "is_subtask", False) and parent_id):
+        return []
+    return _as_board(await _board_card(state, str(parent_id)))
+
+
 def _should_validate_completion(task: Task, board_tasks: List[Task]) -> bool:
     """Decide whether a completed task needs validation (issue #557).
 
@@ -6823,31 +6984,56 @@ async def count_epoch_collisions(state: Any, task_ids: Set[str]) -> int:
     return total
 
 
-async def _board_tasks_for_fence(state: Any) -> List[Task]:
-    """Read the board's tasks for the fence, tolerating a board failure.
+async def _board_card(
+    state: Any, task_id: str, tolerate_failure: bool = False
+) -> Optional[Task]:
+    """Read one card from the board's own record, by its id.
 
-    The fence needs the task only to name it on the reconciliation card,
-    so a board read that fails must not turn into a failed completion.
+    A close needs the board's current account of the card being closed in
+    three places: the completion fence, the validation gate, and the moment a
+    completion is accepted. Each used to read the whole board to find it, so
+    a close on a 241-card board rebuilt 728 cards to change one (issue
+    #1085). The board can be asked for the one card.
 
     Parameters
     ----------
     state : Any
         Marcus server state.
+    task_id : str
+        The card's id.
+    tolerate_failure : bool
+        When True, a board read that fails gives None. The fence needs the
+        card only to name it on a reconciliation card, so a failed read must
+        not become a failed completion. Left False, the failure is raised.
 
     Returns
     -------
-    List[Task]
-        The board's tasks, or an empty list.
+    Optional[Task]
+        The card, or None when there is no board, the board has no such
+        card, or the board is bound to a project the card is not in. The
+        whole-board read this replaces returned only the bound project's
+        cards, so the same cards stay visible. The bound project is resolved
+        by ``bound_project_id``, the rule cards are stamped by.
     """
     kanban_client = getattr(state, "kanban_client", None)
     if kanban_client is None:
-        return []
+        return None
     try:
-        tasks = await kanban_client.get_all_tasks()
-    except Exception as exc:  # noqa: BLE001 - naming the card is optional
-        logger.debug("[fence] could not read the board: %s", exc)
-        return []
-    return list(tasks or [])
+        card: Optional[Task] = await kanban_client.get_task_by_id(task_id)
+    except Exception as exc:  # noqa: BLE001 - see tolerate_failure
+        if not tolerate_failure:
+            raise
+        logger.debug("[fence] could not read card %s from the board: %s", task_id, exc)
+        return None
+    if card is None:
+        return None
+    # The id a board's cards are stamped with: the registry's id where the
+    # provider has its own (Planka, Linear), the board's own id otherwise.
+    board_project = bound_project_id(kanban_client)
+    if isinstance(board_project, str) and board_project:
+        if getattr(card, "project_id", None) != board_project:
+            return None
+    return card
 
 
 async def _record_refused_attempt(
@@ -7234,14 +7420,7 @@ async def maybe_open_reconciliation_card(
         # objects in ``get_all_tasks()``, and the record is persisted on
         # the board. Look there before concluding there was no contest
         # (Codex P2 on PR #794).
-        board_task = next(
-            (
-                candidate
-                for candidate in await _board_tasks_for_fence(state)
-                if str(getattr(candidate, "id", "")) == task_id
-            ),
-            None,
-        )
+        board_task = await _board_card(state, task_id, tolerate_failure=True)
         attempts = [
             dict(a)
             for a in (
@@ -7340,14 +7519,7 @@ async def _fence_stale_epoch(
     # finding nothing. Re-read the board, or both reports finish with the
     # refusal stored and no card scheduled (Codex P2 on PR #794).
     if not _task_is_terminal(task):
-        fresh = next(
-            (
-                candidate
-                for candidate in await _board_tasks_for_fence(state)
-                if str(getattr(candidate, "id", "")) == task_id
-            ),
-            None,
-        )
+        fresh = await _board_card(state, task_id, tolerate_failure=True)
         if fresh is not None and _task_is_terminal(fresh):
             logger.info(
                 "[fence] Task %s finished while this refusal was being "
@@ -7853,7 +8025,7 @@ async def _record_progress(
                 state,
                 _resolve_completed_task(
                     task_id,
-                    await _board_tasks_for_fence(state),
+                    _as_board(await _board_card(state, task_id, tolerate_failure=True)),
                     getattr(state, "project_tasks", None) or [],
                 ),
                 task_id,
@@ -8079,11 +8251,14 @@ async def _record_progress(
             # CRITICAL: Fetch fresh task from Kanban to get current labels
             # state.project_tasks has stale data from project initialization
             # Labels are added AFTER task creation, so we need fresh data.
-            # #557: get_all_tasks() returns only parent tasks; subtasks
-            # are resolved from state.project_tasks by the helper below.
-            fresh_tasks = await state.kanban_client.get_all_tasks()
+            # #557: the board holds only parent tasks; subtasks are
+            # resolved from state.project_tasks by the helper below.
+            # #1085: the card is read by its id. The whole board was read
+            # here to find this one card.
             task = _resolve_completed_task(
-                task_id, fresh_tasks, getattr(state, "project_tasks", []) or []
+                task_id,
+                _as_board(await _board_card(state, task_id)),
+                getattr(state, "project_tasks", []) or [],
             )
 
             logger.info(
@@ -8234,7 +8409,9 @@ async def _record_progress(
                 # validator; typed tasks were judged by their schema
                 # in the typed-evidence gate above.
                 should_validate = task.task_type == "implement" and (
-                    _should_validate_completion(task, fresh_tasks)
+                    _should_validate_completion(
+                        task, await _parent_on_board(state, task)
+                    )
                 )
                 logger.info(
                     f"VALIDATION GATE: Task {task_id} ({task.name}) - "
@@ -8577,9 +8754,18 @@ async def _record_progress(
                     "commit check does not apply (ADR-0012 D11).",
                     task_id,
                 )
-            if _project_root and not _is_reconciliation:
-                _commit_ok = _verify_agent_has_commits(
-                    agent_id, _project_root, baseline_commit=_card_baseline
+            # A card whose type declares no source tree is closed with
+            # evidence, not commits: there is no branch to check or merge,
+            # so neither starts a git program for it (issue #1084).
+            _needs_source_tree = _task_needs_source_tree(task, state)
+            if _project_root and not _is_reconciliation and _needs_source_tree:
+                # Off the event loop, so one agent's git does not stop
+                # another agent's call while it runs.
+                _commit_ok = await asyncio.to_thread(
+                    _verify_agent_has_commits,
+                    agent_id,
+                    _project_root,
+                    baseline_commit=_card_baseline,
                 )
                 if _commit_ok is False:
                     _scope = (
@@ -8652,8 +8838,12 @@ async def _record_progress(
             # response is still returned to the caller at the end
             # of the function so the runner sees the merge_conflict
             # error explicitly.
-            merge_result = await _merge_agent_branch_to_main(
-                agent_id, task_id, state, baseline_commit=_card_baseline
+            merge_result = (
+                await _merge_agent_branch_to_main(
+                    agent_id, task_id, state, baseline_commit=_card_baseline
+                )
+                if _needs_source_tree
+                else None
             )
             if merge_result and not merge_result.get("success"):
                 # Bug #651: don't mark the kanban DONE on merge fail.
@@ -10485,6 +10675,56 @@ async def report_blocker(
 # Helper functions for task assignment
 
 
+def _task_needs_source_tree(task: Any, state: Any) -> bool:
+    """Report whether a card's declared type has source code behind it.
+
+    A project declares its card types when it is created, and a type may say
+    ``requires_source_tree: false`` (ADR-0013 K3): its cards are closed with
+    evidence, not with commits. For such a card the pull records no baseline
+    commit and the close neither looks for commits nor merges a branch, so no
+    ``git`` program is started for it (issue #1084).
+
+    Parameters
+    ----------
+    task : Any
+        The card.
+    state : Any
+        Marcus server state, read for the project registry.
+
+    Returns
+    -------
+    bool
+        False only when the card's type is declared with
+        ``requires_source_tree: false``. A type that does not say, a type the
+        project never declared and a server with no registry all return
+        True, which keeps the behaviour they had.
+    """
+    registration = task_type_registration(
+        getattr(task, "task_type", None) or "",
+        state,
+        getattr(task, "project_id", None),
+    )
+    return not (registration and registration.get("requires_source_tree") is False)
+
+
+def _hybrid_inference_config() -> Any:
+    """Return the server's configured dependency-inference limits.
+
+    The pull's ranking builds its own dependency inferer. Until issue #1027
+    it was built with the defaults, so ``hybrid_inference`` settings such as
+    ``max_tasks_for_inference`` did not reach it.
+
+    Returns
+    -------
+    Any
+        A ``HybridInferenceConfig`` built from the loaded settings.
+    """
+    from src.config.hybrid_inference_config import HybridInferenceConfig
+    from src.config.marcus_config import get_config
+
+    return HybridInferenceConfig.from_settings(get_config().hybrid_inference)
+
+
 def _tasks_for_dependency_analysis(state: Any, agent_id: str) -> List[Task]:
     """Return the tasks dependency analysis should see for ``agent_id``.
 
@@ -10665,6 +10905,98 @@ async def find_optimal_task_for_agent(agent_id: str, state: Any) -> Optional[Tas
     )
 
 
+class _FeaturePhases:
+    """What the cards of each feature have reached, for the phase gate.
+
+    The phase gate asks two questions of every card it could offer: which
+    phases of this card's feature have a finished card, and whether a given
+    phase exists in the feature at all. A feature is the set of cards that
+    share a label. Each question was answered by scanning the whole board,
+    so the gate did work that grew with the square of the board, twice per
+    pull (issue #1094). This reads the board once, groups its cards by
+    label, and works out each label's answer the first time it is asked.
+
+    Parameters
+    ----------
+    scoped_tasks : List[Task]
+        Every task in the project.
+    phase_of : Callable[[Task], Any]
+        Returns a task's ``TaskPhase``. Called at most once per task and
+        label, and only for labels a question names.
+    system_labels : frozenset[str]
+        Labels that never identify a feature.
+    """
+
+    def __init__(
+        self,
+        scoped_tasks: List[Task],
+        phase_of: Callable[[Task], Any],
+        system_labels: "frozenset[str]",
+    ) -> None:
+        self._phase_of = phase_of
+        self._tasks_by_label: Dict[str, List[Task]] = {}
+        for task in scoped_tasks:
+            if not task.labels:
+                continue
+            for label in set(task.labels) - system_labels:
+                self._tasks_by_label.setdefault(label, []).append(task)
+        # label -> (every phase present, status -> phases with that status)
+        self._reached: Dict[str, Tuple[Set[Any], Dict[TaskStatus, Set[Any]]]] = {}
+
+    def _label(self, label: str) -> Tuple[Set[Any], Dict[TaskStatus, Set[Any]]]:
+        """Return one label's phases, working them out on the first call."""
+        reached = self._reached.get(label)
+        if reached is None:
+            present: Set[Any] = set()
+            by_status: Dict[TaskStatus, Set[Any]] = {}
+            for task in self._tasks_by_label.get(label, ()):
+                phase = self._phase_of(task)
+                present.add(phase)
+                by_status.setdefault(task.status, set()).add(phase)
+            reached = self._reached[label] = (present, by_status)
+        return reached
+
+    def finished(self, labels: Set[str], statuses: Set[TaskStatus]) -> Set[Any]:
+        """Return the phases that have a card in one of ``statuses``.
+
+        Parameters
+        ----------
+        labels : Set[str]
+            The feature labels of the card being judged.
+        statuses : Set[TaskStatus]
+            The statuses that count as finished for that card.
+
+        Returns
+        -------
+        Set[Any]
+            Every ``TaskPhase`` some card sharing one of ``labels`` has, among
+            cards whose status is in ``statuses``.
+        """
+        phases: Set[Any] = set()
+        for label in labels:
+            by_status = self._label(label)[1]
+            for status in statuses:
+                phases |= by_status.get(status, set())
+        return phases
+
+    def exists(self, labels: Set[str], phase: Any) -> bool:
+        """Return whether any card sharing one of ``labels`` is of ``phase``.
+
+        Parameters
+        ----------
+        labels : Set[str]
+            The feature labels of the card being judged.
+        phase : Any
+            The ``TaskPhase`` asked about.
+
+        Returns
+        -------
+        bool
+            True when the feature has a card of that phase, in any status.
+        """
+        return any(phase in self._label(label)[0] for label in labels)
+
+
 def apply_board_wide_gates(
     available_tasks: List[Task],
     scoped_tasks: List[Task],
@@ -10824,64 +11156,91 @@ def apply_board_wide_gates(
             state._task_type_cache = classify_cache
         except Exception:
             pass
+
+    def _phase_of(card: Task) -> Any:
+        return phase_enforcer._get_task_phase(
+            _classify_task_cached(card, classifier, classify_cache)
+        )
+
+    # Every question the loop below asks about the rest of the board is
+    # answered from two records built here in one pass each, so the gate's
+    # work grows with the board and not with its square (issue #1094).
+    #
+    # ``in_progress_by_label`` holds, for each feature label and phase, the
+    # first in-progress task of that phase in the order the scan it replaces
+    # visited them. That scan stopped at the first in-progress task that
+    # blocks the candidate, and the hold reason names it; the first blocker
+    # overall is the earliest of these per-label, per-phase firsts, so the
+    # same task is named. A candidate is looked up below by its feature
+    # labels only, which exclude system labels, so "pre-fork" and similar
+    # internal tags create no false feature.
+    in_progress_by_label: Dict[str, Dict[Any, Tuple[int, Task]]] = {}
+    feature_phases: Optional[_FeaturePhases] = None
+    if available_tasks:
+        for order, ip_task_id in enumerate(in_progress_task_ids):
+            ip_task = tasks_by_id.get(ip_task_id)
+            if not ip_task:
+                continue
+            ip_phase = _phase_of(ip_task)
+            if not ip_task.labels:
+                continue
+            for label in set(ip_task.labels):
+                in_progress_by_label.setdefault(label, {}).setdefault(
+                    ip_phase, (order, ip_task)
+                )
+        feature_phases = _FeaturePhases(scoped_tasks, _phase_of, _SYSTEM_LABELS)
+
     phase_eligible_tasks = []
     for task in available_tasks:
-        task_type = _classify_task_cached(task, classifier, classify_cache)
-        task_phase = phase_enforcer._get_task_phase(task_type)
+        task_phase = _phase_of(task)
+        task_feature_labels: Set[str] = (
+            set(task.labels) - _SYSTEM_LABELS if task.labels else set()
+        )
 
         # Check if this phase is allowed given current in-progress tasks
         phase_allowed = True
 
-        # First check against in-progress tasks
-        for ip_task_id in in_progress_task_ids:
-            ip_task = tasks_by_id.get(ip_task_id)
-            if ip_task:
-                ip_type = _classify_task_cached(ip_task, classifier, classify_cache)
-                ip_phase = phase_enforcer._get_task_phase(ip_type)
-
-                # Check if tasks share the same FEATURE (by labels).
-                # Exclude system labels so "pre-fork" and similar internal
-                # tags do not create false feature groupings.
-                if task.labels and ip_task.labels:
-                    task_feature_labels = set(task.labels) - _SYSTEM_LABELS
-                    ip_feature_labels = set(ip_task.labels) - _SYSTEM_LABELS
-                    shared_labels = task_feature_labels & ip_feature_labels
-                    if shared_labels:
-                        # Same feature - check phase order
-                        if phase_enforcer._should_depend_on_phase(task_phase, ip_phase):
-                            # This task's phase should wait for
-                            # in-progress phase
-                            phase_allowed = False
-                            _hold_reason = (
-                                f"Task '{task.name}' ({task_phase.value}) "
-                                f"blocked by in-progress task "
-                                f"'{ip_task.name}' ({ip_phase.value}) in "
-                                "same feature"
-                            )
-                            # Issue #852: this used to be DEBUG-only, so
-                            # the only server-side trace of a phase hold
-                            # was the INFO-level count further down
-                            # ("Phase enforcement filtered tasks: N ->
-                            # M eligible") with no per-task reason next
-                            # to it. INFO here names the task, the
-                            # phase and the in-progress task it waits
-                            # for, matching the required-phase branch
-                            # below.
-                            logger.info(_hold_reason)
-                            try:
-                                state._last_phase_hold_by_project[project_id] = {
-                                    "task_name": task.name,
-                                    "task_phase": task_phase.value,
-                                    "reason": _hold_reason,
-                                }
-                            except Exception:
-                                pass
-                            break
+        # First check against in-progress tasks of the same FEATURE (by
+        # labels): the earliest one whose phase this task's phase must
+        # wait for.
+        blocker: Optional[Tuple[int, Task, Any]] = None
+        for label in task_feature_labels:
+            for ip_phase, (order, ip_task) in in_progress_by_label.get(
+                label, {}
+            ).items():
+                if phase_enforcer._should_depend_on_phase(task_phase, ip_phase) and (
+                    blocker is None or order < blocker[0]
+                ):
+                    blocker = (order, ip_task, ip_phase)
+        if blocker is not None:
+            _, ip_task, ip_phase = blocker
+            # This task's phase should wait for in-progress phase
+            phase_allowed = False
+            _hold_reason = (
+                f"Task '{task.name}' ({task_phase.value}) "
+                f"blocked by in-progress task "
+                f"'{ip_task.name}' ({ip_phase.value}) in "
+                "same feature"
+            )
+            # Issue #852: this used to be DEBUG-only, so the only
+            # server-side trace of a phase hold was the INFO-level count
+            # further down ("Phase enforcement filtered tasks: N -> M
+            # eligible") with no per-task reason next to it. INFO here
+            # names the task, the phase and the in-progress task it waits
+            # for, matching the required-phase branch below.
+            logger.info(_hold_reason)
+            try:
+                state._last_phase_hold_by_project[project_id] = {
+                    "task_name": task.name,
+                    "task_phase": task_phase.value,
+                    "reason": _hold_reason,
+                }
+            except Exception:
+                pass
 
         # Also check if all required earlier phases have been completed
-        if phase_allowed and task.labels:
+        if phase_allowed and feature_phases is not None:
             # Only consider non-system labels as feature identifiers
-            task_feature_labels = set(task.labels) - _SYSTEM_LABELS
             if task_feature_labels:
                 # Get all settled tasks in the same feature. Issue #629
                 # / Codex P1 on PR #718: for the terminal integration
@@ -10893,22 +11252,11 @@ def apply_board_wide_gates(
                 # reported no gridlock, so the run hung with the alarm
                 # switched off. Ordinary tasks keep the strict DONE rule.
                 satisfying_statuses = phase_satisfied_by(task)
-                feature_completed_tasks = [
-                    t
-                    for t in scoped_tasks
-                    if t.status in satisfying_statuses
-                    and t.labels
-                    and (set(t.labels) - _SYSTEM_LABELS) & task_feature_labels
-                ]
 
                 # Check which phases have been completed
-                completed_phases = set()
-                for comp_task in feature_completed_tasks:
-                    comp_type = _classify_task_cached(
-                        comp_task, classifier, classify_cache
-                    )
-                    comp_phase = phase_enforcer._get_task_phase(comp_type)
-                    completed_phases.add(comp_phase)
+                completed_phases = feature_phases.finished(
+                    task_feature_labels, satisfying_statuses
+                )
 
                 # Check if all required earlier phases are complete
                 required_phases = [
@@ -10917,14 +11265,8 @@ def apply_board_wide_gates(
                 for req_phase in required_phases:
                     if req_phase not in completed_phases:
                         # Check if there are any tasks of this phase
-                        phase_exists = any(
-                            phase_enforcer._get_task_phase(
-                                _classify_task_cached(t, classifier, classify_cache)
-                            )
-                            == req_phase
-                            for t in scoped_tasks
-                            if t.labels
-                            and (set(t.labels) - _SYSTEM_LABELS) & task_feature_labels
+                        phase_exists = feature_phases.exists(
+                            task_feature_labels, req_phase
                         )
 
                         if phase_exists:
@@ -10959,6 +11301,117 @@ def apply_board_wide_gates(
 
     available_tasks = phase_eligible_tasks
     return available_tasks
+
+
+#: How many waiting cards the search's summary line names.
+_WAITING_NAMES_SHOWN = 3
+
+
+@dataclass
+class _SearchTally:
+    """Why one card search passed over the cards it did not offer.
+
+    The search used to write one INFO line for every card that was waiting
+    on another card, on every pull: 1,001 lines on a 1,000-card board, most
+    of the search's time and nearly all of the server's log (issue #1093).
+    It now counts here and writes one line, ``summary``; the per-card detail
+    is written at DEBUG.
+
+    Attributes
+    ----------
+    not_todo : int
+        Cards in progress, done, blocked or declined.
+    held : int
+        TODO cards an agent already holds or is being handed.
+    coordinator_owned : int
+        Cards assigned to the coordinator itself, never offered to an agent.
+    with_subtasks : int
+        Parent cards; only their subtasks are work.
+    waiting : int
+        Cards whose dependencies, or whose parent's, are not finished.
+    file_locked : int
+        Cards that declare a file another card in progress holds.
+    board_gated : int
+        Cards a board-wide gate held back (README, phase order).
+    release_deferred : int
+        Deployment and release cards set aside because other cards can be
+        offered.
+    not_eligible : int
+        Cards this agent may not be offered.
+    stranded_reclaimed : int
+        Cards offered although they still name an agent that holds nothing.
+    waiting_names : List[str]
+        The names of the first ``_WAITING_NAMES_SHOWN`` waiting cards.
+    """
+
+    not_todo: int = 0
+    held: int = 0
+    coordinator_owned: int = 0
+    with_subtasks: int = 0
+    waiting: int = 0
+    file_locked: int = 0
+    board_gated: int = 0
+    release_deferred: int = 0
+    not_eligible: int = 0
+    stranded_reclaimed: int = 0
+    waiting_names: List[str] = field(default_factory=list)
+
+    def wait(self, name: str) -> None:
+        """
+        Count one waiting card, keeping its name if it is among the first.
+
+        Parameters
+        ----------
+        name : str
+            The waiting card's name.
+        """
+        self.waiting += 1
+        if len(self.waiting_names) < _WAITING_NAMES_SHOWN:
+            self.waiting_names.append(name)
+
+    def summary(self, agent_id: str, total: int, offered: int) -> str:
+        """Return the one line that says how the search sorted the board.
+
+        Parameters
+        ----------
+        agent_id : str
+            The agent the search ran for.
+        total : int
+            How many cards the agent's project has.
+        offered : int
+            How many of them the agent can be offered.
+
+        Returns
+        -------
+        str
+            The counts that are not zero, in the order the search applies
+            them, and the first waiting cards by name.
+        """
+        waiting = f"{self.waiting} waiting on unfinished dependencies"
+        if self.waiting_names:
+            names = ", ".join(repr(name) for name in self.waiting_names)
+            waiting += f" (first {len(self.waiting_names)}: {names})"
+        reasons = [
+            (self.not_todo, f"{self.not_todo} not TODO"),
+            (self.held, f"{self.held} held by an agent"),
+            (self.coordinator_owned, f"{self.coordinator_owned} the coordinator's"),
+            (self.with_subtasks, f"{self.with_subtasks} with subtasks"),
+            (self.waiting, waiting),
+            (self.file_locked, f"{self.file_locked} file-locked"),
+            (self.board_gated, f"{self.board_gated} held by a board gate"),
+            (
+                self.release_deferred,
+                f"{self.release_deferred} deployment cards set aside",
+            ),
+            (self.not_eligible, f"{self.not_eligible} not for this agent"),
+        ]
+        line = f"Card search for {agent_id}: {total} cards, {offered} can be offered."
+        passed_over = [text for count, text in reasons if count]
+        if passed_over:
+            line += f" Not offered: {', '.join(passed_over)}."
+        if self.stranded_reclaimed:
+            line += f" Reclaimed from a stale assignee: {self.stranded_reclaimed}."
+        return line
 
 
 async def _find_optimal_task_original_logic(
@@ -10996,20 +11449,10 @@ async def _find_optimal_task_original_logic(
             state.project_tasks if state.project_tasks else [], agent_project_id
         )
 
-        # Initialize detailed tracking
-        filtering_stats = {
-            "total_tasks": len(scoped_tasks),
-            "todo_status": 0,
-            "already_assigned": 0,
-            "board_assigned": 0,
-            "incomplete_dependencies": 0,
-            "project_success_filtered": 0,
-            "phase_restrictions": 0,
-            "deployment_deprioritized": 0,
-            "ai_safety_filtered": 0,
-            "skills_mismatch": 0,
-            "final_available": 0,
-        }
+        # Why each card is passed over is counted, and reported in one line
+        # once the search has sorted the board (issue #1093).
+        tally = _SearchTally()
+        log_each_card = logger.isEnabledFor(logging.DEBUG)
         agent = state.agent_status.get(agent_id)
 
         if not agent:
@@ -11052,14 +11495,30 @@ async def _find_optimal_task_original_logic(
             f"{dict(list(slug_to_id.items())[:5])}"  # Show first 5
         )
 
+        # Two questions are asked of every card below, and each was answered
+        # by scanning the whole board again: does this card have subtasks,
+        # and which card is this subtask's parent. That is work that grows
+        # with the square of the board, under the assignment lock (issue
+        # #1091). Both are answered for the whole board here, once.
+        # ``setdefault`` keeps the first card of an id, which is the one the
+        # scan it replaces returned.
+        decomposed_parents: Optional[Set[str]] = None
+        if hasattr(state, "subtask_manager") and state.subtask_manager:
+            decomposed_parents = state.subtask_manager.parents_with_subtasks(
+                state.project_tasks
+            )
+        board_task_by_id: Dict[str, Task] = {}
+        for board_task in state.project_tasks or []:
+            board_task_by_id.setdefault(board_task.id, board_task)
+
         # Filter tasks: TODO, not assigned, and all dependencies completed
         available_tasks = []
         for t in scoped_tasks:
             if t.status != TaskStatus.TODO:
-                filtering_stats["todo_status"] += 1
+                tally.not_todo += 1
                 continue
             if t.id in all_assigned_ids:
-                filtering_stats["already_assigned"] += 1
+                tally.held += 1
                 continue
 
             if t.assigned_to:
@@ -11067,7 +11526,7 @@ async def _find_optimal_task_original_logic(
                     # Design tasks are assigned to the coordinator itself
                     # and handled internally; agents are never offered
                     # one, even when its completion never landed (#619).
-                    filtering_stats["board_assigned"] += 1
+                    tally.coordinator_owned += 1
                     logger.debug(
                         f"Skipping '{t.name}' — assigned to "
                         f"'{t.assigned_to}' on board"
@@ -11083,17 +11542,13 @@ async def _find_optimal_task_original_logic(
                 # its dependents. It is claimable; the assignment write
                 # replaces the stale name and stamps the transition on the
                 # card's record (``assignment_write_payload``).
-                filtering_stats["stranded_reclaimed"] = (
-                    filtering_stats.get("stranded_reclaimed", 0) + 1
-                )
+                tally.stranded_reclaimed += 1
                 _warn_stranded_once(state, t)
 
             # GH-XX: Skip parent tasks that have subtasks
             # Parent tasks should not be assigned - only their subtasks
-            if hasattr(state, "subtask_manager") and state.subtask_manager:
-                has_subtasks_result = state.subtask_manager.has_subtasks(
-                    t.id, state.project_tasks
-                )
+            if decomposed_parents is not None:
+                has_subtasks_result = t.id in decomposed_parents
 
                 # CRITICAL DEBUG: Log subtask check for every task
                 logger.debug(
@@ -11102,6 +11557,7 @@ async def _find_optimal_task_original_logic(
                 )
 
                 if has_subtasks_result:
+                    tally.with_subtasks += 1
                     logger.debug(
                         f"Skipping parent task '{t.name}' - "
                         "has subtasks that should be assigned instead"
@@ -11125,17 +11581,21 @@ async def _find_optimal_task_original_logic(
                 t, resolved_deps, tasks_by_id
             )
             if not claimable:
-                filtering_stats["incomplete_dependencies"] += 1
-                # Log which dependencies are not complete
-                incomplete_deps = [
-                    dep_id
-                    for dep_id in resolved_deps
-                    if dep_id not in completed_task_ids
-                ]
-                logger.info(
-                    f"Task '{t.name}' has incomplete dependencies: {incomplete_deps} "
-                    f"(original: {deps}, resolved: {resolved_deps})"
-                )
+                tally.wait(t.name)
+                # Which dependencies are not complete, for whoever asks: one
+                # line per waiting card per pull is most of a large board's
+                # log, so it is DEBUG and built only then (issue #1093).
+                if log_each_card:
+                    incomplete_deps = [
+                        dep_id
+                        for dep_id in resolved_deps
+                        if dep_id not in completed_task_ids
+                    ]
+                    logger.debug(
+                        f"Task '{t.name}' has incomplete dependencies: "
+                        f"{incomplete_deps} "
+                        f"(original: {deps}, resolved: {resolved_deps})"
+                    )
                 continue
             if degraded_upstreams:
                 sc = dict(t.source_context or {})
@@ -11151,9 +11611,7 @@ async def _find_optimal_task_original_logic(
             # CRITICAL: If this is a subtask, also check parent's dependencies
             # Subtasks should not start until their parent's dependencies are met
             if t.is_subtask and t.parent_task_id:
-                parent_task = next(
-                    (p for p in state.project_tasks if p.id == t.parent_task_id), None
-                )
+                parent_task = board_task_by_id.get(t.parent_task_id)
                 if parent_task:
                     parent_deps = parent_task.dependencies or []
                     parent_resolved_deps = []
@@ -11168,17 +11626,18 @@ async def _find_optimal_task_original_logic(
                     )
 
                     if not parent_deps_complete:
-                        incomplete_parent_deps = [
-                            dep_id
-                            for dep_id in parent_resolved_deps
-                            if dep_id not in completed_task_ids
-                        ]
-                        logger.info(
-                            f"Subtask '{t.name}' blocked: parent task "
-                            f"'{parent_task.name}' has incomplete dependencies: "
-                            f"{incomplete_parent_deps}"
-                        )
-                        filtering_stats["incomplete_dependencies"] += 1
+                        tally.wait(t.name)
+                        if log_each_card:
+                            incomplete_parent_deps = [
+                                dep_id
+                                for dep_id in parent_resolved_deps
+                                if dep_id not in completed_task_ids
+                            ]
+                            logger.debug(
+                                f"Subtask '{t.name}' blocked: parent task "
+                                f"'{parent_task.name}' has incomplete "
+                                f"dependencies: {incomplete_parent_deps}"
+                            )
                         continue
 
             # #206 MVP: skip tasks whose declared write files are
@@ -11211,7 +11670,7 @@ async def _find_optimal_task_original_logic(
                             blocker_file, project_id=agent_project_id
                         )
                         if holder is not None:
-                            logger.info(
+                            logger.debug(
                                 "[#206] Skipping task %s for %s — file %s "
                                 "(project %s) held by task %s (agent %s)",
                                 t.id,
@@ -11221,13 +11680,12 @@ async def _find_optimal_task_original_logic(
                                 holder.task_id,
                                 holder.agent_id,
                             )
-                    filtering_stats["file_lock_blocked"] = (
-                        filtering_stats.get("file_lock_blocked", 0) + 1
-                    )
+                    tally.file_locked += 1
                     continue
 
             available_tasks.append(t)
 
+        before_board_gates = len(available_tasks)
         available_tasks = apply_board_wide_gates(
             available_tasks,
             scoped_tasks,
@@ -11235,6 +11693,7 @@ async def _find_optimal_task_original_logic(
             state,
             project_id=agent_project_id,
         )
+        tally.board_gated = before_board_gates - len(available_tasks)
 
         # Further filter to deprioritize deployment tasks
         # Separate deployment and non-deployment tasks
@@ -11260,6 +11719,8 @@ async def _find_optimal_task_original_logic(
         available_tasks = (
             non_deployment_tasks if non_deployment_tasks else deployment_tasks
         )
+        if non_deployment_tasks:
+            tally.release_deferred = len(deployment_tasks)
 
         # Issue #737: eligibility is the LAST filter before ranking, so
         # the refusal log records only tasks this worker would actually
@@ -11268,7 +11729,11 @@ async def _find_optimal_task_original_logic(
         # why it was not offered its own verify task).
         from src.marcus_mcp.coordinator.eligibility import filter_eligible_tasks
 
+        before_eligibility = len(available_tasks)
         available_tasks = filter_eligible_tasks(agent, available_tasks, state)
+        tally.not_eligible = before_eligibility - len(available_tasks)
+
+        logger.info(tally.summary(agent_id, len(scoped_tasks), len(available_tasks)))
 
         if not available_tasks:
             return None
@@ -11283,6 +11748,7 @@ async def _find_optimal_task_original_logic(
                     available_tasks=available_tasks,
                     assigned_task_ids=all_assigned_ids,
                     ai_engine=state.ai_engine,
+                    hybrid_inference_config=_hybrid_inference_config(),
                 )
 
                 if optimal_task:

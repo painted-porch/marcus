@@ -7,6 +7,111 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-11
+
+The kernel after the performance work of #1026, #1027 and #1028.
+It implements **kernel contract 2.2.4** (`docs/architecture/kernel-contract.md`).
+A pull and a close cost the server about a twentieth of what they cost in 0.4.1, the server answers more calls with more agents instead of fewer, and a card is confirmed with the board before it is handed out, so it cannot go to two agents when agents call at once.
+The one contract version since 0.4.1 is a PATCH: no tool, argument or reply changed, so no extension has to change to move from 0.4.1 to 0.4.2.
+It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
+
+Measured against 0.4.1 with the model off, on cards that need no source tree.
+One agent, the processor time the server uses to answer one call:
+
+| Cards on the board | A pull, 0.4.1 | A pull, 0.4.2 | A close, 0.4.1 | A close, 0.4.2 |
+| --- | --- | --- | --- | --- |
+| 50 | 525 ms | 14 ms | 111 ms | 10 ms |
+| 241 | 171 ms | 16 ms | 416 ms | 8 ms |
+| 1,000 | 751 ms | 35 ms | 1,723 ms | 10 ms |
+
+Many agents on a 337-card board, each asking for a card, leaving a mark, reading the marks and closing the card with no pause:
+
+| Agents | Calls answered a second, 0.4.1 | 0.4.2 | Server processor time for the run, 0.4.1 | 0.4.2 |
+| --- | --- | --- | --- | --- |
+| 1 | 4.5 | 80 | 261 s | 14 s |
+| 10 | 6.6 | 117 | 1,320 s | 19 s |
+| 100 | 5.4 | 97 | 1,696 s | 26 s |
+
+What is still slow, and why, is #1100: each pull re-reads the whole board.
+
+Contract versions since 0.4.1, and who had to change:
+
+| Contract | Kind | Change | Consumers that had to change |
+| --- | --- | --- | --- |
+| 2.2.4 | PATCH | The rule "one holder at a time" is written into section 6, and the kernel keeps it when agents' calls overlap: a card is confirmed with the board at the moment it is handed out (#1087). | none: no tool, argument or reply changed |
+
+### Fixed
+- A read of a project's marks, decisions or artifacts no longer re-reads the run's whole conversation log (#1028).
+`ProjectHistoryPersistence` found a project's rows two ways: by the `project_id` stamped on each row, and by task id, with the project's task ids read out of every conversation log on every call.
+The second way made each read slower with every line the run logged: measured on one board with one agent, 7 ms with a 100-line log and 68 ms with a 16,000-line log.
+A read now uses the stamp alone and costs the same however long the run has been going: 4.5 ms at both sizes.
+An extension of 100 agents that each read the marks every few seconds had stalled on this.
+- `append_decision` and `append_artifact` stamp each row with the project it is appended to, instead of trusting the object they are handed to carry it.
+Every caller already set it; the store no longer depends on that.
+- `list_project_history_files` lists the projects stamped on stored rows, read from the store.
+It used to read every conversation log twice per project, and left out a project whose rows named no task, such as one holding only project-level marks.
+- A read of the marks on one subject no longer loads every mark the project has received (#1028).
+The subject goes into the storage query beside the project and the kind, with an index (`idx_persistence_project_kind_subject`) that makes the read a seek, newest first.
+Measured with one agent and a 5,000-line log: with 1,000 marks over 80 subjects a one-subject read took 11.7 ms and now takes 5.5 ms; with 4,000 marks, 28.9 ms and now 6.5 ms.
+A read still returns every mark on the subject it asks for, so it grows with that one subject's own history.
+The index is created the first time an existing database is opened, which takes a moment on a large one.
+- A pull on a seeded board no longer guesses dependencies between its cards (#1027).
+`request_next_task` ran dependency inference twice on every call, comparing every pair of cards by name, so a pull took 3.4 seconds on a 100-card board and 7.6 seconds on a 150-card board, and the first pull twice that.
+A board whose cards were all put on it through `create_project(options.tasks)` or `create_tasks(options.tasks)` declares its dependencies in its seed, so nothing is inferred for it: the same pulls now take 150 ms and 171 ms, and hand out the same cards.
+The kernel's own `About:` card does not count against a board being seeded.
+- The pull's ranking runs its dependency inference under the configured `hybrid_inference` limits.
+It built its own inferer with the defaults, so `hybrid_inference.max_tasks_for_inference` could not cap a pull on a board that was not seeded.
+- A pull and a close start no `git` program for a card whose declared type says `requires_source_tree: false` (#1084, part 1 of #1026).
+Each started two, about 42 ms apiece, whatever the card was: on a seeded board of 50 such cards a pull took 122 ms and a close 171 ms, and they now take 34 ms and 75 ms.
+The pull records no baseline commit for such a card, and the close neither looks for commits nor merges a branch.
+For a card that does have a source tree, the baseline capture and the commit check now run off the server's event loop, so one agent's `git` no longer stops another agent's call while it runs; the merge itself still runs inline.
+- A close no longer reads the whole board (#1085, part 2 of #1026).
+It read every card from storage three times, to find the one card being closed each time: for the completion fence, for the validation gate, and when a completion is accepted.
+Each now asks the board for that card by its id.
+On a 241-card board a close rebuilt 728 cards and now rebuilds 5; a close took 75 ms at 50 cards and 260 ms at 201, and now takes 12 ms and 14 ms.
+The fence still decides from the board's own record, read fresh at the same three moments.
+- The SQLite board hands a read to a worker thread once, not once per card (#1086, part 3 of #1026).
+It fetched the rows of a read in one hand-off and then each card's labels and dependencies in another, on a connection opened for that card: a pull on a 241-card board made 263 hand-offs and now makes 19.
+One read is now one hand-off on one connection, with the labels and dependencies of all its cards fetched together.
+A pull took 36 ms at 50 cards and 122 ms at 201, and now takes 14 ms and 28 ms.
+What a read returns is unchanged, including the order of each card's labels.
+- Choosing a card reads the board once, not once per candidate card (#1091, part 5 of #1026).
+Three checks scanned every card again for each card they looked at: whether a card has subtasks, asked twice per card, and the ranking's count of finished cards and its project phase.
+Finding a subtask's parent and checking a subtask's dependencies scanned the board once per subtask as well.
+A pull therefore did work that grew with the square of the board: on a 1,000-card board one pull looked at about 2 million cards to answer the subtask question alone.
+Each answer is now worked out once per pull and looked up per card.
+For 8 times the cards a pull read a card's fields 42 to 53 times as often, and now reads them 8 times as often; a pull on a 1,000-card board cost the server 374 ms of processor time and now costs 58 ms.
+Which card is handed out is unchanged.
+- A pull writes one log line about the cards it could not offer, not one per card (#1093, part 6 of #1026).
+The card search wrote an INFO line for every card that was waiting on another card, on every pull: 1,001 lines and about 95,000 characters per pull on a 1,000-card board, 19 of the 27 ms the search took there, repeated each time an idle agent asked again.
+It now writes one line per pull, beginning `Card search for <agent>:`, with how many cards can be offered, how many were passed over for each reason, and the names of the first three waiting cards.
+The per-card lines, and the line for a card whose declared file is locked, are still written at DEBUG.
+- The phase gate reads the board once, not once per candidate card (#1094, part 7 of #1026).
+On a project that declares phase order, the gate scanned every card on the board for each card it judged, to find what the card's feature had finished and whether an earlier phase existed in it, and every in-progress card as well; it runs twice per pull.
+The board is now grouped by feature label once per call, and each card's questions are answered from that record.
+On a 999-card board of three-card features, one pull's search took 503 ms and now takes 17 ms; at 201 cards, 24 ms and now 3.6 ms.
+The cards the gate lets through, and the hold reason it records, are the same: 3,000 random boards gave identical output before and after.
+- A card is no longer handed to more than one agent when agents call at once (#1087, part 4 of #1026; kernel contract 2.2.4).
+A pull chose its card from a reading of the board that other agents' calls could outrun: a card another agent had been given and had finished in the meantime was held by nobody, still looked to do in the reading, and was handed out again.
+With ten agents calling with no pause on a 337-card board, 18 to 99 cards were handed to two, three or four agents, and most of them were closed twice.
+The fault is old. Kernel 0.4.1 and earlier have it and do not show it, because a close there takes longer than the gap the fault needs; #1085 made closes fast and so made it show.
+Before a card is handed out, the board is now asked for that one card again. A card it does not confirm is corrected in the server's reading, and the search runs again.
+The contract now states the rule, "one holder at a time" (section 6), and the contract suite runs ten agents at once against a real server to hold the kernel to it.
+The server-wide assignment lock stays as it is: with the lock removed entirely the server answered the same number of calls a second, so narrowing it would buy nothing.
+- Reads of the whole board take turns, so the server answers more calls with more agents, not fewer (#1098, part 8 of #1026).
+Every pull reads the whole board in a worker thread, and each row fetched gives up Python's interpreter lock and must win it back.
+Ten such reads at once fought each other for it: a read of 337 cards that takes a millisecond alone took a third of a second, and ten agents cost the server six times the processor time of one for the same work.
+Reads of many cards now queue on the SQLite board; a read of one card does not.
+On a 337-card board the server answered 81, 49, 38 and 30 calls a second with 1, 10, 30 and 100 agents, and now answers 80, 134, 101 and 106; its processor time for the run was 14, 82, 120 and 182 seconds and is now 14, 18, 20 and 25.
+With readings no longer slow, the claim check (#1087) refused no chosen card in any run; it had refused 379 for 337 handed out.
+
+### Upgrade notes
+- History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.
+Run it against a data directory that holds such history: first without `--apply`, which only reports, then with it.
+It stamps a row only when it has no stamp and the logs name its task under exactly one project, never rewrites an existing stamp, and copies the database before it writes.
+Data directories created by Marcus 0.4.0 or later need nothing.
+- Cato, the dashboard, must be at its `develop` branch from painted-porch/cato#55 on. Earlier versions replaced `ProjectHistoryPersistence._get_task_ids_from_conversations` by name, and that method is gone.
+
 ## [0.4.1] - 2026-12-11
 
 The kernel repository after step 23 of the modularization program (#948).

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, TypeVar, Union
 
 from src.core.error_framework import ErrorContext, StateConflictError, ValidationError
+from src.core.event_loop_utils import EventLoopLockManager
 from src.core.models import Priority, Task, TaskStatus
 from src.core.paths import resolve_data_path
 from src.integrations.kanban_interface import KanbanInterface, KanbanProvider
@@ -272,6 +273,11 @@ def _resolve_board_path(configured: Optional[str], default_name: str) -> Path:
     return resolve_data_path(configured, default_name)
 
 
+#: How many card ids go into one query for labels or dependencies. SQLite
+#: limits the bound values of a statement (999 in older builds).
+_RELATION_BATCH = 500
+
+
 class SQLiteKanban(KanbanInterface):
     """SQLite-backed kanban board — zero external dependencies.
 
@@ -304,6 +310,11 @@ class SQLiteKanban(KanbanInterface):
         # so multiple experiments can share one DB file
         self.project_id: Optional[str] = config.get("project_id")
         self.board_id: Optional[str] = config.get("board_id")
+
+        # Reads of many cards take turns (issue #1098); see
+        # ``_read_many_tasks``. One lock per event loop, because a board
+        # object can outlive the loop it was first used in.
+        self._many_card_reads = EventLoopLockManager()
 
         # Workspace state — used by validation to find project_root
         self._project_root: Optional[str] = config.get("project_root")
@@ -745,8 +756,7 @@ class SQLiteKanban(KanbanInterface):
                 params.append(self.project_id)
             return conn.execute(sql, params).fetchall()
 
-        rows = await self._run_in_executor(lambda: self._with_connection(_query))
-        return [await self._hydrate_task(row) for row in rows]
+        return await self._read_many_tasks(_query)
 
     async def get_task_blockers(self, task_id: str) -> List[Dict[str, Any]]:
         """Return the blocker records recorded against a task.
@@ -801,8 +811,7 @@ class SQLiteKanban(KanbanInterface):
                 ).fetchall()
             return conn.execute("SELECT * FROM tasks").fetchall()
 
-        rows = await self._run_in_executor(lambda: self._with_connection(_query))
-        return [await self._hydrate_task(row) for row in rows]
+        return await self._read_many_tasks(_query)
 
     async def get_task_by_id(self, task_id: str) -> Optional[Task]:
         """Get a specific task by ID.
@@ -820,19 +829,14 @@ class SQLiteKanban(KanbanInterface):
         if not self.connected:
             await self.connect()
 
-        def _query(
-            conn: sqlite3.Connection,
-        ) -> Optional[sqlite3.Row]:
-            result: Optional[sqlite3.Row] = conn.execute(
+        def _query(conn: sqlite3.Connection) -> List[sqlite3.Row]:
+            return conn.execute(
                 "SELECT * FROM tasks WHERE id = ?",
                 (task_id,),
-            ).fetchone()
-            return result
+            ).fetchall()
 
-        row = await self._run_in_executor(lambda: self._with_connection(_query))
-        if row is None:
-            return None
-        return await self._hydrate_task(row)
+        tasks = await self._read_tasks(_query)
+        return tasks[0] if tasks else None
 
     # ----------------------------------------------------------
     # Task Updates
@@ -1881,44 +1885,136 @@ class SQLiteKanban(KanbanInterface):
         )
         return TaskStatus.TODO
 
-    async def _hydrate_task(self, row: sqlite3.Row) -> Task:
-        """Convert a DB row to a fully hydrated Task.
+    async def _read_many_tasks(
+        self, query: Callable[[sqlite3.Connection], List[sqlite3.Row]]
+    ) -> List[Task]:
+        """Run a read that returns many cards, one such read at a time.
 
-        Fetches labels and dependencies from junction tables.
+        Fetching a row gives up Python's interpreter lock, and the thread
+        must win it back before it can keep the row. A read of a whole board
+        does that once per card. One read alone wins the lock back at once;
+        several at once, each in its own worker thread, fight each other and
+        the server's main thread for it on every row. With ten agents pulling
+        together, a read of 337 cards that takes a millisecond alone took a
+        third of a second, the server spent six times the processor time on
+        the same work, and it answered fewer calls the more agents called
+        (issue #1098).
+
+        So reads of many cards queue. Each still begins after its caller
+        asked for it and returns that caller's own cards; only when it runs
+        changes. A read of one card (``get_task_by_id``) fetches one row,
+        does not have this cost, and is not queued.
+
+        Parameters
+        ----------
+        query : Callable[[sqlite3.Connection], List[sqlite3.Row]]
+            Returns the rows of the tasks table to rebuild.
+
+        Returns
+        -------
+        List[Task]
+            One card per row, in the order the query returned them.
+        """
+        async with self._many_card_reads.get_lock():
+            return await self._read_tasks(query)
+
+    async def _read_tasks(
+        self, query: Callable[[sqlite3.Connection], List[sqlite3.Row]]
+    ) -> List[Task]:
+        """Run a read of the tasks table and return its rows as cards.
+
+        Everything that blocks, the query, the labels and dependencies of the
+        rows it returns and the rebuilding of each row into a card, is done
+        in one hand-off to a worker thread on one connection. It used to be
+        one hand-off and one connection for the rows and then one of each
+        for every card: a pull on a 241-card board made 263 hand-offs (issue
+        #1086).
+
+        Parameters
+        ----------
+        query : Callable[[sqlite3.Connection], List[sqlite3.Row]]
+            Returns the rows of the tasks table to rebuild.
+
+        Returns
+        -------
+        List[Task]
+            One card per row, in the order the query returned them.
+        """
+
+        def _read(conn: sqlite3.Connection) -> List[Task]:
+            rows = query(conn)
+            labels, deps = self._relations(conn, [row["id"] for row in rows])
+            return [
+                self._task_from_row(
+                    row, labels.get(row["id"], []), deps.get(row["id"], [])
+                )
+                for row in rows
+            ]
+
+        return await self._run_in_executor(lambda: self._with_connection(_read))
+
+    @staticmethod
+    def _relations(
+        conn: sqlite3.Connection, task_ids: List[str]
+    ) -> tuple[Dict[str, List[str]], Dict[str, List[str]]]:
+        """Fetch the labels and the dependencies of several cards at once.
+
+        Parameters
+        ----------
+        conn : sqlite3.Connection
+            An open connection.
+        task_ids : List[str]
+            The cards to fetch them for.
+
+        Returns
+        -------
+        tuple[Dict[str, List[str]], Dict[str, List[str]]]
+            Card id to its labels, and card id to the ids it depends on. A
+            card with none is absent. Each list is in the order a query for
+            that one card returns it, which is the order of the table's
+            primary key: by label, and by the id depended on.
+        """
+        labels: Dict[str, List[str]] = {}
+        deps: Dict[str, List[str]] = {}
+        for start in range(0, len(task_ids), _RELATION_BATCH):
+            batch = task_ids[start : start + _RELATION_BATCH]
+            marks = ", ".join("?" * len(batch))
+            for task_id, label in conn.execute(
+                "SELECT task_id, label FROM task_labels "  # nosec B608
+                f"WHERE task_id IN ({marks}) ORDER BY task_id, label",
+                batch,
+            ):
+                labels.setdefault(task_id, []).append(label)
+            for task_id, depends_on in conn.execute(
+                "SELECT task_id, depends_on_id FROM task_dependencies "  # nosec B608
+                f"WHERE task_id IN ({marks}) ORDER BY task_id, depends_on_id",
+                batch,
+            ):
+                deps.setdefault(task_id, []).append(depends_on)
+        return labels, deps
+
+    def _task_from_row(
+        self, row: sqlite3.Row, labels: List[str], deps: List[str]
+    ) -> Task:
+        """Rebuild one card from its row, its labels and its dependencies.
+
+        Does no database work, so it can run in the worker thread that
+        fetched the row.
 
         Parameters
         ----------
         row : sqlite3.Row
             Raw database row from the tasks table.
+        labels : List[str]
+            The card's labels.
+        deps : List[str]
+            The ids the card depends on.
 
         Returns
         -------
         Task
             Fully populated Task dataclass.
         """
-
-        def _get_relations(
-            conn: sqlite3.Connection,
-        ) -> tuple[List[str], List[str]]:
-            labels = [
-                r[0]
-                for r in conn.execute(
-                    "SELECT label FROM task_labels " "WHERE task_id = ?",
-                    (row["id"],),
-                ).fetchall()
-            ]
-            deps = [
-                r[0]
-                for r in conn.execute(
-                    "SELECT depends_on_id FROM " "task_dependencies WHERE task_id = ?",
-                    (row["id"],),
-                ).fetchall()
-            ]
-            return labels, deps
-
-        labels, deps = await self._run_in_executor(
-            lambda: self._with_connection(_get_relations)
-        )
 
         # Parse source_context and completion_criteria JSON
         source_context = None

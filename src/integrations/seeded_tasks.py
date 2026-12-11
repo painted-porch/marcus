@@ -51,9 +51,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from src.core.models import Priority, Task, TaskStatus
+from src.core.models import SEEDED_SOURCE_TYPE, Priority, Task, TaskStatus
 
-SEEDED_SOURCE_TYPE = "seeded"
 _ALLOWED_KEYS = {
     "name",
     "description",

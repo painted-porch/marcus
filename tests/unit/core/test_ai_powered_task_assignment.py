@@ -460,7 +460,100 @@ class TestAITaskAssignmentEngine:
         # Score should be reduced by low confidence
         assert scores[tasks[0].id] == 0.9 * 0.2
 
+    @pytest.mark.asyncio
+    async def test_get_ai_recommendations_gives_every_candidate_the_project_figures(
+        self, assignment_engine, agent_info, sample_tasks
+    ):
+        """Each candidate's context carries the board's totals and phase."""
+        tasks = [t for t in sample_tasks if t.status == TaskStatus.TODO]
+        done = sum(1 for t in sample_tasks if t.status == TaskStatus.DONE)
+        seen = []
+
+        async def record(context):
+            seen.append(context.project_context)
+            return {"suitability_score": 0.5, "confidence": 1.0}
+
+        assignment_engine.ai_engine.analyze_task_assignment = AsyncMock(
+            side_effect=record
+        )
+
+        await assignment_engine._get_ai_recommendations(tasks, agent_info)
+
+        assert seen == [
+            {
+                "total_tasks": len(sample_tasks),
+                "completed_tasks": done,
+                "project_phase": assignment_engine._detect_project_phase(),
+            }
+        ] * len(tasks)
+
+    @pytest.mark.asyncio
+    async def test_get_ai_recommendations_gives_each_candidate_its_own_context(
+        self, assignment_engine, agent_info, sample_tasks
+    ):
+        """An engine that changes one candidate's context cannot change the next."""
+        tasks = [t for t in sample_tasks if t.status == TaskStatus.TODO]
+        assert len(tasks) > 1
+        seen = []
+
+        async def scribble(context):
+            seen.append(dict(context.project_context))
+            context.project_context["project_phase"] = "changed by the engine"
+            return {"suitability_score": 0.5, "confidence": 1.0}
+
+        assignment_engine.ai_engine.analyze_task_assignment = AsyncMock(
+            side_effect=scribble
+        )
+
+        await assignment_engine._get_ai_recommendations(tasks, agent_info)
+
+        assert all(
+            c["project_phase"] == assignment_engine._detect_project_phase()
+            for c in seen
+        )
+
+    @pytest.mark.asyncio
+    async def test_get_ai_recommendations_counts_the_board_once(
+        self, assignment_engine, agent_info, sample_tasks
+    ):
+        """Issue #1091: the finished cards are counted per pull, not per candidate."""
+        tasks = [t for t in sample_tasks if t.status == TaskStatus.TODO]
+        assert len(tasks) > 1
+
+        with patch.object(
+            assignment_engine,
+            "_count_completed",
+            wraps=assignment_engine._count_completed,
+        ) as counted:
+            await assignment_engine._get_ai_recommendations(tasks, agent_info)
+
+        assert counted.call_count == 1
+
     # Test _predict_task_impact
+    @pytest.mark.asyncio
+    async def test_predict_task_impact_gives_every_candidate_the_same_velocity(
+        self, assignment_engine, sample_tasks
+    ):
+        """The team's velocity is worked out once and passed with every card."""
+        tasks = [t for t in sample_tasks if t.status == TaskStatus.TODO]
+        assert len(tasks) > 1
+        assignment_engine.ai_engine.predict_task_impact = AsyncMock(
+            return_value={"timeline_reduction_days": 1, "risk_reduction": 0.1}
+        )
+
+        with patch.object(
+            assignment_engine,
+            "_calculate_velocity",
+            wraps=assignment_engine._calculate_velocity,
+        ) as velocity:
+            await assignment_engine._predict_task_impact(tasks)
+
+        calls = assignment_engine.ai_engine.predict_task_impact.await_args_list
+        assert velocity.call_count == 1
+        assert [c.args[2]["current_velocity"] for c in calls] == [
+            assignment_engine._calculate_velocity()
+        ] * len(tasks)
+
     @pytest.mark.asyncio
     async def test_predict_task_impact_calculates_scores(
         self, assignment_engine, sample_tasks
@@ -618,6 +711,67 @@ class TestAITaskAssignmentEngine:
 
         result = await assignment_engine._are_dependencies_complete(task)
         assert result is False
+
+    @pytest.mark.asyncio
+    async def test_are_dependencies_complete_uses_a_passed_index(
+        self, assignment_engine, sample_tasks
+    ):
+        """With an index passed in, the answer comes from it."""
+        task = next(t for t in sample_tasks if t.id == "task-2")
+        index = assignment_engine._first_task_by_id()
+
+        from_index = await assignment_engine._are_dependencies_complete(task, index)
+
+        assert from_index is await assignment_engine._are_dependencies_complete(task)
+        assert from_index is False
+
+    def test_first_task_by_id_keeps_the_first_task_of_an_id(self, assignment_engine):
+        """Where two tasks share an id, the earlier one answers for it."""
+        first = create_task("dup", "First", status=TaskStatus.DONE)
+        second = create_task("dup", "Second", status=TaskStatus.TODO)
+        assignment_engine.project_tasks = [first, second]
+
+        assert assignment_engine._first_task_by_id() == {"dup": first}
+
+    @pytest.mark.asyncio
+    async def test_filter_safe_tasks_reads_the_board_once_for_all_release_cards(
+        self, assignment_engine
+    ):
+        """Issue #1091: one index serves every deployment card's dependency check."""
+        base = create_task("base", "Base", status=TaskStatus.DONE)
+        releases = [
+            create_task(f"r{i}", f"Release notes {i}", dependencies=["base"])
+            for i in range(4)
+        ]
+        assignment_engine.project_tasks = [base, *releases]
+
+        with patch.object(
+            assignment_engine,
+            "_first_task_by_id",
+            wraps=assignment_engine._first_task_by_id,
+        ) as indexed:
+            safe = await assignment_engine._filter_safe_tasks(releases)
+
+        assert indexed.call_count == 1
+        assert safe == releases
+
+    @pytest.mark.parametrize(
+        "completed, total, phase",
+        [
+            (0, 0, "initialization"),
+            (0, 10, "foundation"),
+            (2, 10, "early_development"),
+            (5, 10, "active_development"),
+            (7, 10, "integration"),
+            (9, 10, "testing"),
+            (10, 10, "deployment"),
+        ],
+    )
+    def test_phase_for_names_the_phase_of_a_count(
+        self, completed: int, total: int, phase: str
+    ):
+        """The phase depends only on how many of the tasks are finished."""
+        assert AITaskAssignmentEngine._phase_for(completed, total) == phase
 
     def test_detect_project_phase_initialization(self, assignment_engine):
         """Test project phase detection for initialization."""
@@ -822,7 +976,9 @@ class TestFindOptimalTaskForAgentAIPowered:
             )
 
             assert result == sample_tasks[0]
-            MockEngine.assert_called_once_with(mock_ai_engine, sample_tasks)
+            MockEngine.assert_called_once_with(
+                mock_ai_engine, sample_tasks, hybrid_inference_config=None
+            )
             mock_engine_instance.find_optimal_task_for_agent.assert_called_once()
 
     @pytest.mark.asyncio

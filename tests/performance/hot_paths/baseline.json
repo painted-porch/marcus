@@ -1,5 +1,5 @@
 {
-  "kernel_commit": "fe668f48b05b9d5c7a28cf563826bfe1cca8d29a",
+  "kernel_commit": "fc6418ef2d1f7d0907039cc42af33806dba1712f",
   "seconds_measured_on": "GitHub Actions, Linux x86_64",
   "time_margin": 2.0,
   "time_floor_seconds": 0.02,
@@ -7,30 +7,30 @@
     "request_next_task @ 50 cards": {
       "calls": 3,
       "counts": {
-        "git_launches": 6,
+        "git_launches": 0,
         "other_processes": 0,
         "full_board_reads": 3,
-        "cards_rebuilt": 159,
-        "inference_requests": 4,
-        "pairwise_inference_runs": 4,
-        "inference_pair_checks": 91800,
+        "cards_rebuilt": 162,
+        "inference_requests": 0,
+        "pairwise_inference_runs": 0,
+        "inference_pair_checks": 0,
         "conversation_log_scans": 0,
-        "thread_handoffs": 224
+        "thread_handoffs": 60
       },
       "median_seconds": 0.71
     },
     "report_task_progress(completed) @ 50 cards": {
       "calls": 3,
       "counts": {
-        "git_launches": 6,
+        "git_launches": 0,
         "other_processes": 0,
-        "full_board_reads": 9,
-        "cards_rebuilt": 465,
+        "full_board_reads": 0,
+        "cards_rebuilt": 15,
         "inference_requests": 0,
         "pairwise_inference_runs": 0,
         "inference_pair_checks": 0,
         "conversation_log_scans": 0,
-        "thread_handoffs": 516
+        "thread_handoffs": 51
       },
       "median_seconds": 0.089
     },
@@ -44,38 +44,38 @@
         "inference_requests": 0,
         "pairwise_inference_runs": 0,
         "inference_pair_checks": 0,
-        "conversation_log_scans": 3,
-        "thread_handoffs": 6
+        "conversation_log_scans": 0,
+        "thread_handoffs": 3
       },
       "median_seconds": 0.0032
     },
     "request_next_task @ 241 cards": {
       "calls": 5,
       "counts": {
-        "git_launches": 10,
+        "git_launches": 0,
         "other_processes": 0,
         "full_board_reads": 5,
-        "cards_rebuilt": 1220,
-        "inference_requests": 6,
+        "cards_rebuilt": 1225,
+        "inference_requests": 0,
         "pairwise_inference_runs": 0,
         "inference_pair_checks": 0,
         "conversation_log_scans": 0,
-        "thread_handoffs": 1315
+        "thread_handoffs": 100
       },
       "median_seconds": 0.1443
     },
     "report_task_progress(completed) @ 241 cards": {
       "calls": 5,
       "counts": {
-        "git_launches": 10,
+        "git_launches": 0,
         "other_processes": 0,
-        "full_board_reads": 15,
-        "cards_rebuilt": 3640,
+        "full_board_reads": 0,
+        "cards_rebuilt": 25,
         "inference_requests": 0,
         "pairwise_inference_runs": 0,
         "inference_pair_checks": 0,
         "conversation_log_scans": 0,
-        "thread_handoffs": 3725
+        "thread_handoffs": 85
       },
       "median_seconds": 0.3234
     },
@@ -89,10 +89,40 @@
         "inference_requests": 0,
         "pairwise_inference_runs": 0,
         "inference_pair_checks": 0,
-        "conversation_log_scans": 5,
-        "thread_handoffs": 10
+        "conversation_log_scans": 0,
+        "thread_handoffs": 5
       },
       "median_seconds": 0.0035
     }
-  }
+  },
+  "accepted_increases": [
+    {
+      "call": "request_next_task @ 50 cards",
+      "counter": "cards_rebuilt",
+      "from": 159,
+      "to": 162,
+      "reason": "#1087: before a pull hands a card out it asks the board for that one card again, one card rebuilt and one thread hand-off per pull, so a card another agent finished in the meantime is never handed out twice"
+    },
+    {
+      "call": "request_next_task @ 50 cards",
+      "counter": "thread_handoffs",
+      "from": 57,
+      "to": 60,
+      "reason": "#1087: before a pull hands a card out it asks the board for that one card again, one card rebuilt and one thread hand-off per pull, so a card another agent finished in the meantime is never handed out twice"
+    },
+    {
+      "call": "request_next_task @ 241 cards",
+      "counter": "cards_rebuilt",
+      "from": 1220,
+      "to": 1225,
+      "reason": "#1087: before a pull hands a card out it asks the board for that one card again, one card rebuilt and one thread hand-off per pull, so a card another agent finished in the meantime is never handed out twice"
+    },
+    {
+      "call": "request_next_task @ 241 cards",
+      "counter": "thread_handoffs",
+      "from": 95,
+      "to": 100,
+      "reason": "#1087: before a pull hands a card out it asks the board for that one card again, one card rebuilt and one thread hand-off per pull, so a card another agent finished in the meantime is never handed out twice"
+    }
+  ]
 }

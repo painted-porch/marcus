@@ -831,16 +831,6 @@ class TestTheLogsFollowTheDataDir:
         written = list((tmp_path / "state" / "logs" / "agent_events").iterdir())
         assert [p.name.startswith("agent_events_") for p in written] == [True]
 
-    def test_the_history_store_reads_the_logs_it_writes(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Decision loading scans the same directory the logger writes."""
-        from src.core.project_history import ProjectHistoryPersistence
-
-        monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
-
-        assert ProjectHistoryPersistence().logs_dir == tmp_path / "state" / "logs"
-
     def test_nothing_builds_the_logs_from_a_hardcoded_root(self) -> None:
         """No ``/"logs"/"conversations"`` or ``/"agent_events"`` anywhere in ``src``.
 

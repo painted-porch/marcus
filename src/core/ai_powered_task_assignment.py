@@ -10,7 +10,8 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set
 
 from src.ai.types import AssignmentContext
-from src.core.models import Priority, Task, TaskStatus
+from src.config.hybrid_inference_config import HybridInferenceConfig
+from src.core.models import Priority, Task, TaskStatus, board_is_seeded
 from src.integrations.ai_analysis_engine import AIAnalysisEngine
 from src.intelligence.dependency_inferer import DependencyGraph
 from src.intelligence.dependency_inferer_hybrid import HybridDependencyInferer
@@ -34,11 +35,17 @@ class AITaskAssignmentEngine:
         ai_engine: Any,
         project_tasks: List[Task],
         ai_analysis_engine: Optional[AIAnalysisEngine] = None,
+        hybrid_inference_config: Optional[HybridInferenceConfig] = None,
     ):
         self.ai_engine = ai_engine
         self.project_tasks = project_tasks
-        # Use hybrid dependency inferer for better accuracy with fewer API calls
-        self.dependency_inferer = HybridDependencyInferer(ai_analysis_engine)
+        # Use hybrid dependency inferer for better accuracy with fewer API calls.
+        # The configured limits are passed on: built without them, this
+        # inferer ran under the defaults whatever ``hybrid_inference`` said,
+        # so ``max_tasks_for_inference`` could not cap a pull (issue #1027).
+        self.dependency_inferer = HybridDependencyInferer(
+            ai_analysis_engine, hybrid_inference_config
+        )
 
     async def find_optimal_task_for_agent(
         self,
@@ -90,12 +97,17 @@ class AITaskAssignmentEngine:
     async def _filter_safe_tasks(self, tasks: List[Task]) -> List[Task]:
         """Phase 1: Filter out unsafe tasks (e.g., deployment before implementation)."""
         safe_tasks = []
+        # Built on the first deployment task and shared by the rest, so the
+        # board is read once and not once per dependency (issue #1091).
+        task_by_id: Optional[Dict[str, Task]] = None
 
         for task in tasks:
             # Check if this is a deployment/release task
             if self._is_deployment_task(task):
+                if task_by_id is None:
+                    task_by_id = self._first_task_by_id()
                 # Check if dependencies are complete
-                if not await self._are_dependencies_complete(task):
+                if not await self._are_dependencies_complete(task, task_by_id):
                     logger.warning(
                         f"Filtering out unsafe task: {task.name} - "
                         f"dependencies incomplete"
@@ -162,7 +174,12 @@ class AITaskAssignmentEngine:
 
         # Build dependency graph: from declared edges when the board
         # is explicitly wired; inference only fills in missing ones.
-        if any(t.dependencies for t in self.project_tasks):
+        # A seeded board is explicitly wired even when it declares no edge
+        # at all: its seed says what depends on what, and "nothing" is an
+        # answer, not a gap to fill from the cards' names (issue #1027).
+        if board_is_seeded(self.project_tasks) or any(
+            t.dependencies for t in self.project_tasks
+        ):
             dependency_graph = self._build_explicit_graph()
         else:
             dependency_graph = await self.dependency_inferer.infer_dependencies(
@@ -208,20 +225,28 @@ class AITaskAssignmentEngine:
         """Phase 3: Get AI-powered recommendations for agent-task matching."""
         ai_scores = {}
 
+        # The project's figures are the same for every candidate, so they
+        # are counted once. Counting them per candidate read the whole board
+        # twice for each one, which is work that grows with the square of
+        # the board (issue #1091).
+        total_tasks = len(self.project_tasks)
+        completed_tasks = self._count_completed()
+        project_phase = self._phase_for(completed_tasks, total_tasks)
+
         # Get AI recommendations for each task
         for task in tasks:
-            # Prepare context for AI analysis
+            # Prepare context for AI analysis. Each candidate gets its own
+            # ``project_context``, as before, so an engine that changes one
+            # cannot change another's.
             context = AssignmentContext(
                 task=task,
                 agent_id=agent_info["worker_id"],
                 agent_status=agent_info,
                 available_tasks=tasks,
                 project_context={
-                    "total_tasks": len(self.project_tasks),
-                    "completed_tasks": len(
-                        [t for t in self.project_tasks if t.status == TaskStatus.DONE]
-                    ),
-                    "project_phase": self._detect_project_phase(),
+                    "total_tasks": total_tasks,
+                    "completed_tasks": completed_tasks,
+                    "project_phase": project_phase,
                 },
                 team_status={},  # Could include other agents' status
             )
@@ -248,16 +273,21 @@ class AITaskAssignmentEngine:
     async def _predict_task_impact(self, tasks: List[Task]) -> Dict[str, float]:
         """Phase 4: Predict the impact of completing each task."""
         impact_scores = {}
+        # The team's velocity is one figure for the board, worked out on the
+        # first use and shared by the rest (issue #1091).
+        velocity: Optional[float] = None
 
         for task in tasks:
             # Predict how completing this task affects project timeline
             # (if method exists)
             if hasattr(self.ai_engine, "predict_task_impact"):
+                if velocity is None:
+                    velocity = self._calculate_velocity()
                 impact_analysis = await self.ai_engine.predict_task_impact(
                     task,
                     self.project_tasks,
                     {
-                        "current_velocity": self._calculate_velocity(),
+                        "current_velocity": velocity,
                         "team_size": 3,  # Could be dynamic
                     },
                 )
@@ -349,25 +379,90 @@ class AITaskAssignmentEngine:
         task_lower = task.name.lower()
         return any(keyword in task_lower for keyword in keywords)
 
-    async def _are_dependencies_complete(self, task: Task) -> bool:
-        """Check if all task dependencies are complete."""
+    def _first_task_by_id(self) -> Dict[str, Task]:
+        """
+        Map each task id to the first project task that carries it.
+
+        Returns
+        -------
+        Dict[str, Task]
+            Task id to task. Where two project tasks share an id, the
+            earlier one in ``project_tasks``, which is the one a scan for
+            that id would find.
+        """
+        task_by_id: Dict[str, Task] = {}
+        for project_task in self.project_tasks:
+            task_by_id.setdefault(project_task.id, project_task)
+        return task_by_id
+
+    async def _are_dependencies_complete(
+        self, task: Task, task_by_id: Optional[Dict[str, Task]] = None
+    ) -> bool:
+        """
+        Check if all task dependencies are complete.
+
+        Parameters
+        ----------
+        task : Task
+            The task whose dependencies are checked.
+        task_by_id : Optional[Dict[str, Task]]
+            ``_first_task_by_id()``, when the caller has already built it.
+            Left out, it is built here, which reads the whole board: a
+            caller inside a loop over tasks must pass it (issue #1091).
+
+        Returns
+        -------
+        bool
+            False when a dependency is on the board and not done.
+        """
         if not task.dependencies:
             return True
 
+        if task_by_id is None:
+            task_by_id = self._first_task_by_id()
         for dep_id in task.dependencies:
-            dep_task = next((t for t in self.project_tasks if t.id == dep_id), None)
+            dep_task = task_by_id.get(dep_id)
             if dep_task and dep_task.status != TaskStatus.DONE:
                 return False
 
         return True
 
+    def _count_completed(self) -> int:
+        """
+        Count the project's finished tasks, in one pass over the board.
+
+        Returns
+        -------
+        int
+            How many of ``project_tasks`` have the status DONE.
+        """
+        return sum(1 for t in self.project_tasks if t.status == TaskStatus.DONE)
+
     def _detect_project_phase(self) -> str:
         """Detect current project phase based on task completion."""
-        total_tasks = len(self.project_tasks)
+        return self._phase_for(self._count_completed(), len(self.project_tasks))
+
+    @staticmethod
+    def _phase_for(completed: int, total_tasks: int) -> str:
+        """
+        Name the project phase for a count of finished tasks.
+
+        Parameters
+        ----------
+        completed : int
+            How many of the project's tasks are done.
+        total_tasks : int
+            How many tasks the project has.
+
+        Returns
+        -------
+        str
+            ``initialization`` for an empty project, else the phase the
+            share of finished tasks falls in.
+        """
         if total_tasks == 0:
             return "initialization"
 
-        completed = len([t for t in self.project_tasks if t.status == TaskStatus.DONE])
         completion_ratio = completed / total_tasks
 
         if completion_ratio < 0.1:
@@ -411,14 +506,20 @@ async def find_optimal_task_for_agent_ai_powered(
     available_tasks: List[Task],
     assigned_task_ids: Set[str],
     ai_engine: Any,
+    hybrid_inference_config: Optional[HybridInferenceConfig] = None,
 ) -> Optional[Task]:
     """
     AI-powered task assignment to replace the basic version.
 
     This should be called from request_next_task in marcus_mcp_server.py
+
+    ``hybrid_inference_config`` carries the server's ``hybrid_inference``
+    settings to the dependency inferer the ranking uses (issue #1027).
     """
     # Initialize AI assignment engine
-    assignment_engine = AITaskAssignmentEngine(ai_engine, project_tasks)
+    assignment_engine = AITaskAssignmentEngine(
+        ai_engine, project_tasks, hybrid_inference_config=hybrid_inference_config
+    )
 
     # Find optimal task
     optimal_task = await assignment_engine.find_optimal_task_for_agent(

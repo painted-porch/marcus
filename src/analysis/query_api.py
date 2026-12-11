@@ -480,11 +480,17 @@ class ProjectHistoryQuery:
         # ``group_opinions_by_subject`` drops the other kinds anyway; what
         # changes is that this read, which every agent pull makes, no longer
         # carries the project's decisions through memory to throw them away.
+        # A read of one subject asks the store for that subject too (#1028),
+        # so its cost follows that subject's marks, not the whole board's.
         decisions: list[Decision] = []
         offset = 0
         while True:
             page = await self.aggregator.history_persistence.load_decisions(
-                project_id, limit=DECISION_PAGE_SIZE, offset=offset, kind=kind
+                project_id,
+                limit=DECISION_PAGE_SIZE,
+                offset=offset,
+                kind=kind,
+                subject=subject,
             )
             if not page:
                 break

@@ -25,7 +25,12 @@ from src.ai.advanced.prd.advanced_parser import (  # noqa: E402
 )
 from src.config.decomposer_config import is_contract_first  # noqa: E402
 from src.core.events import EventTypes  # noqa: E402
-from src.core.models import Priority, Task, TaskStatus  # noqa: E402
+from src.core.models import (  # noqa: E402
+    ABOUT_SOURCE_TYPE,
+    Priority,
+    Task,
+    TaskStatus,
+)
 from src.core.paths import marcus_db_path  # noqa: E402
 from src.core.resilience import RetryConfig, with_retry  # noqa: E402
 from src.detection.board_analyzer import BoardAnalyzer  # noqa: E402
@@ -2429,7 +2434,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             estimated_hours=0,  # No time estimate
             dependencies=[],
             labels=["documentation"],  # Documentation label
-            source_type="project_about",
+            source_type=ABOUT_SOURCE_TYPE,
             source_context={"project_name": project_name},
         )
 

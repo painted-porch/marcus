@@ -359,6 +359,50 @@ class TestUnifiedSubtaskStorage:
         assert manager.has_subtasks(parent_task.id, project_tasks) is True
         assert manager.has_subtasks("nonexistent-task", project_tasks) is False
 
+    def test_parents_with_subtasks_agrees_with_has_subtasks_for_every_task(
+        self, temp_state_file, project_tasks, parent_task
+    ):
+        """The one-pass answer names exactly the tasks has_subtasks is True for."""
+        # Arrange
+        manager = SubtaskManager(state_file=temp_state_file)
+        project_tasks.append(parent_task)
+        manager.add_subtasks(
+            parent_task.id,
+            [{"name": "Subtask 1", "description": "First", "estimated_hours": 2.0}],
+            project_tasks,
+        )
+
+        # Act
+        parents = manager.parents_with_subtasks(project_tasks)
+
+        # Assert
+        assert parents == {
+            t.id for t in project_tasks if manager.has_subtasks(t.id, project_tasks)
+        }
+        assert parents == {parent_task.id}
+
+    def test_parents_with_subtasks_is_empty_on_a_board_without_subtasks(
+        self, temp_state_file, project_tasks, parent_task
+    ):
+        """A board nobody decomposed has no parents."""
+        manager = SubtaskManager(state_file=temp_state_file)
+        project_tasks.append(parent_task)
+
+        assert manager.parents_with_subtasks(project_tasks) == set()
+
+    def test_parents_with_subtasks_falls_back_to_legacy_storage(
+        self, temp_state_file, parent_task
+    ):
+        """Without unified storage the answer comes from the manager's own record."""
+        manager = SubtaskManager(state_file=temp_state_file)
+        manager.add_subtasks(
+            parent_task.id,
+            [{"name": "Subtask 1", "description": "First", "estimated_hours": 2.0}],
+        )
+
+        assert manager.parents_with_subtasks(None) == {parent_task.id}
+        assert manager.has_subtasks(parent_task.id) is True
+
     def test_backwards_compatibility_with_old_state_format(self, temp_state_file):
         """Test loading old state format with separate subtask storage."""
         # Arrange - Create old format state file

@@ -102,10 +102,10 @@ def _state(
         from src.marcus_mcp.coordinator.subtask_manager import SubtaskManager
 
         state.subtask_manager = Mock(spec=SubtaskManager)
-        state.subtask_manager.has_subtasks = Mock(
-            side_effect=lambda task_id, project_tasks=None: any(
-                t.is_subtask and t.parent_task_id == task_id for t in tasks
-            )
+        state.subtask_manager.parents_with_subtasks = Mock(
+            side_effect=lambda project_tasks=None: {
+                t.parent_task_id for t in tasks if t.is_subtask and t.parent_task_id
+            }
         )
     else:
         state.subtask_manager = None
@@ -298,6 +298,35 @@ class TestVerdictWhenDrained:
 
         assert verdict.drained is False
         assert verdict.tasks_total == 2
+
+    @pytest.mark.asyncio
+    async def test_a_failing_subtask_manager_does_not_break_the_verdict(self) -> None:
+        """When the manager raises, the board itself says which cards are parents."""
+        tasks = [
+            _task("p"),
+            _task("p.1", TaskStatus.DONE, is_subtask=True, parent_task_id="p"),
+        ]
+        state = _state(tasks, subtask_manager=True)
+        state.subtask_manager.parents_with_subtasks = Mock(
+            side_effect=RuntimeError("manager state unreadable")
+        )
+
+        verdict = await compute_board_drain(state, PROJECT)
+
+        assert verdict.tasks_claimable == 0
+        assert verdict.tasks_unclaimable == 1  # the parent, still a container
+
+    @pytest.mark.asyncio
+    async def test_the_subtask_manager_is_asked_once_for_the_whole_board(self) -> None:
+        """Issue #1091: one question for the board, not one per card."""
+        tasks = [_task(f"t{i}") for i in range(12)]
+        tasks.append(_task("t0.1", is_subtask=True, parent_task_id="t0"))
+        state = _state(tasks, subtask_manager=True)
+
+        await compute_board_drain(state, PROJECT)
+
+        assert state.subtask_manager.parents_with_subtasks.call_count == 1
+        assert state.subtask_manager.has_subtasks.call_count == 0
 
     @pytest.mark.asyncio
     async def test_decomposed_parent_is_not_itself_claimable(self) -> None:

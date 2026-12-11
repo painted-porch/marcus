@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.events import Events, EventTypes
-from src.core.models import Priority, Task
+from src.core.models import Priority, Task, board_is_seeded
 from src.core.resilience import with_fallback
 
 logger = logging.getLogger(__name__)
@@ -608,7 +608,12 @@ class Context:
 
         Extracted from :meth:`analyze_dependencies` so the cache wrapper
         can apply uniformly across the hybrid and pattern-based paths.
+
+        A seeded board gets its declared dependencies and nothing inferred:
+        its seed says what depends on what (issue #1027).
         """
+        if infer_implicit and board_is_seeded(tasks):
+            infer_implicit = False
         # Use hybrid inferer if available for better accuracy with fewer API calls
         if self.hybrid_inferer and infer_implicit:
             logger.info("Using hybrid dependency inference")
