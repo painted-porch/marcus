@@ -6,7 +6,7 @@ integrating with the existing task assignment workflow.
 """
 
 import logging
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from src.core.models import Task, TaskStatus
 from src.marcus_mcp.coordinator.subtask_manager import Subtask, SubtaskManager
@@ -43,7 +43,32 @@ def _determine_task_type(task: Task) -> str:
         return "implementation"
 
 
-def _are_dependencies_satisfied(task: Task, all_tasks: List[Task]) -> bool:
+def status_by_task_id(tasks: List[Task]) -> Dict[str, TaskStatus]:
+    """
+    Map every task's id to its status, in one pass over the board.
+
+    ``_are_dependencies_satisfied`` needs this map. A caller that checks many
+    tasks against the same board builds it once here and passes it in, so the
+    board is read once and not once per task checked (issue #1091).
+
+    Parameters
+    ----------
+    tasks : List[Task]
+        All tasks in the project
+
+    Returns
+    -------
+    Dict[str, TaskStatus]
+        Task id to status; where two tasks share an id, the later one's.
+    """
+    return {t.id: t.status for t in tasks}
+
+
+def _are_dependencies_satisfied(
+    task: Task,
+    all_tasks: List[Task],
+    status_by_id: Optional[Mapping[str, TaskStatus]] = None,
+) -> bool:
     """
     Check if all HARD dependencies of a task are completed.
 
@@ -56,6 +81,10 @@ def _are_dependencies_satisfied(task: Task, all_tasks: List[Task]) -> bool:
         The task to check dependencies for
     all_tasks : List[Task]
         All tasks in the project
+    status_by_id : Optional[Mapping[str, TaskStatus]]
+        ``status_by_task_id(all_tasks)``, when the caller has already built
+        it. Left out, it is built here, which reads the whole board: a
+        caller inside a loop over the board must pass it (issue #1091).
 
     Returns
     -------
@@ -82,7 +111,9 @@ def _are_dependencies_satisfied(task: Task, all_tasks: List[Task]) -> bool:
         )
 
     # Create a mapping of task IDs to their status
-    task_status_map = {t.id: t.status for t in all_tasks}
+    task_status_map = (
+        status_by_id if status_by_id is not None else status_by_task_id(all_tasks)
+    )
 
     # Check each dependency based on its type
     for idx, dep_id in enumerate(task.dependencies):
@@ -154,6 +185,16 @@ def find_next_available_subtask(
         subtasks, key=lambda t: (t.subtask_index or 0, t.parent_task_id or "")
     )
 
+    # The board is read once here, not once per subtask below: finding a
+    # parent and checking dependencies each scanned every task, so a pull
+    # that found no subtask to hand out did work that grew with the square
+    # of the board (issue #1091). ``setdefault`` keeps the first task of an
+    # id, which is the one the scan it replaces returned.
+    task_by_id: Dict[str, Task] = {}
+    for task in project_tasks:
+        task_by_id.setdefault(task.id, task)
+    status_by_id = status_by_task_id(project_tasks)
+
     for subtask in subtasks:
         # Skip if already assigned
         if subtask.id in assigned_task_ids:
@@ -170,8 +211,10 @@ def find_next_available_subtask(
             continue
 
         # Find parent task
-        parent_task = next(
-            (t for t in project_tasks if t.id == subtask.parent_task_id), None
+        parent_task = (
+            task_by_id.get(subtask.parent_task_id)
+            if subtask.parent_task_id is not None
+            else None
         )
 
         if not parent_task:
@@ -187,7 +230,7 @@ def find_next_available_subtask(
 
         # Check if parent task dependencies are satisfied
         # Subtasks should only be available after parent's dependencies complete
-        if not _are_dependencies_satisfied(parent_task, project_tasks):
+        if not _are_dependencies_satisfied(parent_task, project_tasks, status_by_id):
             logger.debug(
                 f"Skipping subtask '{subtask.name}' - "
                 f"parent '{parent_task.name}' dependencies not satisfied"
@@ -195,7 +238,7 @@ def find_next_available_subtask(
             continue
 
         # Check if subtask's own dependencies are satisfied
-        if not _are_dependencies_satisfied(subtask, project_tasks):
+        if not _are_dependencies_satisfied(subtask, project_tasks, status_by_id):
             logger.debug(
                 f"Skipping subtask '{subtask.name}' - "
                 "subtask dependencies not satisfied"

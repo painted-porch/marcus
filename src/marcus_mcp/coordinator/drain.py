@@ -58,6 +58,9 @@ from src.core.task_claimability import (
 from src.marcus_mcp.coordinator.subtask_assignment import (
     _are_dependencies_satisfied as hard_dependencies_satisfied,
 )
+from src.marcus_mcp.coordinator.subtask_assignment import (
+    status_by_task_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -140,14 +143,36 @@ def _board_wide_gates(
     )
 
 
-def _is_decomposed_parent(task: Task, state: Any, scoped: List[Task]) -> bool:
+def _decomposed_parent_ids(state: Any, scoped: List[Task]) -> Set[str]:
+    """Return the ids of the scoped tasks that have subtasks, from one pass.
+
+    The verdict asks this of every task, so it is answered for the whole
+    board once. Asking the subtask manager per task scanned the board per
+    task (issue #1091).
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state; ``subtask_manager`` is the only field read.
+    scoped : List[Task]
+        The project's tasks.
+
+    Returns
+    -------
+    Set[str]
+        Empty when the server has no subtask manager.
+    """
     manager = getattr(state, "subtask_manager", None)
     if manager is None:
-        return False
+        return set()
     try:
-        return bool(manager.has_subtasks(task.id, scoped))
+        return set(manager.parents_with_subtasks(scoped))
     except Exception:  # noqa: BLE001 - a broken manager must not break the verdict
-        return any(t.is_subtask and t.parent_task_id == task.id for t in scoped)
+        return {
+            t.parent_task_id
+            for t in scoped
+            if t.is_subtask and t.parent_task_id is not None
+        }
 
 
 def _conflict_resolution_in_flight(task: Task, lease_manager: Any) -> bool:
@@ -229,6 +254,10 @@ async def compute_board_drain(state: Any, project_id: str) -> DrainVerdict:
     slug_to_id = build_slug_to_id(scoped)
     done_ids = {t.id for t in scoped if t.status == TaskStatus.DONE}
     subtask_path = _subtasks_enabled(state)
+    # Asked of every task below, so each is worked out once for the board
+    # here and looked up there (issue #1091).
+    decomposed_parents = _decomposed_parent_ids(state, scoped)
+    status_by_id = status_by_task_id(scoped)
 
     def _ordinary_deps_satisfied(task: Task) -> bool:
         resolved = resolve_dependency_ids(task, slug_to_id)
@@ -262,7 +291,7 @@ async def compute_board_drain(state: Any, project_id: str) -> DrainVerdict:
         # IN_PROGRESS when its first child is claimed and completes it when
         # the last child is done, so its own status says nothing about live
         # work. Its liveness is its children's (Codex P2 on PR #773).
-        if _is_decomposed_parent(task, state, scoped):
+        if task.id in decomposed_parents:
             unclaimable += 1
             continue
         if task.id in held or task.status == TaskStatus.IN_PROGRESS:
@@ -285,10 +314,10 @@ async def compute_board_drain(state: Any, project_id: str) -> DrainVerdict:
             if parent is None or parent.status == TaskStatus.DONE:
                 unclaimable += 1
                 continue
-            if not hard_dependencies_satisfied(parent, scoped):
+            if not hard_dependencies_satisfied(parent, scoped, status_by_id):
                 unclaimable += 1
                 continue
-            if not hard_dependencies_satisfied(task, scoped):
+            if not hard_dependencies_satisfied(task, scoped, status_by_id):
                 unclaimable += 1
                 continue
             subtask_claimable += 1
