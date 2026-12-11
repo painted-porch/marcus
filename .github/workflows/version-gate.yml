@@ -15,30 +15,37 @@ jobs:
       - name: Check if version bump needed
         id: version-check
         run: |
-          # Get target branch
           TARGET_BRANCH="${{ github.base_ref }}"
 
           # Get version from current PR branch
           CURRENT_VERSION=$(grep '^version = ' pyproject.toml | cut -d'"' -f2)
 
-          # Get version from target branch
-          git fetch origin "$TARGET_BRANCH"
-          TARGET_VERSION=$(git show "origin/$TARGET_BRANCH:pyproject.toml" | grep '^version = ' | cut -d'"' -f2)
+          # The last released version is the newest v<number> tag, not what
+          # the target branch's pyproject.toml says. A release candidate is
+          # merged to main before it is tagged (docs/program/RELEASE-CHECKLIST.md).
+          # When one fails its checklist, the fix goes to develop and a second
+          # candidate is merged under the same version, and by then main
+          # already carries that version without ever having released it.
+          git fetch --tags --force origin
+          LAST_TAG=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1)
+          RELEASED_VERSION="${LAST_TAG#v}"
 
           echo "Current version: $CURRENT_VERSION"
-          echo "Target branch version: $TARGET_VERSION"
+          echo "Last released version: ${RELEASED_VERSION:-none} (tag ${LAST_TAG:-none})"
 
-          # Check if version changed
-          if [ "$CURRENT_VERSION" == "$TARGET_VERSION" ]; then
-            echo "❌ Version must be bumped when merging to $TARGET_BRANCH"
+          if [ -z "$RELEASED_VERSION" ]; then
+            echo "❌ No release tag (v<number>) found to compare with"
+            echo "needs_bump=true" >> $GITHUB_OUTPUT
+          elif [ "$CURRENT_VERSION" == "$RELEASED_VERSION" ]; then
+            echo "❌ Version must be bumped when merging to $TARGET_BRANCH: $CURRENT_VERSION is already released"
             echo "needs_bump=true" >> $GITHUB_OUTPUT
           else
-            echo "✅ Version bumped: $TARGET_VERSION → $CURRENT_VERSION"
+            echo "✅ Version bumped: $RELEASED_VERSION → $CURRENT_VERSION"
             echo "needs_bump=false" >> $GITHUB_OUTPUT
           fi
 
           echo "current_version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-          echo "target_version=$TARGET_VERSION" >> $GITHUB_OUTPUT
+          echo "target_version=$RELEASED_VERSION" >> $GITHUB_OUTPUT
 
       - name: Check CHANGELOG updated
         id: changelog-check
@@ -58,7 +65,7 @@ jobs:
           echo ""
           echo "Required before merging to ${{ github.base_ref }}:"
           if [ "${{ steps.version-check.outputs.needs_bump }}" == "true" ]; then
-            echo "❌ Bump version in pyproject.toml (currently ${{ steps.version-check.outputs.target_version }})"
+            echo "❌ Bump version in pyproject.toml (the last release is ${{ steps.version-check.outputs.target_version }})"
           fi
           if [ "${{ steps.changelog-check.outputs.needs_update }}" == "true" ]; then
             echo "❌ Update CHANGELOG.md with changes"
