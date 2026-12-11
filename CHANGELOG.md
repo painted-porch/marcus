@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-11
+
+The kernel after the performance work of #1026, #1027 and #1028.
+It implements **kernel contract 2.2.4** (`docs/architecture/kernel-contract.md`).
+A pull and a close cost the server about a twentieth of what they cost in 0.4.1, the server answers more calls with more agents instead of fewer, and a card is confirmed with the board before it is handed out, so it cannot go to two agents when agents call at once.
+The one contract version since 0.4.1 is a PATCH: no tool, argument or reply changed, so no extension has to change to move from 0.4.1 to 0.4.2.
+It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
+
+Measured against 0.4.1 with the model off, on cards that need no source tree.
+One agent, the processor time the server uses to answer one call:
+
+| Cards on the board | A pull, 0.4.1 | A pull, 0.4.2 | A close, 0.4.1 | A close, 0.4.2 |
+| --- | --- | --- | --- | --- |
+| 50 | 525 ms | 14 ms | 111 ms | 10 ms |
+| 241 | 171 ms | 16 ms | 416 ms | 8 ms |
+| 1,000 | 751 ms | 35 ms | 1,723 ms | 10 ms |
+
+Many agents on a 337-card board, each asking for a card, leaving a mark, reading the marks and closing the card with no pause:
+
+| Agents | Calls answered a second, 0.4.1 | 0.4.2 | Server processor time for the run, 0.4.1 | 0.4.2 |
+| --- | --- | --- | --- | --- |
+| 1 | 4.5 | 80 | 261 s | 14 s |
+| 10 | 6.6 | 117 | 1,320 s | 19 s |
+| 100 | 5.4 | 97 | 1,696 s | 26 s |
+
+What is still slow, and why, is #1100: each pull re-reads the whole board.
+
+Contract versions since 0.4.1, and who had to change:
+
+| Contract | Kind | Change | Consumers that had to change |
+| --- | --- | --- | --- |
+| 2.2.4 | PATCH | The rule "one holder at a time" is written into section 6, and the kernel keeps it when agents' calls overlap: a card is confirmed with the board at the moment it is handed out (#1087). | none: no tool, argument or reply changed |
+
 ### Fixed
 - A read of a project's marks, decisions or artifacts no longer re-reads the run's whole conversation log (#1028).
 `ProjectHistoryPersistence` found a project's rows two ways: by the `project_id` stamped on each row, and by task id, with the project's task ids read out of every conversation log on every call.
