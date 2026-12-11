@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.core.ai_powered_task_assignment import find_optimal_task_for_agent_ai_powered
+from src.core.kanban_project_scope import bound_project_id
 
 # Issue #629: claimability rules live in src/core/task_claimability.py so
 # the availability filter here and the gridlock detector share one rule
@@ -6889,9 +6890,10 @@ async def _board_card(
     -------
     Optional[Task]
         The card, or None when there is no board, the board has no such
-        card, or the board is scoped to a project the card is not in. The
-        whole-board read this replaces was filtered by the board's project,
-        so the same cards stay visible.
+        card, or the board is bound to a project the card is not in. The
+        whole-board read this replaces returned only the bound project's
+        cards, so the same cards stay visible. The bound project is resolved
+        by ``bound_project_id``, the rule cards are stamped by.
     """
     kanban_client = getattr(state, "kanban_client", None)
     if kanban_client is None:
@@ -6905,7 +6907,9 @@ async def _board_card(
         return None
     if card is None:
         return None
-    board_project = getattr(kanban_client, "project_id", None)
+    # The id a board's cards are stamped with: the registry's id where the
+    # provider has its own (Planka, Linear), the board's own id otherwise.
+    board_project = bound_project_id(kanban_client)
     if isinstance(board_project, str) and board_project:
         if getattr(card, "project_id", None) != board_project:
             return None

@@ -40,10 +40,15 @@ def _card(task_id: str = "card-1", project_id: Optional[str] = None) -> Task:
     )
 
 
-def _board(card: Optional[Task], project_id: Optional[str] = None) -> Mock:
+def _board(
+    card: Optional[Task],
+    project_id: Optional[str] = None,
+    registry_project_id: Optional[str] = None,
+) -> Mock:
     """Build a board that can be asked for one card, and counts full reads."""
     board = Mock()
     board.project_id = project_id
+    board.registry_project_id = registry_project_id
     board.get_task_by_id = AsyncMock(return_value=card)
     board.get_all_tasks = AsyncMock(return_value=[card] if card else [])
     board.update_task = AsyncMock()
@@ -89,6 +94,30 @@ class TestBoardCard:
         state = Mock(kanban_client=_board(card, project_id="p1"))
 
         assert await _board_card(state, "card-1") is card
+
+    @pytest.mark.asyncio
+    async def test_card_stamped_with_the_registry_id_is_returned(self) -> None:
+        """A Planka or Linear board's own id is not the id its cards carry.
+
+        Such a board's ``project_id`` is the provider's id, and its cards are
+        stamped with the registry's id (``registry_project_id``). Comparing a
+        card with the provider's id would discard every card on the board
+        (Codex P1 on PR #1089).
+        """
+        card = _card(project_id="registry-7")
+        board = _board(card, project_id="planka-1555", registry_project_id="registry-7")
+        state = Mock(kanban_client=board)
+
+        assert await _board_card(state, "card-1") is card
+
+    @pytest.mark.asyncio
+    async def test_card_of_another_registry_project_is_not_returned(self) -> None:
+        """The registry id is what scopes such a board."""
+        card = _card(project_id="registry-8")
+        board = _board(card, project_id="planka-1555", registry_project_id="registry-7")
+        state = Mock(kanban_client=board)
+
+        assert await _board_card(state, "card-1") is None
 
     @pytest.mark.asyncio
     async def test_board_failure_is_tolerated_when_asked(self) -> None:
