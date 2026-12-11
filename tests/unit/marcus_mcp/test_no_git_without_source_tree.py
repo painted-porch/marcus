@@ -18,6 +18,7 @@ from src.core.models import Priority, Task, TaskAssignment, TaskStatus
 from src.core.persistence import MemoryPersistence, Persistence
 from src.core.project_registry import ProjectConfig, ProjectRegistry
 from src.marcus_mcp.tools.task import _task_needs_source_tree, report_task_progress
+from tests.utils.board_mocks import cards_by_id
 
 pytestmark = pytest.mark.unit
 
@@ -118,6 +119,7 @@ def _state(card: Task, registry: ProjectRegistry) -> Mock:
     state.initialize_kanban = AsyncMock()
     state.kanban_client = Mock()
     state.kanban_client.get_all_tasks = AsyncMock(return_value=[card])
+    cards_by_id(state.kanban_client)
     state.kanban_client.update_task = AsyncMock()
     state.kanban_client.update_task_progress = AsyncMock()
     state.kanban_client._load_workspace_state = Mock(

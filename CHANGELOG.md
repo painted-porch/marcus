@@ -32,6 +32,11 @@ It built its own inferer with the defaults, so `hybrid_inference.max_tasks_for_i
 Each started two, about 42 ms apiece, whatever the card was: on a seeded board of 50 such cards a pull took 122 ms and a close 171 ms, and they now take 34 ms and 75 ms.
 The pull records no baseline commit for such a card, and the close neither looks for commits nor merges a branch.
 For a card that does have a source tree, the baseline capture and the commit check now run off the server's event loop, so one agent's `git` no longer stops another agent's call while it runs; the merge itself still runs inline.
+- A close no longer reads the whole board (#1085, part 2 of #1026).
+It read every card from storage three times, to find the one card being closed each time: for the completion fence, for the validation gate, and when a completion is accepted.
+Each now asks the board for that card by its id.
+On a 241-card board a close rebuilt 728 cards and now rebuilds 5; a close took 75 ms at 50 cards and 260 ms at 201, and now takes 12 ms and 14 ms.
+The fence still decides from the board's own record, read fresh at the same three moments.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.

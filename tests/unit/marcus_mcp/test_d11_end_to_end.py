@@ -37,6 +37,7 @@ from src.core.assignment_lease import AssignmentLeaseManager
 from src.core.assignment_persistence import AssignmentPersistence
 from src.core.models import Priority, Task, TaskAssignment, TaskStatus
 from src.marcus_mcp.tools.task import report_task_progress
+from tests.utils.board_mocks import cards_by_id
 
 pytestmark = pytest.mark.unit
 
@@ -122,6 +123,7 @@ def _make_state(
     state.initialize_kanban = AsyncMock()
     state.kanban_client = Mock()
     state.kanban_client.get_all_tasks = AsyncMock(return_value=[task])
+    cards_by_id(state.kanban_client)
     state.kanban_client.update_task = AsyncMock()
     state.kanban_client.update_task_progress = AsyncMock()
     state.kanban_client._load_workspace_state = Mock(return_value=None)

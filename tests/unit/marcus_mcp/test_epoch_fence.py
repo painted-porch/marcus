@@ -32,6 +32,7 @@ from src.marcus_mcp.tools.task import (
     _open_reconciliation_card,
     maybe_open_reconciliation_card,
 )
+from tests.utils.board_mocks import cards_by_id
 
 pytestmark = pytest.mark.unit
 
@@ -116,6 +117,7 @@ def _state(highest_epoch: int = 2, project_tasks: Optional[List[Task]] = None) -
     state.kanban_client = Mock()
     state.kanban_client.create_task = AsyncMock(side_effect=_create_task)
     state.kanban_client.get_all_tasks = AsyncMock(return_value=[])
+    cards_by_id(state.kanban_client)
     state.kanban_client.update_task = AsyncMock()
     state.created_card_data = created
     return state
