@@ -43,7 +43,7 @@
 ### **Automated Enforcement:**
 
 ✅ **GitHub Action blocks merges to `main` unless:**
-- Version in `pyproject.toml` is newer than `main`
+- Version in `pyproject.toml` differs from the last released version, which is the newest `v<number>` tag. It is not compared with `main`'s own version: a release candidate is merged to `main` before it is tagged, so a second candidate for the same release finds its version already there.
 - `CHANGELOG.md` was updated in the PR
 
 ❌ **You'll see this error if you forget:**
