@@ -13,7 +13,6 @@ Submodules
    :maxdepth: 4
 
    src.marcus_mcp.tools.agent
-   src.marcus_mcp.tools.analytics
    src.marcus_mcp.tools.attachment
    src.marcus_mcp.tools.audit_tools
    src.marcus_mcp.tools.auth
@@ -22,7 +21,6 @@ Submodules
    src.marcus_mcp.tools.context
    src.marcus_mcp.tools.nlp
    src.marcus_mcp.tools.pipeline
-   src.marcus_mcp.tools.predictions
    src.marcus_mcp.tools.project
    src.marcus_mcp.tools.project_management
    src.marcus_mcp.tools.system

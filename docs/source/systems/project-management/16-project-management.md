@@ -14,7 +14,7 @@ The system consists of three primary architectural layers:
 2. **Project Context Manager** (`src/core/project_context_manager.py`) - Runtime state and resource management
 3. **Project Workflow Manager** (`src/workflow/project_workflow.py`) - Execution orchestration layer
 
-> **NOTE: NOT IMPLEMENTED** — `ProjectWorkflowManager` (`src/workflow/project_workflow.py`) has been removed. The `src/workflow/` directory exists but is empty (only `__init__.py`). References to this class in the architecture diagram and workflow descriptions below reflect the original design intent, not the current codebase.
+> **NOTE: NOT IMPLEMENTED** — `ProjectWorkflowManager` (`src/workflow/project_workflow.py`) has been removed. The `src/workflow/` package it lived in has been deleted. References to this class in the architecture diagram and workflow descriptions below reflect the original design intent, not the current codebase.
 
 ```mermaid
 graph TB

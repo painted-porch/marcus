@@ -93,9 +93,6 @@ def mock_server_components():
 
     def decorator(cls):
         # Apply patches to the class
-        cls = patch(
-            "src.learning.project_pattern_learner.ProjectPatternLearner._load_existing_patterns"
-        )(cls)
         cls = patch.multiple(
             "src.marcus_mcp.server",
             AssignmentMonitor=create_assignment_monitor,
@@ -238,13 +235,10 @@ class TestMarcusServerInitialization:
         )
         mock_get_config.return_value = mock_config_instance
 
-        with patch(
-            "src.learning.project_pattern_learner.ProjectPatternLearner._load_existing_patterns"
-        ):
-            with patch("pathlib.Path.exists", selective_path_exists_for_config(False)):
-                with patch("builtins.open", mock_open()):
-                    with patch("src.marcus_mcp.server.Path.mkdir"):
-                        server = MarcusServer()
+        with patch("pathlib.Path.exists", selective_path_exists_for_config(False)):
+            with patch("builtins.open", mock_open()):
+                with patch("src.marcus_mcp.server.Path.mkdir"):
+                    server = MarcusServer()
 
         # Verify initialization
         assert server.provider == "planka"
@@ -268,9 +262,6 @@ class TestMarcusServerInitialization:
         assert mock_mkdir.called
         assert mock_file.called
 
-    @patch(
-        "src.learning.project_pattern_learner.ProjectPatternLearner._load_existing_patterns"
-    )
     @patch("src.core.project_context_manager.get_config")
     @patch("src.marcus_mcp.server.get_config")
     @patch("src.config.marcus_config.get_config")
@@ -293,10 +284,8 @@ class TestMarcusServerInitialization:
         mock_get_config,
         mock_server_get_config,
         mock_context_get_config,
-        mock_load_patterns,
     ):
         """Test server initialization with GitHub provider"""
-        mock_load_patterns.return_value = None
 
         github_config = {
             "kanban": {"provider": "github"},
@@ -323,9 +312,6 @@ class TestMarcusServerInitialization:
         assert server.provider == "github"
         assert server.code_analyzer is not None  # Should be initialized for GitHub
 
-    @patch(
-        "src.learning.project_pattern_learner.ProjectPatternLearner._load_existing_patterns"
-    )
     @patch("src.core.project_context_manager.get_config")
     @patch("src.marcus_mcp.server.get_config")
     @patch("src.config.marcus_config.get_config")
@@ -337,11 +323,9 @@ class TestMarcusServerInitialization:
         mock_get_config,
         mock_server_get_config,
         mock_context_get_config,
-        mock_load_patterns,
         mock_config,
     ):
         """Test that server registers MCP handlers correctly"""
-        mock_load_patterns.return_value = None
         mock_config_loader = MockConfigLoader(mock_config)
         mock_get_config.return_value = mock_config_loader
         mock_server_get_config.return_value = mock_config_loader

@@ -8,8 +8,8 @@ ADR-0013 decided that Marcus is the kernel and everything else is an extension.
 This document explains why the door between the two has its shape, what each piece is for, and what the first extension cut taught us.
 The door itself, versioned, with every tool's arguments and reply, is specified in [`kernel-contract.md`](kernel-contract.md); where the two disagree, that document is right.
 
-It was written from the first cut, the AI-citation verifier (`extensions/citation_verifier/`), packaged on 2026-11-07 after Larry chose it as the first extension (ADR-0013 K11).
-The numerical-report verifier is next, once its owner rebases it off its unmerged branch.
+It was written from the first cut, the AI-citation verifier (then `extensions/citation_verifier/` in this repository, since #943 its own repository, [painted-porch/citation-verifier](https://github.com/painted-porch/citation-verifier)), packaged on 2026-11-07 after Larry chose it as the first extension (ADR-0013 K11).
+Two more have moved out since, each to its own private repository: the clinical review (`painted-porch/hospital`, #944) and the numerical-report verifier (`painted-porch/numeric-verifier`, #945).
 The software-building extension is the large cut this contract is meant to constrain.
 
 ## Glossary
@@ -28,7 +28,7 @@ The software-building extension is the large cut this contract is meant to const
 ## The surface, exactly
 
 An extension imports Marcus's code through **one module of its own**, and that module imports **only** the symbols below.
-For the citation verifier that module is `extensions/citation_verifier/citation_verifier/kernel.py`, and `tests/unit/extensions/citation_verifier/test_kernel_surface.py` fails if any other module imports `src.` or if `kernel.py` imports anything not on this list.
+For the citation verifier that module is `citation_verifier/kernel.py` in painted-porch/citation-verifier, and its `tests/unit/test_kernel_surface.py` fails if any module imports `src.`, if any module but `kernel.py` imports `marcus_toolkit`, or if `kernel.py` imports anything not on its list. Since #943 that list is the toolkit's `MarcusMCPClient` and `MarcusClientError`: the extension imports no kernel code at all.
 
 | Symbol | From | What the extension uses it for |
 | --- | --- | --- |
@@ -109,7 +109,7 @@ If your extension has an action like that, plan for your own agent to take it.
 2. Create the project and its cards with one `create_project` call: `options.tasks` carries each card's `task_type`, `inputs` and `id`, and `options.task_type_registrations` declares the types (K2) with their evidence schemas and, for a verify-shaped type, `verifies_task_type`.
    The reply's `project_id` is the registry id your workers register against.
 3. Run workers as MCP clients only.
-4. Prove it live the way `~/marcus-experiments/citation-extension-live-check/run_rehearsal.sh` does: a real server, the real transport, every card closed through the kernel's gates, zero spend.
+4. Prove it live the way painted-porch/citation-verifier's `scripts/rehearsal.sh` does: a real server, the real transport, every card closed through the kernel's gates, zero spend.
 
 ## Related
 

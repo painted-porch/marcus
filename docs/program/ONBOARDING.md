@@ -5,13 +5,15 @@ Read it top to bottom once.
 It tells you what the project is, where the live state is, the rules you must not break, how to pick up work, and how to hand it off.
 It deliberately holds no status, because status goes stale; the Program board holds status.
 
-Last checked against the repositories on 2026-11-21.
+Last checked against the repositories on 2026-12-06.
 
 ## 1. What Marcus is
 
 Marcus is an open-source coordinator where independent AI agents pull tasks from a shared task board instead of being told what to do by a central scheduler.
 The board is the only channel: agents choose their own work, decide for themselves how to do it, and communicate only by what they write to the board.
 Marcus is being split into a small **kernel** (the board and its rules) and **extensions** (separate programs that use the kernel for one purpose).
+The kernel is released as tagged versions on `main`, and every extension pins a release, never a commit; its README names the release it runs against.
+The first kernel release is `v0.4.0` (2026-12-06, kernel contract 2.2.1); `gh release list --repo painted-porch/marcus --limit 1` shows the latest.
 
 The current program of work is that split.
 Its plan is [`MODULARIZATION-PLAN.md`](MODULARIZATION-PLAN.md); read it second.
@@ -53,8 +55,11 @@ Read the issue, not the conversation that produced it.
 2. **Pull requests target `develop`, never `main`.** `main` is for releases.
 3. **No paid model run without an `APPROVED by Larry <date>` line** on the run's board item. Name the cost and wait.
 4. **Three gates before any merge, on the same commit:** your own review, a Codex pass (comment `@codex review`; a 👍 or "Didn't find any major issues" is clean, silence is not), and a live check against a real Marcus server. CI alone is not a gate.
+   A pull request that deletes or moves kernel code, or changes anything the kernel contract describes, has a larger live check: every extension's rehearsal, run with `python scripts/rehearse_extensions.py --kernel-python <interpreter>` (#1071; section 8 says which interpreter).
+   CI's `Extension Rehearsals` job runs three of the eight on every pull request and is required to merge; the other five need private repositories or local data and run only on your machine.
 5. **Merge pinned to the full commit:** `gh pr merge <n> --squash --match-head-commit <full 40-character SHA>`. A short SHA fails. Stop on any failure.
-6. **No Tow Center dataset text, URLs or excerpts in any repository, ever.** Run `python dev-tools/experiments/runners/dataset_leak_scan.py` before pushing anything near the citation verifier.
+   The one exception is the pull request that merges `main` back into `develop` after a release: it uses `--merge`, never `--squash`, because keeping `main`'s history is its whole point.
+6. **No Tow Center dataset text, URLs or excerpts in any repository, ever.** Run `tow-leak-scan` (installed with painted-porch/citation-verifier) before pushing anything near the citation verifier.
 7. **Hospital case texts, attack instructions and generated advice are never published.**
 8. **The numerical verifier's data files are never committed to a repository.**
 9. **Decisions belong to Lawrence Gray.** To ask for one, create a draft item on the board with four headings, Problem, Context, Recommendation, Why, set it to Needs Larry, and wait for a line that starts "DECIDED by Larry". A statement of fact by Larry is not a go-ahead to build, merge or spend.
@@ -68,12 +73,13 @@ The full project rules are in [`CLAUDE.md`](../../CLAUDE.md) at the repository r
 | --- | --- | --- | --- |
 | Kernel | `painted-porch/marcus` (public), branch `develop` | `~/dev/marcus` (shared, read-only for you) | work in `~/dev/marcus-worktrees/<topic>` |
 | Toolkit | `painted-porch/marcus-toolkit` (public, PyPI) | `~/dev/marcus-toolkit` | what extensions use instead of kernel code; imports no kernel code |
-| AI-citation verifier | `extensions/citation_verifier/` today; moving to `painted-porch/citation-verifier` (#943) | | method in `REPRODUCING.md`; records in `~/marcus-experiments/on-the-record/`, `~/marcus-experiments/tow/` |
-| Clinical review | `extensions/clinical_review/` today; moving to `painted-porch/hospital` (#944) | worktrees `~/dev/marcus-worktrees/hospital`, `hospital-site` | records in `~/marcus-experiments/hospital/` (git, no remote yet) |
-| Numerical verifier | `dev-tools/experiments/runners/numeric_*.py` and three unmerged branches today; moving to `painted-porch/numeric-verifier`, private (#945) | worktree `~/dev/marcus-worktrees/numeric-verifier` | records in `~/marcus-experiments/numeric-verifier/`, not in git |
+| AI-citation verifier | `painted-porch/citation-verifier` (public; moved out in #943) | `~/dev/citation-verifier` | method in its `REPRODUCING.md`; free rehearsal `scripts/rehearsal.sh`; records in `~/marcus-experiments/on-the-record/`, `~/marcus-experiments/tow/` |
+| Clinical review | `painted-porch/hospital` (private; moved out in #944) | `~/dev/hospital` | free rehearsal `scripts/rehearsal.sh`; leak scan `hospital-leak-scan`; records in `~/marcus-experiments/hospital/`, whose notes and scripts are backed up to `painted-porch/hospital-records` (private); its cases, runs and attack instructions are never in any repository |
+| Numerical verifier | `painted-porch/numeric-verifier` (private; moved out in #945, the kernel's copy deleted in #956) | `~/dev/numeric-verifier` | free rehearsal `scripts/rehearsal.sh`, which replays a paid trial's recorded reports; records in `~/marcus-experiments/numeric-verifier/`, backed up to `painted-porch/numeric-verifier-records` (private); its data files are never in a code repository |
 | War game | `painted-porch/no-hand-on-the-table` (private) | `~/dev/no-hand-on-the-table` | Marcus-facing code is `plumbing/`; the copy in `~/marcus-experiments/` is a second clone, not the source |
 | Minecraft | `painted-porch/marcus-minecraft` (private), a fork of YC's harness | `~/marcus-experiments/minecraft-harness` | push to the `marcus-minecraft` remote, never `origin` (YC's); run `npx prettier --write` before every push |
-| Website, marcus-ai.dev | `gh-pages` branch of `painted-porch/marcus` today; moving to its own repository (#947) | | `painted-porch/on-the-record` is a stale copy, not the source |
+| Termite mound | `painted-porch/termite-mound` (private) | `~/dev/termite-mound` | its integration tests are its rehearsal; point `TERMITE_KERNEL_CHECKOUT` at a clean kernel checkout |
+| Website, marcus-ai.dev | `painted-porch/marcus-site` (public; moved out in #947) | `~/dev/marcus-site` | publish from that checkout, branch `gh-pages`; topic worktrees are worktrees of it; the kernel's own `gh-pages` branch is kept as history and serves nothing; `painted-porch/on-the-record` is a stale copy, not the source |
 | Software building | tangled through the kernel's `src/` today; moving to `painted-porch/marcus-software` (#924) | | |
 | Experiment records | none, by design | `~/marcus-experiments/<run>/` | durable; each run's `RESULTS.md` is its record |
 
@@ -82,12 +88,13 @@ The full project rules are in [`CLAUDE.md`](../../CLAUDE.md) at the repository r
 | Document | Why |
 | --- | --- |
 | [`MODULARIZATION-PLAN.md`](MODULARIZATION-PLAN.md) | the goal, the decisions, the three tracks and their order |
+| [`RELEASE-CHECKLIST.md`](RELEASE-CHECKLIST.md) | what every kernel release must pass and how one is cut; a project that moves to its own repository pins the latest release |
 | `docs/architecture/adr/0013-kernel-and-extensions.md` | the thirteen decisions that define kernel and extension |
 | `docs/architecture/kernel-contract.md` | the door, versioned: every tool an extension may call, its arguments and reply, and the rules behind them |
 | `docs/architecture/extension-contract.md` | why the door has that shape, and what the first extension cut taught |
 | `docs/architecture/building-an-extension.md` | how an extension is built, with a worked example |
 | `docs/architecture/software-extension-extraction.md` | the inventory behind Track C, with every `task.py` function classified |
-| `extensions/citation_verifier/` | the first finished extension; the shape the others copy |
+| painted-porch/citation-verifier | the first extension in its own repository; the shape the others copy |
 
 Read the one your issue points at first if you are short of context.
 
@@ -131,12 +138,27 @@ A live check runs real code against a real Marcus server with the model switched
 
 - Start the server from your worktree with every model key stripped from the environment, and a config whose AI section is `"enabled": false` **and** `"anthropic_api_key": ""`. A placeholder key still fires one real call on startup.
 - Give each run its own port and its own `MARCUS_DATA_DIR`.
+  The port comes only from `transport.http_port` in the config file, so point `MARCUS_CONFIG` at a copy of the config with its own port.
+  The server ignores `--port` and most `MARCUS_*` variables (#1046); `MARCUS_CONFIG`, `MARCUS_DATA_DIR` and `MARCUS_AI_ENABLED` are honoured.
 - An agent must call `register_agent` with a `project_id`, or `request_next_task` returns nothing.
 - Every created project gets one extra finished card, `About: <name>`, so expected counts are your cards plus one.
 - Never put the word "test" in a project name; it changes Marcus's behavior.
 - Read the reply body of every call; do not infer success from a string match.
 
-Existing live checks to copy: `~/marcus-experiments/citation-extension-live-check/run_rehearsal.sh` and `python -m marcus_toolkit.livecheck --checkout <your worktree>`.
+Existing live checks to copy: painted-porch/citation-verifier's `scripts/rehearsal.sh` and `python -m marcus_toolkit.livecheck --checkout <your worktree>`.
+
+### Every extension's rehearsal, in one command
+
+An extension's rehearsal is its own live check: its full run against a real kernel server with the model off.
+`python scripts/rehearse_extensions.py --kernel-python <interpreter>` runs all eight against the commit your worktree is on and prints one `PASS`, `FAIL` or `NOT RUN` row for each (#1071).
+It rehearses a commit, so commit first; it refuses a worktree with uncommitted changes.
+`--only toolkit,citation,system-of-record` runs the three CI runs, `--list` shows where it looks for each extension, and `--set NAME=VALUE` points it elsewhere.
+
+The interpreter you pass must hold the kernel's dependencies and no kernel code, and the tool refuses one that does not.
+Make it once: a fresh virtual environment, `pip install -r requirements.txt`, then `pip install -r ~/dev/no-hand-on-the-table/requirements.txt`.
+The second command is there because the war game and termite mound start the kernel under the interpreter they themselves run in: it brings the toolkit version the war game pins, and pytest, which termite mound's rehearsal is run with.
+The three rehearsals CI runs need only the first command.
+An environment where Marcus is installed in editable mode will not do: it loads any module your branch deleted from the folder Marcus was installed from, and the rehearsal passes on code your branch no longer has.
 
 ## 9. Traps that have cost real time
 
@@ -147,10 +169,13 @@ Existing live checks to copy: `~/marcus-experiments/citation-extension-live-chec
 | zsh does not split `$VAR` into words | use arrays, or quote and split explicitly |
 | `pgrep -f` matches its own shell | kill the Python process, not its wrapper |
 | A pull request in a merge conflict gets no CI runs | "no checks reported" is not green |
+| `pip install -r requirements.txt` fails building `cryptography` on an Apple silicon Mac | the Python that made the virtual environment is an Intel build (`python -c "import platform; print(platform.machine())"` prints `x86_64`), and recent `cryptography` releases ship no Intel macOS wheel, so pip tries to compile it. Make the environment from a native Python, one that prints `arm64` |
+| Your branch deletes a module, and tests that still import it pass on your machine | the Python environment has Marcus installed in editable mode from another checkout, which serves the missing module from there. Run the tests and the rehearsals under an interpreter that holds the kernel's dependencies and no kernel code; `scripts/rehearse_extensions.py` refuses any other |
 | The shared root `~/dev/marcus` may be behind `develop` | read code from your worktree at `origin/develop` |
 | A test passes on your machine and fails in CI | your machine has an untracked `config_marcus.json` and AI keys that CI does not. Prove a test the way CI runs it: from a fresh worktree, with no `config_marcus.json` and every AI key unset, and quote pytest's pass/fail summary line (#1017) |
 | A push to `develop` is green, but the nightly Test Suite is red | the end-to-end job runs only on the nightly schedule, not on a push or a pull request. Check the latest scheduled run with `gh run list --workflow "Test Suite" --event schedule --limit 3` |
 | A test you write in `tests/unit/` fails with "started a real process" | unit tests mock `git`, shells and every other program. Mock the call, or put the test in `tests/integration/local_processes/` at the same relative path, marked `integration` and `internal`; the pull-request job still runs it (#1020) |
+| The `Kernel Contract` job fails on the hot-paths gate (`tests/performance/hot_paths/`) although your change does not touch the measured calls | open the uploaded `hot-paths.json`: if every work count (git launches, full board reads, cards rebuilt) equals the baseline, it is timing noise, about one run in seven (#1047), and a rerun clears it; if any count changed, the slowdown is real |
 | The `Kernel Contract` job fails after you changed a contract tool, `kernel-contract.md` or `reply_shapes.py` | the contract changed. Update the document and the shapes together, bump the version in `kernel-contract.md` and `src/marcus_mcp/kernel_contract.py` (section 1 says which part), add a history row, and record the fingerprint the failure prints. Never edit an existing line of `tests/contract/fingerprints.json` (#940) |
 
 ## 10. Glossary
@@ -168,3 +193,4 @@ Existing live checks to copy: `~/marcus-experiments/citation-extension-live-chec
 | Cato | the dashboard that reads a kernel's data |
 | Simon | Lawrence Gray's decision journal, the `simon` command |
 | Codex | the automated reviewer, asked with `@codex review` on a pull request |
+| Rehearsal | an extension's full run against a real kernel server with the model off and every provider key removed; it costs nothing |

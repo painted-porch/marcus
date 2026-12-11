@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "marcus-ai"
-version = "0.4.0"
+version = "0.4.1"
 description = "Multi-Agent Resource Coordination and Understanding System"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -111,9 +111,6 @@ include = ["src", "src.*", "marcus_mcp", "marcus_mcp.*"]
 
 [tool.mypy]
 python_version = "3.11"
-# Extensions live beside the kernel; resolve them by package name so their
-# imports are typed rather than degrading to Any (ADR-0013 K11).
-mypy_path = "extensions/citation_verifier:extensions/clinical_review"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
@@ -142,25 +139,8 @@ disallow_untyped_defs = true
 strict = true
 
 [[tool.mypy.overrides]]
-module = "examples.multi_agent_demo.implementation.app.models.*"
-disable_error_code = ["misc"]
-
-[[tool.mypy.overrides]]
-module = "examples.multi_agent_demo.implementation.app.routes.*"
-disable_error_code = ["misc"]
-
-[[tool.mypy.overrides]]
-module = "examples.multi_agent_demo.implementation.tests.*"
-disable_error_code = ["misc"]
-
-[[tool.mypy.overrides]]
 module = "src.marcus_mcp.server"
 disable_error_code = ["misc", "unused-ignore"]
-warn_unused_ignores = false
-
-[[tool.mypy.overrides]]
-module = "src.marcus_mcp.agent_server"
-disable_error_code = ["misc", "unused-ignore", "no-untyped-call"]
 warn_unused_ignores = false
 
 [tool.pydocstyle]

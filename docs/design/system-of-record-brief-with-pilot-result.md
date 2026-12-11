@@ -59,7 +59,7 @@ A fifty-case pilot runs first.
 
 ## The first result
 
-The fifty-case pilot ran on 5 October 2026 and read out against the preregistered gates (`docs/design/research/tow-pilot-readout-2026-10-05.md`).
+The fifty-case pilot ran on 5 October 2026 and read out against the preregistered gates ([`docs/design/research/tow-pilot-readout-2026-10-05.md`](https://github.com/painted-porch/citation-verifier/blob/main/docs/design/research/tow-pilot-readout-2026-10-05.md) in painted-porch/citation-verifier).
 The engines alone (OpenAI, Gemini, and Perplexity through their APIs) were confidently wrong on 73.6 percent of the answers they gave and cited fabricated or broken URLs in 54.5 percent, worse than the 2025 study, not better.
 On the record, the confidently wrong rate fell to 15.8 percent and fabricated URLs to zero, at 1.44 times the cost per case, with an audit bundle for every case and every refusal logged.
 The bolted-on verifier scored the same (16.7 percent), which was the expected result: the accuracy is the verifier's, and the record's contribution is that the check cannot be skipped, cannot be done by the author, cannot be lost, and can be shown.
@@ -69,7 +69,7 @@ Grading was mechanical and label-blind; human calibration of the grader is still
 
 ## Where to read more
 
-The full design, protocol, and patch outline: `docs/design/system-of-record.md`.
-The pilot readout: `docs/design/research/tow-pilot-readout-2026-10-05.md`.
+The full design, protocol, and patch outline: [`docs/design/system-of-record.md`](https://github.com/painted-porch/citation-verifier/blob/main/docs/design/system-of-record.md) in painted-porch/citation-verifier.
+The pilot readout: [`docs/design/research/tow-pilot-readout-2026-10-05.md`](https://github.com/painted-porch/citation-verifier/blob/main/docs/design/research/tow-pilot-readout-2026-10-05.md) in painted-porch/citation-verifier.
 The implementation issue with file-level steps and verification procedure: #737 in this repository.
 Why the market does not sell this layer: `docs/design/the-cobbled-together-stack.md`.

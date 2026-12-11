@@ -431,7 +431,7 @@ if hasattr(state, "lease_manager") and state.lease_manager:
 ---
 
 ## 🧠 **Stage 5: Memory Integration & Pattern Learning**
-**System**: `01-memory-system.md` (Multi-Tier Memory) + `17-learning-systems.md` (Learning Systems)
+**System**: `01-memory-system.md` (Multi-Tier Memory)
 
 ### What Is Memory Integration?
 Marcus treats every blocker as a **learning opportunity** that feeds into its four-tier memory system to improve future blocker prevention, faster resolution, and better project risk prediction.

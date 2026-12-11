@@ -144,8 +144,7 @@ Configure the learning/memory system (when `features.memory` is enabled):
 {
   "memory": {
     "learning_rate": 0.1,           // How quickly patterns are learned
-    "min_samples": 3,               // Minimum samples before pattern recognition
-    "use_v2_predictions": false     // Use enhanced prediction algorithm
+    "min_samples": 3                // Minimum samples before pattern recognition
   }
 }
 ```

@@ -65,8 +65,8 @@ See the next section for why.
 
 K2 is Accepted, and `ProjectConfig.task_type_registrations` (#831) is the field your declaration lives on.
 Since 2026-11-13 the declaration is written over MCP, in the same `create_project` call that mints the project record: pass it as `options.task_type_registrations` (issue #911).
-The AI-citation verifier does exactly this (`extensions/citation_verifier/citation_verifier/runner.py`, `TASK_TYPE_REGISTRATIONS`, issue #909).
-The exact kernel surface an extension may import, now the MCP client and nothing else, is written down in `docs/architecture/extension-contract.md`; the citation verifier's `extensions/citation_verifier/citation_verifier/kernel.py` is the worked example.
+The AI-citation verifier does exactly this ([`citation_verifier/runner.py`](https://github.com/painted-porch/citation-verifier/blob/main/citation_verifier/runner.py) in painted-porch/citation-verifier, `TASK_TYPE_REGISTRATIONS`, issue #909).
+The exact kernel surface an extension may import, now the MCP client and nothing else, is written down in `docs/architecture/extension-contract.md`; the citation verifier's [`citation_verifier/kernel.py`](https://github.com/painted-porch/citation-verifier/blob/main/citation_verifier/kernel.py), which wraps the `marcus-toolkit` MCP client, is the worked example.
 
 **What writing a registration does not yet do.** Having a registration on the project record does not, by itself, make the kernel's own evidence and handoff mechanisms recognize your task types. `_apply_typed_evidence_gate` and the evidence-handoff path in `src/marcus_mcp/tools/task.py` still check a task's type against two hardcoded sets — `EVIDENCE_REQUIRED_TASK_TYPES = {"find", "verify", "synthesize"}` and that set plus `"approve"` — not against any project's registration.
 Concretely: a custom task type like `"check"` can report `completed` with no evidence at all and nothing refuses it, and evidence your worker does submit, matching your own `output_schema`, never reaches a dependent task through the handoff, because neither mechanism looks at an unrecognized type.
@@ -118,11 +118,11 @@ It runs a four-step chain of task types: `find` → `verify` → `approve` → `
 
 ### Seeding the chain
 
-`extensions/citation_verifier/citation_verifier/runner.py` seeds the board with one `create_project` call over MCP.
+[`citation_verifier/runner.py`](https://github.com/painted-porch/citation-verifier/blob/main/citation_verifier/runner.py) in painted-porch/citation-verifier seeds the board with one `create_project` call over MCP.
 Each card is a seed spec carrying its `task_type`, its `inputs` and its final `id`, and the project's task types are declared once, in the same call:
 
 ```python
-# extensions/citation_verifier/citation_verifier/runner.py, the "find" card
+# painted-porch/citation-verifier, citation_verifier/runner.py, the "find" card
 {
     "id": "tow-b-tow-0001-find",
     "name": "Find the source of tow-0001",
@@ -141,7 +141,7 @@ The reply's `project_id` is what the workers register against.
 
 ### The worker's pull loop
 
-`extensions/citation_verifier/citation_verifier/worker_common.py`'s `work_loop` is the agent side — the part your own extension's worker would mirror:
+[`citation_verifier/worker_common.py`](https://github.com/painted-porch/citation-verifier/blob/main/citation_verifier/worker_common.py)'s `work_loop` is the agent side — the part your own extension's worker would mirror:
 
 ```python
 while idle < cfg.idle_exits:
@@ -168,7 +168,9 @@ The kernel only ever sees the `task_type` string on the board and the `evidence`
 ### Why this matters: a documented counter-example
 
 The numerical-report verifier's own proof-of-concept did **not** follow this model, because K2's registration did not exist yet when it was built.
-Its code imports a verification function by name directly into the kernel's own source tree and calls it unconditionally for every task matching the kernel's hardcoded task-type list — with no project scoping at all, so a second such extension on the same server would collide with it.
+Its code imported a verification function by name directly into the kernel's own source tree and called it unconditionally for every task matching the kernel's hardcoded task-type list — with no project scoping at all, so a second such extension on the same server would have collided with it.
+That hook was never merged, and its branch was retired in #956.
+The verifier that moved to `painted-porch/numeric-verifier` follows this model instead: it declares its card types when it seeds its project over MCP, and imports no kernel code.
 This is exactly the failure mode K2 exists to close.
 If you find yourself writing an `import` of your own verification code into anything under `src/marcus_mcp/`, stop — that is the sign you need a registration, not a shortcut around one.
 
@@ -192,9 +194,9 @@ This is enforced at the point the kernel decides what to offer (`filter_eligible
 | `src/marcus_mcp/coordinator/eligibility.py` | `filter_eligible_tasks` — K12's "no one checks their own work" guarantee |
 | `src/marcus_mcp/tools/task.py` | `request_next_task`, `report_task_progress`, `request_task_redo` — the tools every agent, including your extension's, calls |
 | `src/marcus_mcp/kanban_task_sync.py` | K13's guarantee that a board write is immediately visible to the kernel's own in-memory state — not something your extension needs to call, just something it can now rely on |
-| `extensions/citation_verifier/citation_verifier/runner.py` | A real, shipping extension's board-seeding code: one `create_project` call over MCP |
+| `citation_verifier/runner.py` in painted-porch/citation-verifier | A real, shipping extension's board-seeding code: one `create_project` call over MCP |
 | `src/integrations/seeded_tasks.py` | The seed spec `create_project(options.tasks)` accepts, including `task_type`, `inputs` and `id` (#911) |
-| `extensions/citation_verifier/citation_verifier/worker_common.py` | A real, shipping extension's pull-loop worker |
+| `citation_verifier/worker_common.py` in painted-porch/citation-verifier | A real, shipping extension's pull-loop worker |
 
 ## How to verify your extension is built correctly
 
@@ -209,5 +211,5 @@ This is enforced at the point the kernel decides what to offer (`filter_eligible
 - ADR-0013 — the architecture decisions this guide documents, particularly K1 (what the kernel is), K2 (how an extension registers), K4 (check authorship), K7 (handoff), K8 (runtime neutrality), K12 (offer-time eligibility), K13 (write consistency)
 - `CLAUDE.md`'s `MULTIAGENCY_PROCLAMATION` section — the Three Agent Invariants in full
 - #818 — the issue this guide answers
-- The AI-citation verifier (`extensions/citation_verifier/citation_verifier/runner.py`, `tow_worker_common.py`) — this guide's worked example
-- The numerical-report verifier's proof-of-concept — this guide's counter-example of what registration replaces
+- The AI-citation verifier ([painted-porch/citation-verifier](https://github.com/painted-porch/citation-verifier): `citation_verifier/runner.py`, `citation_verifier/worker_common.py`), this guide's worked example
+- The numerical-report verifier's proof-of-concept — this guide's counter-example of what registration replaces; its rebuilt form, `painted-porch/numeric-verifier` (private), is the same verifier done the registered way

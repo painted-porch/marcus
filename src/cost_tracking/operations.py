@@ -120,15 +120,6 @@ OPERATIONS: Dict[str, Operation] = {
         ),
         "category": "decomposition",
     },
-    "analyze_task_redundancy": {
-        "label": "Analyze task redundancy",
-        "description": (
-            "Detects duplicate or overlapping tasks in the decomposed "
-            "graph. Used during contract-first decomposition to clean up "
-            "the task list before pre-fork synthesis."
-        ),
-        "category": "decomposition",
-    },
     "spec_coverage_check": {
         "label": "Spec coverage check",
         "description": (
@@ -219,66 +210,6 @@ OPERATIONS: Dict[str, Operation] = {
             "implementing tasks."
         ),
         "category": "decomposition",
-    },
-    "post_analysis": {
-        "label": "Post-project analysis",
-        "description": (
-            "Generic bucket for post-mortem analyzers driven by "
-            "``AnalysisAIEngine`` (requirement divergence, decision "
-            "impact, failure diagnosis, etc.). Sub-type is recorded in "
-            "the analyzer's own logs."
-        ),
-        "category": "monitoring",
-    },
-    "post_analysis_requirement_divergence": {
-        "label": "Post-analysis: requirement divergence",
-        "description": (
-            "Post-project analyzer that compares delivered work against "
-            "the original requirements to detect drift or missing "
-            "scope."
-        ),
-        "category": "monitoring",
-    },
-    "post_analysis_decision_impact": {
-        "label": "Post-analysis: decision impact",
-        "description": (
-            "Post-project analyzer that traces a logged decision "
-            "through to its downstream effects on tasks and outcomes."
-        ),
-        "category": "monitoring",
-    },
-    "post_analysis_instruction_quality": {
-        "label": "Post-analysis: instruction quality",
-        "description": (
-            "Scores the clarity and completeness of generated agent "
-            "instructions against actual completion behavior."
-        ),
-        "category": "monitoring",
-    },
-    "post_analysis_failure_diagnosis": {
-        "label": "Post-analysis: failure diagnosis",
-        "description": (
-            "Diagnoses the root cause of a stalled or failed task by "
-            "cross-referencing agent reports, board state, and prior "
-            "decisions."
-        ),
-        "category": "monitoring",
-    },
-    "post_analysis_task_redundancy": {
-        "label": "Post-analysis: task redundancy",
-        "description": (
-            "Detects duplicate or overlapping tasks across the whole "
-            "decomposed project (post-decomposition audit)."
-        ),
-        "category": "monitoring",
-    },
-    "post_analysis_overall_assessment": {
-        "label": "Post-analysis: overall assessment",
-        "description": (
-            "Cross-analyzer rollup that synthesizes a single overall "
-            "quality verdict from the other post-analysis signals."
-        ),
-        "category": "monitoring",
     },
     # -- runtime (per-task agent work) -------------------------------------
     "generate_instructions": {

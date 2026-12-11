@@ -25,7 +25,7 @@ from src.core.project_registry import ProjectConfig, ProjectRegistry
 #: and no field is required beyond what a card's own ``output_schema``
 #: names (with none, any non-empty evidence passes).  The citation
 #: verifier's real declaration (``TASK_TYPE_REGISTRATIONS`` in
-#: ``extensions/citation_verifier/citation_verifier/runner.py``) also
+#: ``citation_verifier/runner.py`` in painted-porch/citation-verifier) also
 #: names required fields; tests here pin the kernel's rules, not its.
 FIND_VERIFY_SYNTHESIZE: Dict[str, Dict[str, Any]] = {
     "find": {"evidence_schema": {"type": "object", "required": []}},

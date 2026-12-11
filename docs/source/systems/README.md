@@ -33,9 +33,6 @@ Multi-tier cognitive memory (Working, Episodic, Semantic, Procedural) that enabl
 ### **[07 - AI Intelligence Engine](intelligence/07-ai-intelligence-engine.md)**
 Hybrid AI decision-making system combining multiple AI providers with context-aware prompt engineering.
 
-### **[17 - Learning Systems](intelligence/17-learning-systems.md)**
-Continuous learning from project outcomes, pattern recognition, and performance optimization.
-
 ### **[23 - Task Management Intelligence](intelligence/23-task-management-intelligence.md)**
 Intelligent task analysis, dependency inference, and automatic task breakdown.
 
@@ -133,18 +130,12 @@ Publish/subscribe system for loose coupling and scalability.
 ### **[06 - MCP Server](architecture/06-mcp-server.md)**
 Model Context Protocol server implementation for AI agent integration.
 
-### **[14 - Workspace Isolation](infrastructure/14-workspace-isolation.md)**
-Secure isolation between agents and projects.
-
 ### **[15 - Service Registry](architecture/15-service-registry.md)**
 Dynamic service discovery and health management.
 
 ---
 
 ## ⚙️ **Operations Systems**
-
-### **[22 - Operational Modes](operations/22-operational-modes.md)**
-Different operation modes (development, staging, production) with appropriate configurations.
 
 ### **[28 - Configuration Management](infrastructure/28-configuration-management.md)**
 Dynamic configuration system with environment-based overrides.

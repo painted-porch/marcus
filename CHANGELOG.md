@@ -7,6 +7,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-11
+
+The kernel repository after step 23 of the modularization program (#948).
+It implements **kernel contract 2.2.3** (`docs/architecture/kernel-contract.md`).
+Three extensions that lived in this repository moved to their own, about 21,900 lines of code that nothing ran were deleted from `src/`, and every kernel pull request is now run against real extensions before it merges.
+Nothing an extension may rely on changed: both contract versions since 0.4.0 are wording-only.
+It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
+
+Contract versions since 0.4.0, and who had to change:
+
+| Contract | Kind | Change | Consumers that had to change |
+| --- | --- | --- | --- |
+| 2.2.2 | PATCH | Wording only: the worked example of a task-type declaration names the citation verifier at its own repository (#943). | none |
+| 2.2.3 | PATCH | Wording only: the contract's list of operator tools loses nine that failed on every call and were deleted (#948). | none: no call to any of them ever succeeded |
+
+### Added
+- Every kernel pull request is now run against real extensions, not only each release (#1071).
+`scripts/rehearse_extensions.py` runs the eight zero-spend rehearsals of the release checklist against one commit, each from its own clean copy of it, with every provider key removed, and fails when any rehearsal fails or cannot run.
+It refuses an interpreter that can load kernel code from outside the commit under test: an editable install would serve a deleted module from another checkout and the rehearsal would pass without it.
+A new CI job, `Extension Rehearsals`, runs the three that need nothing but public repositories (the toolkit live check, the citation verifier and the system of record) on every push and pull request.
+`dev-tools/experiments/runners/check_system_of_record.py` runs the system-of-record rehearsal end to end in one command; its driver used to exist only on the maintainer's machine.
+The release checklist and the onboarding rules name the tool and the interpreter rule.
+The kernel contract does not change.
+
+### Documentation
+- Each in-repository extension's README states the kernel release it runs against (release checklist step 8, #942): the citation verifier's gains a "Kernel release" section, and the clinical review extension gets its first README.
+
+### Removed
+- The AI-citation verifier moved to its own public repository, [painted-porch/citation-verifier](https://github.com/painted-porch/citation-verifier) (#943), with its history.
+It no longer lives under `extensions/citation_verifier/`, and nothing in this repository imports it.
+Its tests, `REPRODUCING.md`, the On the Record design notes (`docs/design/system-of-record.md`, `docs/design/on-the-record-as-built.md`, `docs/design/research/tow-*.md`) and their figures moved with it.
+The Tow dataset leak scanner moved too: it is `tow-leak-scan` in that package, and this repository's pre-commit hook runs it when it is installed.
+In the moved copy the extension reaches Marcus only through `marcus-toolkit` and pins kernel release `v0.4.0`; its CI runs the free rehearsal against that release.
+Kernel contract 2.2.2 is a wording-only PATCH: the task-type declaration's worked example names the new repository.
+- The clinical review extension ("The Second Opinion") moved to its own private repository, `painted-porch/hospital` (#944), with its history.
+It no longer lives under `extensions/clinical_review/`, the `extensions/` directory is gone, and nothing in this repository imports it.
+`pytest.ini` and `pyproject.toml` no longer put it on the import path, and `requirements-dev.txt` no longer installs `marcus-toolkit` and `openai`, which only it used.
+In the moved copy it reaches Marcus only through `marcus-toolkit`, pins kernel release `v0.4.0`, and its CI runs the free rehearsal against that release.
+The kernel contract does not change.
+- The numerical-report verifier moved to its own private repository, `painted-porch/numeric-verifier` (#945), with its history; this repository's copy is deleted (#956).
+Deleted: its eleven runners (`dev-tools/experiments/runners/numeric_*.py`), their tests (`tests/unit/experiments/test_numeric_*.py`), its preregistered protocol (`dev-tools/experiments/numeric-verifier-PROTOCOL.md`), and the bounded-retry module `src/marcus_mcp/tools/verification_retry.py` with its test, which nothing called.
+`requirements-dev.txt` no longer installs `pyarrow` and `scikit-learn`, which only it used.
+In the moved copy it seeds its board over MCP through `marcus-toolkit` and pins kernel release `v0.4.0`; its free rehearsal matched this repository's copy card for card on 256 cards (#955).
+The bounded retry is not rebuilt; that is parked as painted-porch/numeric-verifier#4.
+The kernel contract does not change.
+- `src/ttt2/`, a tic-tac-toe game that Marcus worker agents committed into this repository during an experiment on 2025-10-07, is deleted with its tests (`tests/unit/ttt2/`, `tests/unit/moves/`, `tests/unit/input/`, `tests/unit/validation/`, `tests/integration/test_player_move_flow.py`: 265 unit tests and 4 integration tests) (#948).
+Nothing in the server, the `marcus` launcher, `dev-tools/` or `scripts/` imported it.
+- The abandoned "modes" design is deleted with its tests (#948): `src/modes/creator/`, three modules of `src/modes/enricher/` (`board_organizer.py`, `enricher_mode.py`, `task_enricher.py`), `src/orchestration/` and `src/enhancements/`, 5,371 lines in all.
+Nothing in the server, the `marcus` launcher, `dev-tools/` or `scripts/` imported any of it, and `src/enhancements/configurable_pm_agent.py` could not be imported at all, because it imports `src.legacy.marcus_mvp`, which does not exist.
+`src/modes/enricher/basic_enricher.py` and `src/modes/adaptive/` stay; the first runs on every `add_feature` call.
+The page that documented the design, `docs/source/systems/operations/22-operational-modes.md`, is deleted with it.
+- Four servers and clients that nothing launches are deleted (#948): `src/marcus_mcp/agent_server.py` (a restricted stdio server), `src/marcus_mcp/dual_transport_server.py`, `src/marcus_mcp/client.py` and `src/marcus_mcp/client_manager.py`, 453 lines in all.
+The only console script is `marcus = src.marcus_mcp.server:cli_main`, the `marcus` launcher runs `-m src.marcus_mcp.server`, and `--multi` is handled inside `server.py`; no script or documentation page named any of the four.
+Agents are unaffected: the tools an agent may call are still set by `ROLE_TOOLS["agent"]` and the tool groups.
+- The task-redundancy command and the analysis modules only it used are deleted with their tests (#948): `src/cli/analyze_task_redundancy.py`, `src/analysis/ai_engine.py`, `src/analysis/analyzers/`, `src/analysis/helpers/` and `src/analysis/storage/`, 2,816 lines in all.
+Nothing imported the command or ran it; the server, the `marcus` launcher and Cato use only `src/analysis/aggregator.py` and `src/analysis/query_api.py`, which stay.
+`src/cost_tracking/operations.py` loses eight cost labels nothing else produces: the seven `post_analysis*` keys this code emitted, and `analyze_task_redundancy`, which nothing emitted.
+- Five modules of `src/core/` that nothing imports are deleted with their tests (#948): `adaptive_dependencies.py`, `error_strategies.py`, `memory_advanced.py`, `workspace.py` and `models/task_execution_order.py`, 2,822 lines in all.
+The last of them could not be imported at all, because `src/core/models.py` hides the `models/` folder.
+`CLAUDE.md` told developers to take `with_retry`, `with_circuit_breaker` and `with_fallback` from `error_strategies.py`; it now names `src/core/resilience.py`, where every retry and fallback in use comes from.
+The `memory.use_v2_predictions` setting is retired: turning it on made the server import `src.core.memory_enhanced`, which does not exist, so startup crashed.
+A config file that still has the key loads as before; the key is ignored and a warning says to remove it.
+The page `docs/source/systems/infrastructure/14-workspace-isolation.md`, which documented the never-wired `workspace.py`, is deleted.
+The kernel contract does not change.
+- Nine operator tools that failed on every call are deleted (#948): `predict_completion_time`, `predict_task_outcome`, `predict_blockage_probability`, `predict_cascade_effects` and `get_task_assignment_score` (`src/marcus_mcp/tools/predictions.py`), and `get_system_metrics`, `get_agent_metrics`, `get_project_metrics` and `get_task_metrics` (`src/marcus_mcp/tools/analytics.py`), with their registrations on both transports and their entries in the tool groups and the role allow-list.
+Each read a server attribute (`current_project`, `_project_contexts`, `get_project_context` or `get_current_project_context`) that `MarcusServer` has never had, so every call answered `'MarcusServer' object has no attribute ...`; no test called any of them.
+The predictions an agent sees in a `request_next_task` reply come straight from `src/core/memory.py` and are unchanged.
+Kernel contract 2.2.3 is a wording-only PATCH: section 3.2 no longer lists the nine, which were operator tools outside the door, and no contract tool, argument, reply or rule changed.
+- The AI engines that were designed and never built into the server are deleted with their tests (#948): `src/ai/core/` (`MarcusAIEngine`), `src/ai/decisions/`, `src/ai/enrichment/`, `src/ai/learning/`, and `src/intelligence/intelligent_task_generator.py` and `prd_parser.py`, 3,813 lines in all.
+Nothing ever constructed `MarcusAIEngine`; the server's engine is `AIAnalysisEngine` in `src/integrations/ai_analysis_engine.py`, which is untouched.
+`src/ai/types.py` keeps `AssignmentContext`, the one type still used, and `src/ai/__init__.py` stops re-exporting the deleted engines.
+The decomposer that turns a product description into tasks is `src/ai/advanced/prd/advanced_parser.py`, which is untouched; the deleted `prd_parser.py` was an older one nothing called.
+- The project-completion learning path, which never ran, is deleted with its tests (#948): `src/learning/` (the pattern learners), `src/quality/` (the project quality assessor and the board quality validator), the three methods of `src/monitoring/project_monitor.py` that were their only callers, and `src/core/types.py`, whose one class only they used; 3,601 lines in all.
+The learners and the assessor were reached only from `ProjectMonitor.start_monitoring`, a loop nothing starts, and from `trigger_project_completion_learning`, which nothing calls.
+`ProjectMonitor`, which is built only when the board is a Planka board, no longer loads a pattern file at construction; `get_project_state`, the part `refresh_project_state` uses, is unchanged.
+The page `docs/source/systems/intelligence/17-learning-systems.md` is deleted with it.
+- Folders and files that nothing uses are deleted (#948).
+Top-level folders: `config/` (five JSON files nothing loads; its `mcp.json` launched `marcus_mcp_server.py`, which no longer exists), `demo/` (talk material), and `implementation/` (a browser game an agent run left behind).
+In `src/`: `src/reports/` (two report templates nothing renders) and `src/workflow/` (an empty package).
+`config_marcus.anthropic.json`, a byte-for-byte copy of `config_marcus.example.json` that nothing referenced.
+Scripts referenced nowhere: `scripts/backfill_task_names.py`, `add_test_markers.py`, `dump_gotcha_criteria.py`, `inspect_gap_routing.py` and `smoke_test_design_autocomplete.py`; `dev-tools/experiments/analysis/analyze_subtask_agent_distribution.py`; `dev-tools/diagnostics/demo_validation_real_llm.py`; `dev-tools/examples/test_label_filtering.py`, `test_kanban_labels_direct.py`, `README_LABEL_TESTING.md` and `test_mcp_get_details.py`; and `dev-tools/web-console/IMPLEMENTATION_PLAN.md`.
+`pyproject.toml` loses three type-checker overrides for `examples.multi_agent_demo`, a folder that is not in the repository.
+The kernel contract does not change.
+
 ## [0.4.0] - 2026-12-06
 
 The first kernel release.

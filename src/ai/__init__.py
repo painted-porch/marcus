@@ -1,20 +1,13 @@
 """Marcus AI Integration Package.
 
-Provides AI-enhanced intelligence while preserving rule-based safety guarantees.
-Implements hybrid decision making that combines deterministic logic with
-semantic understanding and intelligent optimization.
+Holds the language-model provider layer and the request and reply types
+the task-assignment ranking shares with it.
 """
 
-from .core.ai_engine import MarcusAIEngine
-from .decisions.hybrid_framework import HybridDecisionFramework
 from .providers.llm_abstraction import LLMAbstraction
-from .types import AnalysisContext, AssignmentDecision, HybridAnalysis
+from .types import AssignmentContext
 
 __all__ = [
-    "MarcusAIEngine",
     "LLMAbstraction",
-    "HybridDecisionFramework",
-    "HybridAnalysis",
-    "AnalysisContext",
-    "AssignmentDecision",
+    "AssignmentContext",
 ]

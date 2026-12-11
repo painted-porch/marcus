@@ -343,7 +343,7 @@ risk_metrics = {
 ---
 
 ## 🧠 **Stage 4: AI-Powered Status Analysis & Insights**
-**System**: `07-ai-intelligence-engine.md` (AI Engine) + `17-learning-systems.md` (Learning Systems)
+**System**: `07-ai-intelligence-engine.md` (AI Engine)
 
 ### What Is AI Status Analysis?
 Marcus uses AI to **synthesize complex data** into actionable insights, identify patterns humans might miss, and provide **strategic recommendations** based on project intelligence.
@@ -483,7 +483,7 @@ recommendations = {
 ---
 
 ## 📊 **Stage 5: Memory Integration & Learning**
-**System**: `01-memory-system.md` (Multi-Tier Memory) + `17-learning-systems.md` (Learning Systems)
+**System**: `01-memory-system.md` (Multi-Tier Memory)
 
 ### What Is Memory Integration?
 Marcus uses its **four-tier memory system** to contextualize current project status with historical patterns, learn from status trends, and improve future project intelligence.

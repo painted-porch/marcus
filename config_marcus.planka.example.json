@@ -38,8 +38,7 @@
   },
   "memory": {
     "learning_rate": 0.1,
-    "min_samples": 3,
-    "use_v2_predictions": false
+    "min_samples": 3
   },
   "transport": {
     "type": "http",

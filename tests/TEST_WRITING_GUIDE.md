@@ -125,7 +125,7 @@ START: I need to write a test
 # Pattern: test_[what_you're_testing].py
 
 tests/unit/core/test_models.py          # Testing data models
-tests/unit/core/test_workspace_manager.py # Testing a specific manager
+tests/unit/core/test_resilience.py      # Testing retry and fallback helpers
 tests/unit/ai/test_health_monitor.py    # Testing health monitoring
 tests/unit/mcp/test_marcus_server.py    # Testing server functionality
 ```

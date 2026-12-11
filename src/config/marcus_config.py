@@ -171,13 +171,10 @@ class MemorySettings:
         Learning rate for memory system (0.0-1.0)
     min_samples : int
         Minimum samples required for confidence threshold
-    use_v2_predictions : bool
-        Whether to use enhanced memory v2 predictions
     """
 
     learning_rate: float = 0.1
     min_samples: int = 3
-    use_v2_predictions: bool = False
 
 
 @dataclass
@@ -674,7 +671,16 @@ class MarcusConfig:
             nested_configs["features"] = FeaturesSettings(**data["features"])
 
         if "memory" in data:
-            nested_configs["memory"] = MemorySettings(**data["memory"])
+            memory_data = dict(data["memory"])
+            # Retired in #948 with the module it switched on. Every example
+            # config shipped the key, so a file that still has it must load.
+            if "use_v2_predictions" in memory_data:
+                memory_data.pop("use_v2_predictions")
+                logger.warning(
+                    "memory.use_v2_predictions is no longer used and is "
+                    "ignored; remove it from your config file"
+                )
+            nested_configs["memory"] = MemorySettings(**memory_data)
 
         if "transport" in data:
             transport_data = data["transport"]

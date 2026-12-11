@@ -52,13 +52,7 @@ The system consists of several interconnected components:
 - **HybridDependency**: Enhanced dependency with multiple inference methods
 - Intelligent caching and batch processing for AI calls
 
-#### 4. Adaptive Learning System (`src/core/adaptive_dependencies.py`)
-- **AdaptiveDependencyInferer**: Learns from user feedback and board state
-- **RelationshipPattern**: User-defined and learned patterns
-- **DependencySignal**: Multiple weak signals combined for inference
-- **WorkflowPattern**: Domain-specific workflow templates
-
-#### 5. Context Detection (`src/detection/context_detector.py`)
+#### 4. Context Detection (`src/detection/context_detector.py`)
 - **ContextDetector**: Determines optimal Marcus mode based on board state
 - **MarcusMode**: Creator, Enricher, or Adaptive modes
 - **UserIntent**: Intent detection from user messages

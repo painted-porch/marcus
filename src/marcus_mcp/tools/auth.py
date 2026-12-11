@@ -37,17 +37,6 @@ ROLE_TOOLS = {
         # Audit and usage analytics
         "get_usage_report",  # Usage statistics
         "get_cost_summary",  # Per-experiment / per-project cost (#409)
-        # Prediction and AI intelligence tools
-        "predict_completion_time",  # Project completion predictions
-        "predict_task_outcome",  # Task success probability
-        "predict_blockage_probability",  # Blockage risk analysis
-        "predict_cascade_effects",  # Delay impact analysis
-        "get_task_assignment_score",  # Agent-task fitness scoring
-        # Analytics and metrics tools
-        "get_system_metrics",  # System-wide performance metrics
-        "get_agent_metrics",  # Individual agent performance
-        "get_project_metrics",  # Project health and velocity
-        "get_task_metrics",  # Aggregated task analytics
         # Code production metrics tools
         "get_code_metrics",  # Individual code production metrics
         "get_repository_metrics",  # Repository-wide statistics

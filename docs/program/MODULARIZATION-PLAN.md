@@ -50,11 +50,15 @@ These were decided by Lawrence Gray and are not open for re-decision by a sessio
 | 2026-12-03 | The kernel performance issues #1026, #1027 and the speed half of #1028 go to a backlog until modularization is finished: no extension is blocked, no contract promise covers speed, and Track C moves and splits the same code (#928, #933, #424). They are on the board as Blocked with no `Order`. |
 | 2026-12-03 | #1030 is inserted as step 7, after #1022: a timing check on the kernel's hot paths, so no modularization step makes them do more work than today's baseline. It measures and fixes nothing. The order is 78 steps. |
 | 2026-12-03 | #1024 also settles whether the conversation logs are part of the contract. Cato reads them from the Marcus checkout and replaces a kernel function by name, and neither is in the contract, so this is settled before the first release. |
+| 2026-12-10 | Step 23 (#948) classified every `src/` package and every top-level folder; the result is section 8 of `docs/architecture/software-extension-extraction.md`. It found six places where kernel code calls software-building code that no step covered. They are inserted as steps 7.2a (#1057), 7.4a (#1058), 7.4b (#1059), 7.4c (#1060), 8b.3a (#1061) and 8b.3b (#1062), each before the step it blocks. The order is 84 steps. |
+| 2026-12-10 | What #948 found dead is deleted in small pull requests, one package each. Decided with it: the nine operator tools whose every call fails are deleted, not repaired; `demo/`, the task-redundancy command with the analysis modules only it uses, and `src/marcus_mcp/agent_server.py` are deleted; `scripts/backfill_run_close_state.py` stays; the error-handling guidance in `CLAUDE.md` points at `src/core/resilience.py`; and step 9.4 (#1003) deletes `src/detection/` instead of moving it. |
+| 2026-12-11 | Every kernel pull request is run against real extensions before it merges (#1071). The `Extension Rehearsals` CI job is a required check on `develop`, and a pull request that deletes or moves kernel code, or changes anything the contract describes, passes all eight rehearsals first (`scripts/rehearse_extensions.py`). Found when step 23's ten pull requests had passed every kernel check without one extension being run against them. |
+| 2026-12-11 | #1028, #1027 and #1026, the three kernel performance defects parked on 2026-12-03 until the end of the program, are done now: after the release that closes step 23 and before step 24 (#957). They are not numbered steps, so the order stays 84 steps. They bound every extension's run time, and two extensions (termite mound and piano-movers) are held back by them. |
 
 ## The order
 
-The program is one sequence of 78 steps, done one at a time.
-Each step's position is the Program board's `Order` field, a number from 1 to 78.
+The program is one sequence of 84 steps, done one at a time.
+Each step's position is the Program board's `Order` field, a number from 1 to 84.
 Only the lowest-numbered step that is not Done is at Resume now; every later step is Blocked until the one before it is Done.
 Each step's issue says which step comes before it.
 
@@ -69,13 +73,13 @@ A step that turns out bigger than three days while it is being done is split the
 | Project | Today | After |
 | --- | --- | --- |
 | Kernel | `painted-porch/marcus`, mixed with everything below | `painted-porch/marcus`, kernel only, with a contract spec and contract tests |
-| AI-citation verifier | `extensions/citation_verifier/` in the kernel repository | `painted-porch/citation-verifier` (public) |
-| Clinical review ("The Second Opinion") | `extensions/clinical_review/` in the kernel repository | `painted-porch/hospital` (private), and its records in `painted-porch/hospital-records` (private) |
-| Numerical verifier | `dev-tools/experiments/runners/numeric_*.py` plus three unmerged branches | `painted-porch/numeric-verifier` (private), data files never committed |
+| AI-citation verifier | moved in #943 (was `extensions/citation_verifier/` in the kernel repository) | `painted-porch/citation-verifier` (public) |
+| Clinical review ("The Second Opinion") | moved in #944 (was `extensions/clinical_review/` in the kernel repository) | `painted-porch/hospital` (private), and its records in `painted-porch/hospital-records` (private) |
+| Numerical verifier | moved in #945 (was `dev-tools/experiments/runners/numeric_*.py` plus three unmerged branches in the kernel repository; the kernel's copy deleted in #956) | `painted-porch/numeric-verifier` (private), data files never committed |
 | War game ("No Hand on the Table") | `painted-porch/no-hand-on-the-table` | unchanged, pins a kernel release |
 | Minecraft | `painted-porch/marcus-minecraft` | unchanged, last kernel import removed, pins a kernel release |
 | Software building | tangled through the kernel's `src/` | `painted-porch/marcus-software` (public) |
-| Website, marcus-ai.dev | `gh-pages` branch of the kernel repository | `painted-porch/marcus-site` |
+| Website, marcus-ai.dev | moved in #947 (was the `gh-pages` branch of the kernel repository, which is kept as history) | `painted-porch/marcus-site` (public) |
 | Toolkit | `painted-porch/marcus-toolkit`, on PyPI | unchanged, pins a kernel release instead of a commit |
 
 Experiment records stay outside every repository, in `~/marcus-experiments/`.
@@ -132,19 +136,20 @@ Its extraction is epic [#924](https://github.com/painted-porch/marcus/issues/924
 | [#929](https://github.com/painted-porch/marcus/issues/929) | 5: move the validation gate body | 10 to 15 |
 | [#930](https://github.com/painted-porch/marcus/issues/930) | 6: move the smoke gate body | 6 to 9 |
 | [#931](https://github.com/painted-porch/marcus/issues/931) | 8a: split `_create_project_inner` | not priced |
-| [#932](https://github.com/painted-porch/marcus/issues/932) | 7: move the decomposer | 7 to 11 |
+| [#932](https://github.com/painted-porch/marcus/issues/932) | 7: move the decomposer | 16.5 to 26 (7 to 11 before #948 measured the decomposer at about 24,000 lines, not 3,900, and added four sub-steps) |
 | [#933](https://github.com/painted-porch/marcus/issues/933) | 8b: split `request_next_task` | not priced |
 | [#934](https://github.com/painted-porch/marcus/issues/934) | 8c: split `_record_progress` | not priced |
 | [#935](https://github.com/painted-porch/marcus/issues/935) | 9: assemble `painted-porch/marcus-software` | not priced |
 | [#424](https://github.com/painted-porch/marcus/issues/424) | 10: split `task.py` into modules | not priced |
 
 Every step above except #948 is split into sub-issues numbered after it, so step 3 becomes 3.1 to 3.6, and so on.
+A sub-step with a letter (7.2a, 7.4a to 7.4c, 8b.3a, 8b.3b) was inserted on 2026-12-10 and runs straight after the step whose number it carries.
 Two of them run out of their parent's position on purpose.
 Step 9.1, creating the `painted-porch/marcus-software` repository, runs first in Track C, because steps 1, 3, 4, 5, 6 and 7 move code into it.
 The move of `nlp_task_utils.py` belongs to step 7.5, not step 2, because the decomposer and four other kernel modules still import it until the decomposer leaves.
 
 Step 3 builds on Track A's contract, because it declares task types over MCP.
-Steps that change the door (3.1, 3.2, 4.4, 6.2, 7.1, 7.2, 8b.3) update the contract spec, its version and the contract tests in the same pull request.
+Steps that change the door (3.1, 3.2, 4.4, 6.2, 7.1, 7.2, 8b.3, 8b.3a, 8b.3b, and 7.2a if a field it removes appears in a specified reply) update the contract spec, its version and the contract tests in the same pull request.
 
 ### The orderings that are hazards, not preferences
 

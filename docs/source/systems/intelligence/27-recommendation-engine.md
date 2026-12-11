@@ -74,7 +74,6 @@ Current Project → Similarity Analysis → Recommendation Generation
 
 ### Storage Architecture
 - **Pattern Database**: `data/pattern_db.json` (persistent)
-- **Learned Patterns**: `data/learned_patterns.json` (from ProjectPatternLearner)
 - **In-Memory Cache**: Active flow data and computed similarities
 
 ## Workflow Integration

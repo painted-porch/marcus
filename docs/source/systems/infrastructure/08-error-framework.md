@@ -17,11 +17,11 @@ Marcus Error Framework Architecture
 │   ├── ErrorContext (Rich Contextual Information)
 │   ├── RemediationSuggestion (Recovery Guidance)
 │   └── Error Type Hierarchy (Domain-Specific Exceptions)
-├── error_strategies.py (Recovery Strategies)
-│   ├── RetryHandler (Exponential Backoff & Jitter)
-│   ├── CircuitBreaker (Cascade Failure Prevention)
-│   ├── FallbackHandler (Graceful Degradation)
-│   └── ErrorAggregator (Batch Operation Handling)
+├── resilience.py (Recovery Strategies)
+│   ├── with_retry, RetryConfig (Exponential Backoff & Jitter)
+│   ├── with_circuit_breaker, CircuitBreaker (Cascade Failure Prevention)
+│   ├── with_fallback (Graceful Degradation)
+│   └── GracefulDegradation (Feature Fallbacks)
 ├── error_responses.py (Format Adapters)
 │   ├── MCP Protocol Responses
 │   ├── JSON API Responses
@@ -162,11 +162,6 @@ class RetryConfig:
     jitter: bool = True             # Add randomization
 ```
 
-> **Note**: `src/core/error_strategies.py` contains a more fully-featured `RetryConfig`
-> with additional fields (`retry_on`, `stop_on`, `multiplier`), but this module is
-> **NOT integrated** into the production codebase. The `resilience.py` version above
-> is what is actually used.
-
 **Jitter Algorithm** (actual implementation using `secrets.SystemRandom()`):
 `delay *= 0.5 + secure_random.random()` — gives 50%–150% of the calculated delay,
 where `secure_random = secrets.SystemRandom()` (cryptographically secure).
@@ -182,10 +177,6 @@ Prevents cascading failures through intelligent service protection.
 
 **Production implementation** is the `CircuitBreaker` class in `src/core/resilience.py`.
 State is tracked as a plain string attribute (`"closed"`, `"open"`, `"half-open"`).
-
-> **Note**: `src/core/error_strategies.py` has a `CircuitBreakerState` enum (singular),
-> but that module is **NOT integrated** into production. There is no class called
-> `CircuitBreakerStates` (plural) anywhere in the codebase.
 
 **State Transitions**:
 - `"closed"` → `"open"`: After `failure_threshold` consecutive failures

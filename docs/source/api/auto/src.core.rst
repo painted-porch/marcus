@@ -12,7 +12,6 @@ Submodules
 .. toctree::
    :maxdepth: 4
 
-   src.core.adaptive_dependencies
    src.core.ai_powered_task_assignment
    src.core.assignment_lease
    src.core.assignment_persistence
@@ -23,11 +22,9 @@ Submodules
    src.core.error_framework
    src.core.error_monitoring
    src.core.error_responses
-   src.core.error_strategies
    src.core.event_loop_utils
    src.core.events
    src.core.memory
-   src.core.memory_advanced
    src.core.models
    src.core.persistence
    src.core.phase_dependency_enforcer
@@ -36,4 +33,3 @@ Submodules
    src.core.resilience
    src.core.service_registry
    src.core.task_recovery
-   src.core.workspace

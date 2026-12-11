@@ -24,7 +24,7 @@ Exposes 30+ tools via Model Context Protocol:
 **Key Classes:** `MarcusServer`, Tool handlers
 
 ### Layer 2: Application/Orchestration
-**Location:** `src/workflow/`, `src/orchestration/`, `src/modes/`
+**Location:** `src/modes/`
 
 Coordinates multi-step processes:
 - Project creation and lifecycle management
@@ -278,7 +278,6 @@ Real-time system health and learning:
 ### Tools
 - `src/marcus_mcp/tools/task.py` - Task management tools
 - `src/marcus_mcp/tools/agent.py` - Agent coordination
-- `src/marcus_mcp/tools/analytics.py` - Analytics tools
 
 ### Persistence
 - `src/core/persistence.py` - Storage abstraction

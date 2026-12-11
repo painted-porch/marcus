@@ -8,7 +8,6 @@ Core infrastructure including error handling, persistence, and configuration.
 
    08-error-framework
    10-persistence-layer
-   14-workspace-isolation
    19-nlp-system
    28-configuration-management
    31-resilience
