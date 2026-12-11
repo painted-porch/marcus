@@ -184,6 +184,7 @@ class TestSummarizeSubjectsReadsEveryPage:
             limit: int = DECISION_PAGE_SIZE,
             offset: int = 0,
             kind: Optional[str] = None,
+            subject: Optional[str] = None,
         ) -> list[Decision]:
             matching = [r for r in rows if kind is None or r.kind == kind]
             return matching[offset : offset + limit]
@@ -221,12 +222,64 @@ class TestSummarizeSubjectsReadsEveryPage:
         rows = [_opinion("d1", "agent-1", "farm.flooded", 0)]
         aggregator = Mock()
         aggregator.history_persistence.load_decisions = AsyncMock(
-            side_effect=lambda project_id, limit, offset, kind=None: rows[
-                offset : offset + limit
-            ]
+            side_effect=lambda project_id, limit, offset, kind=None, subject=None: (
+                rows[offset : offset + limit]
+            )
         )
 
         entries = await ProjectHistoryQuery(aggregator).summarize_subjects("p1")
 
         assert [e["count"] for e in entries] == [1]
         assert aggregator.history_persistence.load_decisions.await_count == 2
+
+
+class TestSummarizeSubjectsAsksTheStoreForOneSubject:
+    """A read of one subject does not carry the whole board through memory.
+
+    Issue #1028: the read loaded every mark of the project and picked one
+    subject out in Python, so it slowed with every mark left anywhere.
+    """
+
+    @pytest.mark.asyncio
+    async def test_one_subject_read_asks_the_store_for_that_subject(self) -> None:
+        """The subject reaches ``load_decisions``, which filters in storage."""
+        aggregator = Mock()
+        aggregator.history_persistence.load_decisions = AsyncMock(return_value=[])
+
+        await ProjectHistoryQuery(aggregator).summarize_subjects(
+            "p1", subject="farm.flooded"
+        )
+
+        call = aggregator.history_persistence.load_decisions.await_args
+        assert call.kwargs["subject"] == "farm.flooded"
+
+    @pytest.mark.asyncio
+    async def test_all_subjects_read_asks_for_no_subject(self) -> None:
+        """A read that names no subject still reads every subject."""
+        aggregator = Mock()
+        aggregator.history_persistence.load_decisions = AsyncMock(return_value=[])
+
+        await ProjectHistoryQuery(aggregator).summarize_subjects("p1")
+
+        call = aggregator.history_persistence.load_decisions.await_args
+        assert call.kwargs["subject"] is None
+
+    @pytest.mark.asyncio
+    async def test_one_subject_read_groups_what_the_store_returned(self) -> None:
+        """The answer for a subject is the same as before the filter moved."""
+        rows = [
+            _opinion("d1", "agent-1", "farm.flooded", 0),
+            _opinion("d2", "agent-2", "farm.flooded", 1),
+        ]
+        aggregator = Mock()
+        aggregator.history_persistence.load_decisions = AsyncMock(
+            side_effect=lambda project_id, limit, offset, kind=None, subject=None: (
+                rows[offset : offset + limit]
+            )
+        )
+
+        [entry] = await ProjectHistoryQuery(aggregator).summarize_subjects(
+            "p1", subject="farm.flooded"
+        )
+
+        assert (entry["subject"], entry["count"]) == ("farm.flooded", 2)
