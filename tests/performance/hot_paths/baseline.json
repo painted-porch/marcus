@@ -1,5 +1,5 @@
 {
-  "kernel_commit": "ea9d195b717af4bab1332605f62871ff136ffbca",
+  "kernel_commit": "fc6418ef2d1f7d0907039cc42af33806dba1712f",
   "seconds_measured_on": "GitHub Actions, Linux x86_64",
   "time_margin": 2.0,
   "time_floor_seconds": 0.02,
@@ -10,12 +10,12 @@
         "git_launches": 0,
         "other_processes": 0,
         "full_board_reads": 3,
-        "cards_rebuilt": 159,
+        "cards_rebuilt": 162,
         "inference_requests": 0,
         "pairwise_inference_runs": 0,
         "inference_pair_checks": 0,
         "conversation_log_scans": 0,
-        "thread_handoffs": 57
+        "thread_handoffs": 60
       },
       "median_seconds": 0.71
     },
@@ -55,12 +55,12 @@
         "git_launches": 0,
         "other_processes": 0,
         "full_board_reads": 5,
-        "cards_rebuilt": 1220,
+        "cards_rebuilt": 1225,
         "inference_requests": 0,
         "pairwise_inference_runs": 0,
         "inference_pair_checks": 0,
         "conversation_log_scans": 0,
-        "thread_handoffs": 95
+        "thread_handoffs": 100
       },
       "median_seconds": 0.1443
     },
@@ -94,5 +94,35 @@
       },
       "median_seconds": 0.0035
     }
-  }
+  },
+  "accepted_increases": [
+    {
+      "call": "request_next_task @ 50 cards",
+      "counter": "cards_rebuilt",
+      "from": 159,
+      "to": 162,
+      "reason": "#1087: before a pull hands a card out it asks the board for that one card again, one card rebuilt and one thread hand-off per pull, so a card another agent finished in the meantime is never handed out twice"
+    },
+    {
+      "call": "request_next_task @ 50 cards",
+      "counter": "thread_handoffs",
+      "from": 57,
+      "to": 60,
+      "reason": "#1087: before a pull hands a card out it asks the board for that one card again, one card rebuilt and one thread hand-off per pull, so a card another agent finished in the meantime is never handed out twice"
+    },
+    {
+      "call": "request_next_task @ 241 cards",
+      "counter": "cards_rebuilt",
+      "from": 1220,
+      "to": 1225,
+      "reason": "#1087: before a pull hands a card out it asks the board for that one card again, one card rebuilt and one thread hand-off per pull, so a card another agent finished in the meantime is never handed out twice"
+    },
+    {
+      "call": "request_next_task @ 241 cards",
+      "counter": "thread_handoffs",
+      "from": 95,
+      "to": 100,
+      "reason": "#1087: before a pull hands a card out it asks the board for that one card again, one card rebuilt and one thread hand-off per pull, so a card another agent finished in the meantime is never handed out twice"
+    }
+  ]
 }

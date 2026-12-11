@@ -3855,6 +3855,119 @@ async def _frontier_for_agent(agent_id: str, state: Any) -> Optional[Dict[str, i
     }
 
 
+#: How many chosen cards in a row one pull may have refused by the board
+#: before it answers that no card is ready.
+_CLAIM_ATTEMPTS = 12
+
+
+def _correct_the_reading(state: Any, task_id: str, on_board: Optional[Task]) -> None:
+    """Make the server's reading of one card agree with the board.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state; ``project_tasks`` is the reading.
+    task_id : str
+        The card the board was just asked for.
+    on_board : Optional[Task]
+        What the board answered: the card, or None when it has no such card.
+        A card the board no longer holds leaves the reading; otherwise the
+        reading's copy takes the board's status and assignee, and keeps
+        whatever the server holds for it in memory only.
+    """
+    reading = getattr(state, "project_tasks", None) or []
+    if on_board is None:
+        state.project_tasks = [t for t in reading if t.id != task_id]
+        return
+    for held in reading:
+        if held.id == task_id:
+            held.status = on_board.status
+            held.assigned_to = on_board.assigned_to
+
+
+async def _confirm_card_is_still_free(
+    agent_id: str, state: Any, chosen: Optional[Task]
+) -> Optional[Task]:
+    """Hand a chosen card on only if the board still says it is to do.
+
+    A pull reads the board, then chooses a card from that reading. Other
+    agents' calls run between the two, so the reading can be out of date by
+    the time a card is chosen: a card that another agent was given AND
+    finished in the meantime is held by nobody, and the reading still shows
+    it to do. The search then hands it out a second time. With ten agents
+    calling as fast as they could, 18 to 99 of 337 cards were handed to two,
+    three or four agents (issue #1087).
+
+    The board is the record, so it is asked for the one chosen card again,
+    here, after the search has reserved it and before anything is written. A
+    reserved card cannot be chosen by another pull, so a card the board
+    confirms here is still free when the assignment is written. A card the
+    board does not confirm is released, the reading is corrected for that
+    card, and the search runs again on the corrected reading.
+
+    Parameters
+    ----------
+    agent_id : str
+        The agent the card was chosen for.
+    state : Any
+        Marcus server state.
+    chosen : Optional[Task]
+        The card the search chose and reserved in
+        ``state.tasks_being_assigned``, or None.
+
+    Returns
+    -------
+    Optional[Task]
+        ``chosen`` when the board confirms it; another card, chosen from the
+        corrected reading and confirmed the same way; or None when no card
+        is ready, or ``_CLAIM_ATTEMPTS`` chosen cards in a row were refused.
+        A subtask is returned unchecked: subtasks are kept in the server's
+        memory, which the server's own writes keep current, and are not
+        cards on the board.
+
+    Raises
+    ------
+    Exception
+        Whatever the board raised when it could not be read. The card's
+        reservation is released first. A board that cannot be read cannot
+        confirm a card, and the assignment write that follows would fail on
+        the same board.
+    """
+    refused: List[str] = []
+    while chosen is not None and not chosen.is_subtask:
+        try:
+            on_board = await _board_card(state, chosen.id)
+        except Exception:
+            state.tasks_being_assigned.discard(chosen.id)
+            raise
+        if on_board is not None and on_board.status == TaskStatus.TODO:
+            break
+        state.tasks_being_assigned.discard(chosen.id)
+        _correct_the_reading(state, chosen.id, on_board)
+        refused.append(chosen.id)
+        logger.debug(
+            "Card %s was chosen for %s from a reading of the board that is out "
+            "of date: the board now says %s. Not handed out.",
+            chosen.id,
+            agent_id,
+            on_board.status.value if on_board is not None else "it has no such card",
+        )
+        if len(refused) >= _CLAIM_ATTEMPTS:
+            chosen = None
+            break
+        chosen = await find_optimal_task_for_agent(agent_id, state)
+    if refused:
+        logger.info(
+            "Claim check for %s: the board refused %d chosen card(s) the "
+            "server's reading still showed to do (first: %s); %s.",
+            agent_id,
+            len(refused),
+            refused[0],
+            f"handed out {chosen.id}" if chosen is not None else "nothing handed out",
+        )
+    return chosen
+
+
 async def request_next_task(agent_id: str, state: Any) -> Any:
     """
     Agents call this to request their next optimal task.
@@ -4001,6 +4114,12 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 await state.refresh_project_state()
                 optimal_task = await find_optimal_task_for_agent(agent_id, state)
                 _mark("task_selection_after_recovery")
+
+        # The search chose from a reading of the board that other agents'
+        # calls may have outrun. Nothing is written for a card until the
+        # board itself confirms it is still to do (issue #1087).
+        optimal_task = await _confirm_card_is_still_free(agent_id, state, optimal_task)
+        _mark("claim_check")
 
         if optimal_task:
             try:
