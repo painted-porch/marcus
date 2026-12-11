@@ -1,9 +1,0 @@
-{
-  "name": "marcus",
-  "description": "Marcus - AI Project Coordination System for autonomous development teams",
-  "command": "python",
-  "args": ["marcus_mcp_server.py"],
-  "env": {
-    "PYTHONPATH": "."
-  }
-}
