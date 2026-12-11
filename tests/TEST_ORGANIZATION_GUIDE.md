@@ -109,11 +109,6 @@ def sample_context() -> Context:
 @pytest.fixture
 def sample_semantic_analysis() -> SemanticAnalysis:
     return SemanticAnalysis(complexity_score=0.75, ...)
-
-# Real project context for AI operations
-@pytest.fixture
-def sample_project_context() -> ProjectContext:
-    return ProjectContext(project_name="Real Project", ...)
 ```
 
 #### Integration Fixtures (`tests/fixtures/fixtures_integration.py`)

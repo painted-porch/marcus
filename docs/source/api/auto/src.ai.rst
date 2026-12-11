@@ -13,10 +13,6 @@ Subpackages
    :maxdepth: 4
 
    src.ai.advanced
-   src.ai.core
-   src.ai.decisions
-   src.ai.enrichment
-   src.ai.learning
    src.ai.providers
 
 Submodules

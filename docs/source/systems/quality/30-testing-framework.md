@@ -265,7 +265,7 @@ class BenchmarkResult:
 TDD support for unimplemented features guides development:
 
 ```python
-# tests/future_features/ai/core/test_ai_engine.py
+# an example of a test under tests/future_features/
 class TestMarcusAIEngine:
     """Test the core AI engine with hybrid intelligence"""
 
@@ -453,7 +453,7 @@ async def test_mcp_operation():
 AI system development benefits enormously from writing tests first, as it forces clarification of expected behavior before implementation:
 
 ```python
-# tests/future_features/ai/core/test_ai_engine.py
+# an example of a test under tests/future_features/
 async def test_hybrid_decision_making(self, ai_engine):
     """This test drives AI engine development"""
     # Define expected AI behavior before implementation
