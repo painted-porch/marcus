@@ -37,6 +37,11 @@ It read every card from storage three times, to find the one card being closed e
 Each now asks the board for that card by its id.
 On a 241-card board a close rebuilt 728 cards and now rebuilds 5; a close took 75 ms at 50 cards and 260 ms at 201, and now takes 12 ms and 14 ms.
 The fence still decides from the board's own record, read fresh at the same three moments.
+- The SQLite board hands a read to a worker thread once, not once per card (#1086, part 3 of #1026).
+It fetched the rows of a read in one hand-off and then each card's labels and dependencies in another, on a connection opened for that card: a pull on a 241-card board made 263 hand-offs and now makes 19.
+One read is now one hand-off on one connection, with the labels and dependencies of all its cards fetched together.
+A pull took 36 ms at 50 cards and 122 ms at 201, and now takes 14 ms and 28 ms.
+What a read returns is unchanged, including the order of each card's labels.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.

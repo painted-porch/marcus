@@ -6,7 +6,7 @@ arguments. Before the server starts, it wraps a few things the kernel does
 that cost time, then runs the server's own ``__main__`` unchanged:
 
 * ``subprocess.Popen``: child processes, split into ``git`` and others;
-* ``SQLiteKanban.get_all_tasks`` and ``SQLiteKanban._hydrate_task``: full
+* ``SQLiteKanban.get_all_tasks`` and ``SQLiteKanban._read_tasks``: full
   reads of the board, and cards rebuilt from their database rows;
 * ``HybridDependencyInferer.infer_dependencies``, its pairwise phase, and
   ``DependencyInferer._check_pattern``: dependency inference asked for, run
@@ -79,11 +79,11 @@ class CallRecord:
         self.closed = False
         self._lock = threading.Lock()
 
-    def bump(self, counter: str) -> None:
-        """Add one to ``counter`` unless the call has already returned."""
+    def bump(self, counter: str, amount: int = 1) -> None:
+        """Add ``amount`` to ``counter`` unless the call has already returned."""
         with self._lock:
             if not self.closed:
-                self.counts[counter] += 1
+                self.counts[counter] += amount
 
     def close(self) -> None:
         """Stop counting: the reply has been produced."""
@@ -96,10 +96,10 @@ _CURRENT: contextvars.ContextVar[Optional[CallRecord]] = contextvars.ContextVar(
 )
 
 
-def _bump(counter: str) -> None:
+def _bump(counter: str, amount: int = 1) -> None:
     record = _CURRENT.get()
     if record is not None:
-        record.bump(counter)
+        record.bump(counter, amount)
 
 
 def _program(args: Any) -> str:
@@ -130,6 +130,24 @@ def _count_async(owner: Any, name: str, counter: str) -> None:
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
         _bump(counter)
         return await original(*args, **kwargs)
+
+    wrapper.__wrapped__ = original  # type: ignore[attr-defined]
+    setattr(owner, name, wrapper)
+
+
+def _count_results(owner: Any, name: str, counter: str) -> None:
+    """Count how many items an async method returns, once it has returned.
+
+    The cards of a read are rebuilt in a worker thread (issue #1086), where
+    the record of the current call cannot be seen, so they are counted here,
+    on the event loop, from what the read hands back.
+    """
+    original = _resolve(owner, name)
+
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        result = await original(*args, **kwargs)
+        _bump(counter, len(result))
+        return result
 
     wrapper.__wrapped__ = original  # type: ignore[attr-defined]
     setattr(owner, name, wrapper)
@@ -234,7 +252,7 @@ def install(records_path: pathlib.Path) -> None:
 
     _install_process_counter()
     _count_async(SQLiteKanban, "get_all_tasks", "full_board_reads")
-    _count_async(SQLiteKanban, "_hydrate_task", "cards_rebuilt")
+    _count_results(SQLiteKanban, "_read_tasks", "cards_rebuilt")
     _count_async(HybridDependencyInferer, "infer_dependencies", "inference_requests")
     _count_sync(
         HybridDependencyInferer, "_pattern_dependencies_sync", "pairwise_inference_runs"
