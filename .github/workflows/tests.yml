@@ -285,6 +285,20 @@ jobs:
           pytest tests/integration -m "integration and internal" -v --tb=short
         timeout-minutes: 10
 
+      # The nightly End-to-End job's must-pass step, run here on every pull
+      # request with no provider key in the environment (issue #1103). These
+      # tests need no outside service and take about twenty seconds. They
+      # ran only at night and at release, so two pull requests broke six of
+      # them on 2026-12-11 and nothing said so until a release candidate
+      # failed its checklist. The ignored files are the nightly job's
+      # allowed-to-fail step, which needs a real model key and stays there.
+      - name: Run E2E and slow tests (must-pass, no provider key)
+        run: |
+          pytest tests/integration -m "e2e or slow" -v --tb=short \
+            --ignore=tests/integration/ai/test_bundled_domain_designs_e2e.py \
+            --ignore=tests/integration/test_nlp_board_integration.py
+        timeout-minutes: 10
+
       - name: Generate test summary
         if: always()
         run: |

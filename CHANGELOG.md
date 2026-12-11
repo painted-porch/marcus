@@ -104,6 +104,10 @@ Ten such reads at once fought each other for it: a read of 337 cards that takes 
 Reads of many cards now queue on the SQLite board; a read of one card does not.
 On a 337-card board the server answered 81, 49, 38 and 30 calls a second with 1, 10, 30 and 100 agents, and now answers 80, 134, 101 and 106; its processor time for the run was 14, 82, 120 and 182 seconds and is now 14, 18, 20 and 25.
 With readings no longer slow, the claim check (#1087) refused no chosen card in any run; it had refused 379 for 337 handed out.
+- The End-to-End tests that need no provider key run on every pull request (#1103).
+They ran only at night and at release, so two changes in this release (#1085, #1087) broke six of them and nothing said so until the first release candidate, `main` at `90543e34`, failed its checklist; that candidate was never tagged.
+All six failed for one reason: the tests' stand-in board answered "no such card" for a card it had just listed, and the kernel now reads single cards from the board.
+The stand-in board answers for the cards it holds. No kernel code changed.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.

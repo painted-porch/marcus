@@ -10,6 +10,7 @@ from typing import Any, Dict, Iterator, List, Optional, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 from src.core.models import Priority, Task, TaskStatus, WorkerStatus
+from tests.utils.board_mocks import cards_by_id
 
 
 @contextmanager
@@ -263,7 +264,12 @@ class BaseTestCase:
         client = AsyncMock()
         client.get_available_tasks = AsyncMock(return_value=[])
         client.get_all_tasks = AsyncMock(return_value=[])
-        client.get_task_by_id = AsyncMock(return_value=None)
+        # A board that holds cards answers for each of them by id. The pull
+        # confirms the card it chose with the board before handing it out
+        # (issue #1087), and a close reads the card it closes (issue #1085);
+        # a mock that says "no such card" for a card it returns from
+        # ``get_all_tasks`` is a board no pull can be answered from.
+        cards_by_id(client)
         client.update_task = AsyncMock()
         client.create_task = AsyncMock()
         client.add_comment = AsyncMock()
