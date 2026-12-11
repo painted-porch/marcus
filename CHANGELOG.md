@@ -39,6 +39,10 @@ The bounded retry is not rebuilt; that is parked as painted-porch/numeric-verifi
 The kernel contract does not change.
 - `src/ttt2/`, a tic-tac-toe game that Marcus worker agents committed into this repository during an experiment on 2025-10-07, is deleted with its tests (`tests/unit/ttt2/`, `tests/unit/moves/`, `tests/unit/input/`, `tests/unit/validation/`, `tests/integration/test_player_move_flow.py`: 265 unit tests and 4 integration tests) (#948).
 Nothing in the server, the `marcus` launcher, `dev-tools/` or `scripts/` imported it.
+- The abandoned "modes" design is deleted with its tests (#948): `src/modes/creator/`, three modules of `src/modes/enricher/` (`board_organizer.py`, `enricher_mode.py`, `task_enricher.py`), `src/orchestration/` and `src/enhancements/`, 5,371 lines in all.
+Nothing in the server, the `marcus` launcher, `dev-tools/` or `scripts/` imported any of it, and `src/enhancements/configurable_pm_agent.py` could not be imported at all, because it imports `src.legacy.marcus_mvp`, which does not exist.
+`src/modes/enricher/basic_enricher.py` and `src/modes/adaptive/` stay; the first runs on every `add_feature` call.
+The page that documented the design, `docs/source/systems/operations/22-operational-modes.md`, is deleted with it.
 The kernel contract does not change.
 
 ## [0.4.0] - 2026-12-06

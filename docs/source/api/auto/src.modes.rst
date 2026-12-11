@@ -13,5 +13,4 @@ Subpackages
    :maxdepth: 4
 
    src.modes.adaptive
-   src.modes.creator
    src.modes.enricher

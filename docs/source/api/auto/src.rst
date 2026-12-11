@@ -26,7 +26,6 @@ Subpackages
    src.marcus_mcp
    src.modes
    src.monitoring
-   src.orchestration
    src.visualization
    src.worker
    src.workflow
