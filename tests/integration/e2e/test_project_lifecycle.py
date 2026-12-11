@@ -15,6 +15,7 @@ from src.marcus_mcp.handlers import handle_tool_call
 from src.marcus_mcp.server import MarcusServer
 from tests.fixtures.factories import AgentFactory, TaskFactory
 from tests.utils.base import BaseTestCase
+from tests.utils.board_mocks import cards_by_id
 
 
 @pytest.mark.integration
@@ -243,6 +244,10 @@ class TestProjectLifecycle(BaseTestCase):
             }
         )
         server.kanban_client.get_all_tasks = AsyncMock(return_value=seed_tasks)
+        # The board answers for each card it holds: a pull confirms the card
+        # it chose with the board (issue #1087) and a close reads the card it
+        # closes (issue #1085).
+        cards_by_id(server.kanban_client)
         server.kanban_client.get_available_tasks = AsyncMock(return_value=seed_tasks)
         server.kanban_client.update_task_progress = AsyncMock()
         server.kanban_client.add_comment = AsyncMock()
