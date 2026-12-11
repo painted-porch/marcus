@@ -432,6 +432,29 @@ class TestRehearse:
             True,
         )
 
+    def test_relative_clinical_manifest_is_made_absolute(
+        self, options: Callable[..., "tool.Options"], tmp_path: Path
+    ) -> None:
+        """The script runs in the extension's repository, not where you typed."""
+        repo = tmp_path / "hospital"
+        (repo / "scripts").mkdir(parents=True)
+        (repo / ".venv" / "bin").mkdir(parents=True)
+        (repo / ".venv" / "bin" / "python").write_text("#!/bin/sh\n")
+        manifest = tmp_path / "cases" / "manifest.json"
+        manifest.parent.mkdir()
+        manifest.write_text("{}")
+        runner = FakeRunner({"rehearsal.sh": (0, "verdict: PASS (checks 13 of 13)\n")})
+        chosen = options(
+            only="clinical",
+            overrides={
+                "clinical.repo": str(repo),
+                "clinical.manifest": os.path.relpath(manifest),
+            },
+        )
+        tool.rehearse(chosen, runner, {})
+        script = next(call for call in runner.calls if "rehearsal.sh" in call[0])
+        assert script[2] == str(manifest)
+
     def test_failed_script_reports_its_own_verdict(
         self, options: Callable[..., "tool.Options"]
     ) -> None:

@@ -553,7 +553,7 @@ def _judge_script(ctx: Context, output: str) -> Verdict:
 def _plan_clinical(ctx: Context) -> List[Step]:
     repo = ctx.folder("repo", "the clinical review's repository")
     python = ctx.extension_python()
-    cases = Path(ctx.settings["manifest"]).expanduser()
+    cases = _absolute(ctx.settings["manifest"])
     # The study's cases exist on one machine only and are never in a
     # repository. Without them the script uses the invented placeholder cases
     # it ships, which is what the extension's own CI rehearses.
@@ -574,7 +574,7 @@ def _plan_clinical(ctx: Context) -> List[Step]:
 
 def _judge_clinical(ctx: Context, output: str) -> Verdict:
     verdict = judge_verdict_line(output)
-    cases = Path(ctx.settings["manifest"]).expanduser()
+    cases = _absolute(ctx.settings["manifest"])
     used = "the study's cases" if cases.is_file() else "the invented cases"
     return Verdict(verdict.passed, f"{verdict.detail}; {used}")
 
