@@ -26,8 +26,14 @@ from tests.contract.server import KernelServer, McpCaller
 PROBE_MODULE = "tests.performance.hot_paths.probe"
 
 #: The seed's single task type: evidence required, no verify card, no git.
+# The cards have no source code, as an extension's cards usually do not, and
+# the type says so. A pull and a close on such a card start no git program
+# (issue #1084), and the gate holds that at zero.
 REGISTRATIONS: Dict[str, Any] = {
-    "find": {"evidence_schema": {"type": "object", "required": ["answer"]}},
+    "find": {
+        "evidence_schema": {"type": "object", "required": ["answer"]},
+        "requires_source_tree": False,
+    },
 }
 
 

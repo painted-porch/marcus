@@ -28,6 +28,10 @@ A board whose cards were all put on it through `create_project(options.tasks)` o
 The kernel's own `About:` card does not count against a board being seeded.
 - The pull's ranking runs its dependency inference under the configured `hybrid_inference` limits.
 It built its own inferer with the defaults, so `hybrid_inference.max_tasks_for_inference` could not cap a pull on a board that was not seeded.
+- A pull and a close start no `git` program for a card whose declared type says `requires_source_tree: false` (#1084, part 1 of #1026).
+Each started two, about 42 ms apiece, whatever the card was: on a seeded board of 50 such cards a pull took 122 ms and a close 171 ms, and they now take 34 ms and 75 ms.
+The pull records no baseline commit for such a card, and the close neither looks for commits nor merges a branch.
+For a card that does have a source tree, the baseline capture and the commit check now run off the server's event loop, so one agent's `git` no longer stops another agent's call while it runs; the merge itself still runs inline.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.
