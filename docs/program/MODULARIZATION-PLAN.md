@@ -50,11 +50,13 @@ These were decided by Lawrence Gray and are not open for re-decision by a sessio
 | 2026-12-03 | The kernel performance issues #1026, #1027 and the speed half of #1028 go to a backlog until modularization is finished: no extension is blocked, no contract promise covers speed, and Track C moves and splits the same code (#928, #933, #424). They are on the board as Blocked with no `Order`. |
 | 2026-12-03 | #1030 is inserted as step 7, after #1022: a timing check on the kernel's hot paths, so no modularization step makes them do more work than today's baseline. It measures and fixes nothing. The order is 78 steps. |
 | 2026-12-03 | #1024 also settles whether the conversation logs are part of the contract. Cato reads them from the Marcus checkout and replaces a kernel function by name, and neither is in the contract, so this is settled before the first release. |
+| 2026-12-10 | Step 23 (#948) classified every `src/` package and every top-level folder; the result is section 8 of `docs/architecture/software-extension-extraction.md`. It found six places where kernel code calls software-building code that no step covered. They are inserted as steps 7.2a (#1057), 7.4a (#1058), 7.4b (#1059), 7.4c (#1060), 8b.3a (#1061) and 8b.3b (#1062), each before the step it blocks. The order is 84 steps. |
+| 2026-12-10 | What #948 found dead is deleted in small pull requests, one package each. Decided with it: the nine operator tools whose every call fails are deleted, not repaired; `demo/`, the task-redundancy command with the analysis modules only it uses, and `src/marcus_mcp/agent_server.py` are deleted; `scripts/backfill_run_close_state.py` stays; the error-handling guidance in `CLAUDE.md` points at `src/core/resilience.py`; and step 9.4 (#1003) deletes `src/detection/` instead of moving it. |
 
 ## The order
 
-The program is one sequence of 78 steps, done one at a time.
-Each step's position is the Program board's `Order` field, a number from 1 to 78.
+The program is one sequence of 84 steps, done one at a time.
+Each step's position is the Program board's `Order` field, a number from 1 to 84.
 Only the lowest-numbered step that is not Done is at Resume now; every later step is Blocked until the one before it is Done.
 Each step's issue says which step comes before it.
 
@@ -132,19 +134,20 @@ Its extraction is epic [#924](https://github.com/painted-porch/marcus/issues/924
 | [#929](https://github.com/painted-porch/marcus/issues/929) | 5: move the validation gate body | 10 to 15 |
 | [#930](https://github.com/painted-porch/marcus/issues/930) | 6: move the smoke gate body | 6 to 9 |
 | [#931](https://github.com/painted-porch/marcus/issues/931) | 8a: split `_create_project_inner` | not priced |
-| [#932](https://github.com/painted-porch/marcus/issues/932) | 7: move the decomposer | 7 to 11 |
+| [#932](https://github.com/painted-porch/marcus/issues/932) | 7: move the decomposer | 16.5 to 26 (7 to 11 before #948 measured the decomposer at about 24,000 lines, not 3,900, and added four sub-steps) |
 | [#933](https://github.com/painted-porch/marcus/issues/933) | 8b: split `request_next_task` | not priced |
 | [#934](https://github.com/painted-porch/marcus/issues/934) | 8c: split `_record_progress` | not priced |
 | [#935](https://github.com/painted-porch/marcus/issues/935) | 9: assemble `painted-porch/marcus-software` | not priced |
 | [#424](https://github.com/painted-porch/marcus/issues/424) | 10: split `task.py` into modules | not priced |
 
 Every step above except #948 is split into sub-issues numbered after it, so step 3 becomes 3.1 to 3.6, and so on.
+A sub-step with a letter (7.2a, 7.4a to 7.4c, 8b.3a, 8b.3b) was inserted on 2026-12-10 and runs straight after the step whose number it carries.
 Two of them run out of their parent's position on purpose.
 Step 9.1, creating the `painted-porch/marcus-software` repository, runs first in Track C, because steps 1, 3, 4, 5, 6 and 7 move code into it.
 The move of `nlp_task_utils.py` belongs to step 7.5, not step 2, because the decomposer and four other kernel modules still import it until the decomposer leaves.
 
 Step 3 builds on Track A's contract, because it declares task types over MCP.
-Steps that change the door (3.1, 3.2, 4.4, 6.2, 7.1, 7.2, 8b.3) update the contract spec, its version and the contract tests in the same pull request.
+Steps that change the door (3.1, 3.2, 4.4, 6.2, 7.1, 7.2, 8b.3, 8b.3a, 8b.3b, and 7.2a if a field it removes appears in a specified reply) update the contract spec, its version and the contract tests in the same pull request.
 
 ### The orderings that are hazards, not preferences
 
