@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-11
+
+The kernel repository after step 23 of the modularization program (#948).
+It implements **kernel contract 2.2.3** (`docs/architecture/kernel-contract.md`).
+Three extensions that lived in this repository moved to their own, about 21,900 lines of code that nothing ran were deleted from `src/`, and every kernel pull request is now run against real extensions before it merges.
+Nothing an extension may rely on changed: both contract versions since 0.4.0 are wording-only.
+It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
+
+Contract versions since 0.4.0, and who had to change:
+
+| Contract | Kind | Change | Consumers that had to change |
+| --- | --- | --- | --- |
+| 2.2.2 | PATCH | Wording only: the worked example of a task-type declaration names the citation verifier at its own repository (#943). | none |
+| 2.2.3 | PATCH | Wording only: the contract's list of operator tools loses nine that failed on every call and were deleted (#948). | none: no call to any of them ever succeeded |
+
 ### Added
 - Every kernel pull request is now run against real extensions, not only each release (#1071).
 `scripts/rehearse_extensions.py` runs the eight zero-spend rehearsals of the release checklist against one commit, each from its own clean copy of it, with every provider key removed, and fails when any rehearsal fails or cannot run.
