@@ -11172,6 +11172,22 @@ async def _find_optimal_task_original_logic(
             f"{dict(list(slug_to_id.items())[:5])}"  # Show first 5
         )
 
+        # Two questions are asked of every card below, and each was answered
+        # by scanning the whole board again: does this card have subtasks,
+        # and which card is this subtask's parent. That is work that grows
+        # with the square of the board, under the assignment lock (issue
+        # #1091). Both are answered for the whole board here, once.
+        # ``setdefault`` keeps the first card of an id, which is the one the
+        # scan it replaces returned.
+        decomposed_parents: Optional[Set[str]] = None
+        if hasattr(state, "subtask_manager") and state.subtask_manager:
+            decomposed_parents = state.subtask_manager.parents_with_subtasks(
+                state.project_tasks
+            )
+        board_task_by_id: Dict[str, Task] = {}
+        for board_task in state.project_tasks or []:
+            board_task_by_id.setdefault(board_task.id, board_task)
+
         # Filter tasks: TODO, not assigned, and all dependencies completed
         available_tasks = []
         for t in scoped_tasks:
@@ -11210,10 +11226,8 @@ async def _find_optimal_task_original_logic(
 
             # GH-XX: Skip parent tasks that have subtasks
             # Parent tasks should not be assigned - only their subtasks
-            if hasattr(state, "subtask_manager") and state.subtask_manager:
-                has_subtasks_result = state.subtask_manager.has_subtasks(
-                    t.id, state.project_tasks
-                )
+            if decomposed_parents is not None:
+                has_subtasks_result = t.id in decomposed_parents
 
                 # CRITICAL DEBUG: Log subtask check for every task
                 logger.debug(
@@ -11271,9 +11285,7 @@ async def _find_optimal_task_original_logic(
             # CRITICAL: If this is a subtask, also check parent's dependencies
             # Subtasks should not start until their parent's dependencies are met
             if t.is_subtask and t.parent_task_id:
-                parent_task = next(
-                    (p for p in state.project_tasks if p.id == t.parent_task_id), None
-                )
+                parent_task = board_task_by_id.get(t.parent_task_id)
                 if parent_task:
                     parent_deps = parent_task.dependencies or []
                     parent_resolved_deps = []

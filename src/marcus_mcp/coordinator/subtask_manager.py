@@ -10,7 +10,7 @@ import logging
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from src.core.models import Priority, Task, TaskStatus
 from src.core.paths import marcus_data_dir
@@ -537,6 +537,36 @@ class SubtaskManager:
         else:
             # Fall back to legacy storage
             return task_id in self.parent_to_subtasks
+
+    def parents_with_subtasks(
+        self, project_tasks: Optional[List[Task]] = None
+    ) -> Set[str]:
+        """
+        Return the id of every task that has been decomposed into subtasks.
+
+        This is ``has_subtasks`` answered for the whole board in one pass.
+        Code that asks about every task on a board calls this once and looks
+        each task up in the result; calling ``has_subtasks`` once per task
+        scans the board once per task, which is work that grows with the
+        square of the board (issue #1091).
+
+        Parameters
+        ----------
+        project_tasks : Optional[List[Task]]
+            Unified task storage. If None, falls back to legacy storage.
+
+        Returns
+        -------
+        Set[str]
+            The ids ``has_subtasks`` is True for.
+        """
+        if project_tasks is not None:
+            return {
+                t.parent_task_id
+                for t in project_tasks
+                if t.is_subtask and t.parent_task_id is not None
+            }
+        return set(self.parent_to_subtasks)
 
     def remove_subtasks(
         self, parent_task_id: str, project_tasks: Optional[List[Task]] = None

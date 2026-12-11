@@ -15,6 +15,7 @@ from src.marcus_mcp.coordinator.subtask_assignment import (
     _are_dependencies_satisfied,
     convert_subtask_to_task,
     find_next_available_subtask,
+    status_by_task_id,
 )
 from src.marcus_mcp.coordinator.subtask_manager import Subtask, SubtaskManager
 
@@ -771,6 +772,64 @@ class TestDependencyChecking:
 
         # All dependencies satisfied
         assert _are_dependencies_satisfied(test_task, all_tasks)
+
+
+class TestDependencyCheckWithASharedStatusMap:
+    """Issue #1091: a caller checking many tasks builds the status map once."""
+
+    @staticmethod
+    def _task(task_id: str, status: TaskStatus, deps: list[str]) -> Task:
+        now = datetime.now(timezone.utc)
+        return Task(
+            id=task_id,
+            name=f"Task {task_id}",
+            description="",
+            status=status,
+            priority=Priority.MEDIUM,
+            assigned_to=None,
+            created_at=now,
+            updated_at=now,
+            due_date=None,
+            estimated_hours=1.0,
+            dependencies=deps,
+        )
+
+    def test_status_by_task_id_maps_every_task_to_its_status(self) -> None:
+        """The map holds one entry per task, with that task's status."""
+        tasks = [
+            self._task("a", TaskStatus.DONE, []),
+            self._task("b", TaskStatus.TODO, ["a"]),
+        ]
+
+        assert status_by_task_id(tasks) == {
+            "a": TaskStatus.DONE,
+            "b": TaskStatus.TODO,
+        }
+
+    @pytest.mark.parametrize(
+        "upstream, expected",
+        [(TaskStatus.DONE, True), (TaskStatus.IN_PROGRESS, False)],
+    )
+    def test_a_passed_map_gives_the_answer_the_board_gives(
+        self, upstream: TaskStatus, expected: bool
+    ) -> None:
+        """The check answers the same with the map passed in as without it."""
+        tasks = [self._task("a", upstream, []), self._task("b", TaskStatus.TODO, ["a"])]
+
+        with_map = _are_dependencies_satisfied(
+            tasks[1], tasks, status_by_task_id(tasks)
+        )
+
+        assert with_map is expected
+        assert with_map is _are_dependencies_satisfied(tasks[1], tasks)
+
+    def test_a_passed_map_is_the_one_consulted(self) -> None:
+        """With a map passed in, the board itself is not read again."""
+        task = self._task("b", TaskStatus.TODO, ["a"])
+
+        satisfied = _are_dependencies_satisfied(task, [], {"a": TaskStatus.DONE})
+
+        assert satisfied is True
 
 
 class TestSubtaskWorkflowFixes:
