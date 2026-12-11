@@ -153,6 +153,102 @@ jobs:
           echo "## Kernel Contract Results" >> $GITHUB_STEP_SUMMARY
           echo "A real server with the model off, held to docs/architecture/kernel-contract.md (#940)." >> $GITHUB_STEP_SUMMARY
 
+  # Extension rehearsals (#1071): a kernel change is run against real
+  # extensions before it merges, not only at release. A rehearsal is an
+  # extension's full run against a kernel server started from this commit,
+  # with the model off and no provider key, so it costs nothing.
+  # scripts/rehearse_extensions.py runs them; this job runs the three that
+  # need nothing but public repositories. The rest are a local pre-merge gate
+  # (docs/program/ONBOARDING.md, rule 4) and part of every release
+  # (docs/program/RELEASE-CHECKLIST.md, line 3).
+  extension-rehearsals:
+    name: Extension Rehearsals
+    runs-on: ubuntu-latest
+    if: |
+      github.event_name == 'push' ||
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.test_suite == 'fast' || inputs.test_suite == 'full'))
+    env:
+      # What the kernel is held to. Move one of these on purpose, in the pull
+      # request whose kernel change needs the newer extension or toolkit.
+      # A commit of painted-porch/citation-verifier, not a credential.
+      CITATION_VERIFIER_REF: e091f349d4d0e52aee617ad69c8d3e6a7569ff14  # pragma: allowlist secret
+      TOOLKIT_VERSION: "0.1.2"
+
+    steps:
+      - name: Checkout the kernel
+        uses: actions/checkout@v4
+        with:
+          path: marcus
+
+      - name: Checkout the citation verifier
+        uses: actions/checkout@v4
+        with:
+          repository: painted-porch/citation-verifier
+          ref: ${{ env.CITATION_VERIFIER_REF }}
+          path: citation-verifier
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v3
+        with:
+          path: ~/.cache/pip
+          key: pip-rehearsals-${{ runner.os }}-${{ hashFiles('marcus/requirements.txt', 'citation-verifier/pyproject.toml') }}
+          restore-keys: |
+            pip-rehearsals-${{ runner.os }}-
+
+      # The citation verifier's rehearsal checks who owns its server's port.
+      - name: Install lsof
+        run: command -v lsof || (sudo apt-get update -q && sudo apt-get install -y -q lsof)
+
+      # Three separate environments. The one that serves the kernel holds its
+      # dependencies and no kernel code, so a module this commit deleted
+      # cannot be loaded from an installed copy. The other two hold the
+      # toolkit or the extension and no kernel code, because an extension
+      # reaches the kernel over MCP only. The tool refuses either mistake.
+      - name: Build the environments
+        run: |
+          python -m venv "$RUNNER_TEMP/kernel-env"
+          "$RUNNER_TEMP/kernel-env/bin/pip" install -q -r marcus/requirements.txt
+          python -m venv "$RUNNER_TEMP/toolkit-env"
+          "$RUNNER_TEMP/toolkit-env/bin/pip" install -q "marcus-toolkit==$TOOLKIT_VERSION"
+          python -m venv "$RUNNER_TEMP/citation-env"
+          "$RUNNER_TEMP/citation-env/bin/pip" install -q -e ./citation-verifier
+
+      - name: Run the rehearsals
+        run: |
+          python marcus/scripts/rehearse_extensions.py \
+            --checkout marcus \
+            --kernel-python "$RUNNER_TEMP/kernel-env/bin/python" \
+            --only toolkit,citation,system-of-record \
+            --set "toolkit.python=$RUNNER_TEMP/toolkit-env/bin/python" \
+            --set "citation.repo=$GITHUB_WORKSPACE/citation-verifier" \
+            --set "citation.python=$RUNNER_TEMP/citation-env/bin/python" \
+            --out "$RUNNER_TEMP/rehearsals"
+        timeout-minutes: 25
+
+      - name: Keep the records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-rehearsals-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rehearsals
+          if-no-files-found: ignore
+
+      - name: Generate test summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/rehearsals/RESULTS.md" ]; then
+            cat "$RUNNER_TEMP/rehearsals/RESULTS.md" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "## Extension Rehearsals" >> $GITHUB_STEP_SUMMARY
+            echo "The run was refused or stopped before it wrote a result; see the job log." >> $GITHUB_STEP_SUMMARY
+          fi
+
   # Internal integration tests - run on PRs
   internal-integration-tests:
     name: Internal Integration Tests
@@ -439,7 +535,7 @@ jobs:
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
-    needs: [unit-tests, kernel-contract, internal-integration-tests]
+    needs: [unit-tests, kernel-contract, extension-rehearsals, internal-integration-tests]
     if: always()
 
     steps:
@@ -451,11 +547,13 @@ jobs:
           echo "|------------|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| Unit Tests | ${{ needs.unit-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Kernel Contract | ${{ needs.kernel-contract.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Extension Rehearsals | ${{ needs.extension-rehearsals.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Internal Integration | ${{ needs.internal-integration-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Test Strategy" >> $GITHUB_STEP_SUMMARY
           echo "- **Unit Tests**: Run on every push (fast feedback)" >> $GITHUB_STEP_SUMMARY
           echo "- **Kernel Contract**: Run on every push and PR (a real server, model off)" >> $GITHUB_STEP_SUMMARY
+          echo "- **Extension Rehearsals**: Run on every push and PR (real extensions against this commit, model off)" >> $GITHUB_STEP_SUMMARY
           echo "- **Internal Integration**: Run on PRs (mocked external services)" >> $GITHUB_STEP_SUMMARY
           echo "- **External Integration**: Run on PR to main (real services, no AI)" >> $GITHUB_STEP_SUMMARY
           echo "- **E2E/Slow Tests**: Run nightly or manually (includes AI tests)" >> $GITHUB_STEP_SUMMARY

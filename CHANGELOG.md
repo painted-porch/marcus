@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Every kernel pull request is now run against real extensions, not only each release (#1071).
+`scripts/rehearse_extensions.py` runs the eight zero-spend rehearsals of the release checklist against one commit, each from its own clean copy of it, with every provider key removed, and fails when any rehearsal fails or cannot run.
+It refuses an interpreter that can load kernel code from outside the commit under test: an editable install would serve a deleted module from another checkout and the rehearsal would pass without it.
+A new CI job, `Extension Rehearsals`, runs the three that need nothing but public repositories (the toolkit live check, the citation verifier and the system of record) on every push and pull request.
+`dev-tools/experiments/runners/check_system_of_record.py` runs the system-of-record rehearsal end to end in one command; its driver used to exist only on the maintainer's machine.
+The release checklist and the onboarding rules name the tool and the interpreter rule.
+The kernel contract does not change.
+
 ### Documentation
 - Each in-repository extension's README states the kernel release it runs against (release checklist step 8, #942): the citation verifier's gains a "Kernel release" section, and the clinical review extension gets its first README.
 
