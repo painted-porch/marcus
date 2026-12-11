@@ -308,7 +308,7 @@ for alt in alternative_analysis.alternatives:
 ---
 
 ## 📚 **Stage 3: Knowledge Base Integration & Pattern Storage**
-**System**: Knowledge Base Management + `17-learning-systems.md` (Pattern Learning)
+**System**: Knowledge Base Management
 
 ### What Is Knowledge Base Integration?
 Marcus integrates the decision into the project's knowledge base, creating searchable decision records, architectural decision records (ADRs), and reusable decision patterns for future reference.

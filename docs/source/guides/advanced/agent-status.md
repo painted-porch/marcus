@@ -199,7 +199,7 @@ health_data = {
 ---
 
 ## 📈 **Stage 3: Performance Analytics & Trend Analysis**
-**System**: `17-learning-systems.md` (Learning Systems) + `11-monitoring-systems.md` (Performance Monitoring)
+**System**: `11-monitoring-systems.md` (Performance Monitoring)
 
 ### What Is Performance Analytics?
 Marcus performs **deep analysis** on the agent's work patterns, productivity trends, skill development, and comparative performance to identify strengths, improvement areas, and optimization opportunities.
@@ -473,7 +473,7 @@ health_summary = {
 ---
 
 ## 🧠 **Stage 5: AI-Powered Agent Intelligence & Insights**
-**System**: `07-ai-intelligence-engine.md` (AI Engine) + `17-learning-systems.md` (Predictive Systems)
+**System**: `07-ai-intelligence-engine.md` (AI Engine)
 
 ### What Is Agent Intelligence Analysis?
 Marcus uses AI to **synthesize complex agent data** into actionable insights about optimization opportunities, future potential, team fit, assignment recommendations, and strategic development paths.

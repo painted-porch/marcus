@@ -432,7 +432,7 @@ if historical_patterns:
 ---
 
 ## ⚠️ **Stage 4: Risk Assessment & Complexity Analysis**
-**System**: `17-learning-systems.md` (Predictive Intelligence) + Risk Analysis Engine
+**System**: Risk Analysis Engine
 
 ### What Is Risk Assessment?
 Risk assessment provides **predictive intelligence** about potential challenges, blockers, and complications that could arise during task execution, along with preventive measures and mitigation strategies.

@@ -64,6 +64,10 @@ Kernel contract 2.2.3 is a wording-only PATCH: section 3.2 no longer lists the n
 Nothing ever constructed `MarcusAIEngine`; the server's engine is `AIAnalysisEngine` in `src/integrations/ai_analysis_engine.py`, which is untouched.
 `src/ai/types.py` keeps `AssignmentContext`, the one type still used, and `src/ai/__init__.py` stops re-exporting the deleted engines.
 The decomposer that turns a product description into tasks is `src/ai/advanced/prd/advanced_parser.py`, which is untouched; the deleted `prd_parser.py` was an older one nothing called.
+- The project-completion learning path, which never ran, is deleted with its tests (#948): `src/learning/` (the pattern learners), `src/quality/` (the project quality assessor and the board quality validator), the three methods of `src/monitoring/project_monitor.py` that were their only callers, and `src/core/types.py`, whose one class only they used; 3,601 lines in all.
+The learners and the assessor were reached only from `ProjectMonitor.start_monitoring`, a loop nothing starts, and from `trigger_project_completion_learning`, which nothing calls.
+`ProjectMonitor`, which is built only when the board is a Planka board, no longer loads a pattern file at construction; `get_project_state`, the part `refresh_project_state` uses, is unchanged.
+The page `docs/source/systems/intelligence/17-learning-systems.md` is deleted with it.
 The kernel contract does not change.
 
 ## [0.4.0] - 2026-12-06

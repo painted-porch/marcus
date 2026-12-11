@@ -33,9 +33,6 @@ Multi-tier cognitive memory (Working, Episodic, Semantic, Procedural) that enabl
 ### **[07 - AI Intelligence Engine](intelligence/07-ai-intelligence-engine.md)**
 Hybrid AI decision-making system combining multiple AI providers with context-aware prompt engineering.
 
-### **[17 - Learning Systems](intelligence/17-learning-systems.md)**
-Continuous learning from project outcomes, pattern recognition, and performance optimization.
-
 ### **[23 - Task Management Intelligence](intelligence/23-task-management-intelligence.md)**
 Intelligent task analysis, dependency inference, and automatic task breakdown.
 

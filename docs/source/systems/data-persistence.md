@@ -24,8 +24,6 @@ data/
 │
 ├── marcus_state.db          # SQLite alternative (SQLitePersistence)
 │
-├── learned_patterns.json    # Machine learning patterns
-│
 └── token_usage.json         # API token cost tracking
 ```
 
@@ -132,34 +130,7 @@ Tool called → AuditLogger.log_event() → Append to daily JSONL file
 - Persisted on shutdown
 - Critical for system continuity
 
-### 4. Learned Patterns (`data/learned_patterns.json`)
-
-**Source:** `src/learning/project_pattern_learner.py`
-
-**Purpose:** Stores patterns Marcus learns about project structures, dependencies, and successful strategies.
-
-**Format:**
-```json
-{
-  "patterns": [
-    {
-      "type": "dependency",
-      "pattern": "frontend_needs_api",
-      "confidence": 0.95,
-      "examples": 47,
-      "last_seen": "2025-08-31T10:00:00"
-    }
-  ]
-}
-```
-
-**Lifecycle:**
-- Loaded on startup
-- Updated when patterns detected
-- Grows over time
-- Should be pruned periodically
-
-### 5. Token Usage (`data/token_usage.json`)
+### 4. Token Usage (`data/token_usage.json`)
 
 **Source:** `src/cost_tracking/token_tracker.py`
 

@@ -500,7 +500,7 @@ Marcus starts monitoring this lease:
 ---
 
 ## 🧠 **Stage 7: Memory Integration & Predictive Analysis**
-**System**: `01-memory-system.md` (Multi-Tier Memory) + `17-learning-systems.md` (Learning Systems)
+**System**: `01-memory-system.md` (Multi-Tier Memory)
 
 ### What Is Memory Integration?
 Marcus uses its **four-tier memory system** to learn from every task assignment and provide predictions about how this assignment will go.

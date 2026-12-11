@@ -21,7 +21,6 @@ Subpackages
    src.detection
    src.integrations
    src.intelligence
-   src.learning
    src.logging
    src.marcus_mcp
    src.modes
