@@ -258,6 +258,33 @@ class Context:
             raise CannotRun(f"{what} not found at {path}")
         return path
 
+    def needs(self, python: Path, module: str, remedy: str) -> None:
+        """Check that an interpreter can import what a rehearsal runs with.
+
+        Parameters
+        ----------
+        python : Path
+            The interpreter.
+        module : str
+            The module the rehearsal imports.
+        remedy : str
+            How to install it, for the message.
+
+        Raises
+        ------
+        CannotRun
+            When the module cannot be imported.
+        """
+        with tempfile.TemporaryDirectory(prefix="rehearse-probe-") as empty:
+            done = self.runner(
+                [str(python), "-c", f"import {module}"],
+                Path(empty),
+                clean_environment(self.environ, {}),
+                60,
+            )
+        if done.code != 0:
+            raise CannotRun(f"{python} has no {module}; {remedy}")
+
     def extension_python(self, name: str = "python") -> Path:
         """Return an extension's interpreter, proven to hold no kernel code.
 
@@ -473,6 +500,7 @@ def _newest_verdict(folder: Path) -> Path:
 
 def _plan_toolkit(ctx: Context) -> List[Step]:
     python = ctx.file("python", "interpreter with marcus-toolkit")
+    ctx.needs(python, "marcus_toolkit", "pip install marcus-toolkit")
     return [
         Step(
             [
@@ -626,6 +654,12 @@ def _plan_wargame(ctx: Context) -> List[Step]:
     repo = ctx.folder("repo", "the war game's repository")
     # The war game starts the kernel under the interpreter it runs in, so it
     # runs under the kernel's, which must also carry the toolkit it pins.
+    ctx.needs(
+        ctx.kernel_python,
+        "marcus_toolkit",
+        "the war game starts the kernel under the interpreter it runs in, so "
+        f"install its requirements there: pip install -r {repo}/requirements.txt",
+    )
     return [
         Step(
             [
@@ -648,6 +682,15 @@ def _judge_wargame(ctx: Context, output: str) -> Verdict:
 
 def _plan_termite(ctx: Context) -> List[Step]:
     repo = ctx.folder("repo", "termite mound's repository")
+    # Its rehearsal is its integration tests, which start the kernel under
+    # the interpreter that runs them.
+    for module in ("pytest", "marcus_toolkit"):
+        ctx.needs(
+            ctx.kernel_python,
+            module,
+            "termite mound's tests start the kernel under the interpreter that "
+            "runs them, so install it there: pip install pytest marcus-toolkit",
+        )
     return [
         Step(
             [

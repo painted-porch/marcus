@@ -35,8 +35,10 @@ Record each result, with its exact output, under `~/marcus-experiments/release-<
    A row that says `FAIL` or `NOT RUN` fails this line; nothing is skipped silently.
    `--list` prints where it looks for each extension's repository and data, and `--set NAME=VALUE` points it elsewhere.
 
-   The interpreter that serves the kernel holds the kernel's dependencies and no kernel code: a fresh virtual environment with `pip install -r requirements.txt`, plus the toolkit version the war game pins, because the war game starts the kernel under the interpreter it runs in.
-   The tool refuses any other interpreter.
+   The interpreter that serves the kernel holds the kernel's dependencies and no kernel code.
+   Make it in a fresh virtual environment: `pip install -r requirements.txt`, then `pip install -r ~/dev/no-hand-on-the-table/requirements.txt`.
+   The second command is there because the war game and termite mound start the kernel under the interpreter they themselves run in: it brings the toolkit version the war game pins, and pytest, which termite mound's rehearsal is run with.
+   The tool refuses an interpreter that holds kernel code, and reports `NOT RUN` for a rehearsal whose interpreter lacks what it needs.
    An environment with the kernel installed in editable mode (`pip install -e`) loads any module the candidate deleted from the folder it was installed from, so a rehearsal passes on code the candidate no longer has.
    The v0.4.0 rehearsals ran in such an environment; that did no harm only because that release deleted nothing.
 

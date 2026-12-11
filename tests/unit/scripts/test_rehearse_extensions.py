@@ -403,6 +403,35 @@ class TestRehearse:
         script = str(citation_repo / "scripts" / "rehearsal.sh")
         assert any(line.startswith(script) for line in runner.lines())
 
+    def test_termite_without_pytest_in_the_kernel_python_is_not_run(
+        self, options: Callable[..., "tool.Options"], tmp_path: Path
+    ) -> None:
+        """Termite's rehearsal is its tests, run under the kernel's interpreter."""
+        (tmp_path / "termite-mound").mkdir()
+        runner = FakeRunner({"import pytest": (1, "No module named 'pytest'\n")})
+        chosen = options(
+            only="termite", overrides={"termite.repo": str(tmp_path / "termite-mound")}
+        )
+        outcome = tool.rehearse(chosen, runner, {})[0]
+        assert (outcome.status, "pytest" in outcome.detail) == ("NOT RUN", True)
+
+    def test_wargame_without_the_toolkit_in_the_kernel_python_is_not_run(
+        self, options: Callable[..., "tool.Options"], tmp_path: Path
+    ) -> None:
+        """The war game starts the kernel under the interpreter it runs in."""
+        (tmp_path / "wargame").mkdir()
+        runner = FakeRunner(
+            {"import marcus_toolkit": (1, "No module named 'marcus_toolkit'\n")}
+        )
+        chosen = options(
+            only="wargame", overrides={"wargame.repo": str(tmp_path / "wargame")}
+        )
+        outcome = tool.rehearse(chosen, runner, {})[0]
+        assert (outcome.status, "requirements.txt" in outcome.detail) == (
+            "NOT RUN",
+            True,
+        )
+
     def test_failed_script_reports_its_own_verdict(
         self, options: Callable[..., "tool.Options"]
     ) -> None:

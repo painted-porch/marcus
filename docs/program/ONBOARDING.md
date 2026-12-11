@@ -155,7 +155,9 @@ It rehearses a commit, so commit first; it refuses a worktree with uncommitted c
 `--only toolkit,citation,system-of-record` runs the three CI runs, `--list` shows where it looks for each extension, and `--set NAME=VALUE` points it elsewhere.
 
 The interpreter you pass must hold the kernel's dependencies and no kernel code, and the tool refuses one that does not.
-Make it once: a fresh virtual environment, `pip install -r requirements.txt`, then `pip install marcus-toolkit==<the version the war game pins>`.
+Make it once: a fresh virtual environment, `pip install -r requirements.txt`, then `pip install -r ~/dev/no-hand-on-the-table/requirements.txt`.
+The second command is there because the war game and termite mound start the kernel under the interpreter they themselves run in: it brings the toolkit version the war game pins, and pytest, which termite mound's rehearsal is run with.
+The three rehearsals CI runs need only the first command.
 An environment where Marcus is installed in editable mode will not do: it loads any module your branch deleted from the folder Marcus was installed from, and the rehearsal passes on code your branch no longer has.
 
 ## 9. Traps that have cost real time
@@ -167,6 +169,7 @@ An environment where Marcus is installed in editable mode will not do: it loads 
 | zsh does not split `$VAR` into words | use arrays, or quote and split explicitly |
 | `pgrep -f` matches its own shell | kill the Python process, not its wrapper |
 | A pull request in a merge conflict gets no CI runs | "no checks reported" is not green |
+| `pip install -r requirements.txt` fails building `cryptography` on an Apple silicon Mac | the Python that made the virtual environment is an Intel build (`python -c "import platform; print(platform.machine())"` prints `x86_64`), and recent `cryptography` releases ship no Intel macOS wheel, so pip tries to compile it. Make the environment from a native Python, one that prints `arm64` |
 | Your branch deletes a module, and tests that still import it pass on your machine | the Python environment has Marcus installed in editable mode from another checkout, which serves the missing module from there. Run the tests and the rehearsals under an interpreter that holds the kernel's dependencies and no kernel code; `scripts/rehearse_extensions.py` refuses any other |
 | The shared root `~/dev/marcus` may be behind `develop` | read code from your worktree at `origin/develop` |
 | A test passes on your machine and fails in CI | your machine has an untracked `config_marcus.json` and AI keys that CI does not. Prove a test the way CI runs it: from a fresh worktree, with no `config_marcus.json` and every AI key unset, and quote pytest's pass/fail summary line (#1017) |
