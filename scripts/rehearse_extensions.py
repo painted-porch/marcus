@@ -172,6 +172,15 @@ class Step:
     timeout: int = 900
 
 
+def _absolute(text: str) -> Path:
+    """Make a path absolute without following links.
+
+    An interpreter inside a virtual environment is a link to the base
+    interpreter; following it would lose the environment.
+    """
+    return Path(os.path.abspath(Path(text).expanduser()))
+
+
 @dataclass(frozen=True)
 class Context:
     """Everything one rehearsal is given.
@@ -219,7 +228,7 @@ class Context:
         CannotRun
             When it does not exist.
         """
-        path = Path(self.settings[name]).expanduser()
+        path = _absolute(self.settings[name])
         if not path.is_dir():
             raise CannotRun(f"{what} not found at {path}")
         return path
@@ -244,7 +253,7 @@ class Context:
         CannotRun
             When it does not exist.
         """
-        path = Path(self.settings[name]).expanduser()
+        path = _absolute(self.settings[name])
         if not path.is_file():
             raise CannotRun(f"{what} not found at {path}")
         return path
@@ -900,6 +909,11 @@ def kernel_code_visible(
     -------
     str
         The folder, or an empty string when it can load no kernel code.
+
+    Raises
+    ------
+    CannotRun
+        When the interpreter cannot be run at all.
     """
     with tempfile.TemporaryDirectory(prefix="rehearse-probe-") as empty:
         done = runner(
@@ -909,7 +923,7 @@ def kernel_code_visible(
             60,
         )
     if done.code != 0:
-        raise UsageError(f"{python} could not be run: {done.output.strip()[-300:]}")
+        raise CannotRun(f"{python} could not be run: {done.output.strip()[-300:]}")
     return done.output.strip()
 
 
@@ -1033,8 +1047,9 @@ def rehearse(
     ------
     UsageError
         When the checkout has uncommitted changes, when the kernel's
-        interpreter can load kernel code from outside the checkout, or when a
-        rehearsal or setting name is unknown.
+        interpreter cannot be run or can load kernel code from outside the
+        checkout, when the records folder holds an earlier run's checkouts,
+        or when a rehearsal name is unknown.
     """
     chosen = select(options.only, options.skip)
     sha = _git(
@@ -1053,7 +1068,10 @@ def rehearse(
             "the checkout has uncommitted changes, which a rehearsal of the "
             f"commit would not test:\n{dirty}"
         )
-    seen = kernel_code_visible(options.kernel_python, runner, environ)
+    try:
+        seen = kernel_code_visible(options.kernel_python, runner, environ)
+    except CannotRun as reason:
+        raise UsageError(str(reason)) from reason
     if seen:
         raise UsageError(
             f"{options.kernel_python} can load kernel code from {seen}. A module "
@@ -1061,6 +1079,12 @@ def rehearse(
             "would pass without it. Use an interpreter that holds the kernel's "
             "dependencies and no kernel code (pip install -r requirements.txt "
             "in a fresh virtual environment)."
+        )
+    checkouts = options.out / "checkouts"
+    if checkouts.is_dir() and any(checkouts.iterdir()):
+        raise UsageError(
+            f"{checkouts} still holds checkouts from an earlier run; "
+            "pass a new folder to --out"
         )
     options.out.mkdir(parents=True, exist_ok=True)
     return [_run_one(rehearsal, options, sha, runner, environ) for rehearsal in chosen]
@@ -1112,12 +1136,44 @@ def render_results(sha: str, kernel_python: Path, outcomes: Sequence[Outcome]) -
         "| --- | --- | --- |",
     ]
     lines += [
-        f"| {outcome.title} | {outcome.status} | {outcome.detail} |"
+        "| {} | {} | {} |".format(
+            outcome.title, outcome.status, outcome.detail.replace("|", "\\|")
+        )
         for outcome in outcomes
     ]
     passed = sum(outcome.status == "PASS" for outcome in outcomes)
     lines += ["", f"{passed} of {len(outcomes)} passed.", ""]
     return "\n".join(lines)
+
+
+def failure_tail(outcome: Outcome, lines: int = 40) -> str:
+    """Return the end of a rehearsal's output when it did not pass.
+
+    Parameters
+    ----------
+    outcome : Outcome
+        One row of the result.
+    lines : int
+        How many of its last lines to return.
+
+    Returns
+    -------
+    str
+        The last lines of its recorded output, or an empty string when it
+        passed or recorded none.
+    """
+    recorded = Path(outcome.record) / "output.txt"
+    if outcome.status == "PASS" or not recorded.is_file():
+        return ""
+    return "\n".join(recorded.read_text(errors="replace").splitlines()[-lines:])
+
+
+def _stop_group(process: "subprocess.Popen[str]", how: int) -> None:
+    """Signal a command and every process it started."""
+    try:
+        os.killpg(process.pid, how)
+    except ProcessLookupError:
+        pass
 
 
 def run_process(
@@ -1161,19 +1217,18 @@ def run_process(
     except subprocess.TimeoutExpired:
         # A rehearsal starts a kernel server; stopping only the script would
         # leave that server holding its port.
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        _stop_group(process, signal.SIGTERM)
         try:
             output, _ = process.communicate(timeout=20)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _stop_group(process, signal.SIGKILL)
             output, _ = process.communicate()
         return Completed(124, output)
+    except KeyboardInterrupt:
+        # The command runs in its own session, so the terminal's interrupt
+        # does not reach it; pass it on before leaving.
+        _stop_group(process, signal.SIGTERM)
+        raise
 
 
 def _list_rehearsals() -> str:
@@ -1249,7 +1304,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         options = Options(
             checkout=checkout,
             ref=args.ref,
-            kernel_python=Path(args.kernel_python).expanduser().absolute(),
+            kernel_python=_absolute(args.kernel_python),
             out=out,
             only=args.only,
             skip=args.skip,
@@ -1279,6 +1334,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
     )
     print(results)
+    for outcome in outcomes:
+        tail = failure_tail(outcome)
+        if tail:
+            print(f"--- {outcome.title}: the end of {outcome.record}/output.txt")
+            print(tail)
     return exit_code(outcomes)
 
 

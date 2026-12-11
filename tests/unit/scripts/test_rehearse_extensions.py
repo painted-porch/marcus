@@ -9,6 +9,7 @@ extension does.
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -48,6 +49,8 @@ class FakeRunner:
         holds none.
     dirty : str
         What ``git status --porcelain`` prints.
+    broken : Sequence[str]
+        Interpreters whose probe cannot run at all.
     """
 
     def __init__(
@@ -55,10 +58,12 @@ class FakeRunner:
         replies: Optional[Mapping[str, Tuple[int, str]]] = None,
         kernel_code_at: Optional[Mapping[str, str]] = None,
         dirty: str = "",
+        broken: Sequence[str] = (),
     ) -> None:
         self.replies = dict(replies or {})
         self.kernel_code_at = dict(kernel_code_at or {})
         self.dirty = dirty
+        self.broken = list(broken)
         self.calls: List[List[str]] = []
         self.environments: List[Dict[str, str]] = []
 
@@ -78,6 +83,8 @@ class FakeRunner:
             return tool.Completed(0, "")
         if "worktree" in argv:
             return tool.Completed(0, "")
+        if tool.KERNEL_CODE_PROBE in argv and argv[0] in self.broken:
+            return tool.Completed(127, "could not start\n")
         if tool.KERNEL_CODE_PROBE in argv:
             return tool.Completed(0, self.kernel_code_at.get(argv[0], "") + "\n")
         for needle, (code, output) in self.replies.items():
@@ -363,6 +370,39 @@ class TestRehearse:
         outcome = tool.rehearse(options(), shell, {})[0]
         assert (outcome.status, "kernel code" in outcome.detail) == ("NOT RUN", True)
 
+    def test_extension_python_that_cannot_run_is_not_run(
+        self, options: Callable[..., "tool.Options"], citation_repo: Path
+    ) -> None:
+        """One broken interpreter stops its own rehearsal, not the whole run."""
+        ext_python = str(citation_repo / ".venv" / "bin" / "python")
+        outcome = tool.rehearse(options(), FakeRunner(broken=[ext_python]), {})[0]
+        assert outcome.status == "NOT RUN"
+
+    def test_kernel_python_that_cannot_run_is_refused(
+        self, options: Callable[..., "tool.Options"], interpreter: Path
+    ) -> None:
+        """Nothing can be rehearsed without an interpreter to serve the kernel."""
+        with pytest.raises(tool.UsageError, match="could not be run"):
+            tool.rehearse(options(), FakeRunner(broken=[str(interpreter)]), {})
+
+    def test_records_folder_holding_old_checkouts_is_refused(
+        self, options: Callable[..., "tool.Options"], tmp_path: Path
+    ) -> None:
+        """A second run into the same folder would collide with the first's copies."""
+        (tmp_path / "out" / "checkouts" / "citation").mkdir(parents=True)
+        with pytest.raises(tool.UsageError, match="--out"):
+            tool.rehearse(options(), FakeRunner(), {})
+
+    def test_relative_repository_is_made_absolute(
+        self, options: Callable[..., "tool.Options"], citation_repo: Path
+    ) -> None:
+        """Each command runs in its own directory, so a relative path would break."""
+        runner = FakeRunner({"rehearsal.sh": (0, PASS_LINE + "\n")})
+        relative = {"citation.repo": os.path.relpath(citation_repo)}
+        tool.rehearse(options(overrides=relative), runner, {})
+        script = str(citation_repo / "scripts" / "rehearsal.sh")
+        assert any(line.startswith(script) for line in runner.lines())
+
     def test_failed_script_reports_its_own_verdict(
         self, options: Callable[..., "tool.Options"]
     ) -> None:
@@ -393,6 +433,31 @@ class TestReport:
     def test_exit_code_is_one_when_nothing_ran(self) -> None:
         """An empty run proves nothing."""
         assert tool.exit_code([]) == 1
+
+    def test_results_keep_a_pipe_in_a_detail_inside_its_cell(self) -> None:
+        """A ``|`` in a detail must not split the table row."""
+        outcomes = [tool.Outcome("citation", "Citation verifier", "FAIL", "a|b", "")]
+        text = tool.render_results(SHA, Path("/k/python"), outcomes)
+        assert "| Citation verifier | FAIL | a\\|b |" in text
+
+    def test_failure_tail_shows_the_end_of_the_output(self, tmp_path: Path) -> None:
+        """A failed row's last lines are printed, so CI's log explains it."""
+        (tmp_path / "output.txt").write_text("\n".join(f"line {n}" for n in range(100)))
+        outcome = tool.Outcome(
+            "citation", "Citation verifier", "FAIL", "", str(tmp_path)
+        )
+        assert tool.failure_tail(outcome, lines=3).splitlines()[-3:] == [
+            "line 97",
+            "line 98",
+            "line 99",
+        ]
+
+    def test_failure_tail_is_empty_for_a_pass(self, tmp_path: Path) -> None:
+        """Only rows that did not pass are explained."""
+        outcome = tool.Outcome(
+            "citation", "Citation verifier", "PASS", "", str(tmp_path)
+        )
+        assert tool.failure_tail(outcome) == ""
 
     def test_results_name_every_rehearsal_and_the_commit(self) -> None:
         """The record says what was tested and how each rehearsal ended."""
