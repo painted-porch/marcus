@@ -48,7 +48,7 @@ The only console script is `marcus = src.marcus_mcp.server:cli_main`, the `marcu
 Agents are unaffected: the tools an agent may call are still set by `ROLE_TOOLS["agent"]` and the tool groups.
 - The task-redundancy command and the analysis modules only it used are deleted with their tests (#948): `src/cli/analyze_task_redundancy.py`, `src/analysis/ai_engine.py`, `src/analysis/analyzers/`, `src/analysis/helpers/` and `src/analysis/storage/`, 2,816 lines in all.
 Nothing imported the command or ran it; the server, the `marcus` launcher and Cato use only `src/analysis/aggregator.py` and `src/analysis/query_api.py`, which stay.
-`src/cost_tracking/operations.py` loses the eight cost labels that only this code could produce (`analyze_task_redundancy` and the seven `post_analysis*` keys).
+`src/cost_tracking/operations.py` loses eight cost labels nothing else produces: the seven `post_analysis*` keys this code emitted, and `analyze_task_redundancy`, which nothing emitted.
 The kernel contract does not change.
 
 ## [0.4.0] - 2026-12-06
