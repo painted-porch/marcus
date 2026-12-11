@@ -11052,8 +11052,9 @@ def apply_board_wide_gates(
     # visited them. That scan stopped at the first in-progress task that
     # blocks the candidate, and the hold reason names it; the first blocker
     # overall is the earliest of these per-label, per-phase firsts, so the
-    # same task is named. Feature labels exclude system labels, so
-    # "pre-fork" and similar internal tags create no false feature.
+    # same task is named. A candidate is looked up below by its feature
+    # labels only, which exclude system labels, so "pre-fork" and similar
+    # internal tags create no false feature.
     in_progress_by_label: Dict[str, Dict[Any, Tuple[int, Task]]] = {}
     feature_phases: Optional[_FeaturePhases] = None
     if available_tasks:
@@ -11064,7 +11065,7 @@ def apply_board_wide_gates(
             ip_phase = _phase_of(ip_task)
             if not ip_task.labels:
                 continue
-            for label in set(ip_task.labels) - _SYSTEM_LABELS:
+            for label in set(ip_task.labels):
                 in_progress_by_label.setdefault(label, {}).setdefault(
                     ip_phase, (order, ip_task)
                 )

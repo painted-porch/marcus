@@ -53,6 +53,11 @@ Which card is handed out is unchanged.
 The card search wrote an INFO line for every card that was waiting on another card, on every pull: 1,001 lines and about 95,000 characters per pull on a 1,000-card board, 19 of the 27 ms the search took there, repeated each time an idle agent asked again.
 It now writes one line per pull, beginning `Card search for <agent>:`, with how many cards can be offered, how many were passed over for each reason, and the names of the first three waiting cards.
 The per-card lines, and the line for a card whose declared file is locked, are still written at DEBUG.
+- The phase gate reads the board once, not once per candidate card (#1094, part 7 of #1026).
+On a project that declares phase order, the gate scanned every card on the board for each card it judged, to find what the card's feature had finished and whether an earlier phase existed in it, and every in-progress card as well; it runs twice per pull.
+The board is now grouped by feature label once per call, and each card's questions are answered from that record.
+On a 999-card board of three-card features, one pull's search took 503 ms and now takes 17 ms; at 201 cards, 24 ms and now 3.6 ms.
+The cards the gate lets through, and the hold reason it records, are the same: 3,000 random boards gave identical output before and after.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.
