@@ -167,20 +167,6 @@ src/ai/
 - Token tracking and cost monitoring
 - Fallback strategies for API failures
 
-### 2.5 **Workflow** (`src/workflow/`)
-
-Coordinates multi-step processes and task execution.
-
-```
-src/workflow/
-└── project_workflow.py ............ Complete project workflow orchestration
-```
-
-**Workflow Features:**
-- Auto-assignment loops
-- Continuous monitoring
-- Event-driven status updates
-
 ### 2.6 **MCP Server & Tools** (`src/marcus_mcp/`)
 
 The public API exposed to AI agents via Model Context Protocol.

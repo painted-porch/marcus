@@ -24,7 +24,7 @@ Exposes 30+ tools via Model Context Protocol:
 **Key Classes:** `MarcusServer`, Tool handlers
 
 ### Layer 2: Application/Orchestration
-**Location:** `src/workflow/`, `src/modes/`
+**Location:** `src/modes/`
 
 Coordinates multi-step processes:
 - Project creation and lifecycle management
