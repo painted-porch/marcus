@@ -536,6 +536,25 @@ class SQLitePersistence(PersistenceBackend):
                     key DESC
                 )
             """)
+            # Issue #1028: every agent reads the marks on ONE subject on
+            # every turn. With only the index above, that read seeks to the
+            # project's marks and then tests every one of them for the
+            # subject, so it slows with each mark left anywhere on the
+            # board. Subject sits after kind and before the order columns,
+            # so the one-subject read is an equality seek on all four and
+            # still comes back newest first without a sort. The expressions
+            # match ``_where_sql`` exactly, which an expression index needs.
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_persistence_project_kind_subject
+                ON persistence(
+                    collection,
+                    json_extract(data, '$.project_id'),
+                    COALESCE(json_extract(data, '$.kind'), 'decision'),
+                    json_extract(data, '$.subject'),
+                    stored_at DESC,
+                    key DESC
+                )
+            """)
             conn.commit()
 
     async def store(self, collection: str, key: str, data: Dict[str, Any]) -> None:

@@ -134,3 +134,36 @@ async def test_kind_filter_still_matches_rows_with_no_kind_field(
 
     keys = {r["_key"] for r in results}
     assert keys == {"legacy-row", "decision-row"}
+
+
+def test_schema_creates_an_index_covering_project_kind_and_subject(
+    sqlite_backend: SQLitePersistence,
+) -> None:
+    """A database gains the subject index on open, with no migration step."""
+    with sqlite3.connect(sqlite_backend.db_path) as conn:
+        indexes = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+    assert "idx_persistence_project_kind_subject" in indexes
+
+
+def test_query_plan_seeks_on_project_kind_and_subject_without_a_sort(
+    sqlite_backend: SQLitePersistence,
+) -> None:
+    """The one-subject read of the marks is an index seek, newest first.
+
+    Issue #1028: every agent reads one subject's marks on every turn. The
+    plan for the real query must constrain collection, project, kind and
+    subject by equality (four ``=?``) and need no temp b-tree for the
+    order, or the read grows with every mark on the board again.
+    """
+    plan_text = _explain(
+        sqlite_backend,
+        {"project_id": "proj-1", "kind": ["assessment"], "subject": ["col.1"]},
+        ("decisions",),
+    )
+    assert plan_text.count("=?") == 4, plan_text
+    assert "B-TREE" not in plan_text, plan_text

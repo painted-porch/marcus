@@ -17,6 +17,11 @@ An extension of 100 agents that each read the marks every few seconds had stalle
 Every caller already set it; the store no longer depends on that.
 - `list_project_history_files` lists the projects stamped on stored rows, read from the store.
 It used to read every conversation log twice per project, and left out a project whose rows named no task, such as one holding only project-level marks.
+- A read of the marks on one subject no longer loads every mark the project has received (#1028).
+The subject goes into the storage query beside the project and the kind, with an index (`idx_persistence_project_kind_subject`) that makes the read a seek, newest first.
+Measured with one agent and a 5,000-line log: with 1,000 marks over 80 subjects a one-subject read took 11.7 ms and now takes 5.5 ms; with 4,000 marks, 28.9 ms and now 6.5 ms.
+A read still returns every mark on the subject it asks for, so it grows with that one subject's own history.
+The index is created the first time an existing database is opened, which takes a moment on a large one.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.

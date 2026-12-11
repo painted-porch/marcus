@@ -684,18 +684,13 @@ class ProjectHistoryPersistence:
         limit: int = 10000,
         offset: int = 0,
         kind: Optional[str] = None,
+        subject: Optional[str] = None,
     ) -> list[Decision]:
         """
         Load decisions for a project from SQLite with pagination.
 
-        A row belongs to the project when its ``task_id`` is one of the
-        project's tasks (derived from conversation logs) OR its
-        ``project_id`` matches. The second clause is what makes a
-        project-level opinion (``task_id`` None, deliberation layer B2)
-        reachable: no task-id filter can match it, so ``project_id`` is
-        load-bearing for it. Conversation logs remain the source for the
-        task-scoped mapping, so rows written before ``project_id`` was
-        stamped still load.
+        A row belongs to the project it is stamped with (``project_id``),
+        whether it names a task or is a project-level opinion with none.
 
         Parameters
         ----------
@@ -715,6 +710,11 @@ class ProjectHistoryPersistence:
             older (#881). ``"decision"`` also matches a row with no
             ``kind`` at all, because :meth:`Decision.from_dict` loads
             those as decisions. None loads every kind, as before.
+        subject : Optional[str], optional
+            Keep only rows on this subject, already normalised. Pushed into
+            the query like ``kind``, so a read of one subject's marks is cut
+            from that subject's rows and does not load every mark the
+            project has received (issue #1028). None loads every subject.
 
         Returns
         -------
@@ -732,6 +732,8 @@ class ProjectHistoryPersistence:
                     # field too, or it would hide exactly the rows an
                     # unfiltered read calls decisions.
                     where = {"kind": [kind, None] if kind == "decision" else [kind]}
+                if subject is not None:
+                    where = {**(where or {}), "subject": [subject]}
                 paginated_decisions = await self._load_project_rows(
                     "decisions", project_id, limit, offset, where=where
                 )
