@@ -21,7 +21,7 @@ import time
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from src.core.ai_powered_task_assignment import find_optimal_task_for_agent_ai_powered
 from src.core.kanban_project_scope import bound_project_id
@@ -10786,6 +10786,98 @@ async def find_optimal_task_for_agent(agent_id: str, state: Any) -> Optional[Tas
     )
 
 
+class _FeaturePhases:
+    """What the cards of each feature have reached, for the phase gate.
+
+    The phase gate asks two questions of every card it could offer: which
+    phases of this card's feature have a finished card, and whether a given
+    phase exists in the feature at all. A feature is the set of cards that
+    share a label. Each question was answered by scanning the whole board,
+    so the gate did work that grew with the square of the board, twice per
+    pull (issue #1094). This reads the board once, groups its cards by
+    label, and works out each label's answer the first time it is asked.
+
+    Parameters
+    ----------
+    scoped_tasks : List[Task]
+        Every task in the project.
+    phase_of : Callable[[Task], Any]
+        Returns a task's ``TaskPhase``. Called at most once per task and
+        label, and only for labels a question names.
+    system_labels : frozenset[str]
+        Labels that never identify a feature.
+    """
+
+    def __init__(
+        self,
+        scoped_tasks: List[Task],
+        phase_of: Callable[[Task], Any],
+        system_labels: "frozenset[str]",
+    ) -> None:
+        self._phase_of = phase_of
+        self._tasks_by_label: Dict[str, List[Task]] = {}
+        for task in scoped_tasks:
+            if not task.labels:
+                continue
+            for label in set(task.labels) - system_labels:
+                self._tasks_by_label.setdefault(label, []).append(task)
+        # label -> (every phase present, status -> phases with that status)
+        self._reached: Dict[str, Tuple[Set[Any], Dict[TaskStatus, Set[Any]]]] = {}
+
+    def _label(self, label: str) -> Tuple[Set[Any], Dict[TaskStatus, Set[Any]]]:
+        """Return one label's phases, working them out on the first call."""
+        reached = self._reached.get(label)
+        if reached is None:
+            present: Set[Any] = set()
+            by_status: Dict[TaskStatus, Set[Any]] = {}
+            for task in self._tasks_by_label.get(label, ()):
+                phase = self._phase_of(task)
+                present.add(phase)
+                by_status.setdefault(task.status, set()).add(phase)
+            reached = self._reached[label] = (present, by_status)
+        return reached
+
+    def finished(self, labels: Set[str], statuses: Set[TaskStatus]) -> Set[Any]:
+        """Return the phases that have a card in one of ``statuses``.
+
+        Parameters
+        ----------
+        labels : Set[str]
+            The feature labels of the card being judged.
+        statuses : Set[TaskStatus]
+            The statuses that count as finished for that card.
+
+        Returns
+        -------
+        Set[Any]
+            Every ``TaskPhase`` some card sharing one of ``labels`` has, among
+            cards whose status is in ``statuses``.
+        """
+        phases: Set[Any] = set()
+        for label in labels:
+            by_status = self._label(label)[1]
+            for status in statuses:
+                phases |= by_status.get(status, set())
+        return phases
+
+    def exists(self, labels: Set[str], phase: Any) -> bool:
+        """Return whether any card sharing one of ``labels`` is of ``phase``.
+
+        Parameters
+        ----------
+        labels : Set[str]
+            The feature labels of the card being judged.
+        phase : Any
+            The ``TaskPhase`` asked about.
+
+        Returns
+        -------
+        bool
+            True when the feature has a card of that phase, in any status.
+        """
+        return any(phase in self._label(label)[0] for label in labels)
+
+
 def apply_board_wide_gates(
     available_tasks: List[Task],
     scoped_tasks: List[Task],
@@ -10945,64 +11037,91 @@ def apply_board_wide_gates(
             state._task_type_cache = classify_cache
         except Exception:
             pass
+
+    def _phase_of(card: Task) -> Any:
+        return phase_enforcer._get_task_phase(
+            _classify_task_cached(card, classifier, classify_cache)
+        )
+
+    # Every question the loop below asks about the rest of the board is
+    # answered from two records built here in one pass each, so the gate's
+    # work grows with the board and not with its square (issue #1094).
+    #
+    # ``in_progress_by_label`` holds, for each feature label and phase, the
+    # first in-progress task of that phase in the order the scan it replaces
+    # visited them. That scan stopped at the first in-progress task that
+    # blocks the candidate, and the hold reason names it; the first blocker
+    # overall is the earliest of these per-label, per-phase firsts, so the
+    # same task is named. A candidate is looked up below by its feature
+    # labels only, which exclude system labels, so "pre-fork" and similar
+    # internal tags create no false feature.
+    in_progress_by_label: Dict[str, Dict[Any, Tuple[int, Task]]] = {}
+    feature_phases: Optional[_FeaturePhases] = None
+    if available_tasks:
+        for order, ip_task_id in enumerate(in_progress_task_ids):
+            ip_task = tasks_by_id.get(ip_task_id)
+            if not ip_task:
+                continue
+            ip_phase = _phase_of(ip_task)
+            if not ip_task.labels:
+                continue
+            for label in set(ip_task.labels):
+                in_progress_by_label.setdefault(label, {}).setdefault(
+                    ip_phase, (order, ip_task)
+                )
+        feature_phases = _FeaturePhases(scoped_tasks, _phase_of, _SYSTEM_LABELS)
+
     phase_eligible_tasks = []
     for task in available_tasks:
-        task_type = _classify_task_cached(task, classifier, classify_cache)
-        task_phase = phase_enforcer._get_task_phase(task_type)
+        task_phase = _phase_of(task)
+        task_feature_labels: Set[str] = (
+            set(task.labels) - _SYSTEM_LABELS if task.labels else set()
+        )
 
         # Check if this phase is allowed given current in-progress tasks
         phase_allowed = True
 
-        # First check against in-progress tasks
-        for ip_task_id in in_progress_task_ids:
-            ip_task = tasks_by_id.get(ip_task_id)
-            if ip_task:
-                ip_type = _classify_task_cached(ip_task, classifier, classify_cache)
-                ip_phase = phase_enforcer._get_task_phase(ip_type)
-
-                # Check if tasks share the same FEATURE (by labels).
-                # Exclude system labels so "pre-fork" and similar internal
-                # tags do not create false feature groupings.
-                if task.labels and ip_task.labels:
-                    task_feature_labels = set(task.labels) - _SYSTEM_LABELS
-                    ip_feature_labels = set(ip_task.labels) - _SYSTEM_LABELS
-                    shared_labels = task_feature_labels & ip_feature_labels
-                    if shared_labels:
-                        # Same feature - check phase order
-                        if phase_enforcer._should_depend_on_phase(task_phase, ip_phase):
-                            # This task's phase should wait for
-                            # in-progress phase
-                            phase_allowed = False
-                            _hold_reason = (
-                                f"Task '{task.name}' ({task_phase.value}) "
-                                f"blocked by in-progress task "
-                                f"'{ip_task.name}' ({ip_phase.value}) in "
-                                "same feature"
-                            )
-                            # Issue #852: this used to be DEBUG-only, so
-                            # the only server-side trace of a phase hold
-                            # was the INFO-level count further down
-                            # ("Phase enforcement filtered tasks: N ->
-                            # M eligible") with no per-task reason next
-                            # to it. INFO here names the task, the
-                            # phase and the in-progress task it waits
-                            # for, matching the required-phase branch
-                            # below.
-                            logger.info(_hold_reason)
-                            try:
-                                state._last_phase_hold_by_project[project_id] = {
-                                    "task_name": task.name,
-                                    "task_phase": task_phase.value,
-                                    "reason": _hold_reason,
-                                }
-                            except Exception:
-                                pass
-                            break
+        # First check against in-progress tasks of the same FEATURE (by
+        # labels): the earliest one whose phase this task's phase must
+        # wait for.
+        blocker: Optional[Tuple[int, Task, Any]] = None
+        for label in task_feature_labels:
+            for ip_phase, (order, ip_task) in in_progress_by_label.get(
+                label, {}
+            ).items():
+                if phase_enforcer._should_depend_on_phase(task_phase, ip_phase) and (
+                    blocker is None or order < blocker[0]
+                ):
+                    blocker = (order, ip_task, ip_phase)
+        if blocker is not None:
+            _, ip_task, ip_phase = blocker
+            # This task's phase should wait for in-progress phase
+            phase_allowed = False
+            _hold_reason = (
+                f"Task '{task.name}' ({task_phase.value}) "
+                f"blocked by in-progress task "
+                f"'{ip_task.name}' ({ip_phase.value}) in "
+                "same feature"
+            )
+            # Issue #852: this used to be DEBUG-only, so the only
+            # server-side trace of a phase hold was the INFO-level count
+            # further down ("Phase enforcement filtered tasks: N -> M
+            # eligible") with no per-task reason next to it. INFO here
+            # names the task, the phase and the in-progress task it waits
+            # for, matching the required-phase branch below.
+            logger.info(_hold_reason)
+            try:
+                state._last_phase_hold_by_project[project_id] = {
+                    "task_name": task.name,
+                    "task_phase": task_phase.value,
+                    "reason": _hold_reason,
+                }
+            except Exception:
+                pass
 
         # Also check if all required earlier phases have been completed
-        if phase_allowed and task.labels:
+        if phase_allowed and feature_phases is not None:
             # Only consider non-system labels as feature identifiers
-            task_feature_labels = set(task.labels) - _SYSTEM_LABELS
             if task_feature_labels:
                 # Get all settled tasks in the same feature. Issue #629
                 # / Codex P1 on PR #718: for the terminal integration
@@ -11014,22 +11133,11 @@ def apply_board_wide_gates(
                 # reported no gridlock, so the run hung with the alarm
                 # switched off. Ordinary tasks keep the strict DONE rule.
                 satisfying_statuses = phase_satisfied_by(task)
-                feature_completed_tasks = [
-                    t
-                    for t in scoped_tasks
-                    if t.status in satisfying_statuses
-                    and t.labels
-                    and (set(t.labels) - _SYSTEM_LABELS) & task_feature_labels
-                ]
 
                 # Check which phases have been completed
-                completed_phases = set()
-                for comp_task in feature_completed_tasks:
-                    comp_type = _classify_task_cached(
-                        comp_task, classifier, classify_cache
-                    )
-                    comp_phase = phase_enforcer._get_task_phase(comp_type)
-                    completed_phases.add(comp_phase)
+                completed_phases = feature_phases.finished(
+                    task_feature_labels, satisfying_statuses
+                )
 
                 # Check if all required earlier phases are complete
                 required_phases = [
@@ -11038,14 +11146,8 @@ def apply_board_wide_gates(
                 for req_phase in required_phases:
                     if req_phase not in completed_phases:
                         # Check if there are any tasks of this phase
-                        phase_exists = any(
-                            phase_enforcer._get_task_phase(
-                                _classify_task_cached(t, classifier, classify_cache)
-                            )
-                            == req_phase
-                            for t in scoped_tasks
-                            if t.labels
-                            and (set(t.labels) - _SYSTEM_LABELS) & task_feature_labels
+                        phase_exists = feature_phases.exists(
+                            task_feature_labels, req_phase
                         )
 
                         if phase_exists:
