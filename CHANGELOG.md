@@ -49,6 +49,10 @@ A pull therefore did work that grew with the square of the board: on a 1,000-car
 Each answer is now worked out once per pull and looked up per card.
 For 8 times the cards a pull read a card's fields 42 to 53 times as often, and now reads them 8 times as often; a pull on a 1,000-card board cost the server 374 ms of processor time and now costs 58 ms.
 Which card is handed out is unchanged.
+- A pull writes one log line about the cards it could not offer, not one per card (#1093, part 6 of #1026).
+The card search wrote an INFO line for every card that was waiting on another card, on every pull: 1,001 lines and about 95,000 characters per pull on a 1,000-card board, 19 of the 27 ms the search took there, repeated each time an idle agent asked again.
+It now writes one line per pull, beginning `Card search for <agent>:`, with how many cards can be offered, how many were passed over for each reason, and the names of the first three waiting cards.
+The per-card lines, and the line for a card whose declared file is locked, are still written at DEBUG.
 
 ### Upgrade notes
 - History written before rows were stamped with their project no longer loads until it is stamped, once, with `scripts/backfill_history_project_ids.py`.

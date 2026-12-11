@@ -12,26 +12,33 @@ The count is of reads, not of time, so the result does not depend on the
 machine.
 """
 
-import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import patch
 
 import pytest
 
 from src.config.settings import Settings
-from src.core.models import Priority, Task, TaskStatus, WorkerStatus
-from src.marcus_mcp.coordinator.drain import compute_board_drain
-from src.marcus_mcp.coordinator.subtask_manager import SubtaskManager
+from src.core.models import Task, TaskStatus
 from src.marcus_mcp.tools.task import find_optimal_task_for_agent
+from tests.utils.pull_boards import (
+    AGENT,
+    CardFactory,
+    card,
+    chain_board,
+    flat_board,
+    hand_out,
+    pull,
+    release_board,
+    search_state,
+    subtask_blocked_board,
+    subtask_board,
+    waiting_board,
+)
 
 pytestmark = pytest.mark.unit
-
-NOW = datetime(2026, 12, 11, tzinfo=timezone.utc)
-PROJECT = "proj-scale"
-AGENT = "agent-1"
 
 #: The two board sizes compared: the larger is ``GROWTH`` times the smaller.
 SMALL = 40
@@ -53,113 +60,15 @@ class CountedTask(Task):
         return object.__getattribute__(self, name)
 
 
-def _card(
-    task_id: str,
-    status: TaskStatus = TaskStatus.TODO,
-    *,
-    name: Optional[str] = None,
-    deps: Optional[List[str]] = None,
-    is_subtask: bool = False,
-    parent_task_id: Optional[str] = None,
-    subtask_index: Optional[int] = None,
-) -> Task:
-    return CountedTask(
-        id=task_id,
-        name=name or f"Card {task_id}",
-        description="",
-        status=status,
-        priority=Priority.MEDIUM,
-        assigned_to=None,
-        created_at=NOW,
-        updated_at=NOW,
-        due_date=None,
-        estimated_hours=1.0,
-        dependencies=list(deps or []),
-        labels=["load"],
-        project_id=PROJECT,
-        source_type="seeded",
-        is_subtask=is_subtask,
-        parent_task_id=parent_task_id,
-        subtask_index=subtask_index,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Board shapes. Each returns a board of about ``size`` cards.
-# ---------------------------------------------------------------------------
-
-
-def flat_board(size: int) -> List[Task]:
-    """Every card is free to take: the widest choice."""
-    return [_card(f"c{i}") for i in range(size)]
-
-
-def chain_board(size: int) -> List[Task]:
-    """Each card waits on the one before it; the first is done."""
-    cards = [_card("c0", TaskStatus.DONE)]
-    cards += [_card(f"c{i}", deps=[f"c{i - 1}"]) for i in range(1, size)]
-    return cards
-
-
-def waiting_board(size: int) -> List[Task]:
-    """Every card waits on one card somebody is still working on.
-
-    Nothing can be handed out. This is the pull agents repeat while they
-    wait, so it is the most common one.
-    """
-    cards = [_card("gate", TaskStatus.IN_PROGRESS)]
-    cards += [_card(f"c{i}", deps=["gate"]) for i in range(1, size)]
-    return cards
-
-
-def release_board(size: int) -> List[Task]:
-    """Every card is a release card that depends on a finished card."""
-    cards = [_card("base", TaskStatus.DONE)]
-    cards += [
-        _card(f"c{i}", name=f"Release notes {i}", deps=["base"]) for i in range(1, size)
-    ]
-    return cards
-
-
-def _decomposed(size: int, first_subtask: TaskStatus) -> List[Task]:
-    """Build parents of four subtasks each, each subtask after its sibling."""
-    cards: List[Task] = []
-    for p in range(size // 5):
-        parent = f"p{p}"
-        cards.append(_card(parent))
-        for s in range(4):
-            cards.append(
-                _card(
-                    f"{parent}-s{s}",
-                    first_subtask if s == 0 else TaskStatus.TODO,
-                    deps=[f"{parent}-s{s - 1}"] if s else [],
-                    is_subtask=True,
-                    parent_task_id=parent,
-                    subtask_index=s,
-                )
-            )
-    return cards
-
-
-def subtask_board(size: int) -> List[Task]:
-    """A decomposed board with one subtask free under every parent."""
-    return _decomposed(size, TaskStatus.TODO)
-
-
-def subtask_blocked_board(size: int) -> List[Task]:
-    """A decomposed board where the first subtask under every parent is blocked.
-
-    No subtask can be handed out, so the search looks at every one of them
-    and then at every card again in the ordinary search.
-    """
-    return _decomposed(size, TaskStatus.BLOCKED)
+#: Builds cards whose field reads are counted.
+counted_card: CardFactory = partial(card, cls=CountedTask)
 
 
 @dataclass(frozen=True)
 class Shape:
     """One kind of board, and whether the server hands out subtasks on it."""
 
-    build: Callable[[int], List[Task]]
+    build: Callable[[int, CardFactory], List[Task]]
     subtasks_enabled: bool = True
 
 
@@ -176,59 +85,14 @@ SHAPES: Dict[str, Shape] = {
 }
 
 
-class _EngineWithoutAModel:
-    """Stand-in for the server's AI engine with the model off.
-
-    The ranking code asks it for three optional methods and the kernel's own
-    engine has none of them, so neither does this.
-    """
-
-
-def _state(tasks: List[Task], tmp_path: Path) -> Mock:
-    """Assemble the server state a pull reads to choose a card."""
-    state = Mock()
-    state.project_tasks = tasks
-    state.tasks_being_assigned = set()
-    state.assignment_persistence = Mock()
-    state.assignment_persistence.get_all_assigned_task_ids = AsyncMock(
-        return_value=set()
-    )
-    state.lease_manager = Mock()
-    state.lease_manager.active_leases = {}
-    state.subtask_manager = SubtaskManager(state_file=tmp_path / "subtasks.json")
-    worker = WorkerStatus(
-        worker_id=AGENT,
-        name=AGENT,
-        role="developer",
-        email=None,
-        current_tasks=[],
-        completed_tasks_count=0,
-        capacity=40,
-        skills=[],
-        availability={},
-        performance_score=1.0,
-    )
-    state.agent_status = {AGENT: worker}
-    state.agent_project_map = {AGENT: PROJECT}
-    state.agent_tasks = {}
-    state.project_state = Mock()
-    state.ai_engine = _EngineWithoutAModel()
-    state.assignment_lock = asyncio.Lock()
-    state.eligibility_refusals = []
-    del state.file_lock_registry
-    del state.task_type_registry
-    return state
-
-
 async def _choose(shape: Shape, size: int, tmp_path: Path) -> Optional[str]:
     """Choose a card and count the board, as one pull does."""
-    state = _state(shape.build(size), tmp_path)
-    with patch.object(
-        Settings, "is_subtasks_enabled", return_value=shape.subtasks_enabled
-    ):
-        chosen = await find_optimal_task_for_agent(AGENT, state)
-        await compute_board_drain(state, PROJECT)
-    return chosen.id if chosen is not None else None
+    chosen, _ = await pull(
+        shape.build(size, counted_card),
+        tmp_path,
+        subtasks_enabled=shape.subtasks_enabled,
+    )
+    return chosen
 
 
 async def _reads(shape: Shape, size: int, tmp_path: Path) -> int:
@@ -289,10 +153,7 @@ class TestTheOrdinarySearchKeepsItsSubtaskRules:
     """
 
     async def _hand_out(self, tasks: List[Task], tmp_path: Path) -> Optional[str]:
-        state = _state(tasks, tmp_path)
-        with patch.object(Settings, "is_subtasks_enabled", return_value=False):
-            chosen = await find_optimal_task_for_agent(AGENT, state)
-        return chosen.id if chosen is not None else None
+        return await hand_out(tasks, tmp_path, subtasks_enabled=False)
 
     @pytest.mark.asyncio
     async def test_a_card_with_subtasks_is_never_handed_out(
@@ -300,8 +161,8 @@ class TestTheOrdinarySearchKeepsItsSubtaskRules:
     ) -> None:
         """A parent is a container: only its subtasks are work."""
         tasks = [
-            _card("p"),
-            _card("p-s0", TaskStatus.DONE, is_subtask=True, parent_task_id="p"),
+            card("p"),
+            card("p-s0", TaskStatus.DONE, is_subtask=True, parent_task_id="p"),
         ]
 
         assert await self._hand_out(tasks, tmp_path) is None
@@ -312,9 +173,9 @@ class TestTheOrdinarySearchKeepsItsSubtaskRules:
     ) -> None:
         """A subtask is not handed out while its parent waits on another card."""
         tasks = [
-            _card("up", TaskStatus.IN_PROGRESS),
-            _card("p", deps=["up"]),
-            _card("p-s0", is_subtask=True, parent_task_id="p"),
+            card("up", TaskStatus.IN_PROGRESS),
+            card("p", deps=["up"]),
+            card("p-s0", is_subtask=True, parent_task_id="p"),
         ]
 
         assert await self._hand_out(tasks, tmp_path) is None
@@ -325,9 +186,9 @@ class TestTheOrdinarySearchKeepsItsSubtaskRules:
     ) -> None:
         """The same board with the upstream card finished hands the subtask out."""
         tasks = [
-            _card("up", TaskStatus.DONE),
-            _card("p", deps=["up"]),
-            _card("p-s0", is_subtask=True, parent_task_id="p"),
+            card("up", TaskStatus.DONE),
+            card("p", deps=["up"]),
+            card("p-s0", is_subtask=True, parent_task_id="p"),
         ]
 
         assert await self._hand_out(tasks, tmp_path) == "p-s0"
@@ -337,7 +198,7 @@ class TestTheOrdinarySearchKeepsItsSubtaskRules:
         self, tmp_path: Path
     ) -> None:
         """One question for the whole board, however many cards it holds."""
-        state = _state(flat_board(12), tmp_path)
+        state = search_state(flat_board(12), tmp_path)
         manager = state.subtask_manager
 
         with (

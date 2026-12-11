@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -11081,6 +11082,117 @@ def apply_board_wide_gates(
     return available_tasks
 
 
+#: How many waiting cards the search's summary line names.
+_WAITING_NAMES_SHOWN = 3
+
+
+@dataclass
+class _SearchTally:
+    """Why one card search passed over the cards it did not offer.
+
+    The search used to write one INFO line for every card that was waiting
+    on another card, on every pull: 1,001 lines on a 1,000-card board, most
+    of the search's time and nearly all of the server's log (issue #1093).
+    It now counts here and writes one line, ``summary``; the per-card detail
+    is written at DEBUG.
+
+    Attributes
+    ----------
+    not_todo : int
+        Cards in progress, done, blocked or declined.
+    held : int
+        TODO cards an agent already holds or is being handed.
+    coordinator_owned : int
+        Cards assigned to the coordinator itself, never offered to an agent.
+    with_subtasks : int
+        Parent cards; only their subtasks are work.
+    waiting : int
+        Cards whose dependencies, or whose parent's, are not finished.
+    file_locked : int
+        Cards that declare a file another card in progress holds.
+    board_gated : int
+        Cards a board-wide gate held back (README, phase order).
+    release_deferred : int
+        Deployment and release cards set aside because other cards can be
+        offered.
+    not_eligible : int
+        Cards this agent may not be offered.
+    stranded_reclaimed : int
+        Cards offered although they still name an agent that holds nothing.
+    waiting_names : List[str]
+        The names of the first ``_WAITING_NAMES_SHOWN`` waiting cards.
+    """
+
+    not_todo: int = 0
+    held: int = 0
+    coordinator_owned: int = 0
+    with_subtasks: int = 0
+    waiting: int = 0
+    file_locked: int = 0
+    board_gated: int = 0
+    release_deferred: int = 0
+    not_eligible: int = 0
+    stranded_reclaimed: int = 0
+    waiting_names: List[str] = field(default_factory=list)
+
+    def wait(self, name: str) -> None:
+        """
+        Count one waiting card, keeping its name if it is among the first.
+
+        Parameters
+        ----------
+        name : str
+            The waiting card's name.
+        """
+        self.waiting += 1
+        if len(self.waiting_names) < _WAITING_NAMES_SHOWN:
+            self.waiting_names.append(name)
+
+    def summary(self, agent_id: str, total: int, offered: int) -> str:
+        """Return the one line that says how the search sorted the board.
+
+        Parameters
+        ----------
+        agent_id : str
+            The agent the search ran for.
+        total : int
+            How many cards the agent's project has.
+        offered : int
+            How many of them the agent can be offered.
+
+        Returns
+        -------
+        str
+            The counts that are not zero, in the order the search applies
+            them, and the first waiting cards by name.
+        """
+        waiting = f"{self.waiting} waiting on unfinished dependencies"
+        if self.waiting_names:
+            names = ", ".join(repr(name) for name in self.waiting_names)
+            waiting += f" (first {len(self.waiting_names)}: {names})"
+        reasons = [
+            (self.not_todo, f"{self.not_todo} not TODO"),
+            (self.held, f"{self.held} held by an agent"),
+            (self.coordinator_owned, f"{self.coordinator_owned} the coordinator's"),
+            (self.with_subtasks, f"{self.with_subtasks} with subtasks"),
+            (self.waiting, waiting),
+            (self.file_locked, f"{self.file_locked} file-locked"),
+            (self.board_gated, f"{self.board_gated} held by a board gate"),
+            (
+                self.release_deferred,
+                f"{self.release_deferred} deployment cards set aside",
+            ),
+            (self.not_eligible, f"{self.not_eligible} not for this agent"),
+        ]
+        line = f"Card search for {agent_id}: {total} cards, {offered} can be offered."
+        passed_over = [text for count, text in reasons if count]
+        if passed_over:
+            line += f" Not offered: {', '.join(passed_over)}."
+        if self.stranded_reclaimed:
+            line += f" Reclaimed from a stale assignee: {self.stranded_reclaimed}."
+        return line
+
+
 async def _find_optimal_task_original_logic(
     agent_id: str, state: Any
 ) -> Optional[Task]:
@@ -11116,20 +11228,10 @@ async def _find_optimal_task_original_logic(
             state.project_tasks if state.project_tasks else [], agent_project_id
         )
 
-        # Initialize detailed tracking
-        filtering_stats = {
-            "total_tasks": len(scoped_tasks),
-            "todo_status": 0,
-            "already_assigned": 0,
-            "board_assigned": 0,
-            "incomplete_dependencies": 0,
-            "project_success_filtered": 0,
-            "phase_restrictions": 0,
-            "deployment_deprioritized": 0,
-            "ai_safety_filtered": 0,
-            "skills_mismatch": 0,
-            "final_available": 0,
-        }
+        # Why each card is passed over is counted, and reported in one line
+        # once the search has sorted the board (issue #1093).
+        tally = _SearchTally()
+        log_each_card = logger.isEnabledFor(logging.DEBUG)
         agent = state.agent_status.get(agent_id)
 
         if not agent:
@@ -11192,10 +11294,10 @@ async def _find_optimal_task_original_logic(
         available_tasks = []
         for t in scoped_tasks:
             if t.status != TaskStatus.TODO:
-                filtering_stats["todo_status"] += 1
+                tally.not_todo += 1
                 continue
             if t.id in all_assigned_ids:
-                filtering_stats["already_assigned"] += 1
+                tally.held += 1
                 continue
 
             if t.assigned_to:
@@ -11203,7 +11305,7 @@ async def _find_optimal_task_original_logic(
                     # Design tasks are assigned to the coordinator itself
                     # and handled internally; agents are never offered
                     # one, even when its completion never landed (#619).
-                    filtering_stats["board_assigned"] += 1
+                    tally.coordinator_owned += 1
                     logger.debug(
                         f"Skipping '{t.name}' — assigned to "
                         f"'{t.assigned_to}' on board"
@@ -11219,9 +11321,7 @@ async def _find_optimal_task_original_logic(
                 # its dependents. It is claimable; the assignment write
                 # replaces the stale name and stamps the transition on the
                 # card's record (``assignment_write_payload``).
-                filtering_stats["stranded_reclaimed"] = (
-                    filtering_stats.get("stranded_reclaimed", 0) + 1
-                )
+                tally.stranded_reclaimed += 1
                 _warn_stranded_once(state, t)
 
             # GH-XX: Skip parent tasks that have subtasks
@@ -11236,6 +11336,7 @@ async def _find_optimal_task_original_logic(
                 )
 
                 if has_subtasks_result:
+                    tally.with_subtasks += 1
                     logger.debug(
                         f"Skipping parent task '{t.name}' - "
                         "has subtasks that should be assigned instead"
@@ -11259,17 +11360,21 @@ async def _find_optimal_task_original_logic(
                 t, resolved_deps, tasks_by_id
             )
             if not claimable:
-                filtering_stats["incomplete_dependencies"] += 1
-                # Log which dependencies are not complete
-                incomplete_deps = [
-                    dep_id
-                    for dep_id in resolved_deps
-                    if dep_id not in completed_task_ids
-                ]
-                logger.info(
-                    f"Task '{t.name}' has incomplete dependencies: {incomplete_deps} "
-                    f"(original: {deps}, resolved: {resolved_deps})"
-                )
+                tally.wait(t.name)
+                # Which dependencies are not complete, for whoever asks: one
+                # line per waiting card per pull is most of a large board's
+                # log, so it is DEBUG and built only then (issue #1093).
+                if log_each_card:
+                    incomplete_deps = [
+                        dep_id
+                        for dep_id in resolved_deps
+                        if dep_id not in completed_task_ids
+                    ]
+                    logger.debug(
+                        f"Task '{t.name}' has incomplete dependencies: "
+                        f"{incomplete_deps} "
+                        f"(original: {deps}, resolved: {resolved_deps})"
+                    )
                 continue
             if degraded_upstreams:
                 sc = dict(t.source_context or {})
@@ -11300,17 +11405,18 @@ async def _find_optimal_task_original_logic(
                     )
 
                     if not parent_deps_complete:
-                        incomplete_parent_deps = [
-                            dep_id
-                            for dep_id in parent_resolved_deps
-                            if dep_id not in completed_task_ids
-                        ]
-                        logger.info(
-                            f"Subtask '{t.name}' blocked: parent task "
-                            f"'{parent_task.name}' has incomplete dependencies: "
-                            f"{incomplete_parent_deps}"
-                        )
-                        filtering_stats["incomplete_dependencies"] += 1
+                        tally.wait(t.name)
+                        if log_each_card:
+                            incomplete_parent_deps = [
+                                dep_id
+                                for dep_id in parent_resolved_deps
+                                if dep_id not in completed_task_ids
+                            ]
+                            logger.debug(
+                                f"Subtask '{t.name}' blocked: parent task "
+                                f"'{parent_task.name}' has incomplete "
+                                f"dependencies: {incomplete_parent_deps}"
+                            )
                         continue
 
             # #206 MVP: skip tasks whose declared write files are
@@ -11343,7 +11449,7 @@ async def _find_optimal_task_original_logic(
                             blocker_file, project_id=agent_project_id
                         )
                         if holder is not None:
-                            logger.info(
+                            logger.debug(
                                 "[#206] Skipping task %s for %s — file %s "
                                 "(project %s) held by task %s (agent %s)",
                                 t.id,
@@ -11353,13 +11459,12 @@ async def _find_optimal_task_original_logic(
                                 holder.task_id,
                                 holder.agent_id,
                             )
-                    filtering_stats["file_lock_blocked"] = (
-                        filtering_stats.get("file_lock_blocked", 0) + 1
-                    )
+                    tally.file_locked += 1
                     continue
 
             available_tasks.append(t)
 
+        before_board_gates = len(available_tasks)
         available_tasks = apply_board_wide_gates(
             available_tasks,
             scoped_tasks,
@@ -11367,6 +11472,7 @@ async def _find_optimal_task_original_logic(
             state,
             project_id=agent_project_id,
         )
+        tally.board_gated = before_board_gates - len(available_tasks)
 
         # Further filter to deprioritize deployment tasks
         # Separate deployment and non-deployment tasks
@@ -11392,6 +11498,8 @@ async def _find_optimal_task_original_logic(
         available_tasks = (
             non_deployment_tasks if non_deployment_tasks else deployment_tasks
         )
+        if non_deployment_tasks:
+            tally.release_deferred = len(deployment_tasks)
 
         # Issue #737: eligibility is the LAST filter before ranking, so
         # the refusal log records only tasks this worker would actually
@@ -11400,7 +11508,11 @@ async def _find_optimal_task_original_logic(
         # why it was not offered its own verify task).
         from src.marcus_mcp.coordinator.eligibility import filter_eligible_tasks
 
+        before_eligibility = len(available_tasks)
         available_tasks = filter_eligible_tasks(agent, available_tasks, state)
+        tally.not_eligible = before_eligibility - len(available_tasks)
+
+        logger.info(tally.summary(agent_id, len(scoped_tasks), len(available_tasks)))
 
         if not available_tasks:
             return None
