@@ -112,17 +112,6 @@ TOOL_GROUPS: Dict[str, Set[str]] = {
         # System health
         "check_assignment_health",
         "check_board_health",
-        # Prediction and AI intelligence tools
-        "predict_completion_time",
-        "predict_task_outcome",
-        "predict_blockage_probability",
-        "predict_cascade_effects",
-        "get_task_assignment_score",
-        # Analytics and metrics tools
-        "get_system_metrics",
-        "get_agent_metrics",
-        "get_project_metrics",
-        "get_task_metrics",
         # Code production metrics tools
         "get_code_metrics",
         "get_repository_metrics",

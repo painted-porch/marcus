@@ -16,7 +16,7 @@ tier:
     :data:`KERNEL_CONTRACT_VERSION`.
 ``operator``
     Kernel code that a person operating a server uses (switching projects,
-    health checks, diagnostics, board analytics). Served, but outside the
+    health checks, diagnostics). Served, but outside the
     door: it may change in any release without a version bump, and an
     extension must not depend on it.
 ``leaving_with_track_c``
@@ -38,7 +38,7 @@ from typing import Dict, FrozenSet
 #: argument or a reply field is added. PATCH: the specification's wording is
 #: corrected without changing behaviour. A kernel release states the version
 #: it implements.
-KERNEL_CONTRACT_VERSION = "2.2.2"
+KERNEL_CONTRACT_VERSION = "2.2.3"
 
 CONTRACT_TOOLS: FrozenSet[str] = frozenset(
     {
@@ -97,16 +97,6 @@ OPERATOR_TOOLS: FrozenSet[str] = frozenset(
         "diagnose_project",
         "capture_stall_snapshot",
         "replay_snapshot_conversations",
-        # Board analytics; issue #948 decides where their packages end up.
-        "predict_completion_time",
-        "predict_task_outcome",
-        "predict_blockage_probability",
-        "predict_cascade_effects",
-        "get_task_assignment_score",
-        "get_system_metrics",
-        "get_agent_metrics",
-        "get_project_metrics",
-        "get_task_metrics",
     }
 )
 

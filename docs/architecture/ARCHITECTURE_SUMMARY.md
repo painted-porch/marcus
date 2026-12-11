@@ -278,7 +278,6 @@ Real-time system health and learning:
 ### Tools
 - `src/marcus_mcp/tools/task.py` - Task management tools
 - `src/marcus_mcp/tools/agent.py` - Agent coordination
-- `src/marcus_mcp/tools/analytics.py` - Analytics tools
 
 ### Persistence
 - `src/core/persistence.py` - Storage abstraction

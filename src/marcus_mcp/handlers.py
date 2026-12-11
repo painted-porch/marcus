@@ -37,12 +37,6 @@ from .tools import (  # Agent tools; Task tools; Project tools; System tools; NL
     request_task_redo,
     unassign_task,
 )
-from .tools.analytics import (  # Analytics tools
-    get_agent_metrics,
-    get_project_metrics,
-    get_system_metrics,
-    get_task_metrics,
-)
 from .tools.audit_tools import (
     EXPORT_CASE_TOOL,
     USAGE_REPORT_TOOL,
@@ -82,13 +76,6 @@ from .tools.cost_tracking import (
 #     get_similar_projects,
 #     learn_from_completed_project,
 # )
-from .tools.predictions import (  # Prediction tools
-    get_task_assignment_score,
-    predict_blockage_probability,
-    predict_cascade_effects,
-    predict_completion_time,
-    predict_task_outcome,
-)
 from .tools.project_management import (  # Project management tools
     ADD_PROJECT_PROVIDERS,
     add_project,
@@ -1740,91 +1727,6 @@ async def handle_tool_call(
                     agent_id=arguments.get("agent_id"),
                     state=state,
                 )
-
-        # Prediction and AI intelligence tools
-        elif name == "predict_completion_time":
-            result = await predict_completion_time(
-                project_id=arguments.get("project_id"),
-                include_confidence=arguments.get("include_confidence", True),
-                state=state,
-            )
-
-        elif name == "predict_task_outcome":
-            task_id = arguments.get("task_id") if arguments else None
-            if not task_id:
-                result = {"error": "task_id is required"}
-            else:
-                result = await predict_task_outcome(
-                    task_id=task_id,
-                    agent_id=arguments.get("agent_id"),
-                    state=state,
-                )
-
-        elif name == "predict_blockage_probability":
-            task_id = arguments.get("task_id") if arguments else None
-            if not task_id:
-                result = {"error": "task_id is required"}
-            else:
-                result = await predict_blockage_probability(
-                    task_id=task_id,
-                    include_mitigation=arguments.get("include_mitigation", True),
-                    state=state,
-                )
-
-        elif name == "predict_cascade_effects":
-            task_id = arguments.get("task_id") if arguments else None
-            if not task_id:
-                result = {"error": "task_id is required"}
-            else:
-                result = await predict_cascade_effects(
-                    task_id=task_id,
-                    delay_days=arguments.get("delay_days", 1),
-                    state=state,
-                )
-
-        elif name == "get_task_assignment_score":
-            task_id = arguments.get("task_id") if arguments else None
-            agent_id = arguments.get("agent_id") if arguments else None
-            if not task_id or not agent_id:
-                result = {"error": "task_id and agent_id are required"}
-            else:
-                result = await get_task_assignment_score(
-                    task_id=task_id,
-                    agent_id=agent_id,
-                    state=state,
-                )
-
-        # Analytics and metrics tools
-        elif name == "get_system_metrics":
-            result = await get_system_metrics(
-                time_window=arguments.get("time_window", "1h"),
-                state=state,
-            )
-
-        elif name == "get_agent_metrics":
-            agent_id = arguments.get("agent_id") if arguments else None
-            if not agent_id:
-                result = {"error": "agent_id is required"}
-            else:
-                result = await get_agent_metrics(
-                    agent_id=agent_id,
-                    time_window=arguments.get("time_window", "7d"),
-                    state=state,
-                )
-
-        elif name == "get_project_metrics":
-            result = await get_project_metrics(
-                project_id=arguments.get("project_id"),
-                time_window=arguments.get("time_window", "7d"),
-                state=state,
-            )
-
-        elif name == "get_task_metrics":
-            result = await get_task_metrics(
-                time_window=arguments.get("time_window", "30d"),
-                group_by=arguments.get("group_by", "status"),
-                state=state,
-            )
 
         # Code production metrics tools
         elif name == "get_code_metrics":
