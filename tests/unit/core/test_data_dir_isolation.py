@@ -456,11 +456,7 @@ class TestNoCallerInventsItsOwnHistoryPath:
         # The analysis read path takes an explicit root from its caller
         # and honours it, which is the documented behaviour; it reaches
         # the relocated store through the resolver when no root is given.
-        allowed = {
-            "analysis/aggregator.py",
-            "analysis/storage/analysis_results.py",
-            "analysis/helpers/conversation_index.py",
-        }
+        allowed = {"analysis/aggregator.py"}
         offenders = sorted(
             str(path.relative_to(src))
             for path in src.rglob("*.py")
@@ -845,35 +841,20 @@ class TestTheLogsFollowTheDataDir:
 
         assert ProjectHistoryPersistence().logs_dir == tmp_path / "state" / "logs"
 
-    def test_the_conversation_index_reads_the_data_dir(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The index reads ``<data dir>/logs/conversations``."""
-        from src.analysis.helpers.conversation_index import ConversationIndexer
-
-        monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
-
-        assert ConversationIndexer().conversations_dir == (
-            tmp_path / "state" / "logs" / "conversations"
-        )
-
     def test_nothing_builds_the_logs_from_a_hardcoded_root(self) -> None:
-        """No ``/"logs"/"conversations"`` or ``/"agent_events"`` outside the reader.
+        """No ``/"logs"/"conversations"`` or ``/"agent_events"`` anywhere in ``src``.
 
         Every log section 8 of the contract names is reached through
-        ``src.core.paths.marcus_logs_dir()``; the one exception is the
-        analysis read path, which honours a root its caller passes.
+        ``src.core.paths.marcus_logs_dir()``, with no exception.
         """
         import re
 
         src = Path(__file__).parents[3] / "src"
         pattern = re.compile(r'"logs"\s*/\s*"(conversations|agent_events)"')
-        allowed = {"analysis/helpers/conversation_index.py"}
         offenders = sorted(
             str(path.relative_to(src))
             for path in src.rglob("*.py")
             if pattern.search(path.read_text())
-            and str(path.relative_to(src)) not in allowed
         )
 
         assert not offenders, (

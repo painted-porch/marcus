@@ -245,11 +245,9 @@ class CostRecorder:
         provider passed.
 
         Even when there's no active PlannerContext (e.g., a background
-        loop with no project attribution, or the standalone
-        post-analysis path that builds ``operation=f"post_analysis_..."``
-        from a request without first pushing a recorder context), this
-        method still pushes a synthetic ``'unassigned'`` child carrying
-        just the operation_override. That way the operation tag still
+        loop with no project attribution), this method still pushes a
+        synthetic ``'unassigned'`` child carrying just the
+        operation_override. That way the operation tag still
         makes it into ``token_events.operation`` — only the project /
         experiment attribution falls through to ``'unassigned'``. Codex
         P2 on PR #517 caught this: without the synthetic-parent push,
