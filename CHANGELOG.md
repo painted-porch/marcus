@@ -13,6 +13,7 @@ The kernel repository after step 23 of the modularization program (#948).
 It implements **kernel contract 2.2.3** (`docs/architecture/kernel-contract.md`).
 Three extensions that lived in this repository moved to their own, about 21,900 lines of code that nothing ran were deleted from `src/`, and every kernel pull request is now run against real extensions before it merges.
 Nothing an extension may rely on changed: both contract versions since 0.4.0 are wording-only.
+It also fixes the experiment launcher on freshly installed environments, a defect the release checklist itself found (#1075).
 It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
 
 Contract versions since 0.4.0, and who had to change:
@@ -90,6 +91,13 @@ In `src/`: `src/reports/` (two report templates nothing renders) and `src/workfl
 Scripts referenced nowhere: `scripts/backfill_task_names.py`, `add_test_markers.py`, `dump_gotcha_criteria.py`, `inspect_gap_routing.py` and `smoke_test_design_autocomplete.py`; `dev-tools/experiments/analysis/analyze_subtask_agent_distribution.py`; `dev-tools/diagnostics/demo_validation_real_llm.py`; `dev-tools/examples/test_label_filtering.py`, `test_kanban_labels_direct.py`, `README_LABEL_TESTING.md` and `test_mcp_get_details.py`; and `dev-tools/web-console/IMPLEMENTATION_PLAN.md`.
 `pyproject.toml` loses three type-checker overrides for `examples.multi_agent_demo`, a folder that is not in the repository.
 The kernel contract does not change.
+
+### Fixed
+- A software-building run could not start on a freshly installed environment (#1075).
+The experiment launcher's client (`dev-tools/experiments/runners/marcus_client.py`) forced a trailing slash onto the server's address to avoid a redirect, and with current versions of the server's web libraries (`mcp` 1.30, `starlette` 1.10) that form is the one that is redirected, so the launcher stopped with "could not open an MCP session with Marcus".
+The client now uses the address as given and follows a 307 or 308 redirect itself, once, to the same host only, so either form works on either kind of install.
+Found by line 4 of the release checklist for this release, before anything was spent.
+Extensions were never affected: `marcus-toolkit` follows redirects.
 
 ## [0.4.0] - 2026-12-06
 

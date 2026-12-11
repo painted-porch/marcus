@@ -7,6 +7,8 @@ session/parse wiring is covered without a live server.
 """
 
 import json
+import urllib.error
+from email.message import Message
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -64,20 +66,133 @@ class TestParseMcpToolResult:
         assert parse_mcp_tool_result(b"") is None
 
 
-class TestMarcusMCPClientUrlNormalization:
-    """The endpoint URL is forced to the trailing-slash /mcp/ form."""
+def _response(session_id: str = "", body: bytes = b"") -> MagicMock:
+    """Build a stand-in for an open HTTP response."""
+    resp = MagicMock()
+    resp.headers = {"mcp-session-id": session_id} if session_id else {}
+    resp.read.return_value = body
+    resp.__enter__ = lambda s: s
+    resp.__exit__ = lambda s, *a: False
+    return resp
 
-    def test_missing_trailing_slash_is_added(self) -> None:
-        """A /mcp URL is normalized to /mcp/ — avoids the 307 redirect."""
+
+def _redirect(url: str, location: str, code: int = 307) -> urllib.error.HTTPError:
+    """Build the error urllib raises for a POST the server redirects."""
+    headers = Message()
+    headers["Location"] = location
+    return urllib.error.HTTPError(url, code, "Temporary Redirect", headers, None)
+
+
+class TestMarcusMCPClientAddress:
+    """The server's address works in either form, whichever way it redirects.
+
+    Web-server libraries disagree on which of ``/mcp`` and ``/mcp/`` is the
+    real address and redirect the other one (issue #1075). urllib will not
+    repeat a POST after a redirect, so the client does it itself.
+    """
+
+    def test_address_is_used_as_given(self) -> None:
+        """No slash is added or removed before the first request."""
         client = MarcusMCPClient("http://localhost:4298/mcp")
+        with patch(
+            "runners.marcus_client.urllib.request.urlopen",
+            side_effect=[_response("sess-1"), _response()],
+        ) as urlopen:
+            client.connect()
 
-        assert client._url == "http://localhost:4298/mcp/"
+        assert urlopen.call_args_list[0].args[0].full_url == "http://localhost:4298/mcp"
 
-    def test_existing_trailing_slash_preserved(self) -> None:
-        """An already-correct /mcp/ URL is left as a single trailing slash."""
+    @pytest.mark.parametrize(
+        ("given", "location"),
+        [
+            ("http://localhost:4298/mcp/", "http://localhost:4298/mcp"),
+            ("http://localhost:4298/mcp", "http://localhost:4298/mcp/"),
+        ],
+    )
+    def test_connect_follows_a_redirect_in_either_direction(
+        self, given: str, location: str
+    ) -> None:
+        """A 307 to the other form of the address still gives a session."""
+        client = MarcusMCPClient(given)
+        with patch(
+            "runners.marcus_client.urllib.request.urlopen",
+            side_effect=[_redirect(given, location), _response("sess-1"), _response()],
+        ):
+            assert client.connect() is True
+
+    def test_redirected_request_is_a_post_with_the_same_body(self) -> None:
+        """The repeat carries the method and payload the first request did."""
         client = MarcusMCPClient("http://localhost:4298/mcp/")
+        with patch(
+            "runners.marcus_client.urllib.request.urlopen",
+            side_effect=[
+                _redirect("http://localhost:4298/mcp/", "http://localhost:4298/mcp"),
+                _response("sess-1"),
+                _response(),
+            ],
+        ) as urlopen:
+            client.connect()
 
-        assert client._url == "http://localhost:4298/mcp/"
+        first, second = (call.args[0] for call in urlopen.call_args_list[:2])
+        assert (second.get_method(), second.data) == ("POST", first.data)
+
+    def test_redirected_address_is_remembered_for_later_calls(self) -> None:
+        """Only the first request pays for the redirect."""
+        client = MarcusMCPClient("http://localhost:4298/mcp/")
+        call_body = _sse(
+            {"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": {"ok": True}}}
+        )
+        with patch(
+            "runners.marcus_client.urllib.request.urlopen",
+            side_effect=[
+                _redirect("http://localhost:4298/mcp/", "http://localhost:4298/mcp"),
+                _response("sess-1"),
+                _response(),
+                _response(body=call_body),
+            ],
+        ) as urlopen:
+            client.connect()
+            client.call_tool("ping", {})
+
+        assert urlopen.call_args_list[3].args[0].full_url == "http://localhost:4298/mcp"
+
+    def test_relative_location_is_resolved_against_the_address(self) -> None:
+        """A server may name the new address as a path only."""
+        client = MarcusMCPClient("http://localhost:4298/mcp/")
+        with patch(
+            "runners.marcus_client.urllib.request.urlopen",
+            side_effect=[
+                _redirect("http://localhost:4298/mcp/", "/mcp", code=308),
+                _response("sess-1"),
+                _response(),
+            ],
+        ) as urlopen:
+            client.connect()
+
+        assert urlopen.call_args_list[1].args[0].full_url == "http://localhost:4298/mcp"
+
+    def test_redirect_to_another_host_is_not_followed(self) -> None:
+        """The session, and every later call, stays with the server it was given."""
+        client = MarcusMCPClient("http://localhost:4298/mcp")
+        with patch(
+            "runners.marcus_client.urllib.request.urlopen",
+            side_effect=[
+                _redirect("http://localhost:4298/mcp", "http://elsewhere.example/mcp")
+            ],
+        ):
+            assert client.connect() is False
+
+    def test_second_redirect_in_a_row_is_not_followed(self) -> None:
+        """Two servers pointing at each other must not loop the client."""
+        client = MarcusMCPClient("http://localhost:4298/mcp")
+        with patch(
+            "runners.marcus_client.urllib.request.urlopen",
+            side_effect=[
+                _redirect("http://localhost:4298/mcp", "http://localhost:4298/mcp/"),
+                _redirect("http://localhost:4298/mcp/", "http://localhost:4298/mcp"),
+            ],
+        ):
+            assert client.connect() is False
 
 
 class TestMarcusMCPClient:

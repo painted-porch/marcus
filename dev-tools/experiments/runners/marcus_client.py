@@ -15,10 +15,15 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, Optional
 
 _DEFAULT_MARCUS_URL = "http://localhost:4298/mcp/"
+
+#: Redirects that mean "repeat the same request, method and body, at this
+#: address". A 301, 302 or 303 may turn a POST into a GET and is not followed.
+_REPEATABLE_REDIRECTS = (307, 308)
 
 
 def parse_mcp_tool_result(raw: bytes) -> Optional[Dict[str, Any]]:
@@ -84,11 +89,13 @@ class MarcusMCPClient:
         marcus_url: str = _DEFAULT_MARCUS_URL,
         timeout: float = 10.0,
     ) -> None:
-        # The MCP streamable-HTTP endpoint is served at ``/mcp/``. A POST
-        # to ``/mcp`` (no trailing slash) gets a 307 redirect that urllib
-        # will not replay as a POST — it raises HTTPError instead. Force
-        # the trailing slash so the redirect never happens.
-        self._url = marcus_url.rstrip("/") + "/"
+        # The address is used as given. Which of ``/mcp`` and ``/mcp/`` the
+        # server really serves depends on the versions of its web libraries,
+        # and it redirects the other one; ``_open`` follows that redirect, so
+        # either form works on either kind of install (issue #1075). This
+        # client used to force the trailing slash to dodge the redirect,
+        # which became the cause of one when the libraries swapped sides.
+        self._url = marcus_url
         self._timeout = timeout
         self._session_id: str = ""
         self._request_id = 0
@@ -107,14 +114,75 @@ class MarcusMCPClient:
             headers["mcp-session-id"] = self._session_id
         return headers
 
+    def _redirect_target(self, error: urllib.error.HTTPError) -> Optional[str]:
+        """
+        Return where a redirected POST should be repeated, if anywhere.
+
+        Parameters
+        ----------
+        error : urllib.error.HTTPError
+            What urllib raised for the POST.
+
+        Returns
+        -------
+        Optional[str]
+            The new address when the server answered 307 or 308 and named
+            one on the same host and port; otherwise None. A redirect to
+            another host is never followed: the session and every later
+            call belong to the server this client was given.
+        """
+        if error.code not in _REPEATABLE_REDIRECTS:
+            return None
+        location = error.headers.get("Location") if error.headers else None
+        if not location:
+            return None
+        target = urllib.parse.urljoin(self._url, location)
+        here, there = urllib.parse.urlsplit(self._url), urllib.parse.urlsplit(target)
+        if (here.scheme, here.netloc) != (there.scheme, there.netloc):
+            return None
+        return target
+
+    def _open(self, payload: Dict[str, Any]) -> Any:
+        """
+        POST a payload and return the open response, following one redirect.
+
+        urllib refuses to repeat a POST after a redirect and raises instead.
+        A 307 or 308 means "the same request, at this address", so the POST
+        is repeated there once, and the address is remembered so later calls
+        go straight to it.
+
+        Parameters
+        ----------
+        payload : Dict[str, Any]
+            The JSON-RPC message.
+
+        Returns
+        -------
+        Any
+            The open response; use it as a context manager.
+
+        Raises
+        ------
+        urllib.error.HTTPError
+            For any other error status, a redirect to another host, or a
+            second redirect in a row.
+        """
+        data = json.dumps(payload).encode()
+        for attempt in range(2):
+            req = urllib.request.Request(
+                self._url, data=data, headers=self._headers(), method="POST"
+            )
+            try:
+                return urllib.request.urlopen(req, timeout=self._timeout)  # nosec B310
+            except urllib.error.HTTPError as error:
+                target = self._redirect_target(error)
+                if attempt or target is None:
+                    raise
+                self._url = target
+        raise RuntimeError("unreachable: the loop returns or raises")
+
     def _post(self, payload: Dict[str, Any]) -> bytes:
-        req = urllib.request.Request(
-            self._url,
-            data=json.dumps(payload).encode(),
-            headers=self._headers(),
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # nosec B310
+        with self._open(payload) as resp:
             body: bytes = resp.read()
             return body
 
@@ -139,15 +207,7 @@ class MarcusMCPClient:
             },
         }
         try:
-            req = urllib.request.Request(
-                self._url,
-                data=json.dumps(init_payload).encode(),
-                headers=self._headers(),
-                method="POST",
-            )
-            with urllib.request.urlopen(  # nosec B310
-                req, timeout=self._timeout
-            ) as resp:
+            with self._open(init_payload) as resp:
                 self._session_id = resp.headers.get("mcp-session-id", "") or ""
             if not self._session_id:
                 return False
