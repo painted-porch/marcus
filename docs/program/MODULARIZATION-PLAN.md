@@ -56,11 +56,15 @@ These were decided by Lawrence Gray and are not open for re-decision by a sessio
 | 2026-12-11 | #1028, #1027 and #1026, the three kernel performance defects parked on 2026-12-03 until the end of the program, are done now: after the release that closes step 23 and before step 24 (#957). They are not numbered steps, so the order stays 84 steps. They bound every extension's run time, and two extensions (termite mound and piano-movers) are held back by them. |
 | 2026-12-11 | #1028, #1027 and #1026 are done, #1026 in eight parts (#1084 to #1087, #1091, #1093, #1094, #1098), and released as Marcus 0.4.2, kernel contract 2.2.4. A pull and a close cost the server about a twentieth of what they did, and the server answers about 100 calls a second with 100 agents where it answered 5. The many-agents test #1087 asked for found that a card could be handed to more than one agent when agents call at once; #1097 fixes it and the contract now states the rule. Lawrence Gray closed #1026 at those figures on 2026-12-11; the two proposed targets it did not reach are #1100, not yet placed in the order. Step 24 (#957) is next. |
 | 2026-12-11 | The four `get_code_*` tools (`get_code_metrics`, `get_repository_metrics`, `get_code_review_metrics`, `get_code_quality_metrics`) are deleted, not moved to `painted-porch/marcus-software` with step 8b.1 (#994). Two failed on every call and two answered `success: true` with numbers written into their own source code. Step 8b.1 keeps the two modules that do real work, `src/core/code_analyzer.py` and `src/integrations/github_mcp_interface.py`. Kernel contract 2.2.5, wording only. |
+| 2026-12-11 | #1100, what is left of the kernel speed work after #1026 (a pull still re-reads the whole board), is step 85: the step after step 10.6 (#1011), the last one. Its work is to send every board write through one place, and steps 25 to 84 delete or move most of today's write paths and split `task.py` into modules, so done earlier it would be done twice. Nothing waits on it: release 0.4.2 already made a pull and a close 18 times faster. Its first part, callers that arrive during a read sharing the next one (2 to 3 days), can be taken earlier on Lawrence Gray's word if a run is ever held up by pull time. The order is 85 steps. |
+| 2026-12-11 | Step 24 (#957) is done: `painted-porch/marcus-software` exists and is public. It holds the package, the one module that talks to the kernel (`marcus_software/kernel.py`), the kernel-door guard (`tests/unit/test_kernel_surface.py`), and CI that opens the door against kernel release `v0.4.2` on every pull request. No software-building code has moved yet; step 25 (#958) moves the first. |
+| 2026-12-11 | #918, the public record of the clinical review study, stays in this repository and is not transferred to the private `painted-porch/hospital`, as step 13 (#944) had said. Both public pages of the published study link to it, and a transfer to a private repository would have turned those links into a page readers cannot see. |
 
 ## The order
 
-The program is one sequence of 84 steps, done one at a time.
-Each step's position is the Program board's `Order` field, a number from 1 to 84.
+The program is one sequence of 85 steps, done one at a time.
+Each step's position is the Program board's `Order` field, a number from 1 to 85.
+Steps 1 to 84 are the three tracks below; step 85 (#1100) is kernel speed work placed after them on 2026-12-11.
 Only the lowest-numbered step that is not Done is at Resume now; every later step is Blocked until the one before it is Done.
 Each step's issue says which step comes before it.
 
@@ -80,7 +84,7 @@ A step that turns out bigger than three days while it is being done is split the
 | Numerical verifier | moved in #945 (was `dev-tools/experiments/runners/numeric_*.py` plus three unmerged branches in the kernel repository; the kernel's copy deleted in #956) | `painted-porch/numeric-verifier` (private), data files never committed |
 | War game ("No Hand on the Table") | `painted-porch/no-hand-on-the-table` | unchanged, pins a kernel release |
 | Minecraft | `painted-porch/marcus-minecraft` | unchanged, last kernel import removed, pins a kernel release |
-| Software building | tangled through the kernel's `src/` | `painted-porch/marcus-software` (public) |
+| Software building | tangled through the kernel's `src/`; its repository was created in #957 and receives the code step by step | `painted-porch/marcus-software` (public) |
 | Website, marcus-ai.dev | moved in #947 (was the `gh-pages` branch of the kernel repository, which is kept as history) | `painted-porch/marcus-site` (public) |
 | Toolkit | `painted-porch/marcus-toolkit`, on PyPI | unchanged, pins a kernel release instead of a commit |
 
@@ -147,7 +151,7 @@ Its extraction is epic [#924](https://github.com/painted-porch/marcus/issues/924
 Every step above except #948 is split into sub-issues numbered after it, so step 3 becomes 3.1 to 3.6, and so on.
 A sub-step with a letter (7.2a, 7.4a to 7.4c, 8b.3a, 8b.3b) was inserted on 2026-12-10 and runs straight after the step whose number it carries.
 Two of them run out of their parent's position on purpose.
-Step 9.1, creating the `painted-porch/marcus-software` repository, runs first in Track C, because steps 1, 3, 4, 5, 6 and 7 move code into it.
+Step 9.1, creating the `painted-porch/marcus-software` repository, runs first in Track C, because steps 1, 3, 4, 5, 6 and 7 move code into it; it was done on 2026-12-11 (#957).
 The move of `nlp_task_utils.py` belongs to step 7.5, not step 2, because the decomposer and four other kernel modules still import it until the decomposer leaves.
 
 Step 3 builds on Track A's contract, because it declares task types over MCP.
