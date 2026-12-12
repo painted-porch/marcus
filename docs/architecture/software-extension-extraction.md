@@ -718,7 +718,8 @@ The six couplings with no step were filed as new steps on 2026-12-10, each place
 | `ai_analysis_engine.generate_task_instructions` (TDD duty text in every reply) and `prompts/Agent_prompt.md`'s git sections | steps 8b.2 and 8b.3, #995 and #996 |
 | `context.py`'s inference in the `request_next_task` reply (coupling 2) | step 8b.3, #996 |
 | `ai_powered_task_assignment.py` and `modes/adaptive/basic_adaptive.py` | step 8b.4, #997 |
-| `code_analyzer.py`, `github_mcp_interface.py`, `tools/code_metrics.py` | step 8b.1, #994 |
+| `code_analyzer.py`, `github_mcp_interface.py` | step 8b.1, #994 |
+| `tools/code_metrics.py` | deleted on 2026-12-11, not moved (decided by Lawrence Gray) |
 | `modes/enricher/basic_enricher.py`, which the feature adder calls for every task `add_feature` creates | step 7.5, #992, with the decomposer closure |
 | The lease loop's git probe and handoff commands (coupling 4) | step 4.5, #972 |
 | `server.py` clearing the validation retry during lease recovery | step 5.4, #976 |
@@ -792,7 +793,7 @@ These are not classification questions; they were found because the classificati
   No test calls any of them, which is why nothing caught it.
   The other two tools of `tools/code_metrics.py`, `get_code_review_metrics` and `get_code_quality_metrics`, never read the server at all: they return `success: true` with numbers written into the source (78.5% coverage, 156 reviews), for any repository name, including one that does not exist.
   The nine operator tools are deleted (decided 2026-12-10, #1067).
-  The four `get_code_*` tools were due to move with step 8b.1 (#994); whether to delete them instead is a separate decision for Lawrence Gray.
+  The four `get_code_*` tools were due to move with step 8b.1 (#994); Lawrence Gray decided on 2026-12-11 to delete them instead, and `tools/code_metrics.py` is gone.
 - **The AI part of task ranking never runs.**
   `ai_powered_task_assignment.py` checks the server's AI engine for `check_deployment_safety`, `analyze_task_assignment` and `predict_task_impact`; no class in `src/` defines any of them, so every task gets the fallback score of 0.5 and the ranking is decided by skill, priority and the dependency score alone.
   Step 8b.4 (#997) removes this ranking anyway, so removing it changes no offer.

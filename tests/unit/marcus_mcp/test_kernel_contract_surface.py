@@ -93,12 +93,37 @@ class TestEveryServedToolHasATier:
         """``tier_of`` is the lookup a caller uses instead of the sets."""
         from src.marcus_mcp.kernel_contract import tier_of
 
-        assert (tier_of("request_next_task"), tier_of("get_code_metrics")) == (
+        assert (tier_of("request_next_task"), tier_of("add_feature")) == (
             "contract",
             "leaving_with_track_c",
         )
         with pytest.raises(KeyError):
             tier_of("no_such_tool")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "tool_name",
+        [
+            "get_code_metrics",
+            "get_repository_metrics",
+            "get_code_review_metrics",
+            "get_code_quality_metrics",
+        ],
+    )
+    async def test_the_code_metrics_tools_are_not_served(self, tool_name: str) -> None:
+        """Two of the four failed on every call and two answered with invented numbers.
+
+        They were deleted on 2026-12-11 instead of moving to the
+        software-building extension. A tool that reports measurements written
+        into its own source as a success must not come back by accident, for
+        example through a branch cut before the deletion.
+        """
+        from src.marcus_mcp.kernel_contract import TIERS
+
+        served = set(await _http_schemas()) | set(_stdio_schemas())
+        tiered: Set[str] = set().union(*TIERS.values())
+
+        assert tool_name not in served | tiered
 
 
 class TestToolGroupsNameOnlyRegisteredTools:
