@@ -185,16 +185,11 @@ src/marcus_mcp/
     ├── auth.py .................... Authentication tools
     ├── system.py .................. System information tools
     ├── context.py ................. Context retrieval tools
-    ├── experiments.py ............. Experiment tracking tools
-    ├── analytics.py ............... Analytics and reporting
-    ├── predictions.py ............. Predictive analysis
     ├── diagnostics.py ............. Debugging and diagnostics
     ├── board_health.py ............ Board health monitoring
-    ├── code_metrics.py ............ Code quality metrics
     ├── nlp.py ..................... NLP-based task creation
     ├── audit_tools.py ............. Audit and compliance
     ├── attachment.py .............. Artifact management
-    ├── pipeline.py ................ Pipeline visualization
     └── scheduling.py .............. Task scheduling
 ```
 

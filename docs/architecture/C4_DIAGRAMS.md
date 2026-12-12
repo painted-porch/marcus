@@ -225,21 +225,15 @@ Deep dive into `src/marcus_mcp/`:
 │  │ Authentication middleware│  │                                  │  │
 │  │                          │  │ Analysis & Monitoring Tools      │  │
 │  │ Protocol compliance      │  │ ├── board_health.py             │  │
-│  │ (MCP v1.0)              │  │ ├── analytics.py                 │  │
-│  │                          │  │ ├── predictions.py              │  │
-│  │                          │  │ ├── pipeline.py                 │  │
-│  └──────────────────────────┘  │                                  │  │
-│                                │ Context & Learning Tools         │  │
+│  │ (MCP v1.0)              │  │                                  │  │
+│  └──────────────────────────┘  │ Context & Learning Tools         │  │
 │                                │ ├── context.py                  │  │
-│                                │ ├── experiments.py (MLflow)     │  │
-│                                │ ├── predictions.py              │  │
 │                                │                                  │  │
 │                                │ Specialized Tools                │  │
 │                                │ ├── nlp.py (task parsing)       │  │
 │                                │ ├── auth.py (security)          │  │
 │                                │ ├── diagnostics.py              │  │
 │                                │ ├── audit_tools.py              │  │
-│                                │ ├── code_metrics.py             │  │
 │                                │ ├── attachment.py               │  │
 │                                │ └── system.py                   │  │
 │  └──────────────────────────────┘                                  │

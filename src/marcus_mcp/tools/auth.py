@@ -37,11 +37,6 @@ ROLE_TOOLS = {
         # Audit and usage analytics
         "get_usage_report",  # Usage statistics
         "get_cost_summary",  # Per-experiment / per-project cost (#409)
-        # Code production metrics tools
-        "get_code_metrics",  # Individual code production metrics
-        "get_repository_metrics",  # Repository-wide statistics
-        "get_code_review_metrics",  # Review activity and participation
-        "get_code_quality_metrics",  # Static analysis and quality gates
     ],
     "developer": [
         # Everything observers have (read access)
