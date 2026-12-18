@@ -384,3 +384,31 @@ class TestProgressMarkerReason:
         marker = [row for row in rows if row.get("what") == "It is in the archive."]
 
         assert [row.get("why") for row in marker] == ["The archive's index lists it."]
+
+
+class TestDecisionReason:
+    """Section 3: a decision's reason is kept whole (#1111)."""
+
+    def _decisions(self, record: Record) -> Dict[str, str]:
+        reply = record.facts["decisions_on_board"]
+        rows = reply.get("data") or []
+        return {str(row.get("what")): str(row.get("why")) for row in rows}
+
+    def test_a_period_in_or_before_the_reason_does_not_cut_it(
+        self, record: Record
+    ) -> None:
+        """The sentence is split at because, not at a period."""
+        decisions = self._decisions(record)
+
+        assert (
+            decisions.get("Status: the index is open. I chose page 12")
+            == "it cites 1.37 per km"
+        )
+
+    def test_an_explicit_why_is_stored_whole(self, record: Record) -> None:
+        """A why sent with the decision is stored as given."""
+        decisions = self._decisions(record)
+
+        assert decisions.get("I chose the second edition.") == (
+            "It corrects the table. The first edition misprints it."
+        )
