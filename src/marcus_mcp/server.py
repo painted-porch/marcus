@@ -2754,6 +2754,7 @@ class MarcusServer:
                 task_id: str,
                 decision: str,
                 subject: Optional[str] = None,
+                why: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """Log a decision: what you did and why.
 
@@ -2777,6 +2778,10 @@ class MarcusServer:
                     observation and the response side by side. Normalised
                     like an opinion's subject. Leave it out when the
                     decision answers no subject.
+                why : Optional[str]
+                    Optional: your reason, stored whole (#1111). Then
+                    ``decision`` is just what you did. Without it the
+                    reason is read from ``decision`` after "because".
                 """
                 from src.logging.mcp_tool_logger import log_mcp_tool_response
 
@@ -2788,6 +2793,7 @@ class MarcusServer:
                     decision=decision,
                     state=server,
                     subject=subject,
+                    why=why,
                 )
 
                 # Log MCP tool response

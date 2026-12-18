@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.3.0**
+**Contract version: 2.4.0**
 
 ## What this is, briefly
 
@@ -26,6 +26,7 @@ Version 2.2.3 (issue #948) changes wording only: section 3.2 no longer lists nin
 Version 2.2.4 (issue #1087) writes down that a card has one holder at a time (section 6) and makes the kernel keep it when agents' calls overlap: a card is confirmed with the board at the moment it is handed out.
 Version 2.2.5 (issue #994) changes wording only: section 3.3 no longer lists four software-building tools, outside the door, that were deleted because two of them failed on every call and the other two answered with numbers written into their own source code.
 Version 2.3.0 (issue #1109) adds an optional `why` to `report_task_progress`, so the marker it writes keeps the agent's reason for the work as well as what it did (section 3).
+Version 2.4.0 (issue #1111) adds an optional `why` to `log_decision` and writes down how a decision sentence is split: at the first "because", never at a period, so a reason is kept whole (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -86,6 +87,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.4.0 | #1111 | MINOR. `log_decision` takes an optional `why`, the agent's reason stored as given, with `decision` then stored unchanged as the decision. Without `why`, the sentence is split at the first whole word "because", never at a period; before this version it was cut at its first period, so a reason holding a number such as 1.37, or a second sentence, was cut short, and a period before "because" stored no reason at all. A closing sentence beginning "This affects", "This impacts", "This requires" or "This will affect" is still the impact, and a decision with no "because" is stored as before. |
 | 2.3.0 | #1109 | MINOR. `report_task_progress` takes an optional `why`: the agent's reason for the work it reports. When a `subject` is given and the report is accepted, it is stored as the marker opinion's `why`; before this version the marker's `why` was always empty (stored as "Not specified"), so no extension reporting through progress could put a reason on the board. Omitting `why` changes nothing, and a refused report still records no marker. |
 | 2.2.5 | #994 | PATCH. Wording only. Section 3.3 no longer lists four tools (`get_code_metrics`, `get_repository_metrics`, `get_code_review_metrics`, `get_code_quality_metrics`), and the count of tools leaving with Track C in section 3 is 1, not 5. They were outside the door; two failed on every call and two answered `success: true` with numbers written into their own source code, whatever repository was asked about. They are deleted, not moved to `painted-porch/marcus-software`. No contract tool, argument, reply or rule changed. |
 | 2.2.4 | #1087 | PATCH. The kernel now keeps "one holder at a time" (section 6, written down in this version) when agents' calls overlap. `request_next_task` chose a card from a reading of the board that other agents' calls could outrun, so a card another agent had been given and had finished in the meantime could be offered again: with ten agents calling with no pause, 18 to 99 of 337 cards were offered to two, three or four agents. Before a card is handed out, the board is now asked for that card again. No tool, argument or reply changes. |
@@ -315,11 +317,14 @@ A refusal carries `error_code`: `project_not_found`, `agent_not_registered` or `
 | `task_id` | string | yes |  |
 | `decision` | string | yes |  |
 | `subject` | string | no | `null` |
+| `why` | string | no | `null` |
 
 **Reply:** `success`, `decision_id`, `message`.
 
 **Rules.**
-Write the decision as "I chose X because Y. This affects Z."
+Write the decision as "I chose X because Y. This affects Z.", or send the reason separately as `why`.
+With `why`, `decision` is stored unchanged as what was decided and `why` as the reason.
+Without it, the sentence is split at its first whole word "because", never at a period; a closing sentence beginning "This affects", "This impacts", "This requires" or "This will affect" is the impact, and a decision with no "because" is stored whole with no reason.
 `subject` names the board subject the decision answers and is normalised exactly as an opinion's subject is.
 A decision never counts as an opinion or as support for proposed work.
 

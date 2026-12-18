@@ -557,6 +557,13 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                             "'I chose X because Y. This affects Z.'"
                         ),
                     },
+                    "why": {
+                        "type": "string",
+                        "description": (
+                            "Optional: your reason, stored whole. Then "
+                            "decision is just what you did (#1111)."
+                        ),
+                    },
                     "subject": {
                         "type": "string",
                         "description": (
@@ -1655,6 +1662,7 @@ async def handle_tool_call(
                     decision=decision,
                     state=state,
                     subject=arguments.get("subject"),
+                    why=arguments.get("why"),
                 )
 
         elif name == "give_opinion":

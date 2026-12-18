@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`log_decision` takes an optional `why`**, the agent's reason, stored whole; and a decision sentence is now split at its first "because", never at a period. Before, the sentence was cut at its first period, so a reason holding a number such as 1.37, or a second sentence of reasoning, was cut short, and a period before "because" stored no reason at all (8 of 23 commander decisions in one war-game run lost part of their reason; all 10 decisions in one Minecraft run stored none). Kernel contract 2.4.0, a MINOR change. (#1111)
+
 - **`report_task_progress` takes an optional `why`**: the agent's reason for the work it reports. When a `subject` is given and the report is accepted, the marker opinion it writes now keeps that reason; before, the marker's `why` was always empty and stored as "Not specified", so an extension reporting through progress could record what an agent did but never why. Omitting `why` changes nothing, and a refused report still records no marker. Kernel contract 2.3.0, a MINOR change. (#1109)
 
 ### Removed

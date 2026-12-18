@@ -10,7 +10,7 @@ import copy
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.core.models import ABOUT_SOURCE_TYPE
 from src.core.project_history import Decision as HistoryDecision
@@ -24,12 +24,58 @@ from src.marcus_mcp.coordinator.task_type_registration import verified_task_type
 logger = logging.getLogger(__name__)
 
 
+#: The word that separates what an agent did from why, matched as a whole word.
+_BECAUSE = re.compile(r"\bbecause\b", re.IGNORECASE)
+
+#: A closing sentence naming the impact ("I chose X because Y. This affects Z.").
+_IMPACT = re.compile(
+    r"\.\s+(This\s+(?:affects|impacts|requires|will\s+affect)\b.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def parse_decision(decision: str) -> Tuple[str, str, str]:
+    """
+    Split a decision sentence into what, why and impact (#1111).
+
+    The sentence is split at the first whole word "because" anywhere in it,
+    never at a period, so a reason holding a number such as 1.37, or a second
+    sentence of reasoning, is kept whole. A closing sentence beginning "This
+    affects", "This impacts", "This requires" or "This will affect" is the
+    impact. Without "because" the whole text is the what, as before.
+
+    Parameters
+    ----------
+    decision : str
+        The agent's decision, written as "I chose X because Y. This affects Z."
+
+    Returns
+    -------
+    Tuple[str, str, str]
+        ``what``, ``why`` ("Not specified" when there is no reason) and
+        ``impact`` ("May affect dependent tasks" when none is named).
+    """
+    text = decision.strip()
+    impact = "May affect dependent tasks"
+    found = _IMPACT.search(text)
+    if found:
+        impact = found.group(1).strip().removesuffix(".").strip()
+        text = text[: found.start()].strip() + "."
+    split = _BECAUSE.search(text)
+    if not split:
+        return decision.strip(), "Not specified", impact
+    what = text[: split.start()].strip()
+    why = text[split.end() :].strip().removesuffix(".").strip()
+    return what, (why or "Not specified"), impact
+
+
 async def log_decision(
     agent_id: str,
     task_id: str,
     decision: str,
     state: Any,
     subject: Optional[str] = None,
+    why: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Log an architectural decision made during task implementation.
@@ -62,6 +108,10 @@ async def log_decision(
         Normalised with :func:`normalize_subject`, exactly as an
         opinion's subject is, so the two land on the same slug. Blank
         means no subject.
+    why : Optional[str]
+        The agent's reason, stored as given (#1111); ``decision`` is then
+        the what, unchanged. Without it the sentence is split by
+        :func:`parse_decision`.
 
     Returns
     -------
@@ -81,25 +131,13 @@ async def log_decision(
         if slug == "":
             slug = None
 
-        # Parse decision from natural language
-        # Expected format: "I chose X because Y. This affects Z."
-        parts = decision.split(".", 2)
-
-        what = decision  # Default to full decision
-        why = "Not specified"
-        impact = "May affect dependent tasks"
-
-        # Try to parse structured format
-        if len(parts) >= 1 and "because" in parts[0]:
-            what_parts = parts[0].split("because", 1)
-            what = what_parts[0].strip()
-            if len(what_parts) > 1:
-                why = what_parts[1].strip()
-
-        if len(parts) >= 2 and any(
-            word in parts[1].lower() for word in ["affect", "impact", "require"]
-        ):
-            impact = parts[1].strip()
+        # An explicit reason is stored as given; otherwise the sentence is
+        # split at "because", never at a period (#1111).
+        if why and why.strip():
+            what, impact = decision.strip(), "May affect dependent tasks"
+            why = why.strip()
+        else:
+            what, why, impact = parse_decision(decision)
 
         # Log the decision
         logged_decision = await state.context.log_decision(
