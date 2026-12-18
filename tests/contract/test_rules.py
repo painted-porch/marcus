@@ -365,3 +365,22 @@ class TestHistoryAgreesWithTheBoard:
                 for card in board
             ),
         )
+
+
+class TestProgressMarkerReason:
+    """Section 3: a progress report's reason is kept with its marker (#1109)."""
+
+    def test_the_reason_sent_with_a_report_is_the_markers_why(
+        self, record: Record
+    ) -> None:
+        """The why sent on report_task_progress is the why the board stores."""
+        reply = record.facts["marker_on_board"]
+        rows = [
+            row
+            for entry in reply.get("data") or []
+            for row in entry.get("opinions") or []
+        ]
+
+        marker = [row for row in rows if row.get("what") == "It is in the archive."]
+
+        assert [row.get("why") for row in marker] == ["The archive's index lists it."]

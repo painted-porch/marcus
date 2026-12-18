@@ -1938,6 +1938,7 @@ class MarcusServer:
                 subject: Optional[str] = None,
                 observation: Optional[str] = None,
                 cost: Optional[List[Dict[str, Any]]] = None,
+                why: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """Report progress on a task.
 
@@ -1962,6 +1963,10 @@ class MarcusServer:
                 object per call, recorded in the cost ledger when the
                 report is accepted.  The reply's ``cost`` key says what
                 was recorded.
+
+                ``why`` (issue #1109): the agent's reason for the work it
+                reports, stored as the ``why`` of the marker written when
+                ``subject`` is given.
                 """
                 from src.logging.mcp_tool_logger import log_mcp_tool_response
 
@@ -1982,6 +1987,7 @@ class MarcusServer:
                     subject=subject,
                     observation=observation,
                     cost=cost,
+                    why=why,
                 )
 
                 # Log MCP tool response

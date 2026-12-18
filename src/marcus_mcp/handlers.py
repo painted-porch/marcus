@@ -261,6 +261,14 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                             "Defaults to the message."
                         ),
                     },
+                    "why": {
+                        "type": "string",
+                        "description": (
+                            "Optional: your reason for this work. Stored "
+                            "with the marker when subject is given, so the "
+                            "board records why you acted (#1109)."
+                        ),
+                    },
                     "cost": {
                         "type": "array",
                         "description": (
@@ -1464,6 +1472,7 @@ async def handle_tool_call(
                     state=state,
                     subject=arguments.get("subject"),
                     observation=arguments.get("observation"),
+                    why=arguments.get("why"),
                     start_command=arguments.get("start_command"),
                     readiness_probe=arguments.get("readiness_probe"),
                     # #735/#737: the stdio path must carry the same

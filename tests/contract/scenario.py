@@ -319,6 +319,15 @@ def _chain(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None
         "accepted_with_subject",
         subject="source.archive",
         observation="It is in the archive.",
+        why="The archive's index lists it.",
+    )
+    record.facts["marker_on_board"] = driver.call(
+        "query_project_history",
+        {
+            "project_id": project,
+            "query_type": "opinions",
+            "subject": "source.archive",
+        },
     )
     record.facts["in_progress_cost"] = driver.report(
         "finder",

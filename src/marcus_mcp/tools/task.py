@@ -7696,6 +7696,7 @@ async def report_task_progress(
     subject: Optional[str] = None,
     observation: Optional[str] = None,
     cost: Optional[List[Dict[str, Any]]] = None,
+    why: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Report progress, and leave a counted marker on the board with it.
 
@@ -7727,6 +7728,11 @@ async def report_task_progress(
         different agents are counted together.
     observation : Optional[str]
         The crew-relevant observation; defaults to ``message``.
+    why : Optional[str]
+        The agent's reason for the work it reports (issue #1109), stored
+        as the marker opinion's ``why`` so the board keeps why an agent
+        acted, not only what it did. Ignored without a ``subject``, and
+        never stored for a refused report.
     cost : Optional[List[Dict[str, Any]]]
         The model calls this work made, one object per call (issue #742).
         Recorded in the cost ledger by
@@ -7779,7 +7785,7 @@ async def report_task_progress(
             subject=subject,
             what=what,
             state=state,
-            why="",
+            why=(why or "").strip(),
             impact="",
             task_id=task_id,
         )
