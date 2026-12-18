@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`report_task_progress` takes an optional `why`**: the agent's reason for the work it reports. When a `subject` is given and the report is accepted, the marker opinion it writes now keeps that reason; before, the marker's `why` was always empty and stored as "Not specified", so an extension reporting through progress could record what an agent did but never why. Omitting `why` changes nothing, and a refused report still records no marker. Kernel contract 2.3.0, a MINOR change. (#1109)
+
 ### Removed
 
 - **The four `get_code_*` tools** (`get_code_metrics`, `get_repository_metrics`, `get_code_review_metrics`, `get_code_quality_metrics`) and their module `src/marcus_mcp/tools/code_metrics.py` (483 lines). None did what it said: two failed on every call with `'MarcusServer' object has no attribute '_project_contexts'`, and two answered `success: true` with numbers written into their own source code (78.5% code coverage, 12 reviews given) for any repository, including one that does not exist. They were outside the kernel contract, in the tier due to move to the software-building extension, and Lawrence Gray decided on 2026-12-11 to delete them instead of moving them. A server now offers 42 tools, not 46. Kernel contract 2.2.5, a wording-only PATCH: section 3.3 lists one tool leaving with the extraction (`add_feature`), not five. (#994)

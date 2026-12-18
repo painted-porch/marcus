@@ -14,7 +14,7 @@ observation it already carries becomes an opinion on the board. One call,
 no extra turn.
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -140,3 +140,66 @@ class TestProgressMarker:
             result = await _report(subject="wood.harvested")
         assert result["success"] is False
         opinion.assert_not_awaited()
+
+
+class TestProgressMarkerWhy:
+    """Test suite for the agent's reason travelling with the marker (#1109)."""
+
+    @pytest.mark.asyncio
+    async def test_a_reason_reaches_the_stored_opinion(self) -> None:
+        """A why sent with the report is the marker opinion's why."""
+        opinion = AsyncMock(return_value={"success": True, "subject": "act.3"})
+        with (
+            patch(
+                "src.marcus_mcp.tools.task._record_progress",
+                new=AsyncMock(return_value={"success": True}),
+            ),
+            patch("src.marcus_mcp.tools.task.give_opinion", new=opinion),
+        ):
+            await _report(subject="act.3", why="The opening lies toward +11 degrees.")
+        assert (
+            opinion.await_args.kwargs["why"] == "The opening lies toward +11 degrees."
+        )
+
+    @pytest.mark.asyncio
+    async def test_no_reason_leaves_the_why_empty_as_before(self) -> None:
+        """Without a why the marker is written exactly as before."""
+        opinion = AsyncMock(return_value={"success": True, "subject": "act.3"})
+        with (
+            patch(
+                "src.marcus_mcp.tools.task._record_progress",
+                new=AsyncMock(return_value={"success": True}),
+            ),
+            patch("src.marcus_mcp.tools.task.give_opinion", new=opinion),
+        ):
+            await _report(subject="act.3")
+        assert opinion.await_args.kwargs["why"] == ""
+
+    @pytest.mark.asyncio
+    async def test_a_refused_report_stores_no_reason(self) -> None:
+        """A reason is never stored for work the board did not accept."""
+        opinion = AsyncMock(return_value={"success": True})
+        with (
+            patch(
+                "src.marcus_mcp.tools.task._record_progress",
+                new=AsyncMock(
+                    return_value={"success": False, "error": "not_task_holder"}
+                ),
+            ),
+            patch("src.marcus_mcp.tools.task.give_opinion", new=opinion),
+        ):
+            await _report(subject="act.3", why="a reason")
+        opinion.assert_not_awaited()
+
+    def test_both_entry_points_accept_a_why(self) -> None:
+        """The stdio schema lists why, so agents on either transport can send it."""
+        import inspect
+
+        from src.marcus_mcp import handlers
+
+        source = inspect.getsource(handlers)
+        assert (
+            '"why": {'
+            in source.split('name="report_task_progress"', 1)[1].split("Tool(", 1)[0]
+        )
+        assert 'why=arguments.get("why")' in source
