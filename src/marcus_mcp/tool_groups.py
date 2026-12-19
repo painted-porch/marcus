@@ -25,6 +25,7 @@ TOOL_GROUPS: Dict[str, Set[str]] = {
         "add_feature",  # NLP feature addition
         "get_usage_report",
         "get_cost_summary",  # Per-run / per-project cost (#409, #742)
+        "report_cost",  # Model calls with or without a card (#1116)
         "export_case",  # #737 audit bundle; carries raw evidence, human-only
         "unassign_task",  # Manually unassign stuck tasks
         # Scheduling
@@ -44,6 +45,7 @@ TOOL_GROUPS: Dict[str, Set[str]] = {
         "register_agent",
         "request_next_task",
         "report_task_progress",
+        "report_cost",  # Model calls with or without a card (#1116)
         "report_blocker",
         "request_task_redo",  # Send failed completed work back (issue #627)
         "request_task_decline",  # Terminal declined outcome (ADR-0013 K5)
@@ -74,6 +76,7 @@ TOOL_GROUPS: Dict[str, Set[str]] = {
         "authenticate",
         "get_usage_report",
         "get_cost_summary",  # Per-run / per-project cost (#409, #742)
+        "report_cost",  # Model calls with or without a card (#1116)
         "export_case",  # #737 audit bundle; carries raw evidence
         # Project management
         "get_project_status",

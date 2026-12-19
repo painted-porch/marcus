@@ -1739,6 +1739,66 @@ class TestGetLatestOpenRunForProject:
         assert store.get_latest_open_run_for_project(dashed) == "r_canon"
 
 
+class TestGetLatestRunForProject:
+    """``get_latest_run_for_project`` finds a run that has closed (#1116).
+
+    A launcher reports a session's calls after the session ends, when the
+    last completion may already have closed the run. The calls still belong
+    to that run, which the open-run lookup can no longer see.
+    """
+
+    def test_a_closed_run_is_returned(self, store: CostStore) -> None:
+        """Open or closed makes no difference to this lookup."""
+        store.record_run(
+            Run(
+                run_id="r_done",
+                project_id="proj_x",
+                started_at=datetime(2026, 12, 19, 10, tzinfo=timezone.utc),
+                ended_at=datetime(2026, 12, 19, 11, tzinfo=timezone.utc),
+            )
+        )
+
+        assert store.get_latest_run_for_project("proj_x") == "r_done"
+
+    def test_the_most_recently_started_run_is_returned(self, store: CostStore) -> None:
+        """Among several runs, MAX(started_at) wins, whatever its state."""
+        for run_id, hour in (("r_old", 10), ("r_new", 12), ("r_mid", 11)):
+            store.record_run(
+                Run(
+                    run_id=run_id,
+                    project_id="proj_x",
+                    started_at=datetime(2026, 12, 19, hour, tzinfo=timezone.utc),
+                )
+            )
+        store.record_run(
+            Run(
+                run_id="r_other",
+                project_id="other",
+                started_at=datetime(2026, 12, 19, 13, tzinfo=timezone.utc),
+            )
+        )
+
+        assert store.get_latest_run_for_project("proj_x") == "r_new"
+
+    def test_a_project_with_no_run_gives_none(self, store: CostStore) -> None:
+        """Nothing to fall back to."""
+        assert store.get_latest_run_for_project("proj_x") is None
+
+    def test_a_dashed_project_id_finds_the_dashless_row(self, store: CostStore) -> None:
+        """The registry's dashed id and the stored dashless id are one project."""
+        dashless = "0f3c2a9e1b7d4c55a6e8f90123456789"
+        dashed = "0f3c2a9e-1b7d-4c55-a6e8-f90123456789"
+        store.record_run(
+            Run(
+                run_id="r_1",
+                project_id=dashless,
+                started_at=datetime(2026, 12, 19, 10, tzinfo=timezone.utc),
+            )
+        )
+
+        assert store.get_latest_run_for_project(dashed) == "r_1"
+
+
 class TestCloseCurrentRunForProject:
     """``close_current_run_for_project`` closes the newest run and nothing older.
 
