@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-18
+
+Agents' reasons reach the board.
+It implements **kernel contract 2.4.0** (`docs/architecture/kernel-contract.md`).
+An agent reporting progress can now send its reason with the marker it leaves, and a decision logged with `log_decision` keeps its reason whole instead of losing it at the first period.
+Both are new optional arguments, so every extension keeps working unchanged; an extension that wants its agents' reasons on the board passes `why`.
+It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
+
+Contract versions since 0.4.2, and who had to change:
+
+| Contract | Kind | Change | Consumers that had to change |
+| --- | --- | --- | --- |
+| 2.2.5 | PATCH | Wording only: section 3.3 no longer lists the four deleted `get_code_*` tools (#994). | none |
+| 2.3.0 | MINOR | `report_task_progress` takes an optional `why`, stored as the marker opinion's reason (#1109). | none; an extension may pass `why` |
+| 2.4.0 | MINOR | `log_decision` takes an optional `why`, and a decision sentence is split at its first "because", never at a period (#1111). | none; agents that read only a decision's `what` no longer see a reason that the old split left there by accident (the war game: 120 of 6,363 recorded decisions) |
+
+### Added
+
+- **`log_decision` takes an optional `why`**, the agent's reason, stored whole; and a decision sentence is now split at its first "because", never at a period. Before, the sentence was cut at its first period, so a reason holding a number such as 1.37, or a second sentence of reasoning, was cut short, and a period before "because" stored no reason at all (8 of 23 commander decisions in one war-game run lost part of their reason; all 10 decisions in one Minecraft run stored none). Kernel contract 2.4.0, a MINOR change. (#1111)
+
+- **`report_task_progress` takes an optional `why`**: the agent's reason for the work it reports. When a `subject` is given and the report is accepted, the marker opinion it writes now keeps that reason; before, the marker's `why` was always empty and stored as "Not specified", so an extension reporting through progress could record what an agent did but never why. Omitting `why` changes nothing, and a refused report still records no marker. Kernel contract 2.3.0, a MINOR change. (#1109)
+
+### Removed
+
+- **The four `get_code_*` tools** (`get_code_metrics`, `get_repository_metrics`, `get_code_review_metrics`, `get_code_quality_metrics`) and their module `src/marcus_mcp/tools/code_metrics.py` (483 lines). None did what it said: two failed on every call with `'MarcusServer' object has no attribute '_project_contexts'`, and two answered `success: true` with numbers written into their own source code (78.5% code coverage, 12 reviews given) for any repository, including one that does not exist. They were outside the kernel contract, in the tier due to move to the software-building extension, and Lawrence Gray decided on 2026-12-11 to delete them instead of moving them. A server now offers 42 tools, not 46. Kernel contract 2.2.5, a wording-only PATCH: section 3.3 lists one tool leaving with the extraction (`add_feature`), not five. (#994)
+
+### Documentation
+
+- The modularization plan and the onboarding guide record three decisions of 2026-12-11: `painted-porch/marcus-software` exists and is public (step 24, #957); #1100, the rest of the kernel speed work, is step 85, after the kernel's task tools are split; and #918 stays in this repository. The order is 85 steps. (#957)
+
 ## [0.4.2] - 2026-12-11
 
 The kernel after the performance work of #1026, #1027 and #1028.

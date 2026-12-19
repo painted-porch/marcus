@@ -134,22 +134,6 @@ Natural Language Features
 .. autofunction:: add_feature
 
 
-Code Metrics Tools
-------------------
-
-Code production and quality metrics (GitHub provider). Available to human operators.
-
-.. currentmodule:: src.marcus_mcp.tools.code_metrics
-
-.. autofunction:: get_code_metrics
-
-.. autofunction:: get_repository_metrics
-
-.. autofunction:: get_code_review_metrics
-
-.. autofunction:: get_code_quality_metrics
-
-
 Auth & Audit Tools
 ------------------
 

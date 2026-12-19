@@ -1938,6 +1938,7 @@ class MarcusServer:
                 subject: Optional[str] = None,
                 observation: Optional[str] = None,
                 cost: Optional[List[Dict[str, Any]]] = None,
+                why: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """Report progress on a task.
 
@@ -1962,6 +1963,10 @@ class MarcusServer:
                 object per call, recorded in the cost ledger when the
                 report is accepted.  The reply's ``cost`` key says what
                 was recorded.
+
+                ``why`` (issue #1109): the agent's reason for the work it
+                reports, stored as the ``why`` of the marker written when
+                ``subject`` is given.
                 """
                 from src.logging.mcp_tool_logger import log_mcp_tool_response
 
@@ -1982,6 +1987,7 @@ class MarcusServer:
                     subject=subject,
                     observation=observation,
                     cost=cost,
+                    why=why,
                 )
 
                 # Log MCP tool response
@@ -2748,6 +2754,7 @@ class MarcusServer:
                 task_id: str,
                 decision: str,
                 subject: Optional[str] = None,
+                why: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """Log a decision: what you did and why.
 
@@ -2771,6 +2778,10 @@ class MarcusServer:
                     observation and the response side by side. Normalised
                     like an opinion's subject. Leave it out when the
                     decision answers no subject.
+                why : Optional[str]
+                    Optional: your reason, stored whole (#1111). Then
+                    ``decision`` is just what you did. Without it the
+                    reason is read from ``decision`` after "because".
                 """
                 from src.logging.mcp_tool_logger import log_mcp_tool_response
 
@@ -2782,6 +2793,7 @@ class MarcusServer:
                     decision=decision,
                     state=server,
                     subject=subject,
+                    why=why,
                 )
 
                 # Log MCP tool response
@@ -2954,73 +2966,6 @@ class MarcusServer:
                 from .tools.board_health import check_task_dependencies as impl
 
                 return await impl(task_id=task_id, state=server)
-
-        # Code production metrics tools
-        if "get_code_metrics" in allowed_tools:
-
-            @app.tool()  # type: ignore[misc]
-            async def get_code_metrics(
-                agent_id: str,
-                start_date: Optional[str] = None,
-                end_date: Optional[str] = None,
-            ) -> Dict[str, Any]:
-                """Get code production metrics for a specific agent."""
-                from .tools.code_metrics import get_code_metrics as impl
-
-                return await impl(
-                    agent_id=agent_id,
-                    start_date=start_date,
-                    end_date=end_date,
-                    state=server,
-                )
-
-        if "get_repository_metrics" in allowed_tools:
-
-            @app.tool()  # type: ignore[misc]
-            async def get_repository_metrics(
-                repository: str,
-                time_window: str = "7d",
-            ) -> Dict[str, Any]:
-                """Get code metrics for an entire repository."""
-                from .tools.code_metrics import get_repository_metrics as impl
-
-                return await impl(
-                    repository=repository,
-                    time_window=time_window,
-                    state=server,
-                )
-
-        if "get_code_review_metrics" in allowed_tools:
-
-            @app.tool()  # type: ignore[misc]
-            async def get_code_review_metrics(
-                agent_id: Optional[str] = None,
-                time_window: str = "7d",
-            ) -> Dict[str, Any]:
-                """Get code review activity and participation metrics."""
-                from .tools.code_metrics import get_code_review_metrics as impl
-
-                return await impl(
-                    agent_id=agent_id,
-                    time_window=time_window,
-                    state=server,
-                )
-
-        if "get_code_quality_metrics" in allowed_tools:
-
-            @app.tool()  # type: ignore[misc]
-            async def get_code_quality_metrics(
-                repository: str,
-                branch: str = "main",
-            ) -> Dict[str, Any]:
-                """Get code quality metrics from static analysis."""
-                from .tools.code_metrics import get_code_quality_metrics as impl
-
-                return await impl(
-                    repository=repository,
-                    branch=branch,
-                    state=server,
-                )
 
         # Pipeline tools removed - all pipeline functionality moved to Cato
 

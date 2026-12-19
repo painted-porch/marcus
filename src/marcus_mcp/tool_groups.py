@@ -112,11 +112,6 @@ TOOL_GROUPS: Dict[str, Set[str]] = {
         # System health
         "check_assignment_health",
         "check_board_health",
-        # Code production metrics tools
-        "get_code_metrics",
-        "get_repository_metrics",
-        "get_code_review_metrics",
-        "get_code_quality_metrics",
         # Diagnostics
         "diagnose_project",
         "capture_stall_snapshot",

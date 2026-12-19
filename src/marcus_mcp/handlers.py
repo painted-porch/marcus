@@ -52,12 +52,6 @@ from .tools.board_health import (  # Board health tools
     check_board_health,
     check_task_dependencies,
 )
-from .tools.code_metrics import (  # Code metrics tools
-    get_code_metrics,
-    get_code_quality_metrics,
-    get_code_review_metrics,
-    get_repository_metrics,
-)
 from .tools.context import (  # Context tools
     give_opinion,
     log_decision,
@@ -265,6 +259,14 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                             "Optional: the crew-relevant part, when the "
                             "progress message says more than that. "
                             "Defaults to the message."
+                        ),
+                    },
+                    "why": {
+                        "type": "string",
+                        "description": (
+                            "Optional: your reason for this work. Stored "
+                            "with the marker when subject is given, so the "
+                            "board records why you acted (#1109)."
                         ),
                     },
                     "cost": {
@@ -553,6 +555,13 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                         "description": (
                             "Decision description. Format: "
                             "'I chose X because Y. This affects Z.'"
+                        ),
+                    },
+                    "why": {
+                        "type": "string",
+                        "description": (
+                            "Optional: your reason, stored whole. Then "
+                            "decision is just what you did (#1111)."
                         ),
                     },
                     "subject": {
@@ -1470,6 +1479,7 @@ async def handle_tool_call(
                     state=state,
                     subject=arguments.get("subject"),
                     observation=arguments.get("observation"),
+                    why=arguments.get("why"),
                     start_command=arguments.get("start_command"),
                     readiness_probe=arguments.get("readiness_probe"),
                     # #735/#737: the stdio path must carry the same
@@ -1652,6 +1662,7 @@ async def handle_tool_call(
                     decision=decision,
                     state=state,
                     subject=arguments.get("subject"),
+                    why=arguments.get("why"),
                 )
 
         elif name == "give_opinion":
@@ -1725,48 +1736,6 @@ async def handle_tool_call(
                 result = await unassign_task(
                     task_id=str(task_id),
                     agent_id=arguments.get("agent_id"),
-                    state=state,
-                )
-
-        # Code production metrics tools
-        elif name == "get_code_metrics":
-            agent_id = arguments.get("agent_id") if arguments else None
-            if not agent_id:
-                result = {"error": "agent_id is required"}
-            else:
-                result = await get_code_metrics(
-                    agent_id=agent_id,
-                    start_date=arguments.get("start_date"),
-                    end_date=arguments.get("end_date"),
-                    state=state,
-                )
-
-        elif name == "get_repository_metrics":
-            repository = arguments.get("repository") if arguments else None
-            if not repository:
-                result = {"error": "repository is required"}
-            else:
-                result = await get_repository_metrics(
-                    repository=repository,
-                    time_window=arguments.get("time_window", "7d"),
-                    state=state,
-                )
-
-        elif name == "get_code_review_metrics":
-            result = await get_code_review_metrics(
-                agent_id=arguments.get("agent_id"),
-                time_window=arguments.get("time_window", "7d"),
-                state=state,
-            )
-
-        elif name == "get_code_quality_metrics":
-            repository = arguments.get("repository") if arguments else None
-            if not repository:
-                result = {"error": "repository is required"}
-            else:
-                result = await get_code_quality_metrics(
-                    repository=repository,
-                    branch=arguments.get("branch", "main"),
                     state=state,
                 )
 

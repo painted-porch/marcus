@@ -292,6 +292,30 @@ def _chain(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None
         "default",
     )
     driver.call(
+        "log_decision",
+        {
+            "agent_id": "finder",
+            "task_id": "chain-find",
+            "decision": (
+                "Status: the index is open. "
+                "I chose page 12 because it cites 1.37 per km."
+            ),
+        },
+    )
+    driver.call(
+        "log_decision",
+        {
+            "agent_id": "finder",
+            "task_id": "chain-find",
+            "decision": "I chose the second edition.",
+            "why": "It corrects the table. The first edition misprints it.",
+        },
+    )
+    record.facts["decisions_on_board"] = driver.call(
+        "query_project_history",
+        {"project_id": project, "query_type": "decisions"},
+    )
+    driver.call(
         "give_opinion",
         {
             "agent_id": "finder",
@@ -319,6 +343,15 @@ def _chain(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None
         "accepted_with_subject",
         subject="source.archive",
         observation="It is in the archive.",
+        why="The archive's index lists it.",
+    )
+    record.facts["marker_on_board"] = driver.call(
+        "query_project_history",
+        {
+            "project_id": project,
+            "query_type": "opinions",
+            "subject": "source.archive",
+        },
     )
     record.facts["in_progress_cost"] = driver.report(
         "finder",

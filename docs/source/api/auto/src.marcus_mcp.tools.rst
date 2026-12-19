@@ -17,7 +17,6 @@ Submodules
    src.marcus_mcp.tools.audit_tools
    src.marcus_mcp.tools.auth
    src.marcus_mcp.tools.board_health
-   src.marcus_mcp.tools.code_metrics
    src.marcus_mcp.tools.context
    src.marcus_mcp.tools.nlp
    src.marcus_mcp.tools.pipeline

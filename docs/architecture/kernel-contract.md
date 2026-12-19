@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.2.4**
+**Contract version: 2.4.0**
 
 ## What this is, briefly
 
@@ -24,6 +24,9 @@ Version 2.2.1 (issue #942) writes down where `add_project` finds a SQLite board 
 Version 2.2.2 (issue #943) changes wording only: the worked example of a task-type declaration now names the citation verifier's own repository, `painted-porch/citation-verifier`, where it moved.
 Version 2.2.3 (issue #948) changes wording only: section 3.2 no longer lists nine operator tools, outside the door, that were deleted because every call to them failed.
 Version 2.2.4 (issue #1087) writes down that a card has one holder at a time (section 6) and makes the kernel keep it when agents' calls overlap: a card is confirmed with the board at the moment it is handed out.
+Version 2.2.5 (issue #994) changes wording only: section 3.3 no longer lists four software-building tools, outside the door, that were deleted because two of them failed on every call and the other two answered with numbers written into their own source code.
+Version 2.3.0 (issue #1109) adds an optional `why` to `report_task_progress`, so the marker it writes keeps the agent's reason for the work as well as what it did (section 3).
+Version 2.4.0 (issue #1111) adds an optional `why` to `log_decision` and writes down how a decision sentence is split: at the first "because", never at a period, so a reason is kept whole (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -84,6 +87,9 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.4.0 | #1111 | MINOR. `log_decision` takes an optional `why`, the agent's reason stored as given, with `decision` then stored unchanged as the decision. Without `why`, the sentence is split at the first whole word "because", never at a period; before this version it was cut at its first period, so a reason holding a number such as 1.37, or a second sentence, was cut short, and a period before "because" stored no reason at all. A closing sentence beginning "This affects", "This impacts", "This requires" or "This will affect" is still the impact, and a decision with no "because" is stored as before. |
+| 2.3.0 | #1109 | MINOR. `report_task_progress` takes an optional `why`: the agent's reason for the work it reports. When a `subject` is given and the report is accepted, it is stored as the marker opinion's `why`; before this version the marker's `why` was always empty (stored as "Not specified"), so no extension reporting through progress could put a reason on the board. Omitting `why` changes nothing, and a refused report still records no marker. |
+| 2.2.5 | #994 | PATCH. Wording only. Section 3.3 no longer lists four tools (`get_code_metrics`, `get_repository_metrics`, `get_code_review_metrics`, `get_code_quality_metrics`), and the count of tools leaving with Track C in section 3 is 1, not 5. They were outside the door; two failed on every call and two answered `success: true` with numbers written into their own source code, whatever repository was asked about. They are deleted, not moved to `painted-porch/marcus-software`. No contract tool, argument, reply or rule changed. |
 | 2.2.4 | #1087 | PATCH. The kernel now keeps "one holder at a time" (section 6, written down in this version) when agents' calls overlap. `request_next_task` chose a card from a reading of the board that other agents' calls could outrun, so a card another agent had been given and had finished in the meantime could be offered again: with ten agents calling with no pause, 18 to 99 of 337 cards were offered to two, three or four agents. Before a card is handed out, the board is now asked for that card again. No tool, argument or reply changes. |
 | 2.2.3 | #948 | PATCH. Wording only. Section 3.2 no longer lists nine operator tools (`predict_completion_time`, `predict_task_outcome`, `predict_blockage_probability`, `predict_cascade_effects`, `get_task_assignment_score`, `get_system_metrics`, `get_agent_metrics`, `get_project_metrics`, `get_task_metrics`), and the operator count in section 3 is 21, not 30. They were outside the door, every call to them failed, and they are deleted. No contract tool, argument, reply or rule changed. |
 | 2.2.2 | #943 | PATCH. Wording only. The worked example of a task-type declaration (section 5) names the citation verifier at its own repository, `painted-porch/citation-verifier`, instead of the path it left in this one. No tool, argument, reply or rule changed. |
@@ -122,7 +128,7 @@ The tiers are `CONTRACT_TOOLS`, `OPERATOR_TOOLS` and `LEAVING_WITH_TRACK_C` in `
 | --- | --- | --- |
 | Contract | 20 | Rely on it. Specified below; a change bumps the version. |
 | Operator | 21 | Kernel code a person running a server uses. Do not depend on it. |
-| Leaving with Track C | 5 | Software-building tools moving to `marcus-software`. Do not depend on it. |
+| Leaving with Track C | 1 | A software-building tool moving to `marcus-software`. Do not depend on it. |
 
 ### 3.1 Contract tools
 
@@ -207,6 +213,7 @@ An eligibility refusal is indistinguishable from an empty board, by design (sect
 | `subject` | string | no | `null` |
 | `observation` | string | no | `null` |
 | `cost` | array | no | `null` |
+| `why` | string | no | `null` |
 
 **Reply when accepted:** `success: true`, `message`, plus `marker` when a `subject` was given and `cost` when a `cost` list was.
 
@@ -215,7 +222,7 @@ An eligibility refusal is indistinguishable from an empty board, by design (sect
 **Rules.**
 `status` is `"in_progress"`, `"completed"` or `"blocked"`.
 A `completed` report on a card of a declared type must carry `evidence` with every field the type requires (section 5); otherwise it is refused and the card stays with the agent.
-`subject` turns the report into a counted opinion marker on that subject as well, with `observation` (or `message`) as its text; a refused report records no marker.
+`subject` turns the report into a counted opinion marker on that subject as well, with `observation` (or `message`) as its text and `why` as its reason; a refused report records no marker.
 `cost` is specified in section 7.
 `start_command`, `readiness_probe` and `verifications` are software-building checks that leave with Track C (steps 6.3 and 6.4); a non-software extension never sends them.
 
@@ -310,11 +317,14 @@ A refusal carries `error_code`: `project_not_found`, `agent_not_registered` or `
 | `task_id` | string | yes |  |
 | `decision` | string | yes |  |
 | `subject` | string | no | `null` |
+| `why` | string | no | `null` |
 
 **Reply:** `success`, `decision_id`, `message`.
 
 **Rules.**
-Write the decision as "I chose X because Y. This affects Z."
+Write the decision as "I chose X because Y. This affects Z.", or send the reason separately as `why`.
+With `why`, `decision` is stored unchanged as what was decided and `why` as the reason.
+Without it, the sentence is split at its first whole word "because", never at a period; a closing sentence beginning "This affects", "This impacts", "This requires" or "This will affect" is the impact, and a decision with no "because" is stored whole with no reason.
 `subject` names the board subject the decision answers and is normalised exactly as an opinion's subject is.
 A decision never counts as an opinion or as support for proposed work.
 
@@ -531,15 +541,11 @@ They are served and they work, but they can change in any release, and an extens
 
 ### 3.3 Leaving with Track C
 
-These five are software building and move to `painted-porch/marcus-software` with the extraction (epic #924).
+This one is software building and moves to `painted-porch/marcus-software` with the extraction (epic #924).
 
 | Tool | Why it is software building |
 | --- | --- |
 | `add_feature` | adds a feature to a project through the software decomposer |
-| `get_code_metrics` | reads commits and pull requests from a code repository |
-| `get_repository_metrics` | the same, for a whole repository |
-| `get_code_review_metrics` | the same, for code review |
-| `get_code_quality_metrics` | the same, for code quality |
 
 ## 4. The seed spec
 

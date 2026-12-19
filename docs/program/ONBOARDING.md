@@ -80,7 +80,7 @@ The full project rules are in [`CLAUDE.md`](../../CLAUDE.md) at the repository r
 | Minecraft | `painted-porch/marcus-minecraft` (private), a fork of YC's harness | `~/marcus-experiments/minecraft-harness` | push to the `marcus-minecraft` remote, never `origin` (YC's); run `npx prettier --write` before every push |
 | Termite mound | `painted-porch/termite-mound` (private) | `~/dev/termite-mound` | its integration tests are its rehearsal; point `TERMITE_KERNEL_CHECKOUT` at a clean kernel checkout |
 | Website, marcus-ai.dev | `painted-porch/marcus-site` (public; moved out in #947) | `~/dev/marcus-site` | publish from that checkout, branch `gh-pages`; topic worktrees are worktrees of it; the kernel's own `gh-pages` branch is kept as history and serves nothing; `painted-porch/on-the-record` is a stale copy, not the source |
-| Software building | tangled through the kernel's `src/` today; moving to `painted-porch/marcus-software` (#924) | | |
+| Software building | `painted-porch/marcus-software` (public; created in #957) | `~/dev/marcus-software` | holds only the module that talks to the kernel and the guard that keeps it the only one; the code itself is still tangled through the kernel's `src/` and moves there in steps 25 to 84 (#924); free live check `pytest -m integration` with `MARCUS_CHECKOUT` and `MARCUS_KERNEL_PYTHON` set |
 | Experiment records | none, by design | `~/marcus-experiments/<run>/` | durable; each run's `RESULTS.md` is its record |
 
 ## 5. Read these next, in this order
