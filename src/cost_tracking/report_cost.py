@@ -24,6 +24,13 @@ The division of labour is fixed by the contract
 * **Nothing is recorded for a refused report**, the same rule the opinion
   marker follows. Records are deduplicated on ``(run, agent, seq)``, so a
   worker resends refused records with its next report at no risk.
+
+A progress report needs a card, and not every model call has one: a worker
+session that asked for work and got none, an agent that only posts opinions,
+a planner that holds no card. ``report_cost`` (issue #1116) takes those calls
+with the card optional, and :func:`record_standalone_cost` records them. The
+record shape, the refusals and the duplicate rule are the ones above; only the
+stamps differ, and they are stated on that function.
 """
 
 from __future__ import annotations
@@ -113,7 +120,12 @@ def _shape_error(record: Any) -> Optional[str]:
 
 
 def _usage_record(
-    record: Dict[str, Any], run_id: str, agent_id: str, task_id: str
+    record: Dict[str, Any],
+    run_id: str,
+    agent_id: str,
+    task_id: Optional[str],
+    attribution: str = "held",
+    default_reporter: str = "agent",
 ) -> UsageRecord:
     """Build the ingestion record, with the kernel's stamps.
 
@@ -121,8 +133,14 @@ def _usage_record(
     ----------
     record : Dict[str, Any]
         A cost record that passed :func:`_shape_error`.
-    run_id, agent_id, task_id : str
+    run_id, agent_id : str
         The kernel's stamps.
+    task_id : Optional[str]
+        The card the call was spent on, or ``None`` for a call with no card.
+    attribution : str
+        ``"held"``, ``"between_tasks"`` or ``"controller"``.
+    default_reporter : str
+        The ``reported_by`` a record gets when it does not say.
 
     Returns
     -------
@@ -142,12 +160,12 @@ def _usage_record(
         cache_creation_tokens=record.get("cache_creation_tokens", 0),
         reasoning_tokens=record.get("reasoning_tokens"),
         task_id=task_id,
-        attribution="held",
+        attribution=attribution,
         api=record.get("api"),
         usd=record.get("usd"),
         basis=record.get("basis", "attested"),
         priced_by=record.get("priced_by"),
-        reported_by=record.get("reported_by", "agent"),
+        reported_by=record.get("reported_by", default_reporter),
     )
 
 
@@ -255,20 +273,66 @@ def record_report_cost(
             run_id = (
                 store.get_latest_open_run_for_project(project_id) or _UNASSIGNED_RUN
             )
-        rejected: List[Dict[str, Any]] = []
-        positions: List[int] = []
-        records: List[UsageRecord] = []
-        for index, record in enumerate(cost):
-            error = _shape_error(record)
-            if error is not None:
-                rejected.append({"index": index, "reason": error})
-                continue
-            positions.append(index)
-            records.append(_usage_record(record, run_id, agent_id, task_id))
-        ack = ingest_usage_records(store, project_id, records)
+        return _write_batch(store, project_id, run_id, agent_id, cost, task_id)
     except Exception as error:  # noqa: BLE001 - cost never fails the report
         return _not_recorded(f"the cost store refused the batch: {error}")
 
+
+def _write_batch(
+    store: Any,
+    project_id: str,
+    run_id: str,
+    agent_id: str,
+    cost: List[Any],
+    task_id: Optional[str],
+    attribution: str = "held",
+    default_reporter: str = "agent",
+) -> Dict[str, Any]:
+    """Check each record, write the good ones, and return the receipt.
+
+    Parameters
+    ----------
+    store : Any
+        The cost store.
+    project_id, run_id, agent_id : str
+        The kernel's stamps for every record of the batch.
+    cost : List[Any]
+        The caller's records, as they arrived.
+    task_id : Optional[str]
+        The card the calls were spent on, or ``None``.
+    attribution : str
+        ``"held"``, ``"between_tasks"`` or ``"controller"``.
+    default_reporter : str
+        The ``reported_by`` a record gets when it does not say.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The receipt: ``recorded``, ``run_id``, ``batch_id``, ``accepted``,
+        ``already_present`` and ``rejected`` (each with ``index``, the
+        record's position in ``cost``, and ``reason``).
+
+    Raises
+    ------
+    Exception
+        Whatever the store raises; both callers turn it into a receipt that
+        says nothing was recorded.
+    """
+    rejected: List[Dict[str, Any]] = []
+    positions: List[int] = []
+    records: List[UsageRecord] = []
+    for index, record in enumerate(cost):
+        error = _shape_error(record)
+        if error is not None:
+            rejected.append({"index": index, "reason": error})
+            continue
+        positions.append(index)
+        records.append(
+            _usage_record(
+                record, run_id, agent_id, task_id, attribution, default_reporter
+            )
+        )
+    ack = ingest_usage_records(store, project_id, records)
     rejected.extend(
         {"index": positions[item.index], "reason": item.reason} for item in ack.rejected
     )
@@ -281,3 +345,86 @@ def record_report_cost(
         "already_present": ack.already_present,
         "rejected": rejected,
     }
+
+
+def record_standalone_cost(
+    state: Any,
+    agent_id: str,
+    cost: Any,
+    task_id: Optional[str] = None,
+    controller: bool = False,
+) -> Dict[str, Any]:
+    """Record model calls that arrived outside a progress report (issue #1116).
+
+    The stamps differ from :func:`record_report_cost` in two ways. The card is
+    optional, and the attribution follows from it: ``"held"`` with a card,
+    ``"between_tasks"`` without, ``"controller"`` for a controlling process
+    such as a planner. And the run falls back to the project's most recent
+    run when none is open, because a launcher reports a session after it
+    ends, when the last completion may already have closed the run.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state; ``cost_store`` and ``agent_project_map`` are read.
+    agent_id : str
+        The registered agent the calls belong to.
+    cost : Any
+        The ``cost`` argument as it arrived: a list with one object per model
+        call, in the record shape of the progress report.
+    task_id : Optional[str]
+        The card the calls were spent on. The caller, the ``report_cost``
+        tool, has already checked that the card is the agent's.
+    controller : bool
+        True when the caller is a controlling process, not a worker. Its
+        calls are recorded under the planner role and never against a card.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The receipt :func:`record_report_cost` returns, or
+        ``{"recorded": False, "reason": ...}``. Never raises.
+    """
+    if not isinstance(cost, list):
+        return _not_recorded(
+            f"cost must be a list of call records, got {type(cost).__name__}"
+        )
+    if controller and task_id:
+        return _not_recorded(
+            "a controller's calls are never charged to a card; send them"
+            " without task_id, or send the card's calls without controller"
+        )
+    project_id = project_for_agent(agent_id, state)
+    if not project_id:
+        return _not_recorded(
+            f"agent {agent_id!r} is not registered to a project, so there is"
+            " no project to attribute the spend to"
+        )
+    store = getattr(state, "cost_store", None)
+    if store is None:
+        return _not_recorded("this server has no cost store")
+
+    if controller:
+        attribution, default_reporter = "controller", "controller"
+    elif task_id:
+        attribution, default_reporter = "held", "agent"
+    else:
+        attribution, default_reporter = "between_tasks", "agent"
+    try:
+        run_id = (
+            store.get_latest_open_run_for_project(project_id)
+            or store.get_latest_run_for_project(project_id)
+            or _UNASSIGNED_RUN
+        )
+        return _write_batch(
+            store,
+            project_id,
+            str(run_id),
+            agent_id,
+            cost,
+            task_id or None,
+            attribution,
+            default_reporter,
+        )
+    except Exception as error:  # noqa: BLE001 - the caller gets a reason
+        return _not_recorded(f"the cost store refused the batch: {error}")

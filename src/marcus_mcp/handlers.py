@@ -58,7 +58,9 @@ from .tools.context import (  # Context tools
 )
 from .tools.cost_tracking import (
     COST_SUMMARY_TOOL,
+    REPORT_COST_TOOL,
     get_cost_summary,
+    report_cost,
 )
 
 # Pattern learning tools disabled - only accessible via visualization UI API
@@ -107,6 +109,7 @@ def get_all_tool_definitions() -> Dict[str, types.Tool]:
     all_tools["authenticate"] = AUTHENTICATE_TOOL
     all_tools["get_usage_report"] = USAGE_REPORT_TOOL
     all_tools["get_cost_summary"] = COST_SUMMARY_TOOL
+    all_tools["report_cost"] = REPORT_COST_TOOL
     all_tools["export_case"] = EXPORT_CASE_TOOL
 
     return all_tools
@@ -1576,6 +1579,16 @@ async def handle_tool_call(
             result = await get_cost_summary(
                 run_id=args.get("run_id"),
                 project_id=args.get("project_id"),
+                state=state,
+            )
+
+        elif name == "report_cost":
+            args = arguments or {}
+            result = await report_cost(
+                agent_id=args.get("agent_id"),
+                cost=args.get("cost"),
+                task_id=args.get("task_id"),
+                controller=args.get("controller", False),
                 state=state,
             )
 

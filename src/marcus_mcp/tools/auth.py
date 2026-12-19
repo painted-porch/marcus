@@ -69,6 +69,7 @@ ROLE_TOOLS = {
         "register_agent",  # Register themselves
         "request_next_task",  # Get assignments
         "report_task_progress",  # Update progress
+        "report_cost",  # Model calls with or without a card (#1116)
         "report_blocker",  # Report issues
         "request_task_redo",  # Send failed completed work back (issue #627)
         "request_task_decline",  # Terminal declined outcome (ADR-0013 K5)
