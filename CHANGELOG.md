@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`report_cost`, a new contract tool: model calls reach the cost ledger with or without a card** (#1116, kernel contract 2.5.0, MINOR).
+  `report_task_progress(cost=[...])` needs a progress report, and a progress report needs a card.
+  A session that asked for work and got none, an agent that only posts opinions, and a planner therefore had no way to tell Marcus what they spent, and neither did a launcher that sees a worker's token counts when the worker does not.
+  `report_cost(agent_id, cost=[...], task_id=None, controller=False)` takes those calls in the same record shape.
+  Marcus stamps the project, the run and the attribution (`held` with a card, `between_tasks` without, `controller` for a planner), and a named card must be assigned to the agent.
+  The run is the project's open run, or its most recent run when none is open, so a report made just after the board drains stays with its run.
+  A call sent on a progress report and sent again through `report_cost` is counted once.
+  `report_task_progress(cost=[...])` is unchanged, and no extension or launcher uses the new tool yet.
+
 ## [0.4.3] - 2026-12-18
 
 Agents' reasons reach the board.

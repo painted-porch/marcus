@@ -422,6 +422,14 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
             "by_model": None,
         },
     },
+    "report_cost": {
+        "recorded": {"success": {"$value": True}, "cost": _RECEIPT},
+        "not_recorded": {
+            "success": {"$value": False},
+            "error": None,
+            "cost": _NOT_RECORDED,
+        },
+    },
     "get_desired_agent_count": {
         "default": {
             "success": {"$value": True},
@@ -443,7 +451,8 @@ NOT_REPLY_KEYS: Dict[str, FrozenSet[str]] = {
 }
 
 #: Sections outside a tool's own heading that specify part of its reply: the
-#: cost receipt of ``report_task_progress`` is section 7.
+#: cost receipt of ``report_task_progress`` and of ``report_cost`` is section 7.
 DOCUMENTED_IN_SECTION: Dict[str, str] = {
     "report_task_progress": "7. Cost on task completion",
+    "report_cost": "7. Cost on task completion",
 }
