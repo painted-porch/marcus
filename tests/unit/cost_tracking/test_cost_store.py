@@ -2090,3 +2090,75 @@ class TestAnExistingLedgerIsUpgraded:
             store, model="claude-haiku-5-5", input_tokens=150_000, output_tokens=10_000
         )
         assert cost == pytest.approx(0.10, rel=1e-9)
+
+
+class TestTheCostViewsAreReplacedSafely:
+    """Opening a ledger never leaves a reader without the cost views (#1131).
+
+    Codex P2 on #1136: the views were dropped and made again, in separate
+    steps, every time a ledger was opened, so a dashboard reading the same
+    file in between got ``no such table: v_event_cost_inclusive``. Reproduced
+    at 18,149 failed reads of 421,093 in five seconds.
+    """
+
+    def _schema_version(self, db: Path) -> int:
+        """Read SQLite's schema counter, which every DDL statement bumps."""
+        conn = sqlite3.connect(str(db))
+        try:
+            return int(conn.execute("PRAGMA schema_version").fetchone()[0])
+        finally:
+            conn.close()
+
+    def test_opening_a_current_ledger_changes_no_schema(self, tmp_path: Path) -> None:
+        """A second open finds the views current and leaves them alone."""
+        db = tmp_path / "costs.db"
+        CostStore(db_path=db).conn.close()
+        before = self._schema_version(db)
+
+        CostStore(db_path=db).conn.close()
+
+        assert self._schema_version(db) == before
+
+    def test_a_replacement_that_fails_leaves_the_old_views(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The drop and the new views commit together or not at all."""
+        db = tmp_path / "costs.db"
+        CostStore(db_path=db).conn.close()
+        import src.cost_tracking.cost_store as cost_store
+
+        broken = "CREATE VIEW broken AS SELEC 1;\n" + cost_store.VIEWS_SQL
+        monkeypatch.setattr(cost_store, "VIEWS_SQL", broken)
+        with pytest.raises(sqlite3.Error):
+            CostStore(db_path=db)
+
+        conn = sqlite3.connect(str(db))
+        views = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'")
+        }
+        conn.close()
+        assert views == {"v_event_cost", "v_event_cost_inclusive"}
+
+    def test_changed_views_are_replaced(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A new view definition reaches a ledger made with the old one."""
+        db = tmp_path / "costs.db"
+        CostStore(db_path=db).conn.close()
+        import src.cost_tracking.cost_store as cost_store
+
+        monkeypatch.setattr(
+            cost_store,
+            "VIEWS_SQL",
+            cost_store.VIEWS_SQL + "\nCREATE VIEW IF NOT EXISTS v_probe AS SELECT 1;\n",
+        )
+        CostStore(db_path=db).conn.close()
+
+        conn = sqlite3.connect(str(db))
+        views = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'")
+        }
+        conn.close()
+        assert "v_probe" in views

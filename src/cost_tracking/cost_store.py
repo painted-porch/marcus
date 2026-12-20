@@ -42,6 +42,7 @@ live in ``cost_aggregator.py``; this file only handles inserts and schema.
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -261,6 +262,13 @@ CREATE TABLE IF NOT EXISTS project_budgets (
   set_at        TIMESTAMP NOT NULL
                 DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   note          TEXT
+);
+
+-- Small facts about the ledger itself, such as the fingerprint of the
+-- cost views it holds (#1131).
+CREATE TABLE IF NOT EXISTS ledger_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS model_prices (
@@ -903,12 +911,55 @@ class CostStore:
         self._usage_ingestion_migration()
         self._price_tiers_migration()
         self.conn.executescript(SCHEMA_SQL)
-        # The views hold no data; they are made again from VIEWS_SQL each
-        # time, so an older ledger's views price by the current rules.
-        self.conn.execute("DROP VIEW IF EXISTS v_event_cost")
-        self.conn.execute("DROP VIEW IF EXISTS v_event_cost_inclusive")
-        self.conn.executescript(VIEWS_SQL)
         self.conn.commit()
+        self._replace_views_if_changed()
+
+    #: The ``ledger_meta`` key holding the fingerprint of the views a ledger has.
+    _VIEWS_KEY = "cost_views_sha256"
+
+    def _replace_views_if_changed(self) -> None:
+        """Make the cost views match ``VIEWS_SQL``, atomically, only when they differ.
+
+        The views hold no data, so an older ledger's views are replaced to
+        price by the current rules (#1131). A ledger whose views already
+        match is left alone, so opening it changes no schema. A replacement
+        drops and recreates both views and records their fingerprint inside
+        one transaction: a reader on another connection sees the old views
+        or the new ones, never neither (Codex P2 on #1136, reproduced at
+        18,149 failed reads of 421,093 in five seconds), and a replacement
+        that fails is rolled back.
+        """
+        wanted = hashlib.sha256(VIEWS_SQL.encode()).hexdigest()
+        row = self.conn.execute(
+            "SELECT value FROM ledger_meta WHERE key = ?", (self._VIEWS_KEY,)
+        ).fetchone()
+        present = {
+            r[0]
+            for r in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'view'"
+            ).fetchall()
+        }
+        if (
+            row is not None
+            and row[0] == wanted
+            and {"v_event_cost", "v_event_cost_inclusive"} <= present
+        ):
+            return
+        script = (
+            "BEGIN IMMEDIATE;\n"
+            "DROP VIEW IF EXISTS v_event_cost;\n"
+            "DROP VIEW IF EXISTS v_event_cost_inclusive;\n"
+            + VIEWS_SQL
+            + "\nINSERT OR REPLACE INTO ledger_meta (key, value)"
+            + f" VALUES ('{self._VIEWS_KEY}', '{wanted}');\n"
+            + "COMMIT;\n"
+        )
+        try:
+            self.conn.executescript(script)
+        except sqlite3.Error:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise
 
     def _runs_rename_migration(self) -> None:
         """One-shot migration: ``experiments`` → ``runs`` + add ``path``.
