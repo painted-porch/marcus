@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-19
+
+Agents' reasons reach the board, and model calls without a card reach the cost ledger.
+It implements **kernel contract 2.5.1** (`docs/architecture/kernel-contract.md`).
+An agent reporting progress can now send its reason with the marker it leaves, and a decision logged with `log_decision` keeps its reason whole instead of losing it at the first period.
+A new tool, `report_cost`, records model calls that have no progress report to ride on, and the software launcher uses it to report what each Claude Code session spent.
+All three are new optional arguments or a new tool, so every extension keeps working unchanged; an extension that wants its agents' reasons on the board passes `why`.
+The first candidate for this release (`main` at `a662efc6`, contract 2.4.0) passed every checklist line but was not tagged: its baseline run found two defects in how reasons were recorded, fixed in #1122 before this candidate was cut.
+It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
+
+Contract versions since 0.4.2, and who had to change:
+
+| Contract | Kind | Change | Consumers that had to change |
+| --- | --- | --- | --- |
+| 2.2.5 | PATCH | Wording only: section 3.3 no longer lists the four deleted `get_code_*` tools (#994). | none |
+| 2.3.0 | MINOR | `report_task_progress` takes an optional `why`, stored as the marker opinion's reason (#1109). | none; an extension may pass `why` |
+| 2.4.0 | MINOR | `log_decision` takes an optional `why`, and a decision sentence is split at its first "because", never at a period (#1111). | none; agents that read only a decision's `what` no longer see a reason that the old split left there by accident (the war game: 120 of 6,363 recorded decisions) |
+| 2.5.0 | MINOR | A new contract tool, `report_cost`, records model calls with or without a card (#1116). | none; an extension or launcher may report its spend through it |
+| 2.5.1 | PATCH | A decision sent with an explicit `why` has its closing "This affects ..." sentence stored as its impact, as one without `why` already had (#1122). | none; a reader of such a decision's `what` no longer finds the impact sentence at its end |
+
 ### Added
 
 - **`report_cost`, a new contract tool: model calls reach the cost ledger with or without a card** (#1116, kernel contract 2.5.0, MINOR).
@@ -26,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Codex and Gemini sessions are not reported yet, and the output says so once.
   Cato still reads Claude Code's logs; that stops only after a real run shows these totals arriving.
 
+- **`log_decision` takes an optional `why`**, the agent's reason, stored whole; and a decision sentence is now split at its first "because", never at a period. Before, the sentence was cut at its first period, so a reason holding a number such as 1.37, or a second sentence of reasoning, was cut short, and a period before "because" stored no reason at all (8 of 23 commander decisions in one war-game run lost part of their reason; all 10 decisions in one Minecraft run stored none). Kernel contract 2.4.0, a MINOR change. (#1111)
+
+- **`report_task_progress` takes an optional `why`**: the agent's reason for the work it reports. When a `subject` is given and the report is accepted, the marker opinion it writes now keeps that reason; before, the marker's `why` was always empty and stored as "Not specified", so an extension reporting through progress could record what an agent did but never why. Omitting `why` changes nothing, and a refused report still records no marker. Kernel contract 2.3.0, a MINOR change. (#1109)
+
 ### Fixed
 
 - **A decision's impact sentence is stored as its impact when the reason comes separately, and the call log records every reason** (#1122, kernel contract 2.5.1, PATCH).
@@ -34,28 +58,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The sentence is now the impact whether the reason comes in `why` or after "because".
   The HTTP wrappers for `log_decision` and `report_task_progress` (`src/marcus_mcp/server.py`) wrote the call to the conversation log by listing its arguments by hand and left out `why`, and `report_task_progress` also left out `lease_epoch`, `observation` and `cost`, so the log of what an agent sent could not show its reasons.
   Both now log every argument, and a unit test checks that each wrapper that logs lists exactly its own parameters.
-
-## [0.4.3] - 2026-12-18
-
-Agents' reasons reach the board.
-It implements **kernel contract 2.4.0** (`docs/architecture/kernel-contract.md`).
-An agent reporting progress can now send its reason with the marker it leaves, and a decision logged with `log_decision` keeps its reason whole instead of losing it at the first period.
-Both are new optional arguments, so every extension keeps working unchanged; an extension that wants its agents' reasons on the board passes `why`.
-It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
-
-Contract versions since 0.4.2, and who had to change:
-
-| Contract | Kind | Change | Consumers that had to change |
-| --- | --- | --- | --- |
-| 2.2.5 | PATCH | Wording only: section 3.3 no longer lists the four deleted `get_code_*` tools (#994). | none |
-| 2.3.0 | MINOR | `report_task_progress` takes an optional `why`, stored as the marker opinion's reason (#1109). | none; an extension may pass `why` |
-| 2.4.0 | MINOR | `log_decision` takes an optional `why`, and a decision sentence is split at its first "because", never at a period (#1111). | none; agents that read only a decision's `what` no longer see a reason that the old split left there by accident (the war game: 120 of 6,363 recorded decisions) |
-
-### Added
-
-- **`log_decision` takes an optional `why`**, the agent's reason, stored whole; and a decision sentence is now split at its first "because", never at a period. Before, the sentence was cut at its first period, so a reason holding a number such as 1.37, or a second sentence of reasoning, was cut short, and a period before "because" stored no reason at all (8 of 23 commander decisions in one war-game run lost part of their reason; all 10 decisions in one Minecraft run stored none). Kernel contract 2.4.0, a MINOR change. (#1111)
-
-- **`report_task_progress` takes an optional `why`**: the agent's reason for the work it reports. When a `subject` is given and the report is accepted, the marker opinion it writes now keeps that reason; before, the marker's `why` was always empty and stored as "Not specified", so an extension reporting through progress could record what an agent did but never why. Omitting `why` changes nothing, and a refused report still records no marker. Kernel contract 2.3.0, a MINOR change. (#1109)
 
 ### Removed
 
