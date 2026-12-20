@@ -166,5 +166,6 @@ class TestEntryPoints:
                 "log_decision",
                 {"agent_id": "a", "task_id": "t", "decision": "d", "why": "w"},
             )
+        assert impl.await_args is not None
         sent: Optional[str] = impl.await_args.kwargs.get("why")
         assert sent == "w"
