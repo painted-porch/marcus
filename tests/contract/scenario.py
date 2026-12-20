@@ -316,6 +316,15 @@ def _chain(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None
             "why": "It corrects the table. The first edition misprints it.",
         },
     )
+    driver.call(
+        "log_decision",
+        {
+            "agent_id": "finder",
+            "task_id": "chain-find",
+            "decision": "I chose the archive copy. This affects the citation step.",
+            "why": "The scan is legible.",
+        },
+    )
     record.facts["decisions_on_board"] = driver.call(
         "query_project_history",
         {"project_id": project, "query_type": "decisions"},

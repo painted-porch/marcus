@@ -26,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Codex and Gemini sessions are not reported yet, and the output says so once.
   Cato still reads Claude Code's logs; that stops only after a real run shows these totals arriving.
 
+### Fixed
+
+- **A decision's impact sentence is stored as its impact when the reason comes separately, and the call log records every reason** (#1122, kernel contract 2.5.1, PATCH).
+  The 0.4.3 release's baseline run found both.
+  When an agent sent its reason in `log_decision`'s `why`, the whole `decision` was stored as the what, so a closing "This affects ..." sentence stayed at the end of it and the impact was the default; 15 of that run's 21 decisions were stored this way.
+  The sentence is now the impact whether the reason comes in `why` or after "because".
+  The HTTP wrappers for `log_decision` and `report_task_progress` (`src/marcus_mcp/server.py`) wrote the call to the conversation log by listing its arguments by hand and left out `why`, and `report_task_progress` also left out `lease_epoch`, `observation` and `cost`, so the log of what an agent sent could not show its reasons.
+  Both now log every argument, and a unit test checks that each wrapper that logs lists exactly its own parameters.
+
 ## [0.4.3] - 2026-12-18
 
 Agents' reasons reach the board.

@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.5.0**
+**Contract version: 2.5.1**
 
 ## What this is, briefly
 
@@ -27,6 +27,7 @@ Version 2.2.4 (issue #1087) writes down that a card has one holder at a time (se
 Version 2.2.5 (issue #994) changes wording only: section 3.3 no longer lists four software-building tools, outside the door, that were deleted because two of them failed on every call and the other two answered with numbers written into their own source code.
 Version 2.3.0 (issue #1109) adds an optional `why` to `report_task_progress`, so the marker it writes keeps the agent's reason for the work as well as what it did (section 3).
 Version 2.4.0 (issue #1111) adds an optional `why` to `log_decision` and writes down how a decision sentence is split: at the first "because", never at a period, so a reason is kept whole (section 3).
+Version 2.5.1 (issue #1122) stores a decision's closing impact sentence as its impact when the reason is given separately as `why`, as it already was when the reason followed "because" (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -87,6 +88,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.5.1 | #1122 | PATCH. A decision logged with an explicit `why` has its closing impact sentence ("This affects", "This impacts", "This requires" or "This will affect") stored as the impact, as one without `why` always had; 2.4.0 stored the whole `decision` as the what, so the sentence stayed at the end of the what and the impact was the default. Found by the 0.4.3 release's baseline run, where 15 of 21 decisions were stored that way. |
 | 2.5.0 | #1116 | MINOR. A new contract tool, `report_cost`, records model calls that have no progress report to ride on: a list of calls from a registered agent, with the card optional and a `controller` flag for a planner's calls (sections 3.1 and 7). The kernel stamps the project, the run (the open run, or the project's most recent run when none is open) and the attribution (`held`, `between_tasks` or `controller`); a named card must be assigned to the agent. Both ways in share one duplicate rule, so a call sent on a progress report and again through `report_cost` is one row. `report_task_progress(cost=[...])` is unchanged. |
 | 2.4.0 | #1111 | MINOR. `log_decision` takes an optional `why`, the agent's reason stored as given, with `decision` then stored unchanged as the decision. Without `why`, the sentence is split at the first whole word "because", never at a period; before this version it was cut at its first period, so a reason holding a number such as 1.37, or a second sentence, was cut short, and a period before "because" stored no reason at all. A closing sentence beginning "This affects", "This impacts", "This requires" or "This will affect" is still the impact, and a decision with no "because" is stored as before. |
 | 2.3.0 | #1109 | MINOR. `report_task_progress` takes an optional `why`: the agent's reason for the work it reports. When a `subject` is given and the report is accepted, it is stored as the marker opinion's `why`; before this version the marker's `why` was always empty (stored as "Not specified"), so no extension reporting through progress could put a reason on the board. Omitting `why` changes nothing, and a refused report still records no marker. |
@@ -324,7 +326,7 @@ A refusal carries `error_code`: `project_not_found`, `agent_not_registered` or `
 
 **Rules.**
 Write the decision as "I chose X because Y. This affects Z.", or send the reason separately as `why`.
-With `why`, `decision` is stored unchanged as what was decided and `why` as the reason.
+With `why`, `why` is stored as the reason and `decision` as what was decided, less a closing impact sentence, which is the impact (2.5.1; before it the whole `decision` was the what).
 Without it, the sentence is split at its first whole word "because", never at a period; a closing sentence beginning "This affects", "This impacts", "This requires" or "This will affect" is the impact, and a decision with no "because" is stored whole with no reason.
 `subject` names the board subject the decision answers and is normalised exactly as an opinion's subject is.
 A decision never counts as an opinion or as support for proposed work.
