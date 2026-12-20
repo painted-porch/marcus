@@ -657,6 +657,7 @@ Its `get_task_context` reply is its own `inputs` alone (section 3).
 The refused agent sees the ordinary no-task reply, so the rule cannot be probed.
 An approval card is offered only to an agent registered with `principal: "human"`, and every other card only to `principal: "agent"`.
 A card whose type names `offered_to_roles` is offered only to an agent whose registered `role` is one of them, and one whose type names `required_skills` only to an agent whose registered `skills` include all of them (#1115).
+This holds for approval cards too, among the humans they are offered to.
 Names are compared after trimming surrounding spaces and ignoring case, and must then match exactly.
 The declaration read is the card's own project's, so two projects may give the same type different rules.
 A card no registered agent may take waits on the board; the drain verdict counts it as claimable, so the project is not reported finished while it waits.

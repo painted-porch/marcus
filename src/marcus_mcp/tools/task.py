@@ -11250,6 +11250,14 @@ async def _find_optimal_task_original_logic(
         before_eligibility = len(available_tasks)
         available_tasks = filter_eligible_tasks(agent, available_tasks, state)
         tally.not_eligible = before_eligibility - len(available_tasks)
+        if not available_tasks and non_deployment_tasks and deployment_tasks:
+            # Codex P2 on PR #1143: deployment cards wait only while other
+            # work can be offered. When this agent may take none of the
+            # preferred cards (a role or skill it lacks, #1115, or its own
+            # claim's check), the cards set aside are its candidates.
+            tally.release_deferred = 0
+            available_tasks = filter_eligible_tasks(agent, deployment_tasks, state)
+            tally.not_eligible += len(deployment_tasks) - len(available_tasks)
 
         logger.info(tally.summary(agent_id, len(scoped_tasks), len(available_tasks)))
 

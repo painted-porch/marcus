@@ -201,7 +201,10 @@ def is_eligible(agent: WorkerStatus, task: Task, state: Any) -> Tuple[bool, str]
     if task.task_type == APPROVE_TYPE:
         if agent.principal != "human":
             return False, "approve tasks may only be completed by a human principal"
-        return True, ""
+        # Codex P2 on PR #1143: a project may keep its approvals for
+        # some people, so the declared roles and skills apply here too.
+        refusal = _role_and_skill_refusal(agent, task, state)
+        return (False, refusal) if refusal else (True, "")
 
     if agent.principal != "agent":
         return (

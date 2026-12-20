@@ -150,6 +150,37 @@ class TestRequiredSkills:
         assert is_eligible(agent, _card("g", "migrate"), nest) == (True, "")
 
 
+class TestApprovalCardsKeepTheRuleToo:
+    """Codex P2 on PR #1143: a declared approval is not offered to every human."""
+
+    def _human(self, agent_id: str, role: str) -> WorkerStatus:
+        person = _agent(agent_id, role=role)
+        person.principal = "human"
+        return person
+
+    def test_a_human_of_another_role_is_refused_the_approval(self) -> None:
+        """An observer may not complete an approval kept for maintainers."""
+        state = _state(
+            declaring_registry({"approve": {"offered_to_roles": ["maintainer"]}})
+        )
+
+        ok, reason = is_eligible(
+            self._human("o", "observer"), _card("a", "approve"), state
+        )
+
+        assert (ok, "role" in reason) == (False, True)
+
+    def test_a_human_of_the_listed_role_is_offered_it(self) -> None:
+        """A maintainer is."""
+        state = _state(
+            declaring_registry({"approve": {"offered_to_roles": ["maintainer"]}})
+        )
+
+        assert is_eligible(
+            self._human("m", "maintainer"), _card("a", "approve"), state
+        )[0]
+
+
 class TestUndeclaredTypesAreUnchanged:
     """A card type that names neither key is offered to any agent."""
 

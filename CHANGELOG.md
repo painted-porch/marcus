@@ -16,6 +16,8 @@ It implements **kernel contract 2.7.0** (`docs/architecture/kernel-contract.md`)
   A project's task-type declaration (`options.task_type_registrations`, contract section 5) may now name, per card type, `offered_to_roles` (the agent's registered role must be one of them) and `required_skills` (the agent's registered skills must include all of them).
   The kernel applies them when it offers a card (`is_eligible` in `src/marcus_mcp/coordinator/eligibility.py`), comparing names after trimming and ignoring case, using the card's own project's declaration and the agent's registration as it stands when it asks.
   A refused agent hears the ordinary "no task" reply, and the refusal is recorded with the other eligibility refusals.
+  The rule holds for approval cards too, among the humans they are offered to.
+  The card search sets deployment and release cards aside while other work can be offered; when this agent may take none of that other work, the cards set aside are now offered to it, where before it heard "no task".
   A card nobody registered may take waits, and the project is not reported finished while it does.
   A declaration that gives either key as a single string, an empty list, or a blank name is refused before anything is written.
   A card type that names neither key is offered to any agent, exactly as before, so no existing project changes.
