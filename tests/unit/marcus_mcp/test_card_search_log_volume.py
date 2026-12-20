@@ -213,7 +213,6 @@ class TestTheTallysOwnSentence:
             coordinator_owned=3,
             with_subtasks=4,
             file_locked=6,
-            board_gated=7,
             release_deferred=8,
             not_eligible=9,
         )
@@ -226,7 +225,7 @@ class TestTheTallysOwnSentence:
             "Card search for agent-1: 50 cards, 8 can be offered. Not offered: "
             "1 not TODO, 2 held by an agent, 3 the coordinator's, "
             "4 with subtasks, 2 waiting on unfinished dependencies "
-            "(first 2: 'A', 'B'), 6 file-locked, 7 held by a board gate, "
+            "(first 2: 'A', 'B'), 6 file-locked, "
             "8 deployment cards set aside, 9 not for this agent."
         )
 
@@ -273,16 +272,15 @@ class TestTheLaterFiltersAreCounted:
         assert "1 deployment cards set aside" in summary
 
     @pytest.mark.asyncio
-    async def test_a_readme_card_held_by_the_board_gate_is_counted(
+    async def test_a_readme_card_is_offered_like_any_other_card(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """The README waits until the project is nearly done."""
+        """No board gate holds a README card back (issue #961); edges do."""
         tasks = [card("a"), card("r", name="Write the README")]
 
         summary = self._summary(await _info_lines(tasks, tmp_path, caplog))
 
-        assert "1 can be offered" in summary
-        assert "1 held by a board gate" in summary
+        assert "2 can be offered" in summary
 
     @pytest.mark.asyncio
     async def test_a_card_an_agent_holds_is_counted(

@@ -42,6 +42,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Kernel contract 2.6.0 (MINOR):** the two optional cost-record fields above. A record without them is priced exactly as before, to the last digit. Older ledgers gain the new columns, and their cost views are rebuilt, the first time this version opens them.
   **The stop line.** `docs/program/RELEASE-CHECKLIST.md` now says the baseline run's stop line counts only spend billed to an API key, and that subscription sessions are recorded but not counted.
 
+### Changed
+
+- **The kernel's task offer no longer holds cards back by software-building words** (#961, step 28 of the modularization program).
+  After the dependency filter, the kernel used to pass over any card named `README` while under 90% of the other cards were done and another card could be offered, on every project.
+  On a project that set `enforce_phase_order` it also held cards behind earlier software phases (design, implementation, testing) among cards sharing a label; no tool set that field, and none of 3,942 saved projects had it on.
+  All three rules are deleted, with the drain verdict's use of them, so an agent is offered whatever the board's own dependency edges allow.
+  The decomposer now makes every README card it creates, including one the model wrote as an ordinary card, depend on every other card except documentation, final and verification cards, as its own README card already did; on the 1,894 saved boards on the maintainer's machine 83 of 89 README cards already waited for everything the rule counted.
+  **What an extension may notice:** a card with "README" in its name on a board the decomposer did not build is no longer passed over; a README card whose remaining cards are all blocked is never offered, where before it could go once it was the only card left; and cards added later with `add_feature` are not upstream of the project's README card, because the board has no operation to add an edge to an existing card.
+  The `enforce_phase_order` field is gone from project records; a saved record that still carries it loads, and the field is dropped.
+  No tool, argument or reply changes, and the kernel contract never described these rules, so it stays at its current version.
+
 ### Documentation
 
 - `docs/architecture/software-extension-extraction.md` records what the kernel's task-offer gate does today (step 27, #960): a README rule that runs for every project, and two phase rules that no project has switched on since #852, with a proposed replacement for each.

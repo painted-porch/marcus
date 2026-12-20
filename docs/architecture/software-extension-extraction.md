@@ -150,6 +150,13 @@ The phase rules have been opt-in since 2026-11-06 (#852, pull request #861) and 
 With them go `_classify_task_cached` and the classifier cache, `_FeaturePhases`, and the phase-hold note `calculate_retry_after_seconds` reads.
 The live check and the census scripts are in `~/marcus-experiments/step27-phase-gates/`.
 
+**Status update, 2026-12-20: the kernel's task offer no longer uses the vocabulary** (step 28, #961).
+Larry decided on 2026-12-20 to take the recommendation above ("do as recommended for the README").
+`apply_board_wide_gates`, `_classify_task_cached`, `_FeaturePhases`, the drain verdict's call to the gate, `project_declares_phase_order`, `phase_satisfied_by`, the `enforce_phase_order` project field and the phase-hold note in `calculate_retry_after_seconds` are deleted.
+`enhance_project_with_documentation` (`src/integrations/documentation_tasks.py`) now makes every README card the decomposer produces depend on every other card the old rule counted.
+A guard test (`tests/unit/marcus_mcp/test_offer_without_vocabulary.py`) keeps `task.py` and `drain.py` from importing `nlp_task_utils`, `enhanced_task_classifier` or `phase_dependency_enforcer`.
+The three modules stay until step 7.5, because the decomposer still imports them.
+
 ### The graph-authoring write path already exists; the gap is schema richness
 
 (Corrected from an earlier draft of this document, Codex review on PR #866: the mechanism below was previously described as missing.

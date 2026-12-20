@@ -21,7 +21,7 @@ import time
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.core.ai_powered_task_assignment import find_optimal_task_for_agent_ai_powered
 from src.core.kanban_project_scope import bound_project_id
@@ -46,7 +46,6 @@ from src.core.models import (
 from src.core.task_claimability import COORDINATOR_ASSIGNEE, build_slug_to_id
 from src.core.task_claimability import deps_allow_claim as _deps_allow_claim
 from src.core.task_claimability import is_integration_task as _is_integration_task
-from src.core.task_claimability import phase_satisfied_by
 from src.core.task_classification import get_task_type
 from src.cost_tracking.report_cost import record_report_cost, resolve_report_run
 from src.integrations.behavior_evidence import (
@@ -3443,31 +3442,6 @@ async def calculate_retry_after_seconds(
         - reason: str (explanation for the wait time)
         - blocking_task: Optional[Dict] (task that's blocking progress)
     """
-    # Issue #852/#861: if the last apply_board_wide_gates call for THIS
-    # project actually held a task on a declared phase gate, say so --
-    # the agent was being told to wait for an unrelated in-progress
-    # task's ETA while the real reason (a phase gate) went unreported.
-    #
-    # Keyed by project_id (round 1, Codex P2 on PR #861): a single flat
-    # attribute on ``state`` is shared across every concurrent request
-    # the server is handling. A no-work request for project B could
-    # read project A's hold, recorded by a different request that
-    # happened to run first -- B never opted into phase enforcement at
-    # all. Each project's own entry is written only by that project's
-    # own apply_board_wide_gates call and read only here, by id.
-    _holds_by_project = getattr(state, "_last_phase_hold_by_project", None)
-    _phase_hold = (
-        _holds_by_project.get(project_id)
-        if isinstance(_holds_by_project, dict) and project_id is not None
-        else None
-    )
-    if isinstance(_phase_hold, dict) and _phase_hold.get("reason"):
-        return {
-            "retry_after_seconds": jittered_retry_seconds(),
-            "reason": _phase_hold["reason"],
-            "blocking_task": None,
-        }
-
     # Get all IN_PROGRESS tasks with their assignments
     in_progress_tasks = []
     for agent_id, assignment in state.agent_tasks.items():
@@ -4427,10 +4401,8 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 # object in ``state.project_tasks`` — it kept reading TODO,
                 # unassigned, until the next ``refresh_project_state``. The
                 # frontier this very request reports (``#804``, below) walks
-                # ``state.project_tasks`` through ``apply_board_wide_gates``,
-                # so a sibling task gated on "is an implementation task for
-                # this feature in progress" could be miscounted as claimable
-                # using THIS task's stale pre-assignment status. Same
+                # ``state.project_tasks``, so a sibling task could be
+                # miscounted using THIS task's stale pre-assignment status. Same
                 # staleness shape fixed for completion (#816) and the
                 # handoff (#807) this session; the fix here is the same one
                 # ``request_task_redo`` already uses: the in-memory object
@@ -10832,54 +10804,6 @@ def _scope_tasks_to_project(tasks: List[Task], project_id: str) -> List[Task]:
     return [t for t in tasks if t.project_id is None or t.project_id == project_id]
 
 
-def _classify_task_cached(
-    task: Task,
-    classifier: Any,
-    cache: Dict[str, Tuple[Tuple[str, str, Tuple[str, ...]], Any]],
-) -> Any:
-    """Return a task's TaskType, memoized by task content (issue #743).
-
-    Classification is a pure function of a task's name, description, and
-    labels, none of which change after the task is created. The
-    assignment path nonetheless reclassified every available task on
-    every ``request_next_task`` call, and classifying a task with long
-    text (the Tow experiment embeds excerpts and answers in task text)
-    costs on the order of a second, so on a large board this dominated
-    request latency and froze the single-threaded server. Memoizing
-    classifies each distinct task at most once while still reclassifying
-    a task whose text actually changed.
-
-    The cache is keyed by ``task.id`` and stores ``(signature, result)``
-    so it holds exactly one entry per task: editing a task replaces its
-    entry rather than accumulating a new one, which keeps the cache
-    bounded on a long-lived, multi-project server (Codex review on PR
-    #744). A stale entry is detected by comparing the current content
-    signature and recomputed when it differs.
-
-    Parameters
-    ----------
-    task : Task
-        The task to classify.
-    classifier : Any
-        An object exposing ``classify(task) -> TaskType``.
-    cache : Dict[str, Tuple[Tuple[str, str, Tuple[str, ...]], Any]]
-        Mutable cache mapping ``task.id`` to ``(signature, result)``;
-        callers persist it (e.g. on server state) across requests.
-
-    Returns
-    -------
-    Any
-        The ``TaskType`` the classifier assigns to the task.
-    """
-    signature = (task.name, task.description or "", tuple(task.labels or []))
-    entry = cache.get(task.id)
-    if entry is not None and entry[0] == signature:
-        return entry[1]
-    result = classifier.classify(task)
-    cache[task.id] = (signature, result)
-    return result
-
-
 async def find_optimal_task_for_agent(agent_id: str, state: Any) -> Optional[Task]:
     """
     Find the best task for an agent, prioritizing subtasks.
@@ -10911,404 +10835,6 @@ async def find_optimal_task_for_agent(agent_id: str, state: Any) -> Optional[Tas
     )
 
 
-class _FeaturePhases:
-    """What the cards of each feature have reached, for the phase gate.
-
-    The phase gate asks two questions of every card it could offer: which
-    phases of this card's feature have a finished card, and whether a given
-    phase exists in the feature at all. A feature is the set of cards that
-    share a label. Each question was answered by scanning the whole board,
-    so the gate did work that grew with the square of the board, twice per
-    pull (issue #1094). This reads the board once, groups its cards by
-    label, and works out each label's answer the first time it is asked.
-
-    Parameters
-    ----------
-    scoped_tasks : List[Task]
-        Every task in the project.
-    phase_of : Callable[[Task], Any]
-        Returns a task's ``TaskPhase``. Called at most once per task and
-        label, and only for labels a question names.
-    system_labels : frozenset[str]
-        Labels that never identify a feature.
-    """
-
-    def __init__(
-        self,
-        scoped_tasks: List[Task],
-        phase_of: Callable[[Task], Any],
-        system_labels: "frozenset[str]",
-    ) -> None:
-        self._phase_of = phase_of
-        self._tasks_by_label: Dict[str, List[Task]] = {}
-        for task in scoped_tasks:
-            if not task.labels:
-                continue
-            for label in set(task.labels) - system_labels:
-                self._tasks_by_label.setdefault(label, []).append(task)
-        # label -> (every phase present, status -> phases with that status)
-        self._reached: Dict[str, Tuple[Set[Any], Dict[TaskStatus, Set[Any]]]] = {}
-
-    def _label(self, label: str) -> Tuple[Set[Any], Dict[TaskStatus, Set[Any]]]:
-        """Return one label's phases, working them out on the first call."""
-        reached = self._reached.get(label)
-        if reached is None:
-            present: Set[Any] = set()
-            by_status: Dict[TaskStatus, Set[Any]] = {}
-            for task in self._tasks_by_label.get(label, ()):
-                phase = self._phase_of(task)
-                present.add(phase)
-                by_status.setdefault(task.status, set()).add(phase)
-            reached = self._reached[label] = (present, by_status)
-        return reached
-
-    def finished(self, labels: Set[str], statuses: Set[TaskStatus]) -> Set[Any]:
-        """Return the phases that have a card in one of ``statuses``.
-
-        Parameters
-        ----------
-        labels : Set[str]
-            The feature labels of the card being judged.
-        statuses : Set[TaskStatus]
-            The statuses that count as finished for that card.
-
-        Returns
-        -------
-        Set[Any]
-            Every ``TaskPhase`` some card sharing one of ``labels`` has, among
-            cards whose status is in ``statuses``.
-        """
-        phases: Set[Any] = set()
-        for label in labels:
-            by_status = self._label(label)[1]
-            for status in statuses:
-                phases |= by_status.get(status, set())
-        return phases
-
-    def exists(self, labels: Set[str], phase: Any) -> bool:
-        """Return whether any card sharing one of ``labels`` is of ``phase``.
-
-        Parameters
-        ----------
-        labels : Set[str]
-            The feature labels of the card being judged.
-        phase : Any
-            The ``TaskPhase`` asked about.
-
-        Returns
-        -------
-        bool
-            True when the feature has a card of that phase, in any status.
-        """
-        return any(phase in self._label(label)[0] for label in labels)
-
-
-def apply_board_wide_gates(
-    available_tasks: List[Task],
-    scoped_tasks: List[Task],
-    tasks_by_id: Dict[str, Task],
-    state: Any,
-    project_id: Optional[str] = None,
-) -> List[Task]:
-    """Apply the gates that depend on the board, not on the asking agent.
-
-    Two gates run after the dependency filter and before any agent-specific
-    choice: README documentation waits until the project is 90% complete
-    (unless it is the only thing left), and a task may not start while an
-    earlier phase of the same feature has no completed task, or while a
-    same-feature task of an earlier phase is in progress. Because neither
-    gate can be satisfied by choosing a different worker, the drain verdict
-    (``src/marcus_mcp/coordinator/drain.py``) applies exactly this function
-    too; the two must never disagree (Codex P2 on PR #773).
-
-    Parameters
-    ----------
-    available_tasks : List[Task]
-        Tasks that passed status, ownership and dependency filtering.
-    scoped_tasks : List[Task]
-        Every task in the project, for completion and phase bookkeeping.
-    tasks_by_id : Dict[str, Task]
-        ``scoped_tasks`` indexed by id.
-    state : Any
-        Marcus server state; only its classification cache is touched.
-    project_id : Optional[str]
-        The project these tasks are scoped to (issue #852). ``None``
-        falls back to the server's active project when resolving
-        whether phase enforcement applies at all -- see
-        ``project_declares_phase_order``.
-
-    Returns
-    -------
-    List[Task]
-        The subset of ``available_tasks`` the board allows right now.
-    """
-    # Issue #852/#861: the most recent phase hold THIS project's call
-    # recorded, read by calculate_retry_after_seconds so a held agent
-    # is told the real reason instead of an unrelated in-progress
-    # task's ETA. Keyed by project_id, never a flat attribute (round 1,
-    # Codex P2 on PR #861): a flat slot on ``state`` is shared across
-    # every concurrent request the server is handling, so a no-work
-    # request for a DIFFERENT project could read this project's hold.
-    # Reset only THIS project's own entry on every call, so a resolved
-    # hold never lingers into a later retry message for the SAME
-    # project; best-effort, like the classification cache below, so a
-    # test double without this attribute never raises.
-    try:
-        _holds_by_project = getattr(state, "_last_phase_hold_by_project", None)
-        if not isinstance(_holds_by_project, dict):
-            _holds_by_project = {}
-            state._last_phase_hold_by_project = _holds_by_project
-        _holds_by_project.pop(project_id, None)
-    except Exception:
-        pass
-
-    # Special handling for README documentation
-    # Calculate project completion percentage
-    # Exclude README documentation tasks from the calculation since they should only
-    # be assigned after other tasks are complete
-    total_non_doc_tasks = len(
-        [
-            t
-            for t in scoped_tasks
-            if "README" not in t.name
-            and not any(
-                label in (t.labels or [])
-                for label in ["documentation", "final", "verification"]
-            )
-        ]
-    )
-    completed_non_doc_tasks = len(
-        [
-            t
-            for t in scoped_tasks
-            if t.status == TaskStatus.DONE
-            and "README" not in t.name
-            and not any(
-                label in (t.labels or [])
-                for label in ["documentation", "final", "verification"]
-            )
-        ]
-    )
-
-    # Special case: If README documentation is the only task left, make it available
-    readme_doc_tasks = [t for t in available_tasks if "README" in t.name]
-    if readme_doc_tasks and len(available_tasks) == len(readme_doc_tasks):
-        # All available tasks are README documentation tasks, don't filter them
-        logger.debug(
-            "README documentation is the only available task - making it assignable"
-        )
-    elif total_non_doc_tasks > 0:
-        completion_percentage = (completed_non_doc_tasks / total_non_doc_tasks) * 100
-
-        # Filter out README documentation tasks if not nearly complete
-        # Using 90% threshold since some tasks might be blocked
-        if completion_percentage < 90:
-            available_tasks = [t for t in available_tasks if "README" not in t.name]
-            logger.debug(
-                f"Filtering out README documentation tasks - project only "
-                f"{completion_percentage:.1f}% complete"
-            )
-
-    # Apply phase-based task filtering -- but only on a project that
-    # has actually declared it wants phase order enforced (issue #852,
-    # ADR-0013 K1/K3). Phase order (design before implementation before
-    # testing before documentation) is a software-project convention,
-    # not a kernel default; a Minecraft board with no such declaration
-    # held two claimable tasks for 25 minutes because a keyword
-    # classifier, built for software task text, read "document the
-    # target quantity" as a documentation task. Nothing here INFERS a
-    # phase policy from the board's content anymore -- it is read
-    # straight from the project's own K2 registration.
-    from src.marcus_mcp.coordinator.task_type_registration import (
-        project_declares_phase_order,
-    )
-
-    if not project_declares_phase_order(state, project_id):
-        return available_tasks
-
-    from src.core.phase_dependency_enforcer import PhaseDependencyEnforcer
-    from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
-
-    phase_enforcer = PhaseDependencyEnforcer()
-    classifier = EnhancedTaskClassifier()
-
-    # System/metadata labels that Marcus adds internally (e.g. for Cato
-    # visualisation).  These are NOT feature identifiers and must not be
-    # used to group tasks into the same phase-enforcement feature group.
-    # Without this exclusion, all pre-fork foundation tasks (which share
-    # labels=["pre-fork"]) would be treated as one feature and serialised
-    # by the Design→Infrastructure phase rule, preventing second agents
-    # from receiving any foundation tasks.  (GH: v82 swim-lane bug)
-    _SYSTEM_LABELS: frozenset[str] = frozenset(
-        {"pre-fork", "foundation", "pre_fork_synthesis"}
-    )
-
-    # Get in-progress tasks to check phase constraints
-    in_progress_task_ids = {
-        t.id for t in scoped_tasks if t.status == TaskStatus.IN_PROGRESS
-    }
-
-    # Further filter available tasks based on phase constraints.
-    # Classification is memoized per task content across requests
-    # (issue #743): it is a pure function of task text that never
-    # changes after creation, and recomputing it for every task on
-    # every request dominated request latency on large boards.
-    # isinstance(dict) rather than ``is None`` so a test double whose
-    # attribute access auto-creates a Mock still yields a real dict.
-    classify_cache = getattr(state, "_task_type_cache", None)
-    if not isinstance(classify_cache, dict):
-        classify_cache = {}
-        try:
-            state._task_type_cache = classify_cache
-        except Exception:
-            pass
-
-    def _phase_of(card: Task) -> Any:
-        return phase_enforcer._get_task_phase(
-            _classify_task_cached(card, classifier, classify_cache)
-        )
-
-    # Every question the loop below asks about the rest of the board is
-    # answered from two records built here in one pass each, so the gate's
-    # work grows with the board and not with its square (issue #1094).
-    #
-    # ``in_progress_by_label`` holds, for each feature label and phase, the
-    # first in-progress task of that phase in the order the scan it replaces
-    # visited them. That scan stopped at the first in-progress task that
-    # blocks the candidate, and the hold reason names it; the first blocker
-    # overall is the earliest of these per-label, per-phase firsts, so the
-    # same task is named. A candidate is looked up below by its feature
-    # labels only, which exclude system labels, so "pre-fork" and similar
-    # internal tags create no false feature.
-    in_progress_by_label: Dict[str, Dict[Any, Tuple[int, Task]]] = {}
-    feature_phases: Optional[_FeaturePhases] = None
-    if available_tasks:
-        for order, ip_task_id in enumerate(in_progress_task_ids):
-            ip_task = tasks_by_id.get(ip_task_id)
-            if not ip_task:
-                continue
-            ip_phase = _phase_of(ip_task)
-            if not ip_task.labels:
-                continue
-            for label in set(ip_task.labels):
-                in_progress_by_label.setdefault(label, {}).setdefault(
-                    ip_phase, (order, ip_task)
-                )
-        feature_phases = _FeaturePhases(scoped_tasks, _phase_of, _SYSTEM_LABELS)
-
-    phase_eligible_tasks = []
-    for task in available_tasks:
-        task_phase = _phase_of(task)
-        task_feature_labels: Set[str] = (
-            set(task.labels) - _SYSTEM_LABELS if task.labels else set()
-        )
-
-        # Check if this phase is allowed given current in-progress tasks
-        phase_allowed = True
-
-        # First check against in-progress tasks of the same FEATURE (by
-        # labels): the earliest one whose phase this task's phase must
-        # wait for.
-        blocker: Optional[Tuple[int, Task, Any]] = None
-        for label in task_feature_labels:
-            for ip_phase, (order, ip_task) in in_progress_by_label.get(
-                label, {}
-            ).items():
-                if phase_enforcer._should_depend_on_phase(task_phase, ip_phase) and (
-                    blocker is None or order < blocker[0]
-                ):
-                    blocker = (order, ip_task, ip_phase)
-        if blocker is not None:
-            _, ip_task, ip_phase = blocker
-            # This task's phase should wait for in-progress phase
-            phase_allowed = False
-            _hold_reason = (
-                f"Task '{task.name}' ({task_phase.value}) "
-                f"blocked by in-progress task "
-                f"'{ip_task.name}' ({ip_phase.value}) in "
-                "same feature"
-            )
-            # Issue #852: this used to be DEBUG-only, so the only
-            # server-side trace of a phase hold was the INFO-level count
-            # further down ("Phase enforcement filtered tasks: N -> M
-            # eligible") with no per-task reason next to it. INFO here
-            # names the task, the phase and the in-progress task it waits
-            # for, matching the required-phase branch below.
-            logger.info(_hold_reason)
-            try:
-                state._last_phase_hold_by_project[project_id] = {
-                    "task_name": task.name,
-                    "task_phase": task_phase.value,
-                    "reason": _hold_reason,
-                }
-            except Exception:
-                pass
-
-        # Also check if all required earlier phases have been completed
-        if phase_allowed and feature_phases is not None:
-            # Only consider non-system labels as feature identifiers
-            if task_feature_labels:
-                # Get all settled tasks in the same feature. Issue #629
-                # / Codex P1 on PR #718: for the terminal integration
-                # task a BLOCKED earlier-phase task counts as settled,
-                # matching the dependency gate. Counting only DONE here
-                # reintroduced the hang through a second door — the
-                # integration task stayed phase-ineligible forever while
-                # the gridlock detector (sharing deps_allow_claim)
-                # reported no gridlock, so the run hung with the alarm
-                # switched off. Ordinary tasks keep the strict DONE rule.
-                satisfying_statuses = phase_satisfied_by(task)
-
-                # Check which phases have been completed
-                completed_phases = feature_phases.finished(
-                    task_feature_labels, satisfying_statuses
-                )
-
-                # Check if all required earlier phases are complete
-                required_phases = [
-                    p for p in phase_enforcer.PHASE_ORDER if p.value < task_phase.value
-                ]
-                for req_phase in required_phases:
-                    if req_phase not in completed_phases:
-                        # Check if there are any tasks of this phase
-                        phase_exists = feature_phases.exists(
-                            task_feature_labels, req_phase
-                        )
-
-                        if phase_exists:
-                            phase_allowed = False
-                            _hold_reason = (
-                                f"Task '{task.name}' ({task_phase.value}) "
-                                f"blocked - waiting for {req_phase.name} "
-                                "phase to complete in same feature. Task "
-                                f"labels: {task.labels}, Required phase: "
-                                f"{req_phase.name}"
-                            )
-                            logger.info(_hold_reason)
-                            try:
-                                state._last_phase_hold_by_project[project_id] = {
-                                    "task_name": task.name,
-                                    "task_phase": task_phase.value,
-                                    "reason": _hold_reason,
-                                }
-                            except Exception:
-                                pass
-                            break
-
-        if phase_allowed:
-            phase_eligible_tasks.append(task)
-
-    # Log filtering results
-    if len(available_tasks) != len(phase_eligible_tasks):
-        logger.info(
-            f"Phase enforcement filtered tasks: {len(available_tasks)} -> "
-            f"{len(phase_eligible_tasks)} eligible"
-        )
-
-    available_tasks = phase_eligible_tasks
-    return available_tasks
-
-
 #: How many waiting cards the search's summary line names.
 _WAITING_NAMES_SHOWN = 3
 
@@ -11337,8 +10863,6 @@ class _SearchTally:
         Cards whose dependencies, or whose parent's, are not finished.
     file_locked : int
         Cards that declare a file another card in progress holds.
-    board_gated : int
-        Cards a board-wide gate held back (README, phase order).
     release_deferred : int
         Deployment and release cards set aside because other cards can be
         offered.
@@ -11356,7 +10880,6 @@ class _SearchTally:
     with_subtasks: int = 0
     waiting: int = 0
     file_locked: int = 0
-    board_gated: int = 0
     release_deferred: int = 0
     not_eligible: int = 0
     stranded_reclaimed: int = 0
@@ -11404,7 +10927,6 @@ class _SearchTally:
             (self.with_subtasks, f"{self.with_subtasks} with subtasks"),
             (self.waiting, waiting),
             (self.file_locked, f"{self.file_locked} file-locked"),
-            (self.board_gated, f"{self.board_gated} held by a board gate"),
             (
                 self.release_deferred,
                 f"{self.release_deferred} deployment cards set aside",
@@ -11690,16 +11212,6 @@ async def _find_optimal_task_original_logic(
                     continue
 
             available_tasks.append(t)
-
-        before_board_gates = len(available_tasks)
-        available_tasks = apply_board_wide_gates(
-            available_tasks,
-            scoped_tasks,
-            tasks_by_id,
-            state,
-            project_id=agent_project_id,
-        )
-        tally.board_gated = before_board_gates - len(available_tasks)
 
         # Further filter to deprioritize deployment tasks
         # Separate deployment and non-deployment tasks
