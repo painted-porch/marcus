@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A call sent on a progress report and sent again through `report_cost` is counted once.
   `report_task_progress(cost=[...])` is unchanged, and no extension or launcher uses the new tool yet.
 
+- **The software launcher reports what each Claude Code session spent** (#1120).
+  A session's model calls reached the cost ledger only when someone opened Cato's Cost tab, which read Claude Code's private log files.
+  Each chore now runs with `--output-format json`, the launcher keeps its result under `<run folder>/session-costs/<agent id>/`, and after the chore it hands the session's totals to `report_cost`: one record per model, with Claude Code's own dollar figure kept beside Marcus's price.
+  The card a chore worked is read from the board: exactly one card assigned to the agent that was not already done before the chore is charged, a chore that got no card is recorded against no card, and a chore that worked more than one is recorded against no card and says so.
+  Reporting never stops a session, and a kernel older than contract 2.5.0 is named in the session's output.
+  Codex and Gemini sessions are not reported yet, and the output says so once.
+  Cato still reads Claude Code's logs; that stops only after a real run shows these totals arriving.
+
 ## [0.4.3] - 2026-12-18
 
 Agents' reasons reach the board.

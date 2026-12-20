@@ -644,3 +644,31 @@ class TestConfirmTrustIfPrompted:
         sent = self._run([""])
         assert self.result is False
         assert sent == []
+
+
+class TestResultFilePassthrough:
+    """The host hands the harness the file a chore's result goes to (#1120)."""
+
+    def test_the_result_file_reaches_the_harness(self, tmp_path: Path) -> None:
+        """WorkerHost adds the model flag and passes everything else on."""
+        from unittest.mock import Mock
+
+        from runners.worker_host import WorkerHost
+
+        host = WorkerHost.__new__(WorkerHost)
+        host.harness_impl = Mock()
+        host.harness_impl.build_agent_command = Mock(return_value="cmd")
+        host.model_flag = "--model x "
+
+        host.build_agent_command(
+            tmp_path / "w",
+            tmp_path / "p.txt",
+            print_mode=True,
+            result_file='"$CHORE_RESULT"',
+        )
+
+        assert host.harness_impl.build_agent_command.call_args.kwargs == {
+            "model_flag": "--model x ",
+            "print_mode": True,
+            "result_file": '"$CHORE_RESULT"',
+        }

@@ -114,7 +114,11 @@ def _repo_with_main(tmp_path: Path) -> Path:
 
 
 def _session_script(
-    tmp_path: Path, repo: Path, chore_command: str, max_chores: int = 5
+    tmp_path: Path,
+    repo: Path,
+    chore_command: str,
+    max_chores: int = 5,
+    **overrides: Any,
 ) -> tuple[Path, Path]:
     """Write a session script around ``chore_command``; return (script, workspace)."""
     import subprocess as sp
@@ -143,6 +147,7 @@ def _session_script(
         # The production waits are not what these tests check (#1020).
         reap_grace_seconds=0,
         chore_gap_seconds=0,
+        **overrides,
     )
     path = tmp_path / "session.sh"
     path.write_text(script)
@@ -560,6 +565,70 @@ exit 0
         orphan = int(pidfile.read_text().strip())
         assert _process_is_gone(orphan)
         assert not workspace.exists()
+
+
+class TestTheCostStepRunsForReal:
+    """The loop's cost step, run in real bash around a stub harness (#1120)."""
+
+    def test_each_chore_is_snapshotted_reported_and_never_stopped_by_cost(
+        self, tmp_path: Path
+    ) -> None:
+        """Two chores, a cost command that fails every time, and a clean exit.
+
+        The stub harness prints a result to ``$CHORE_RESULT`` the way a real
+        chore does. The stub cost command records how it was called and then
+        fails, which must not stop the session. The results are kept in the
+        run's folder, outside the worktree, and survive its teardown.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        cost_dir = tmp_path / "session-costs" / "agent_unicorn_1"
+        calls = tmp_path / "cost-calls"
+        cost_stub = tmp_path / "cost.sh"
+        cost_stub.write_text(f"""#!/bin/bash
+echo "$@" >> {calls}
+exit 3
+""")
+        cost_stub.chmod(0o755)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        chore_stub = tmp_path / "stub.sh"
+        chore_stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+echo "{{\\"type\\": \\"result\\", \\"chore\\": $n}}"
+if [ "$n" = "1" ]; then touch .marcus_chore_done; else touch .marcus_session_done; fi
+""")
+        chore_stub.chmod(0o755)
+        script, workspace = _session_script(
+            tmp_path,
+            repo,
+            f'bash {chore_stub} > "$CHORE_RESULT"',
+            cost_command=f"bash {cost_stub}",
+            cost_dir=cost_dir,
+            cost_provider="anthropic",
+        )
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert counter.read_text().strip() == "2"
+        kinds = [line.split()[0] for line in calls.read_text().splitlines()]
+        assert kinds == ["snapshot", "report", "snapshot", "report"]
+        reports = [
+            line for line in calls.read_text().splitlines() if line.startswith("report")
+        ]
+        assert f"--result {cost_dir}/chore-1.json" in reports[0]
+        assert f"--result {cost_dir}/chore-2.json" in reports[1]
+        assert "--agent agent_unicorn_1" in reports[0]
+        assert "--url http://127.0.0.1:1/mcp" in reports[0]
+        assert "--provider anthropic" in reports[0]
+        # Each chore's result is kept, outside the worktree, after teardown.
+        assert not workspace.exists()
+        assert '"chore": 1' in (cost_dir / "chore-1.json").read_text()
+        assert '"chore": 2' in (cost_dir / "chore-2.json").read_text()
 
 
 class TestRetryWaitLivesInTheScript:
