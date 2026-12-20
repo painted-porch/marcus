@@ -2004,6 +2004,10 @@ class MarcusServer:
                         "verifications": verifications,
                         "evidence": evidence,
                         "subject": subject,
+                        "lease_epoch": lease_epoch,
+                        "observation": observation,
+                        "cost": cost,
+                        "why": why,
                     },
                     response=result,
                 )
@@ -2839,6 +2843,7 @@ class MarcusServer:
                         "task_id": task_id,
                         "decision": decision,
                         "subject": subject,
+                        "why": why,
                     },
                     response=result,
                 )

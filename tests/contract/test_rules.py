@@ -500,3 +500,14 @@ class TestDecisionReason:
         assert decisions.get("I chose the second edition.") == (
             "It corrects the table. The first edition misprints it."
         )
+
+    def test_an_explicit_why_still_stores_the_impact_sentence_as_impact(
+        self, record: Record
+    ) -> None:
+        """With why, a closing 'This affects ...' sentence is the impact (2.5.1)."""
+        rows = record.facts["decisions_on_board"].get("data") or []
+        impacts = {str(row.get("what")): str(row.get("impact")) for row in rows}
+
+        assert impacts.get("I chose the archive copy.") == (
+            "This affects the citation step"
+        )
