@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.5.1**
+**Contract version: 2.6.0**
 
 ## What this is, briefly
 
@@ -29,6 +29,7 @@ Version 2.3.0 (issue #1109) adds an optional `why` to `report_task_progress`, so
 Version 2.4.0 (issue #1111) adds an optional `why` to `log_decision` and writes down how a decision sentence is split: at the first "because", never at a period, so a reason is kept whole (section 3).
 Version 2.5.0 (issue #1116) adds `report_cost`, which records model calls that have no progress report to ride on, with or without a card (sections 3.1 and 7).
 Version 2.5.1 (issue #1122) stores a decision's closing impact sentence as its impact when the reason is given separately as `why`, as it already was when the reason followed "because" (section 3).
+Version 2.6.0 (issue #1131) adds two optional fields to a cost record: `cache_creation_1h_tokens`, the one-hour cache writes, and `aggregate`, for a record that sums several model requests (section 7).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -89,6 +90,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.6.0 | #1131 | MINOR. A cost record (section 7) takes two optional fields. `cache_creation_1h_tokens` says how many of its cache writes went to the one-hour cache, so they are priced at twice the input price instead of the five-minute 1.25 times; Claude Code writes its cache with the one-hour lifetime, so the ledger had priced every Claude Code session low (one Fable 5.2 session at $13.60 that Claude Code put at $15.40). `aggregate` says the record sums several model requests, so a per-request price tier, such as Claude Haiku 5.5's price for a prompt over 100,000 tokens, is not applied to it. A record without them is priced as before. Found by the 0.4.3 release's second baseline run. |
 | 2.5.1 | #1122 | PATCH. A decision logged with an explicit `why` has its closing impact sentence ("This affects", "This impacts", "This requires" or "This will affect") stored as the impact, as one without `why` always had; 2.4.0 stored the whole `decision` as the what, so the sentence stayed at the end of the what and the impact was the default. Found by the 0.4.3 release's baseline run, where 15 of 21 decisions were stored that way. |
 | 2.5.0 | #1116 | MINOR. A new contract tool, `report_cost`, records model calls that have no progress report to ride on: a list of calls from a registered agent, with the card optional and a `controller` flag for a planner's calls (sections 3.1 and 7). The kernel stamps the project, the run (the open run, or the project's most recent run when none is open) and the attribution (`held`, `between_tasks` or `controller`); a named card must be assigned to the agent. Both ways in share one duplicate rule, so a call sent on a progress report and again through `report_cost` is one row. `report_task_progress(cost=[...])` is unchanged. |
 | 2.4.0 | #1111 | MINOR. `log_decision` takes an optional `why`, the agent's reason stored as given, with `decision` then stored unchanged as the decision. Without `why`, the sentence is split at the first whole word "because", never at a period; before this version it was cut at its first period, so a reason holding a number such as 1.37, or a second sentence, was cut short, and a period before "because" stored no reason at all. A closing sentence beginning "This affects", "This impacts", "This requires" or "This will affect" is still the impact, and a decision with no "because" is stored as before. |
@@ -669,7 +671,7 @@ The project of every decision, opinion, artifact, cost row and conversation line
 A worker that calls a model with its own key is the only party that knows what its card cost.
 It reports those calls on the progress report it already sends, `report_task_progress(cost=[...])`, and the kernel records them in the cost ledger at once, so a dashboard shows spend while the run is still going (issue #742).
 
-Each entry of `cost` is one model call.
+Each entry of `cost` is one model call, or, with `aggregate`, the totals of several.
 
 | Key | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -679,6 +681,8 @@ Each entry of `cost` is one model call.
 | `model` | string | yes | for example `claude-haiku-4-5` |
 | `input_tokens`, `output_tokens` | non-negative integer | no | default 0 |
 | `cache_read_tokens`, `cache_creation_tokens` | non-negative integer | no | default 0 |
+| `cache_creation_1h_tokens` | non-negative integer | no | default 0; how many of `cache_creation_tokens` were written to the one-hour cache, which costs twice the input price where the five-minute cache costs 1.25 times it; never more than `cache_creation_tokens` |
+| `aggregate` | boolean | no | default `false`; `true` says the record sums several model requests (for example a launcher's totals for a whole session), so a price that depends on one request's prompt length, such as Claude Haiku 5.5's higher price for a prompt over 100,000 tokens, is not applied to it |
 | `reasoning_tokens` | non-negative integer | no | when the provider counts them separately |
 | `usd` | non-negative number | no | the worker's own price for the call |
 | `priced_by` | string | no | whose price table produced `usd` |

@@ -51,6 +51,8 @@ COST_RECORD_FIELDS = frozenset(
         "output_tokens",
         "cache_read_tokens",
         "cache_creation_tokens",
+        "cache_creation_1h_tokens",
+        "aggregate",
         "reasoning_tokens",
         "usd",
         "priced_by",
@@ -107,6 +109,9 @@ def _shape_error(record: Any) -> Optional[str]:
         value = record.get(name)
         if value is not None and not isinstance(value, str):
             return f"{name} must be a string, got {type(value).__name__}"
+    aggregate = record.get("aggregate")
+    if aggregate is not None and not isinstance(aggregate, bool):
+        return f"aggregate must be true or false, got {aggregate!r}"
     basis = record.get("basis", "attested")
     if basis not in COST_RECORD_BASES:
         return f"basis must be one of {sorted(COST_RECORD_BASES)}, got {basis!r}"
@@ -158,6 +163,8 @@ def _usage_record(
         output_tokens=record.get("output_tokens", 0),
         cache_read_tokens=record.get("cache_read_tokens", 0),
         cache_creation_tokens=record.get("cache_creation_tokens", 0),
+        cache_creation_1h_tokens=record.get("cache_creation_1h_tokens", 0),
+        aggregate=bool(record.get("aggregate", False)),
         reasoning_tokens=record.get("reasoning_tokens"),
         task_id=task_id,
         attribution=attribution,

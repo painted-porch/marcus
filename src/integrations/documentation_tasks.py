@@ -10,7 +10,7 @@ Adds a final documentation task to projects that:
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Dict, List, Optional, Set
 
 from src.core.models import Priority, Task, TaskStatus
 
@@ -264,8 +264,106 @@ following the instructions."""
         return True
 
 
+#: Labels of cards a README card does not wait for. The kernel rule this
+#: wiring replaced (issue #961) did not count them either.
+_README_DOES_NOT_WAIT_FOR = frozenset({"documentation", "final", "verification"})
+
+
+def _is_readme_card(task: Task) -> bool:
+    """Say whether a card is a README card: its name contains ``README``."""
+    return "README" in (task.name or "")
+
+
+def _cards_waiting_on(card_id: str, tasks: List[Task]) -> Set[str]:
+    """Return the ids of every card that depends on ``card_id``, through any chain."""
+    waiting_on: Dict[str, List[str]] = {}
+    for task in tasks:
+        for dep in task.dependencies or []:
+            waiting_on.setdefault(dep, []).append(task.id)
+    found: Set[str] = set()
+    frontier = [card_id]
+    while frontier:
+        for waiter in waiting_on.get(frontier.pop(), []):
+            if waiter not in found:
+                found.add(waiter)
+                frontier.append(waiter)
+    return found
+
+
+def wire_readme_dependencies(tasks: List[Task]) -> List[Task]:
+    """
+    Make every README card depend on every other card it should wait for.
+
+    Until issue #961 the kernel held back any card named ``README`` while
+    under 90% of the other cards were done and another card could be
+    offered. Larry decided on 2026-12-20 to delete that rule and put the
+    order on the board instead, as the decomposer's own README card
+    (:meth:`DocumentationTaskGenerator.create_documentation_task`) already
+    had it. A README card the model wrote as an ordinary card now gets the
+    same edges.
+
+    A README card waits for every card except other README cards and cards
+    labelled ``documentation``, ``final`` or ``verification`` (the cards the
+    old rule did not count), and except any card that already waits on the
+    README card, since that edge would make a cycle. Existing edges are kept
+    and none is added twice, so running this again changes nothing.
+
+    Parameters
+    ----------
+    tasks : List[Task]
+        The project's cards before they are put on the board. Modified in
+        place.
+
+    Returns
+    -------
+    List[Task]
+        The same list, for chaining.
+    """
+    for readme in [task for task in tasks if _is_readme_card(task)]:
+        waiting = _cards_waiting_on(readme.id, tasks)
+        for card in tasks:
+            if (
+                card is readme
+                or _is_readme_card(card)
+                or set(card.labels or []) & _README_DOES_NOT_WAIT_FOR
+                or card.id in waiting
+                or card.id in readme.dependencies
+            ):
+                continue
+            readme.dependencies.append(card.id)
+    return tasks
+
+
 def enhance_project_with_documentation(
     tasks: List[Task], project_description: str, project_name: str = "Project"
+) -> List[Task]:
+    """
+    Add the documentation task if appropriate, then wire every README card.
+
+    Every README card on the result, Marcus's own or one the model wrote,
+    waits for the rest (:func:`wire_readme_dependencies`, issue #961).
+
+    Parameters
+    ----------
+    tasks : List[Task]
+        Original project tasks
+    project_description : str
+        Project description
+    project_name : str
+        Name of the project
+
+    Returns
+    -------
+    List[Task]
+        Task list with documentation task added if appropriate
+    """
+    return wire_readme_dependencies(
+        _add_documentation_tasks(tasks, project_description, project_name)
+    )
+
+
+def _add_documentation_tasks(
+    tasks: List[Task], project_description: str, project_name: str
 ) -> List[Task]:
     """
     Add documentation task to project if appropriate.

@@ -42,6 +42,7 @@ live in ``cost_aggregator.py``; this file only handles inserts and schema.
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -116,12 +117,15 @@ CREATE TABLE IF NOT EXISTS token_events (
   task_id               TEXT,
   subtask_id            TEXT,
   operation             TEXT NOT NULL,
-  -- ``tool_intent`` (Marcus #527 Phase 2): which Claude Code tool the
-  -- agent invoked on this turn. Populated by ``worker_intent.py`` from
-  -- the JSONL ``message.content`` tool_use blocks. NULL on planner
-  -- rows and on legacy worker rows from before the parser landed.
-  -- Values: worker_marcus_call / worker_mcp_call / worker_edit /
-  -- worker_bash / worker_search / worker_read / worker_text / unknown.
+  -- ``tool_intent`` (Marcus #527 Phase 2): what kind of work the agent
+  -- did on this call. The kernel does not work it out. A caller of
+  -- ``ingest_usage_records`` may pass it (``UsageRecord.tool_intent``);
+  -- the one caller that did, the reader of Claude Code's session logs,
+  -- moved to the software-building extension in issue #958, and no
+  -- kernel tool takes it, so it is NULL on every row written since
+  -- and on planner rows. The values that reader wrote:
+  -- worker_marcus_call / worker_mcp_call / worker_edit / worker_bash /
+  -- worker_search / worker_read / worker_text / unknown.
   tool_intent           TEXT,
   provider              TEXT NOT NULL,
   model                 TEXT NOT NULL,
@@ -170,7 +174,8 @@ CREATE TABLE IF NOT EXISTS token_events (
   -- ``basis``: 'attested' (unverified, worker/relay-reported) or
   -- 'vendor_usage_block' (relayed straight from the provider's own
   -- usage block, never touched by the model) or 'metered' (Marcus
-  -- observed the call itself, e.g. ai_usage_middleware.py).
+  -- observed the call itself). Marcus's own calls, written by
+  -- ``CostRecorder``, leave it NULL.
   basis                 TEXT,
   -- ``reported_usd``: the vendor- or relay-priced dollar figure, when
   -- the caller has one (e.g. pi's own per-call price). This is
@@ -188,7 +193,15 @@ CREATE TABLE IF NOT EXISTS token_events (
   reasoning_tokens      INTEGER,
   -- ``api``: the call's own API/endpoint label, when the caller's
   -- ledger carries one (e.g. 'anthropic-messages').
-  api                   TEXT
+  api                   TEXT,
+  -- ``cache_creation_1h_tokens``: how many of ``cache_creation_tokens``
+  -- were written to the one-hour cache, which costs twice the input
+  -- price where the five-minute cache costs 1.25 times it (#1131).
+  cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0,
+  -- ``aggregate``: 1 when the row sums more than one model request (a
+  -- launcher's per-session totals), so a price that depends on one
+  -- request's prompt length cannot be applied to it (#1131).
+  aggregate             INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_te_run       ON token_events(run_id);
 CREATE INDEX IF NOT EXISTS idx_te_project   ON token_events(project_id);
@@ -197,13 +210,13 @@ CREATE INDEX IF NOT EXISTS idx_te_task      ON token_events(task_id);
 CREATE INDEX IF NOT EXISTS idx_te_op_model  ON token_events(operation, model);
 CREATE INDEX IF NOT EXISTS idx_te_intent    ON token_events(tool_intent);
 CREATE INDEX IF NOT EXISTS idx_te_timestamp ON token_events(timestamp);
--- Partial unique index for dedup. Worker JSONL ingestion may sweep the
--- same session files repeatedly (e.g. Cato's 30s dashboard poll re-runs
--- run_ingest with a fresh ingester whose in-memory ``_seen_uuids`` set
--- is empty). Without DB-level dedup, every poll re-inserts every event
--- and token counts double silently. ``request_id`` is Claude Code's
--- per-call ID — unique per real LLM call. Partial WHERE clause keeps
--- the NULL case (older rows, non-Claude providers) unconstrained.
+-- Partial unique index for dedup. A reporter may send the same call
+-- more than once: a report is retried, a batch is replayed after a
+-- crash, a log is read again. Without DB-level dedup every repeat
+-- inserts the call again and token counts double silently.
+-- ``request_id`` is the reporter's id for one real model call (the
+-- vendor's own request id, or a hash of the reporter's ``seq``).
+-- Partial WHERE clause keeps the NULL case (older rows) unconstrained.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_te_request_id
     ON token_events(request_id) WHERE request_id IS NOT NULL;
 
@@ -212,8 +225,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_te_request_id
 -- attributed to those projects stay. To keep the dashboard from
 -- showing opaque hex IDs after a project is deleted, Marcus snapshots
 -- the human-readable name into this table whenever a PlannerContext
--- is pushed (or a worker JSONL is ingested with a known name). Cato
--- reads from here first, then falls back to projects.json.
+-- is pushed or a project is created. Cato reads from here first, then
+-- falls back to projects.json.
 CREATE TABLE IF NOT EXISTS project_names (
   project_id    TEXT PRIMARY KEY,
   name          TEXT NOT NULL,
@@ -251,6 +264,13 @@ CREATE TABLE IF NOT EXISTS project_budgets (
   note          TEXT
 );
 
+-- Small facts about the ledger itself, such as the fingerprint of the
+-- cost views it holds (#1131).
+CREATE TABLE IF NOT EXISTS ledger_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS model_prices (
   model                       TEXT NOT NULL,
   provider                    TEXT NOT NULL,
@@ -260,15 +280,79 @@ CREATE TABLE IF NOT EXISTS model_prices (
   cache_read_per_million       REAL,
   output_per_million           REAL NOT NULL,
   source                       TEXT,
+  -- The one-hour cache write; NULL means the published rule, twice the
+  -- input price (#1131).
+  cache_creation_1h_per_million REAL,
+  -- Prices for a request whose prompt (input, cache reads and cache
+  -- writes together) is over ``long_prompt_threshold`` tokens, for a
+  -- model priced that way (Claude Haiku 5.5). NULL threshold: one price
+  -- at any length. A NULL long price falls back to the base one (#1131).
+  long_prompt_threshold        INTEGER,
+  long_input_per_million       REAL,
+  long_output_per_million      REAL,
+  long_cache_creation_per_million REAL,
+  long_cache_creation_1h_per_million REAL,
+  long_cache_read_per_million  REAL,
   PRIMARY KEY (model, provider, effective_from)
 );
 
+"""
+
+#: Whether a row is priced at a model's long-prompt prices: a single request
+#: (not a session total) whose prompt (input, cache reads and cache writes)
+#: is over the model's threshold (#1131).
+_LONG = (
+    "(p.long_prompt_threshold IS NOT NULL AND t.aggregate = 0"
+    " AND t.input_tokens + t.cache_read_tokens + t.cache_creation_tokens"
+    " > p.long_prompt_threshold)"
+)
+
+
+def _price(base: str, long: str) -> str:
+    """Return the SQL for one price: the long-prompt one when it applies."""
+    return f"(CASE WHEN {_LONG} THEN COALESCE(p.{long}, p.{base}) ELSE p.{base} END)"
+
+
+#: The one-hour cache write price: as stored, or twice the input price.
+_ONE_HOUR_PRICE = (
+    f"(CASE WHEN {_LONG} THEN COALESCE(p.long_cache_creation_1h_per_million,"
+    " 2 * COALESCE(p.long_input_per_million, p.input_per_million))"
+    " ELSE COALESCE(p.cache_creation_1h_per_million, 2 * p.input_per_million) END)"
+)
+
+#: One-hour write tokens, never more than the write tokens they are part of.
+_ONE_HOUR_TOKENS = "MIN(t.cache_creation_1h_tokens, t.cache_creation_tokens)"
+
+#: The cost of one ``token_events`` row in US dollars, from its tokens and
+#: the price row ``p`` (#1131: one-hour cache writes and long prompts). Each
+#: term is divided by a million on its own, in the order the views always
+#: summed them, so a row with no one-hour writes and no long prompt costs
+#: exactly what it did before, to the last floating-point digit.
+_COST_EXPRESSION = (
+    "(t.input_tokens * "
+    + _price("input_per_million", "long_input_per_million")
+    + " / 1e6"
+    + f" + (t.cache_creation_tokens - {_ONE_HOUR_TOKENS}) * COALESCE("
+    + _price("cache_creation_per_million", "long_cache_creation_per_million")
+    + ", 0) / 1e6"
+    + f" + {_ONE_HOUR_TOKENS} * {_ONE_HOUR_PRICE} / 1e6"
+    + " + t.cache_read_tokens * COALESCE("
+    + _price("cache_read_per_million", "long_cache_read_per_million")
+    + ", 0) / 1e6"
+    + " + t.output_tokens * "
+    + _price("output_per_million", "long_output_per_million")
+    + " / 1e6)"
+)
+
+#: The two cost views. They are dropped and made again each time a ledger is
+#: opened, so a ledger written by an earlier Marcus prices by these (#1131).
+VIEWS_SQL: str = (
+    """
 CREATE VIEW IF NOT EXISTS v_event_cost AS
 SELECT t.*,
-       (t.input_tokens          * p.input_per_million          / 1e6
-      + t.cache_creation_tokens * COALESCE(p.cache_creation_per_million, 0) / 1e6
-      + t.cache_read_tokens     * COALESCE(p.cache_read_per_million, 0)     / 1e6
-      + t.output_tokens         * p.output_per_million         / 1e6) AS cost_usd
+       """
+    + _COST_EXPRESSION
+    + """ AS cost_usd
 FROM token_events t
 JOIN model_prices p
   ON t.model = p.model AND t.provider = p.provider
@@ -286,13 +370,9 @@ JOIN model_prices p
 -- unpriced rows so SUM still works (Codex P2 on PR #513).
 CREATE VIEW IF NOT EXISTS v_event_cost_inclusive AS
 SELECT t.*,
-       COALESCE(
-           t.input_tokens          * p.input_per_million          / 1e6
-         + t.cache_creation_tokens * COALESCE(p.cache_creation_per_million, 0) / 1e6
-         + t.cache_read_tokens     * COALESCE(p.cache_read_per_million, 0)     / 1e6
-         + t.output_tokens         * p.output_per_million         / 1e6,
-         0
-       ) AS cost_usd
+       COALESCE("""
+    + _COST_EXPRESSION
+    + """, 0) AS cost_usd
 FROM token_events t
 LEFT JOIN model_prices p
   ON t.model = p.model AND t.provider = p.provider
@@ -302,6 +382,7 @@ LEFT JOIN model_prices p
          AND effective_from <= t.timestamp
      );
 """
+)
 
 # Default seed prices loaded on first use unless caller provides their own.
 # Values pulled from the official Anthropic pricing page on _SEED_DATE
@@ -443,6 +524,8 @@ class TokenEvent:
     priced_by: Optional[str] = None
     reasoning_tokens: Optional[int] = None
     api: Optional[str] = None
+    cache_creation_1h_tokens: int = 0
+    aggregate: bool = False
 
 
 @dataclass
@@ -490,6 +573,48 @@ class ModelPrice:
     cache_creation_per_million: Optional[float] = None
     cache_read_per_million: Optional[float] = None
     source: str = "default"
+    cache_creation_1h_per_million: Optional[float] = None
+    long_prompt_threshold: Optional[int] = None
+    long_input_per_million: Optional[float] = None
+    long_output_per_million: Optional[float] = None
+    long_cache_creation_per_million: Optional[float] = None
+    long_cache_creation_1h_per_million: Optional[float] = None
+    long_cache_read_per_million: Optional[float] = None
+
+
+#: Price columns the seed may fill on a row that lacks them (#1131).
+_FILLABLE_PRICE_COLUMNS: Tuple[str, ...] = (
+    "cache_creation_per_million",
+    "cache_read_per_million",
+    "cache_creation_1h_per_million",
+    "long_prompt_threshold",
+    "long_input_per_million",
+    "long_output_per_million",
+    "long_cache_creation_per_million",
+    "long_cache_creation_1h_per_million",
+    "long_cache_read_per_million",
+)
+
+
+def _price_values(price: "ModelPrice") -> Tuple[Any, ...]:
+    """Return a price's values in ``model_prices`` insert order."""
+    return (
+        price.model,
+        price.provider,
+        price.effective_from.isoformat(),
+        price.input_per_million,
+        price.cache_creation_per_million,
+        price.cache_read_per_million,
+        price.output_per_million,
+        price.source,
+        price.cache_creation_1h_per_million,
+        price.long_prompt_threshold,
+        price.long_input_per_million,
+        price.long_output_per_million,
+        price.long_cache_creation_per_million,
+        price.long_cache_creation_1h_per_million,
+        price.long_cache_read_per_million,
+    )
 
 
 # Populate DEFAULT_SEED after the dataclass is defined.
@@ -501,19 +626,70 @@ class ModelPrice:
 _SEED_DATE = datetime(2026, 5, 11, tzinfo=timezone.utc)
 # Authoritative Anthropic prices sourced from the official pricing page
 # (claude.com/pricing, captured 2026-05-11). Per the spec, prices are:
-#   input | 5m cache write (1.25× input) | 1h cache write (2× input, NOT stored —
-#   our schema has one cache-write column representing the common 5m case) |
-#   cache read (0.1× input) | output
+#   input | 5m cache write (1.25x input) | 1h cache write (2x input) |
+#   cache read (0.1x input on most models) | output
 #
-# Our schema's cache_creation_per_million column maps to the 5-minute cache
-# write multiplier. Cato displays the 5m rate; users who need 1h pricing
-# can insert a versioned override via Cato's pricing form. See #409 docs.
+# cache_creation_per_million is the 5-minute write. The 1-hour write is
+# cache_creation_1h_per_million; when it is not set the cost views use the
+# published rule, twice the input price, so the rows below leave it unset
+# (#1131).
 #
 # Tuple order for the positional constructor:
 #   (model, provider, effective_from, input, output,
 #    cache_creation, cache_read, source)
 DEFAULT_SEED.extend(
     [
+        # ── The current models (#1131) ──
+        # Read from https://platform.claude.com/docs/en/about-claude/pricing
+        # on 2026-12-20. Each has had one price since its release, so the
+        # shared _SEED_DATE prices every call of it a ledger already holds.
+        # Without these rows a worker's calls on them were recorded at $0.00,
+        # and a spend stop line could never be reached by them.
+        ModelPrice(
+            "claude-fable-5-2",
+            "anthropic",
+            _SEED_DATE,
+            8.0,
+            40.0,
+            10.0,
+            0.20,
+            "default",
+        ),
+        ModelPrice(
+            "claude-opus-5-5", "anthropic", _SEED_DATE, 4.0, 20.0, 5.0, 0.20, "default"
+        ),
+        ModelPrice(
+            "claude-sonnet-5-5",
+            "anthropic",
+            _SEED_DATE,
+            2.0,
+            10.0,
+            2.50,
+            0.10,
+            "default",
+        ),
+        # Claude Haiku 5.5 is priced by prompt length: a request whose
+        # prompt (input, cache reads and cache writes) is over 100,000 tokens
+        # pays the higher prices. A row that sums several requests (a
+        # launcher's session totals) cannot be split, so it keeps the lower
+        # ones; the caller's own figure is kept beside it in reported_usd.
+        ModelPrice(
+            "claude-haiku-5-5",
+            "anthropic",
+            _SEED_DATE,
+            0.10,
+            0.50,
+            0.125,
+            0.01,
+            "default",
+            cache_creation_1h_per_million=0.20,
+            long_prompt_threshold=100_000,
+            long_input_per_million=0.50,
+            long_output_per_million=2.50,
+            long_cache_creation_per_million=0.625,
+            long_cache_creation_1h_per_million=1.00,
+            long_cache_read_per_million=0.05,
+        ),
         # ── Claude Opus 4.5–4.7 (cheaper than 4.0–4.1!) ──
         ModelPrice(
             "claude-opus-4-7", "anthropic", _SEED_DATE, 5.0, 25.0, 6.25, 0.50, "default"
@@ -693,8 +869,8 @@ class CostStore:
 
     Notes
     -----
-    The connection is opened with ``check_same_thread=False`` so background
-    ingesters can write from a different thread than queries. Callers are
+    The connection is opened with ``check_same_thread=False`` so a
+    background writer can write from a different thread than queries. Callers are
     responsible for serializing writes if multi-threaded access is needed;
     SQLite's WAL mode gives concurrent readers + one writer for free.
     """
@@ -707,9 +883,9 @@ class CostStore:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         # Wait up to 5s for the lock on startup DDL / contended writes
-        # before raising OperationalError. Cato polls run_ingest every
-        # 30s; bare 0ms timeout caused Marcus startup to die immediately
-        # when Cato held the WAL.
+        # before raising OperationalError. A second process may hold the
+        # write lock (Cato, the dashboard, opens this file too); a bare
+        # 0ms timeout made Marcus startup die immediately when it did.
         self.conn.execute("PRAGMA busy_timeout=5000")
         self._init_schema()
 
@@ -733,8 +909,101 @@ class CostStore:
         self._tool_intent_migration()
         self._phase0_persist_signals_migration()
         self._usage_ingestion_migration()
+        self._price_tiers_migration()
         self.conn.executescript(SCHEMA_SQL)
         self.conn.commit()
+        self._backfill_session_totals()
+        self._replace_views_if_changed()
+
+    #: ``api`` labels of rows that sum a whole session's model requests. The
+    #: software launcher (``dev-tools/experiments/runners/session_cost.py``,
+    #: ``SESSION_API``) wrote such rows before a record could say
+    #: ``aggregate`` (#1121); every one is a session's totals, never a call.
+    _SESSION_TOTAL_APIS: Tuple[str, ...] = ("claude-code-session",)
+
+    #: The ``ledger_meta`` key that records the backfill below has run.
+    _BACKFILL_KEY = "backfill_session_aggregate_v1"
+
+    def _backfill_session_totals(self) -> None:
+        """Mark the session totals written before ``aggregate`` existed, once.
+
+        A ledger upgraded to the #1131 schema gives every old row
+        ``aggregate = 0``, a single request, so an old session total whose
+        Claude Haiku 5.5 calls add up to more than 100,000 tokens would get
+        the long-prompt prices though no one request was that long (Codex P2
+        on #1138: $0.10 instead of $0.02 for 200,000 input tokens). The rows
+        the launcher wrote are known by their ``api`` label and are marked
+        as totals. It runs once per ledger, recorded in ``ledger_meta``, in
+        one transaction with that record, so a ledger the first #1131 build
+        already upgraded is corrected too.
+        """
+        done = self.conn.execute(
+            "SELECT 1 FROM ledger_meta WHERE key = ?", (self._BACKFILL_KEY,)
+        ).fetchone()
+        if done is not None:
+            return
+        labels = ", ".join(f"'{label}'" for label in self._SESSION_TOTAL_APIS)
+        script = (
+            "BEGIN IMMEDIATE;\n"
+            f"UPDATE token_events SET aggregate = 1"
+            f" WHERE aggregate = 0 AND api IN ({labels});\n"
+            "INSERT OR REPLACE INTO ledger_meta (key, value)"
+            f" VALUES ('{self._BACKFILL_KEY}', 'done');\n"
+            "COMMIT;\n"
+        )
+        try:
+            self.conn.executescript(script)
+        except sqlite3.Error:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise
+
+    #: The ``ledger_meta`` key holding the fingerprint of the views a ledger has.
+    _VIEWS_KEY = "cost_views_sha256"
+
+    def _replace_views_if_changed(self) -> None:
+        """Make the cost views match ``VIEWS_SQL``, atomically, only when they differ.
+
+        The views hold no data, so an older ledger's views are replaced to
+        price by the current rules (#1131). A ledger whose views already
+        match is left alone, so opening it changes no schema. A replacement
+        drops and recreates both views and records their fingerprint inside
+        one transaction: a reader on another connection sees the old views
+        or the new ones, never neither (Codex P2 on #1136, reproduced at
+        18,149 failed reads of 421,093 in five seconds), and a replacement
+        that fails is rolled back.
+        """
+        wanted = hashlib.sha256(VIEWS_SQL.encode()).hexdigest()
+        row = self.conn.execute(
+            "SELECT value FROM ledger_meta WHERE key = ?", (self._VIEWS_KEY,)
+        ).fetchone()
+        present = {
+            r[0]
+            for r in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'view'"
+            ).fetchall()
+        }
+        if (
+            row is not None
+            and row[0] == wanted
+            and {"v_event_cost", "v_event_cost_inclusive"} <= present
+        ):
+            return
+        script = (
+            "BEGIN IMMEDIATE;\n"
+            "DROP VIEW IF EXISTS v_event_cost;\n"
+            "DROP VIEW IF EXISTS v_event_cost_inclusive;\n"
+            + VIEWS_SQL
+            + "\nINSERT OR REPLACE INTO ledger_meta (key, value)"
+            + f" VALUES ('{self._VIEWS_KEY}', '{wanted}');\n"
+            + "COMMIT;\n"
+        )
+        try:
+            self.conn.executescript(script)
+        except sqlite3.Error:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise
 
     def _runs_rename_migration(self) -> None:
         """One-shot migration: ``experiments`` → ``runs`` + add ``path``.
@@ -924,6 +1193,50 @@ class CostStore:
 
         self.conn.commit()
 
+    #: Columns #1131 adds: one-hour cache writes and long-prompt prices.
+    _PRICE_TIER_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+        "token_events": (
+            ("cache_creation_1h_tokens", "INTEGER NOT NULL DEFAULT 0"),
+            ("aggregate", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+        "model_prices": (
+            ("cache_creation_1h_per_million", "REAL"),
+            ("long_prompt_threshold", "INTEGER"),
+            ("long_input_per_million", "REAL"),
+            ("long_output_per_million", "REAL"),
+            ("long_cache_creation_per_million", "REAL"),
+            ("long_cache_creation_1h_per_million", "REAL"),
+            ("long_cache_read_per_million", "REAL"),
+        ),
+    }
+
+    def _price_tiers_migration(self) -> None:
+        """Add the #1131 columns to a ledger written by an earlier Marcus.
+
+        Fresh installs get them from ``SCHEMA_SQL``. Idempotent: each column
+        is added only when ``PRAGMA table_info`` does not list it, and a
+        table that does not exist yet is left to ``SCHEMA_SQL``. Old rows
+        get 0 one-hour writes, are single requests, and have no long-prompt
+        prices, which prices them exactly as before.
+        """
+        tables = {
+            r[0]
+            for r in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        for table, columns in self._PRICE_TIER_COLUMNS.items():
+            if table not in tables:
+                continue
+            present = {
+                row[1]
+                for row in self.conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            for name, kind in columns:
+                if name not in present:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        self.conn.commit()
+
     #: Generic usage-ingestion columns (ADR-0013 K8 consequence 3,
     #: issue #742). All nullable so legacy rows survive without backfill.
     _USAGE_INGESTION_TOKEN_EVENTS_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -1057,9 +1370,10 @@ class CostStore:
                 cache_read_tokens, output_tokens, latency_ms, session_id,
                 turn_index, request_id, status, error_type, was_retry,
                 retry_reason, attribution, reported_by, basis,
-                reported_usd, priced_by, reasoning_tokens, api, timestamp
+                reported_usd, priced_by, reasoning_tokens, api,
+                cache_creation_1h_tokens, aggregate, timestamp
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                      ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                       COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
             """,
             (
@@ -1093,6 +1407,8 @@ class CostStore:
                 event.priced_by,
                 event.reasoning_tokens,
                 event.api,
+                event.cache_creation_1h_tokens,
+                1 if event.aggregate else 0,
                 event.timestamp.isoformat() if event.timestamp else None,
             ),
         )
@@ -1111,56 +1427,6 @@ class CostStore:
         if event_id is None:  # pragma: no cover - sqlite3 always returns rowid
             raise RuntimeError("sqlite3 did not return lastrowid")
         return event_id, True
-
-    def update_attribution(
-        self,
-        request_id: str,
-        *,
-        task_id: Optional[str] = None,
-        tool_intent: Optional[str] = None,
-    ) -> int:
-        """Backfill ``task_id`` and/or ``tool_intent`` on an existing row.
-
-        Used by the worker JSONL backfill path (Marcus #527 Phase 1.5
-        + 2): historical rows were written before the ingester knew
-        how to populate these fields. A re-walk of the JSONL files
-        runs the parser and calls this helper to fill in the gaps.
-
-        Idempotent and side-effect-light: only updates columns whose
-        current value is NULL, so re-running on already-backfilled
-        rows is a no-op. Returns the number of rows updated (0 or 1)
-        so callers can report progress.
-
-        Parameters
-        ----------
-        request_id : str
-            The Claude Code per-call ID used as the upsert key.
-        task_id : str, optional
-            New ``task_id``. Only written if the row's current
-            ``task_id`` is NULL.
-        tool_intent : str, optional
-            New ``tool_intent``. Only written if the row's current
-            ``tool_intent`` is NULL.
-
-        Returns
-        -------
-        int
-            ``cur.rowcount`` from the UPDATE — 0 if no row matched
-            the ``request_id``, 1 if a row was updated. Note: SQLite
-            still reports 1 when the WHERE clause matched but the
-            COALESCE guards left every column unchanged.
-        """
-        cur = self.conn.execute(
-            """
-            UPDATE token_events
-               SET task_id     = COALESCE(task_id, ?),
-                   tool_intent = COALESCE(tool_intent, ?)
-             WHERE request_id = ?
-            """,
-            (task_id, tool_intent, request_id),
-        )
-        self.conn.commit()
-        return cur.rowcount
 
     def record_run(self, run: Run) -> None:
         """Upsert one ``runs`` row keyed by ``run_id``.
@@ -1683,19 +1949,13 @@ class CostStore:
             INSERT INTO model_prices (
                 model, provider, effective_from, input_per_million,
                 cache_creation_per_million, cache_read_per_million,
-                output_per_million, source
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                output_per_million, source, cache_creation_1h_per_million,
+                long_prompt_threshold, long_input_per_million,
+                long_output_per_million, long_cache_creation_per_million,
+                long_cache_creation_1h_per_million, long_cache_read_per_million
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (
-                price.model,
-                price.provider,
-                price.effective_from.isoformat(),
-                price.input_per_million,
-                price.cache_creation_per_million,
-                price.cache_read_per_million,
-                price.output_per_million,
-                price.source,
-            ),
+            _price_values(price),
         )
         self.conn.commit()
 
@@ -1703,8 +1963,8 @@ class CostStore:
         """Snapshot a project's human-readable name into cost storage.
 
         Called whenever Marcus knows both the project_id and its name —
-        most importantly at PlannerContext push and at WorkerJSONLIngester
-        binding resolution. Idempotent: same (project_id, name) is a no-op
+        most importantly at PlannerContext push and at project creation.
+        Idempotent: same (project_id, name) is a no-op
         after the first call; a name change updates in place and bumps
         ``last_seen``.
 
@@ -1873,31 +2133,30 @@ class CostStore:
 
         Notes
         -----
-        Idempotent: rows whose ``(model, provider, effective_from)`` already
-        exist are skipped (``INSERT OR IGNORE``).
+        Idempotent: a row whose ``(model, provider, effective_from)``
+        already exists keeps every price it holds. A price it lacks (a
+        column an earlier Marcus did not have, such as a long-prompt
+        price) is filled from the default, never overwriting one that is
+        set (#1131).
         """
         rows = prices if prices is not None else DEFAULT_SEED
+        fill = ", ".join(
+            f"{name} = COALESCE(model_prices.{name}, excluded.{name})"
+            for name in _FILLABLE_PRICE_COLUMNS
+        )
         self.conn.executemany(
-            """
-            INSERT OR IGNORE INTO model_prices (
+            f"""
+            INSERT INTO model_prices (
                 model, provider, effective_from, input_per_million,
                 cache_creation_per_million, cache_read_per_million,
-                output_per_million, source
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                (
-                    p.model,
-                    p.provider,
-                    p.effective_from.isoformat(),
-                    p.input_per_million,
-                    p.cache_creation_per_million,
-                    p.cache_read_per_million,
-                    p.output_per_million,
-                    p.source,
-                )
-                for p in rows
-            ],
+                output_per_million, source, cache_creation_1h_per_million,
+                long_prompt_threshold, long_input_per_million,
+                long_output_per_million, long_cache_creation_per_million,
+                long_cache_creation_1h_per_million, long_cache_read_per_million
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (model, provider, effective_from) DO UPDATE SET {fill}
+            """,  # nosec B608 - column names are this module's constants
+            [_price_values(p) for p in rows],
         )
         self.conn.commit()
 

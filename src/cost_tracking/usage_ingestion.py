@@ -2,11 +2,12 @@
 
 K8's third consequence names the problem directly: per-task agent cost
 must arrive through an ingestion API, not by parsing one vendor's
-session transcripts. ``WorkerJSONLIngester`` (Claude-Code-specific) was
+session transcripts. A reader of Claude Code's session logs was once
 the only path cost could reach :class:`~src.cost_tracking.cost_store.CostStore`
 through; this module is the vendor-neutral API any runtime posts the
-same unit to instead, with ``WorkerJSONLIngester`` becoming one adapter
-that posts through it rather than writing ``token_events`` directly.
+same unit to instead. That reader became one caller of this API and
+then left the kernel for the software-building extension (issue #958),
+so nothing in the kernel reads a vendor's log.
 
 The record shape is the one agreed on issue #742 with the Minecraft
 harness -- the first non-Claude-Code consumer, whose agents are Node
@@ -118,13 +119,12 @@ class UsageRecord:
         High-level operation name for this call. Defaults to
         ``"model_call"``, the generic label for a caller with no
         finer-grained concept; a caller that already has one (the
-        planner's own ``parse_prd``/``decompose_prd`` names, or
-        ``WorkerJSONLIngester``'s existing ``"turn"``) passes it
-        through unchanged.
+        planner's own ``parse_prd``/``decompose_prd`` names, or a
+        transcript reader's ``"turn"``) passes it through unchanged.
     tool_intent, turn_index, session_id, parent_agent_id, subtask_id : optional
         Pass-through fields for a caller that already tracks these
-        (``WorkerJSONLIngester`` does, from Claude Code's own session
-        shape); ``None`` for a caller with no such concept.
+        (a reader of Claude Code's session logs does, from that log's
+        own shape); ``None`` for a caller with no such concept.
     """
 
     run_id: str
@@ -137,6 +137,12 @@ class UsageRecord:
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
+    # How many of the cache writes were one-hour writes, priced at twice the
+    # input price (#1131).
+    cache_creation_1h_tokens: int = 0
+    # The record sums several model requests, so a price that depends on
+    # one request's prompt length is not applied to it (#1131).
+    aggregate: bool = False
     reasoning_tokens: Optional[int] = None
     task_id: Optional[str] = None
     attribution: Optional[str] = None
@@ -269,9 +275,8 @@ def ingest_usage_records(
         Not carried per-record: a caller already knows which project
         its own run is registered under. Normalized to the canonical
         dashless form (:func:`canonical_project_id`) before storage,
-        the same normalization ``PlannerContext`` and
-        ``WorkerJSONLIngester`` already apply -- a caller-supplied
-        dashed ``ProjectRegistry`` id would otherwise split this
+        the same normalization ``PlannerContext`` already applies --
+        a caller-supplied dashed ``ProjectRegistry`` id would otherwise split this
         project's ledger into two halves ``CostAggregator`` never
         joins back together.
     records : Sequence[UsageRecord]
@@ -334,10 +339,22 @@ def ingest_usage_records(
             or _invalid_token_count(
                 record.cache_creation_tokens, "cache_creation_tokens"
             )
+            or _invalid_token_count(
+                record.cache_creation_1h_tokens, "cache_creation_1h_tokens"
+            )
             or _invalid_optional_token_count(
                 record.reasoning_tokens, "reasoning_tokens"
             )
         )
+        if count_error is None and (
+            record.cache_creation_1h_tokens > record.cache_creation_tokens
+        ):
+            count_error = (
+                "cache_creation_1h_tokens"
+                f" ({record.cache_creation_1h_tokens}) is more than"
+                f" cache_creation_tokens ({record.cache_creation_tokens});"
+                " the one-hour writes are part of the writes"
+            )
         if count_error is not None:
             rejected.append(RejectedRecord(index, count_error))
             continue
@@ -382,6 +399,8 @@ def ingest_usage_records(
             priced_by=record.priced_by,
             reasoning_tokens=record.reasoning_tokens,
             api=record.api,
+            cache_creation_1h_tokens=record.cache_creation_1h_tokens,
+            aggregate=record.aggregate,
             timestamp=timestamp,
         )
         # Codex review, round 3 on PR #867: deriving accepted/

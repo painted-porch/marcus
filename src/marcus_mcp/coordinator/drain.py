@@ -11,10 +11,11 @@ no work in flight**.
 Claimable is judged board-wide, not per agent: a task another worker
 could take keeps the board alive even if the caller is not eligible for
 it. Skills, eligibility and file locks are therefore not consulted here,
-but the gates that no choice of worker can satisfy are: the dependency
+but the one gate that no choice of worker can satisfy is: the dependency
 gate (strict for ordinary tasks, hard-only for subtasks, exactly as the
-two selectors apply them) and the board-wide README and phase gates,
-through the very function the assignment filter uses.
+two selectors apply it). The kernel used to apply README and phase gates
+after it as well; issue #961 removed them, and the board's own edges now
+carry that order.
 In flight is judged conservatively: a live lease, an ``IN_PROGRESS``
 card, a task being assigned right now, or a persisted assignment all
 mean "wait, then ask again". This leans on ADR-0012 D3: a dead worker's
@@ -123,24 +124,6 @@ def _subtasks_enabled(state: Any) -> bool:
         return bool(Settings().is_subtasks_enabled())
     except Exception:  # noqa: BLE001 - unreadable settings: assume the default
         return True
-
-
-def _board_wide_gates(
-    candidates: List[Task],
-    scoped: List[Task],
-    tasks_by_id: Dict[str, Task],
-    state: Any,
-    project_id: str,
-) -> List[Task]:
-    """Apply the assignment filter's board-wide gates (README, phases)."""
-    if not candidates:
-        return []
-    # Imported here: tools.task imports this module.
-    from src.marcus_mcp.tools.task import apply_board_wide_gates
-
-    return apply_board_wide_gates(
-        list(candidates), scoped, tasks_by_id, state, project_id=project_id
-    )
 
 
 def _decomposed_parent_ids(state: Any, scoped: List[Task]) -> Set[str]:
@@ -309,7 +292,7 @@ async def compute_board_drain(state: Any, project_id: str) -> DrainVerdict:
         if task.is_subtask and task.parent_task_id and subtask_path:
             # The subtask selector's rules: parent not DONE, the parent's and
             # the subtask's HARD dependencies done, soft ones skipped. No
-            # slug resolution and no phase gate there, so none here.
+            # slug resolution there, so none here.
             parent = tasks_by_id.get(task.parent_task_id)
             if parent is None or parent.status == TaskStatus.DONE:
                 unclaimable += 1
@@ -334,9 +317,7 @@ async def compute_board_drain(state: Any, project_id: str) -> DrainVerdict:
                     continue
         candidates.append(task)
 
-    gated = _board_wide_gates(candidates, scoped, tasks_by_id, state, project_id)
-    claimable = subtask_claimable + len(gated)
-    unclaimable += len(candidates) - len(gated)
+    claimable = subtask_claimable + len(candidates)
 
     total = len(scoped)
     if in_flight:

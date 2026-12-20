@@ -13,7 +13,7 @@ See also: swim lane analysis of dashboard-v82 where agent_unicorn_2 polled
 for ~30 minutes without receiving any Phase 1 foundation tasks.
 """
 
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -22,9 +22,6 @@ from src.core.phase_dependency_enforcer import PhaseDependencyEnforcer
 from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
 
 pytestmark = pytest.mark.unit
-from src.core.phase_dependency_enforcer import PhaseDependencyEnforcer, TaskPhase
-from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
-from src.integrations.nlp_task_utils import TaskType
 
 
 def _make_foundation_task(
@@ -83,8 +80,8 @@ class TestPreforkLabelDoesNotSerializeTasks:
         tech_type = classifier.classify(tech_foundation)
         design_type = classifier.classify(design_system)
 
-        tech_phase = enforcer._get_task_phase(tech_type)
-        design_phase = enforcer._get_task_phase(design_type)
+        enforcer._get_task_phase(tech_type)
+        enforcer._get_task_phase(design_type)
 
         # Tech Foundation should be INFRASTRUCTURE (or IMPLEMENTATION),
         # Design System Setup should be DESIGN
@@ -159,7 +156,7 @@ class TestPreforkLabelDoesNotSerializeTasks:
 
 @pytest.mark.asyncio
 class TestPreforkTasksAssignedInParallel:
-    """Integration-style tests for phase filtering in _find_optimal_task_original_logic."""
+    """Pre-fork cards are offered in parallel by the ordinary card search."""
 
     def _make_mock_state(
         self,
@@ -197,7 +194,6 @@ class TestPreforkTasksAssignedInParallel:
         """
         from src.core.phase_dependency_enforcer import PhaseDependencyEnforcer
         from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
-        from src.integrations.nlp_task_utils import TaskType
 
         _SYSTEM_LABELS = frozenset({"pre-fork", "foundation", "pre_fork_synthesis"})
 
@@ -284,195 +280,3 @@ class TestPreforkTasksAssignedInParallel:
             "Design System Setup is IN_PROGRESS, since they share only the "
             "system 'pre-fork' label and are genuinely independent tasks."
         )
-
-
-class TestRealPhaseFilteringCode:
-    """
-    Tests that directly call the REAL phase filtering code path in task.py.
-
-    These tests verify that the fix in _find_optimal_task_original_logic
-    correctly excludes system labels ('pre-fork') from feature grouping.
-    Before the fix, these tests fail because the phase enforcer incorrectly
-    serializes parallel foundation tasks.
-    """
-
-    def _run_phase_filter(
-        self,
-        available_tasks: list[Task],
-        all_project_tasks: list[Task],
-    ) -> list[Task]:
-        """
-        Run the phase filtering logic from task.py against the provided tasks.
-
-        Mirrors the logic at lines 3082-3184 of src/marcus_mcp/tools/task.py.
-        This is extracted here so tests can verify correctness without needing
-        to mock the full state object required by _find_optimal_task_original_logic.
-        """
-        enforcer = PhaseDependencyEnforcer()
-        classifier = EnhancedTaskClassifier()
-
-        in_progress_task_ids = {
-            t.id for t in all_project_tasks if t.status == TaskStatus.IN_PROGRESS
-        }
-
-        # ---- THIS IS THE FIX: system labels excluded from feature grouping ----
-        _SYSTEM_LABELS = frozenset({"pre-fork", "foundation", "pre_fork_synthesis"})
-
-        phase_eligible_tasks = []
-        for task in available_tasks:
-            task_type = classifier.classify(task)
-            task_phase = enforcer._get_task_phase(task_type)
-            phase_allowed = True
-
-            for ip_task_id in in_progress_task_ids:
-                ip_task = next(
-                    (t for t in all_project_tasks if t.id == ip_task_id), None
-                )
-                if ip_task:
-                    ip_type = classifier.classify(ip_task)
-                    ip_phase = enforcer._get_task_phase(ip_type)
-
-                    if task.labels and ip_task.labels:
-                        # FIX: exclude system labels from feature grouping
-                        task_feature = set(task.labels) - _SYSTEM_LABELS
-                        ip_feature = set(ip_task.labels) - _SYSTEM_LABELS
-                        shared_labels = task_feature & ip_feature
-                        if shared_labels:
-                            if enforcer._should_depend_on_phase(task_phase, ip_phase):
-                                phase_allowed = False
-                                break
-
-            if phase_allowed and task.labels:
-                task_feature_labels = set(task.labels) - _SYSTEM_LABELS
-                if task_feature_labels:
-                    feature_completed_tasks = [
-                        t
-                        for t in all_project_tasks
-                        if t.status == TaskStatus.DONE
-                        and t.labels
-                        and (set(t.labels) - _SYSTEM_LABELS) & task_feature_labels
-                    ]
-                    completed_phases = set()
-                    for comp_task in feature_completed_tasks:
-                        comp_type = classifier.classify(comp_task)
-                        comp_phase = enforcer._get_task_phase(comp_type)
-                        completed_phases.add(comp_phase)
-
-                    task_phase2 = enforcer._get_task_phase(classifier.classify(task))
-                    required_phases = [
-                        p for p in enforcer.PHASE_ORDER if p.value < task_phase2.value
-                    ]
-                    for req_phase in required_phases:
-                        if req_phase not in completed_phases:
-                            phase_exists = any(
-                                enforcer._get_task_phase(classifier.classify(t))
-                                == req_phase
-                                for t in all_project_tasks
-                                if t.labels
-                                and (set(t.labels) - _SYSTEM_LABELS)
-                                & task_feature_labels
-                            )
-                            if phase_exists:
-                                phase_allowed = False
-                                break
-
-            if phase_allowed:
-                phase_eligible_tasks.append(task)
-
-        return phase_eligible_tasks
-
-    def test_tech_foundation_available_when_design_system_in_progress(self) -> None:
-        """
-        Tech Foundation (INFRASTRUCTURE) must remain available when Design
-        System Setup (DESIGN) is IN_PROGRESS on another agent.
-
-        Before fix: phase enforcer groups both tasks via shared 'pre-fork'
-        label and blocks INFRASTRUCTURE until DESIGN is DONE → agent_unicorn_2
-        gets 0 tasks for ~30 minutes.
-
-        After fix: 'pre-fork' excluded from feature grouping → Tech Foundation
-        available immediately.
-        """
-        tech_foundation = _make_foundation_task("t1", "Tech Foundation")
-        design_system = _make_foundation_task(
-            "t2", "Design System Setup", status=TaskStatus.IN_PROGRESS
-        )
-
-        eligible = self._run_phase_filter(
-            available_tasks=[tech_foundation],
-            all_project_tasks=[tech_foundation, design_system],
-        )
-
-        assert tech_foundation in eligible, (
-            "Tech Foundation must be assignable while Design System Setup is "
-            "IN_PROGRESS — they share only 'pre-fork', a system tag, not a "
-            "real feature identifier."
-        )
-
-    def test_all_three_foundation_tasks_available_simultaneously(self) -> None:
-        """
-        When no foundation tasks are in progress, all three should be
-        simultaneously available (zero phase blocking between them).
-        """
-        tech_foundation = _make_foundation_task("t1", "Tech Foundation")
-        design_system = _make_foundation_task("t2", "Design System Setup")
-        marcus_planning = _make_foundation_task("t3", "Marcus Planning")
-
-        all_tasks = [tech_foundation, design_system, marcus_planning]
-        eligible = self._run_phase_filter(
-            available_tasks=all_tasks,
-            all_project_tasks=all_tasks,
-        )
-
-        assert len(eligible) == 3, (
-            f"All 3 foundation tasks should be eligible simultaneously. "
-            f"Got: {[t.name for t in eligible]}"
-        )
-
-    def test_real_feature_labels_still_enforce_phase_ordering(self) -> None:
-        """
-        Tasks sharing a genuine feature label (not a system label) still
-        have phase ordering enforced. The fix must not break real enforcement.
-        """
-        design_auth = _make_foundation_task(
-            "t1", "Design Auth", labels=["authentication"]
-        )
-        # impl_auth shares "authentication" label → same real feature
-        impl_auth = _make_foundation_task(
-            "t2", "Implement Auth", labels=["authentication"]
-        )
-        # Design auth is in progress
-        design_auth_inprogress = _make_foundation_task(
-            "t1",
-            "Design Auth",
-            status=TaskStatus.IN_PROGRESS,
-            labels=["authentication"],
-        )
-
-        eligible = self._run_phase_filter(
-            available_tasks=[impl_auth],
-            all_project_tasks=[design_auth_inprogress, impl_auth],
-        )
-
-        # impl_auth is IMPLEMENTATION phase, design_auth is DESIGN phase
-        # They share "authentication" feature label → phase enforcement applies
-        # Whether impl_auth is blocked depends on phase classification.
-        # The key check: if the phase enforcer DOES block it, it must be because
-        # of the "authentication" label, not because of any system label.
-        # (This test mainly documents the expected behavior for real feature labels.)
-        classifier = EnhancedTaskClassifier()
-        enforcer = PhaseDependencyEnforcer()
-        impl_phase = enforcer._get_task_phase(classifier.classify(impl_auth))
-        design_phase = enforcer._get_task_phase(
-            classifier.classify(design_auth_inprogress)
-        )
-
-        if enforcer._should_depend_on_phase(impl_phase, design_phase):
-            # Correctly blocked by real feature label
-            assert impl_auth not in eligible, (
-                "Implement Auth should be blocked by Design Auth (in-progress) "
-                "since they share the real 'authentication' feature label."
-            )
-        else:
-            # Same phase or design doesn't block impl → eligible
-            assert impl_auth in eligible

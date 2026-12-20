@@ -69,7 +69,7 @@ Abstracts external dependencies:
 - `KanbanInterface`, `KanbanFactory`
 - `BaseProvider`, provider implementations
 - `AIAnalysisEngine`
-- `TokenTracker`
+- `CostStore`, `CostRecorder`
 
 ### Layer 5: Infrastructure (Persistence, Logging, Events)
 **Location:** `src/logging/`, `src/communication/`, `src/cost_tracking/`, `src/persistence/`

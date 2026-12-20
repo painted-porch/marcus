@@ -137,6 +137,26 @@ None of this is a defect; it is simply why `_create_project_inner` cannot be lif
 **The kernel's decision about what work to offer an agent currently depends on the software-building extension's own vocabulary.**
 This has to be broken — a kernel-owned replacement for phase/type classification, or a K2-based declaration the kernel reads instead — before the decomposer can be extracted without leaving a residual import.
 
+**Status update, 2026-12-20: what the gate does today, mapped** (step 27, #960).
+`apply_board_wide_gates` (now `task.py:11006`) applies three rules after the dependency filter, and the drain verdict (`src/marcus_mcp/coordinator/drain.py`) applies the same function.
+
+| Rule | What it does | Runs for | Does the board already impose it? | Proposed replacement |
+| --- | --- | --- | --- | --- |
+| README hold | A card whose name contains `README` is passed over while under 90% of the other cards are done (cards labelled `documentation`, `final` or `verification` are not counted) and some other card can be offered. Once it is the only card left to offer, it is offered whatever the share done. | Every project; nothing switches it off | For the decomposer's own README card, yes: `documentation_tasks.py` makes it depend on every non-documentation card. On the saved boards, 83 of 89 README cards depend, directly or through a chain, on every counted card. The other 6 are three projects, each saved twice, whose README card the model wrote as an ordinary card. | The decomposer writes those edges for every README card it creates, and the kernel rule is deleted. Needs Larry's decision, because it changes offers; see below. |
+| Phase hold, in progress | A card is held while a card of an earlier phase that shares a label with it is in progress. | Only a project whose registration sets `enforce_phase_order`. No tool sets it, and none of 3,942 projects in 1,662 saved registries has it on. | For cards the decomposer builds, yes: `PhaseDependencyEnforcer.enforce_phase_dependencies` (called from `nlp_base.apply_safety_checks`) makes each card depend on every earlier-phase card of its feature. The gate groups cards more broadly (any shared label), and covers cards added after creation. | Delete it, with `enforce_phase_order` and `project_declares_phase_order`. No offer changes on any existing project. |
+| Phase hold, earlier phase unfinished | A card is held while some earlier phase present among cards that share a label with it is not finished. | Same as above | Same as above | Same as above |
+
+The phase rules have been opt-in since 2026-11-06 (#852, pull request #861) and nothing has opted in, so they have not changed an offer since.
+With them go `_classify_task_cached` and the classifier cache, `_FeaturePhases`, and the phase-hold note `calculate_retry_after_seconds` reads.
+The live check and the census scripts are in `~/marcus-experiments/step27-phase-gates/`.
+
+**Status update, 2026-12-20: the kernel's task offer no longer uses the vocabulary** (step 28, #961).
+Larry decided on 2026-12-20 to take the recommendation above ("do as recommended for the README").
+`apply_board_wide_gates`, `_classify_task_cached`, `_FeaturePhases`, the drain verdict's call to the gate, `project_declares_phase_order`, `phase_satisfied_by`, the `enforce_phase_order` project field and the phase-hold note in `calculate_retry_after_seconds` are deleted.
+`enhance_project_with_documentation` (`src/integrations/documentation_tasks.py`) now makes every README card the decomposer produces depend on every other card the old rule counted.
+A guard test (`tests/unit/marcus_mcp/test_offer_without_vocabulary.py`) keeps `task.py` and `drain.py` from importing `nlp_task_utils`, `enhanced_task_classifier` or `phase_dependency_enforcer`.
+The three modules stay until step 7.5, because the decomposer still imports them.
+
 ### The graph-authoring write path already exists; the gap is schema richness
 
 (Corrected from an earlier draft of this document, Codex review on PR #866: the mechanism below was previously described as missing.
@@ -396,6 +416,18 @@ Two pieces are specific to this gate, and they are why its estimate did not fall
 That was the single biggest piece of this concern's original estimate (building the transport, 2-3 days of the original 5-8).
 What remains, below, is the rest.
 
+**Status update, 2026-12-20: the two vendor-coupled modules have left the kernel** (step 25, #958).
+`worker_ingester.py` and `worker_intent.py` are deleted here, with `CostStore.update_attribution`, whose only caller was the reader.
+They live in `painted-porch/marcus-software` as `marcus_software/transcript_reader.py` and `marcus_software/worker_intent.py`; there the reader hands back call records and writes nothing, and nothing calls it yet.
+Four steps had to come first (24.5 to 24.8: #1116, #1119, #1120, #1123), because Cato, the dashboard, was the reader's one real caller and the only way a Claude Code session's cost reached the ledger.
+That cost now arrives through the contract tool `report_cost`, sent by the software launcher after each session.
+The file list, the table rows and the line numbers below describe the package as it stood before the move.
+
+**Status update, 2026-12-20: the legacy duplicate is deleted** (step 26, #959).
+`token_tracker.py` and `ai_usage_middleware.py` are gone, with their wiring in `server.py` and `ai_analysis_engine.py` and the package's re-exports.
+A search of the kernel, Cato, the toolkit, every extension and the experiment scripts found nothing that read `token_usage.json`, and the file existed nowhere on disk.
+Marcus's own calls never depended on the pair: `CostRecorder` writes them to `token_events`.
+
 ### The K8-consequence-3 verdict
 
 **Kernel, already neutral — nothing to move:**
@@ -569,6 +601,7 @@ The decision of 2026-11-13 shrank this list, because two of the items on it were
   The smoke-gate block has a cheaper exit than the other two: once the smoke verdict lives on a `verify` card, the duty belongs on that card's own description, which the decomposer writes.
 - **K8 consequence 3 (cost ingestion API):** the entire §4 vendor-coupled half (`worker_ingester.py`, `worker_intent.py`).
   The transport itself shipped in PR #867.
+  Both modules left the kernel on 2026-12-20 (step 25, #958).
 
 Neither remaining consequence blocks the other concerns from moving.
 **On additivity (Codex review on PR #866, still correct):** K8's three-consequence total of 6-8 engineer-days is not fully additive to this document's total.
@@ -630,7 +663,7 @@ Package by package:
 | `src/cli/` | Kernel and dead | `approvals.py` is the human approval CLI (a kernel client); `analyze_task_redundancy.py` is referenced nowhere. |
 | `src/config/` | Mostly kernel | `decomposer_config.py`, `outcome_coverage_config.py` and `hybrid_inference_config.py` are decomposer settings; `marcus_config.py` is mixed only through its `HybridInferenceSettings` section. |
 | `src/core/` | Mostly kernel; 5 software, 5 mixed, 5 dead | `phase_dependency_enforcer.py`, `task_classification.py`, `task_graph_validator.py`, `code_analyzer.py` and `ai_powered_task_assignment.py` are software; `context.py` and `assignment_lease.py` are mixed (below). |
-| `src/cost_tracking/` | Kernel, with two software modules | Classified in §4: the transport is kernel, `worker_ingester.py` and `worker_intent.py` move with step 1.1 (#958). |
+| `src/cost_tracking/` | Kernel, with two software modules | Classified in §4: the transport is kernel, `worker_ingester.py` and `worker_intent.py` move with step 1.1 (#958). Moved on 2026-12-20; the package holds no software module now. |
 | `src/detection/` | Software building | Picks a "mode" from PRD keywords and scores design/development/testing phases; its result is only logged as a warning (`nlp_tools.py:416-417`). |
 | `src/enhancements/` | Dead | `configurable_pm_agent.py` imports `src.legacy.marcus_mvp`, which does not exist, so it cannot even be imported. |
 | `src/integrations/` | Kernel and software, two mixed | Providers, the factory, `kanban_interface` and `seeded_tasks` are kernel; ten decomposer and verification helpers are software; `nlp_tools.py` and `ai_analysis_engine.py` are mixed; `providers/planka_kanban.py` is a superseded adapter that one diagnostic script still builds. |

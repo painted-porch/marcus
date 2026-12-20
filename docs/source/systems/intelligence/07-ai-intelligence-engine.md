@@ -141,7 +141,7 @@ graph TB
 
 **Dependencies:**
 - **Anthropic SDK**: Direct Claude API integration
-- **Token Tracking**: Cost monitoring via `ai_usage_middleware`
+- **Cost ledger**: each call is recorded by `CostRecorder` (`src/cost_tracking/cost_recorder.py`)
 - **Config System**: API key and model configuration
 - **Memory System**: Historical context for analysis
 
@@ -439,8 +439,8 @@ async def _call_claude(self, prompt: str) -> str:
         messages=[{"role": "user", "content": prompt}]
     )
 
-    # Token tracking happens automatically via middleware
-    # See: ai_usage_middleware.wrap_ai_provider()
+    # The call is recorded in the cost ledger by CostRecorder
+    # (src/cost_tracking/cost_recorder.py)
 
     return str(response.content[0].text)
 ```

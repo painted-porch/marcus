@@ -66,13 +66,11 @@ from src.core.service_registry import (  # noqa: E402
     register_marcus_service,
     unregister_marcus_service,
 )
-from src.cost_tracking.ai_usage_middleware import ai_usage_middleware  # noqa: E402
 from src.cost_tracking.cost_recorder import (  # noqa: E402
     CostRecorder,
     set_recorder,
 )
 from src.cost_tracking.cost_store import CostStore  # noqa: E402
-from src.cost_tracking.token_tracker import token_tracker  # noqa: E402
 from src.integrations.ai_analysis_engine import AIAnalysisEngine  # noqa: E402
 from src.integrations.kanban_factory import KanbanFactory  # noqa: E402
 from src.integrations.kanban_interface import KanbanInterface  # noqa: E402
@@ -198,9 +196,6 @@ class MarcusServer:
         # the SentenceTransformer (all-MiniLM-L6-v2) on every create_project,
         # which was adding ~40s to the first call and tripping MCP timeouts.
         self._embedding_model: Optional[Any] = None
-
-        # Token tracking for cost monitoring
-        self.token_tracker = token_tracker
 
         # Cost recorder: writes one row per provider LLM call to SQLite,
         # capturing input / cache_creation / cache_read / output tokens
@@ -815,9 +810,6 @@ class MarcusServer:
         if self.event_visualizer:
             # EventIntegratedVisualizer doesn't have initialize method
             pass
-
-        # Wrap AI engine for token tracking
-        self.ai_engine = ai_usage_middleware.wrap_ai_provider(self.ai_engine)
 
         # Pattern learning components removed (API infrastructure cleanup)
         # Don't print during initialization - it interferes with MCP stdio
@@ -2557,15 +2549,33 @@ class MarcusServer:
                     True when the caller is a controlling process such as a
                     planner; its calls are never charged to a card.
                 """
+                from src.logging.mcp_tool_logger import log_mcp_tool_response
+
                 from .tools.cost_tracking import report_cost as impl
 
-                return await impl(
+                result = await impl(
                     agent_id=agent_id,
                     cost=cost,
                     task_id=task_id,
                     controller=controller,
                     state=server,
                 )
+
+                # A cost report is on the record like every other agent
+                # write, so a report that was refused or never arrived can
+                # be told apart afterwards (#1131).
+                log_mcp_tool_response(
+                    tool_name="report_cost",
+                    arguments={
+                        "agent_id": agent_id,
+                        "cost": cost,
+                        "task_id": task_id,
+                        "controller": controller,
+                    },
+                    response=result,
+                )
+
+                return result
 
         if "export_case" in allowed_tools:
 

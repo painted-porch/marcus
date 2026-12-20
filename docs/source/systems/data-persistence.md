@@ -24,7 +24,6 @@ data/
 │
 ├── marcus_state.db          # SQLite alternative (SQLitePersistence)
 │
-└── token_usage.json         # API token cost tracking
 ```
 
 ## Data Sources and Lifecycle
@@ -130,37 +129,16 @@ Tool called → AuditLogger.log_event() → Append to daily JSONL file
 - Persisted on shutdown
 - Critical for system continuity
 
-### 4. Token Usage (`data/token_usage.json`)
+### 4. Cost ledger (`costs.db`)
 
-**Source:** `src/cost_tracking/token_tracker.py`
+**Where:** `~/.marcus/costs.db`, or `$MARCUS_DATA_DIR/costs.db` when `MARCUS_DATA_DIR` is set (`src/core/paths.py`), so it sits outside `data/` by default.
 
-**Purpose:** Tracks AI API usage for cost management and optimization.
+**Source:** `src/cost_tracking/cost_store.py`
 
-**Format:**
-```json
-{
-  "daily_usage": {
-    "2025-08-31": {
-      "anthropic": {
-        "tokens_used": 145000,
-        "cost_usd": 3.45,
-        "requests": 89
-      }
-    }
-  },
-  "project_usage": {
-    "project-001": {
-      "total_tokens": 500000,
-      "total_cost": 12.50
-    }
-  }
-}
-```
+**Purpose:** One row per AI model call (table `token_events`), priced by Marcus from its own price list (table `model_prices`).
+See [Cost Tracking](operations/13-cost-tracking.md) and section 7 of `docs/architecture/kernel-contract.md`.
 
-**Lifecycle:**
-- Updated on every AI call
-- Aggregated daily
-- Historical data should be archived
+**Format:** SQLite.
 
 ## Long-Term Viability Assessment
 

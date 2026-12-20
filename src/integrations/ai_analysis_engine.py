@@ -38,9 +38,6 @@ from src.core.models import (
     Task,
     WorkerStatus,
 )
-from src.cost_tracking.ai_usage_middleware import (
-    ai_usage_middleware,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -97,9 +94,10 @@ class AIAnalysisEngine:
         The resolved state is kept on the instance so :meth:`initialize` can
         announce it in one line (issue #905).
         """
-        self.client: Optional[anthropic.Anthropic] = None
-        self.current_project_id: Optional[str] = None
-        self.current_agent_id: Optional[str] = None
+        # The asynchronous client: a model call must not stop the server's
+        # event loop while it waits, or every client opening a connection in
+        # that time waits for the whole call (#1131).
+        self.client: Optional[anthropic.AsyncAnthropic] = None
         self.ai_enabled: bool = True
         self.api_key_present: bool = False
         self.provider: str = "anthropic"
@@ -130,21 +128,8 @@ class AIAnalysisEngine:
                 self.client = None
             else:
                 # Try different initialization approaches based on version
-                try:
-                    # First try simple initialization
-                    self.client = anthropic.Anthropic(api_key=api_key)
-                    # Don't print during initialization - it interferes with MCP stdio
-                except TypeError as te:
-                    # If we get a TypeError about proxies, just use basic initialization
-                    if "proxies" in str(te):
-                        # Retry without any extra parameters
-                        self.client = anthropic.Anthropic(api_key=api_key)
-                    else:
-                        raise te
-                # Token-usage tracking used to be attached only after a
-                # successful startup probe. Constructing a client sends
-                # nothing, so attach it here instead.
-                self.client = ai_usage_middleware.wrap_ai_provider(self.client)
+                # Don't print during initialization - it interferes with MCP stdio
+                self.client = anthropic.AsyncAnthropic(api_key=api_key)
 
         except Exception:
             # Failed to read config or build the client: fallback responses.
@@ -358,9 +343,6 @@ Identify risks and provide JSON:
         Falls back to skill-based matching if AI is unavailable.
         Considers up to 10 tasks to avoid context limits.
         """
-        # Set project context for token tracking
-        self.current_project_id = project_state.project_name or project_state.board_id
-        self.current_agent_id = agent.worker_id
         if not available_tasks:
             return None
 
@@ -1668,14 +1650,8 @@ Return JSON with this format:
             raise Exception("Anthropic client not available")
 
         try:
-            # Set context for token tracking if available
-            if self.current_project_id and self.current_agent_id:
-                ai_usage_middleware.set_project_context(
-                    self.current_agent_id, self.current_project_id
-                )
-
             _start = time.monotonic()
-            response = self.client.messages.create(
+            response = await self.client.messages.create(
                 model=self.model,
                 max_tokens=2000,
                 temperature=0.7,
@@ -1698,29 +1674,6 @@ Return JSON with this format:
                 self._record_cost_event(
                     response, operation=operation, latency_ms=_latency_ms
                 )
-
-            # Extract token usage if available
-            if hasattr(response, "usage"):
-                usage = response.usage
-                if self.current_project_id:
-                    # Manually track tokens since we're calling the API directly
-                    import asyncio
-
-                    from src.cost_tracking.token_tracker import token_tracker
-
-                    asyncio.create_task(
-                        token_tracker.track_tokens(
-                            project_id=self.current_project_id,
-                            input_tokens=usage.input_tokens,
-                            output_tokens=usage.output_tokens,
-                            model=self.model,
-                            metadata={
-                                "agent_id": self.current_agent_id,
-                                "function": "ai_analysis_engine",
-                                "prompt_length": len(prompt),
-                            },
-                        )
-                    )
 
             # Handle different response block types
             content = response.content[0]
@@ -1807,6 +1760,13 @@ Return JSON with this format:
                 input_tokens=_coerce_int(getattr(usage, "input_tokens", 0)),
                 cache_creation_tokens=_coerce_int(
                     getattr(usage, "cache_creation_input_tokens", 0)
+                ),
+                cache_creation_1h_tokens=_coerce_int(
+                    getattr(
+                        getattr(usage, "cache_creation", None),
+                        "ephemeral_1h_input_tokens",
+                        0,
+                    )
                 ),
                 cache_read_tokens=_coerce_int(
                     getattr(usage, "cache_read_input_tokens", 0)

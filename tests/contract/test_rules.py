@@ -305,6 +305,18 @@ class TestCost:
 class TestCostOutsideAProgressReport:
     """Section 7: ``report_cost`` takes calls that have no progress report."""
 
+    def test_one_hour_writes_and_a_sessions_totals_are_accepted(
+        self, record: Record
+    ) -> None:
+        """2.6.0: both fields are taken; more one-hour writes than writes is not."""
+        receipt = record.facts["cost_one_hour_and_aggregate"]["cost"]
+
+        assert (
+            receipt["accepted"],
+            [r["index"] for r in receipt["rejected"]],
+            "cache_creation_1h_tokens" in receipt["rejected"][0]["reason"],
+        ) == (1, [1], True)
+
     def test_a_call_with_no_card_is_recorded_between_tasks(
         self, record: Record
     ) -> None:
