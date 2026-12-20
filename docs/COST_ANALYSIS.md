@@ -265,29 +265,17 @@ ollama pull llama3:8b
 
 ## Token Usage Monitoring
 
-Marcus includes **token tracking** in `/src/cost_tracking/`:
-
-```python
-from src.cost_tracking.token_tracker import TokenTracker
-
-tracker = TokenTracker()
-result = await tracker.track_usage(
-    operation="project_creation",
-    model="claude-3-haiku",
-    input_tokens=1000,
-    output_tokens=4000
-)
-print(f"Cost: ${result.cost:.4f}")
-```
+Marcus records every model call it makes in its cost ledger, `~/.marcus/costs.db` (`src/cost_tracking/cost_store.py`), one row per call in table `token_events`.
 
 **Check your usage**:
 ```bash
-# View usage logs
-cat ~/.marcus/logs/token_usage.log
-
-# Summary by operation
-python -m src.cost_tracking.report
+# Calls and tokens per model, straight from the ledger
+sqlite3 ~/.marcus/costs.db \
+  "SELECT model, COUNT(*), SUM(input_tokens), SUM(output_tokens) FROM token_events GROUP BY model"
 ```
+
+Or call the `get_cost_summary` tool with a `project_id` or `run_id`.
+How calls reach the ledger is described in `docs/source/systems/operations/13-cost-tracking.md`.
 
 ---
 
@@ -328,7 +316,7 @@ For production: **Depends** - Llama 3 70B rivals Claude 3 Haiku, but requires be
 
 1. **Try Ollama first**: Zero cost, good for learning Marcus
 2. **Get Anthropic API key**: For production demos ($5 credit on signup)
-3. **Monitor usage**: Check `~/.marcus/logs/token_usage.log`
+3. **Monitor usage**: Check `~/.marcus/costs.db` or call `get_cost_summary`
 4. **Optimize**: Use Haiku for routine tasks, Sonnet for complex analysis
 
 **Ready to get started?**

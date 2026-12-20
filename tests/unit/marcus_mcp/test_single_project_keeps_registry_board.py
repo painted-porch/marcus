@@ -88,13 +88,7 @@ def _scoped(project_id: str = "proj-1") -> Mock:
 
 
 async def _run_initialize(fake: Mock, single: bool = True) -> None:
-    with (
-        patch("src.marcus_mcp.server.get_config", return_value=_config(single)),
-        patch(
-            "src.marcus_mcp.server.ai_usage_middleware.wrap_ai_provider",
-            side_effect=lambda x: x,
-        ),
-    ):
+    with patch("src.marcus_mcp.server.get_config", return_value=_config(single)):
         await MarcusServer.initialize(fake)  # type: ignore[arg-type]
 
 

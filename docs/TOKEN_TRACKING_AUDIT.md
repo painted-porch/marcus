@@ -1,5 +1,9 @@
 # Token Tracking Audit & Implementation Plan
 
+> **Historical document.** `TokenTracker` and `AIUsageMiddleware`, which this audit describes, were deleted in issue #959 (2026-12-20).
+> Nothing read the `token_usage.json` file they wrote.
+> The cost ledger today is described in `docs/source/systems/operations/13-cost-tracking.md` and in section 7 of `docs/architecture/kernel-contract.md`.
+
 **Date**: 2025-01-11 (Updated: 2025-11-11)
 **Status**: ⚠️ **INCOMPLETE** - Token tracking infrastructure exists but is not being used for all LLM calls
 **Priority**: HIGH - Need accurate cost tracking for all AI operations

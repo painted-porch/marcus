@@ -266,10 +266,15 @@ src/communication/
 #### **Cost Tracking** (`src/cost_tracking/`)
 ```
 src/cost_tracking/
-├── token_tracker.py .............. Token counting and cost calculation
-└── ai_usage_middleware.py ........ AI API usage middleware
+├── cost_store.py ................. The cost ledger (costs.db): one row per model call
+├── cost_recorder.py .............. Records Marcus's own model calls
+├── report_cost.py ................ Records calls agents report (report_task_progress, report_cost)
+├── usage_ingestion.py ............ The record shape both agent paths share
+├── cost_aggregator.py ............ Totals for get_cost_summary and Cato
+├── operations.py ................. Names for what each call was for
+└── worker_usage_ingester.py ...... Batch import of a worker's usage file
 ```
-- Per-request token tracking
+- Per-call token tracking
 - Cost attribution by task
 - Budget monitoring
 

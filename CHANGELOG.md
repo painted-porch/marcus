@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Its Cost tab still draws what the ledger holds, and it writes no worker cost.
   A Cato at `5464f19a` or later has no such route and does not call it.
 
+- **The second, older cost system is deleted** (#959, step 26 of the modularization program).
+  `src/cost_tracking/token_tracker.py` (`TokenTracker`, 347 lines) and `src/cost_tracking/ai_usage_middleware.py` (`AIUsageMiddleware`, 185 lines) are gone, with their re-exports from `src/cost_tracking/__init__.py`.
+  The pair priced every model at a fixed $0.03 per thousand tokens and wrote `token_usage.json`; a search of the kernel, Cato, the toolkit, every extension and the experiment scripts found nothing that read that file, and it existed nowhere on disk.
+  The server no longer wraps its AI engine's methods at startup, and `AIAnalysisEngine` no longer schedules a write to the old tracker after each call.
+  Marcus's own model calls still reach the cost ledger exactly as before, through `CostRecorder`; that path never went through the pair.
+  `docs/source/systems/operations/13-cost-tracking.md` now describes the cost ledger instead of the deleted pair.
+  No tool, argument or reply changes, so the kernel contract stays at 2.5.1.
+
 ## [0.4.3] - 2026-12-19
 
 Agents' reasons reach the board, and model calls without a card reach the cost ledger.

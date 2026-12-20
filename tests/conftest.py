@@ -24,8 +24,8 @@ import pytest
 
 # Marcus data isolation (issue #724) — must happen at IMPORT time, not in a
 # fixture: tests/unit/conftest.py imports MarcusServer during collection,
-# which constructs module-level singletons (e.g. cost_tracking's
-# token_tracker) that resolve their data paths immediately. A session
+# which constructs module-level singletons (e.g. the audit logger) that
+# resolve their data paths immediately. A session
 # fixture runs too late for those; by then the singleton is bound. Codex P1
 # on PR #725. The session fixture below still owns per-session bookkeeping.
 _MARCUS_TEST_DATA_DIR = tempfile.mkdtemp(prefix="marcus_test_data_")
@@ -59,7 +59,7 @@ from tests.utils.process_guard import (  # noqa: E402
 #
 # This autouse, session-scoped fixture points MARCUS_DATA_DIR at a pytest
 # temp directory before any test runs, so every default-path component
-# (SQLiteKanban, AuditLogger, TokenTracker, SubtaskManager, assignment
+# (SQLiteKanban, AuditLogger, SubtaskManager, assignment
 # dirs) writes there. src/core/paths.py additionally REFUSES to resolve
 # the production default under pytest, so bypassing this fixture fails
 # loudly instead of touching real data.

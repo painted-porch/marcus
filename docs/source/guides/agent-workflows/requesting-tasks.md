@@ -719,7 +719,7 @@ data/assignments/assignments.json          ← Active task assignments with leas
 data/marcus_state/memory/                 ← Learning patterns from task assignments
 data/marcus_state/context/                ← Task dependencies and relationships
 data/audit_logs/                          ← Complete audit trail of assignment process
-data/token_usage.json                     ← AI costs for assignment analysis
+~/.marcus/costs.db                        ← Cost ledger: one row per AI model call
 ```
 
 ### System State Changes:

@@ -403,6 +403,11 @@ Four steps had to come first (24.5 to 24.8: #1116, #1119, #1120, #1123), because
 That cost now arrives through the contract tool `report_cost`, sent by the software launcher after each session.
 The file list, the table rows and the line numbers below describe the package as it stood before the move.
 
+**Status update, 2026-12-20: the legacy duplicate is deleted** (step 26, #959).
+`token_tracker.py` and `ai_usage_middleware.py` are gone, with their wiring in `server.py` and `ai_analysis_engine.py` and the package's re-exports.
+A search of the kernel, Cato, the toolkit, every extension and the experiment scripts found nothing that read `token_usage.json`, and the file existed nowhere on disk.
+Marcus's own calls never depended on the pair: `CostRecorder` writes them to `token_events`.
+
 ### The K8-consequence-3 verdict
 
 **Kernel, already neutral — nothing to move:**

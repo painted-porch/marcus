@@ -88,13 +88,6 @@ class TestComponentsUseTheResolver:
         isolated = Path(os.environ[DATA_DIR_ENV])
         assert Path(logger_.log_dir).is_relative_to(isolated)
 
-    def test_token_tracker_default_is_isolated(self) -> None:
-        from src.cost_tracking.token_tracker import TokenTracker
-
-        tracker = TokenTracker()
-        isolated = Path(os.environ[DATA_DIR_ENV])
-        assert Path(tracker.data_file).is_relative_to(isolated)
-
 
 class TestFactoryFallbackIsIsolated:
     """The kanban factory's fallback bypassed the provider default (#724).
