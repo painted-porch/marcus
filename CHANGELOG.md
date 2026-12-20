@@ -17,8 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Nothing else in the kernel, the toolkit or any extension imported either module, and no tool, argument or reply changes, so the kernel contract stays at 2.5.1.
   Since #1120 a software-building session's spend reaches the ledger through `report_cost`, sent by the launcher, so no cost is lost by this.
   **Upgrading: update Cato with Marcus.**
-  A Cato older than its commit `5464f19a` (painted-porch/cato#64) imports the deleted module each time its Cost tab loads, so against this kernel its `POST /api/cost/ingest` fails on every load.
-  A Cato at `5464f19a` or later does not call it.
+  A Cato older than its commit `5464f19a` (painted-porch/cato#64) imports the deleted module each time its Cost tab loads, so against this kernel its `POST /api/cost/ingest` answers 500 (`No module named 'src.cost_tracking.worker_ingester'`) on every load.
+  Its Cost tab still draws what the ledger holds, and it writes no worker cost.
+  A Cato at `5464f19a` or later has no such route and does not call it.
 
 ## [0.4.3] - 2026-12-19
 
