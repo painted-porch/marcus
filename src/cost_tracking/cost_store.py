@@ -518,6 +518,50 @@ _SEED_DATE = datetime(2026, 5, 11, tzinfo=timezone.utc)
 #    cache_creation, cache_read, source)
 DEFAULT_SEED.extend(
     [
+        # ── The current models (#1131) ──
+        # Read from https://platform.claude.com/docs/en/about-claude/pricing
+        # on 2026-12-20. Each has had one price since its release, so the
+        # shared _SEED_DATE prices every call of it a ledger already holds.
+        # Without these rows a worker's calls on them were recorded at $0.00,
+        # and a spend stop line could never be reached by them.
+        ModelPrice(
+            "claude-fable-5-2",
+            "anthropic",
+            _SEED_DATE,
+            8.0,
+            40.0,
+            10.0,
+            0.20,
+            "default",
+        ),
+        ModelPrice(
+            "claude-opus-5-5", "anthropic", _SEED_DATE, 4.0, 20.0, 5.0, 0.20, "default"
+        ),
+        ModelPrice(
+            "claude-sonnet-5-5",
+            "anthropic",
+            _SEED_DATE,
+            2.0,
+            10.0,
+            2.50,
+            0.10,
+            "default",
+        ),
+        # Claude Haiku 5.5 is priced by prompt length: these are its prices
+        # for a prompt of up to 100,000 tokens. Over that, a request costs
+        # $0.50 / $2.50 / $0.625 / $0.05. The ledger holds one price per
+        # model, and a row reported for a whole session sums many requests,
+        # so the higher tier is not applied; see #1131 for the size of it.
+        ModelPrice(
+            "claude-haiku-5-5",
+            "anthropic",
+            _SEED_DATE,
+            0.10,
+            0.50,
+            0.125,
+            0.01,
+            "default",
+        ),
         # ── Claude Opus 4.5–4.7 (cheaper than 4.0–4.1!) ──
         ModelPrice(
             "claude-opus-4-7", "anthropic", _SEED_DATE, 5.0, 25.0, 6.25, 0.50, "default"

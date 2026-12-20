@@ -71,7 +71,7 @@ class TestEveryWrapperLogsItsArguments:
 
     def test_the_server_has_wrappers_that_log(self) -> None:
         """The guard below reads real wrappers, not an empty list."""
-        assert len(_wrappers_that_log()) >= 11
+        assert len(_wrappers_that_log()) >= 12
 
     def test_each_wrapper_logs_exactly_its_parameters(self) -> None:
         """No wrapper leaves an argument out of the log, or logs one it lacks."""
@@ -146,3 +146,27 @@ class TestWhyReachesTheLog:
             "src.marcus_mcp.tools.task.report_task_progress",
         )
         assert logged["why"] == "the parser is done"
+
+
+class TestReportCostReachesTheLog:
+    """Test suite for model-call reports appearing in the conversation log."""
+
+    @pytest.mark.asyncio
+    async def test_report_cost_logs_its_calls(self) -> None:
+        """A cost report is in the log like every other agent write tool.
+
+        The 0.4.3 second candidate's baseline run lost 2 of 292 worker cost
+        reports, and neither the launcher nor the kernel kept a record of
+        what was sent (#1131).
+        """
+        calls = [{"seq": "s/claude-haiku-5-5", "model": "claude-haiku-5-5"}]
+        logged = await _logged(
+            "report_cost",
+            {"agent_id": "a", "cost": calls, "task_id": "t", "controller": False},
+            "src.marcus_mcp.tools.cost_tracking.report_cost",
+        )
+        assert (logged["agent_id"], logged["cost"], logged["task_id"]) == (
+            "a",
+            calls,
+            "t",
+        )

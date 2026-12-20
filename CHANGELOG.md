@@ -29,6 +29,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/source/systems/operations/13-cost-tracking.md` now describes the cost ledger instead of the deleted pair.
   No tool, argument or reply changes, so the kernel contract stays at 2.5.1.
 
+### Fixed
+
+- **What a run spends can now be trusted: no lost cost reports, a server that keeps answering during a hand-out, prices for the current models, and a stop line that counts only API-key spend** (#1131).
+  The 0.4.3 release's second candidate passed every checklist line, but its baseline run found that the cost record was wrong in four ways, and Lawrence Gray ruled "you never knowingly publish broken code".
+  **Handing out a card froze the server.** `AIAnalysisEngine._call_claude` (`src/integrations/ai_analysis_engine.py`), which asks the model for a card's instructions and for dependency checks, used the synchronous Anthropic client inside `async` code. While it waited, 5 to 16 seconds with a real model, the server could not open a connection for anyone else. The engine now uses `anthropic.AsyncAnthropic`; reproduced with a fake model API that answers in 3 seconds, a new connection opened during a hand-out took 2.51 seconds before and 0.01 seconds after.
+  **Two worker sessions' costs were lost.** The software launcher (`dev-tools/experiments/runners/session_cost.py`) opens a connection for every cost report and gave up after 10 seconds, so 2 of 292 sessions ($24.58 of $86.92 at Claude Code's own figure) never reached the ledger; they were the two sessions that finished a card just as another agent's pull froze the server, and so also the two cards that were never charged. It now allows 60 seconds, tries a connect up to 4 times and a report that got no reply up to 3 times (safe: the kernel counts a call with the same seq once), and keeps every `[cost]` line in `cost.log` beside the session's snapshot, so the run's record outlives the session's tmux pane.
+  **A cost report left no record.** The HTTP `report_cost` tool now writes to the conversation log like every other agent write.
+  **The current models had no price**, so a worker's calls on `claude-fable-5-2` or `claude-haiku-5-5` were recorded at $0.00. The price list (`src/cost_tracking/cost_store.py`) now holds `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5` at the published prices, and every server start adds them to an existing ledger. Claude Haiku 5.5 costs more for a prompt over 100,000 tokens; the ledger holds one price per model, so it carries the lower one, and such a call is under-priced. How the list is kept current from now on stays undecided (#1117).
+  **The stop line.** `docs/program/RELEASE-CHECKLIST.md` now says the baseline run's stop line counts only spend billed to an API key, and that subscription sessions are recorded but not counted.
+
 ## [0.4.3] - 2026-12-19
 
 Agents' reasons reach the board, and model calls without a card reach the cost ledger.

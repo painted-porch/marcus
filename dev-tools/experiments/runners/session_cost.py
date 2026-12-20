@@ -43,6 +43,7 @@ import argparse
 import hashlib
 import json
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -51,6 +52,23 @@ from runners.marcus_client import MarcusMCPClient
 
 #: The kernel tool the totals are handed to, and the contract that added it.
 REPORT_TOOL = "report_cost"
+
+#: How long one call to Marcus may take. Handing out a card holds the server
+#: for about 21 seconds with a real model (#1131), so 10 was not enough.
+TIMEOUT_SECONDS = 60.0
+
+#: How many times a connect, and a report that got no reply, are tried. A
+#: report is safe to send again: the kernel counts a call with the same seq
+#: (the session id and the model) once.
+CONNECT_ATTEMPTS = 4
+REPORT_ATTEMPTS = 3
+
+#: Seconds to wait before each try after the first.
+RETRY_PAUSES = (2.0, 5.0, 10.0)
+
+#: The file beside each session's snapshot that keeps every ``[cost]`` line,
+#: so the run's record outlives the session's tmux pane (#1131).
+LOG_NAME = "cost.log"
 SINCE_CONTRACT = "2.5.0"
 #: The label on each record's ``api`` field: one row is a whole session.
 SESSION_API = "claude-code-session"
@@ -65,6 +83,15 @@ _COUNTS: Tuple[Tuple[str, str, bool], ...] = (
 )
 
 Say = Callable[[str], None]
+
+#: Waits between tries; the tests replace it so that they never sleep.
+_pause: Callable[[float], None] = time.sleep
+
+
+def _pause_before(attempt: int) -> None:
+    """Wait before try number ``attempt`` (the first try waits for nothing)."""
+    if attempt > 0:
+        _pause(RETRY_PAUSES[min(attempt - 1, len(RETRY_PAUSES) - 1)])
 
 
 def parse_result(text: str) -> Optional[Dict[str, Any]]:
@@ -486,14 +513,15 @@ def report(
             + "); its totals cannot be split, so no card is charged"
         )
 
-    recorded, line = _send(client, agent_id, records, task_id)
-    # Only a kernel that answered and refused the card is asked again: the
-    # card may have been reassigned since the board was read, and the spend
-    # must not be lost with it. No reply at all is not about the card.
+    recorded, line = _send_until_answered(client, agent_id, records, task_id)
+    # A kernel that answered and refused the card is asked again without it:
+    # the card may have been reassigned since the board was read, and the
+    # spend must not be lost with it. No reply at all is not about the card;
+    # it is sent again as it was, above.
     if recorded is False and task_id:
         say(f"[cost] charging {task_id} was refused ({line}); sending with no card")
         task_id = None
-        recorded, line = _send(client, agent_id, records, None)
+        recorded, line = _send_until_answered(client, agent_id, records, None)
     if recorded:
         outcome["reported"] = len(records)
         outcome["task_id"] = task_id
@@ -504,6 +532,98 @@ def report(
     else:
         say(f"[cost] nothing was recorded: {line}")
     return outcome
+
+
+def _send_until_answered(
+    client: Any, agent_id: str, records: List[Dict[str, Any]], task_id: Optional[str]
+) -> Tuple[Optional[bool], str]:
+    """Send a report, and send it again while the kernel gives no reply.
+
+    Parameters
+    ----------
+    client : Any
+        A connected client with ``call_tool``.
+    agent_id : str
+        The agent the calls belong to.
+    records : List[Dict[str, Any]]
+        The call records.
+    task_id : Optional[str]
+        The card to charge, or ``None``.
+
+    Returns
+    -------
+    Tuple[Optional[bool], str]
+        As :func:`_send`, from the last try. Up to :data:`REPORT_ATTEMPTS`
+        tries are made while the reply is ``None``; an answer, recorded or
+        refused, ends them. Sending again is safe because the kernel counts a
+        call with the same seq once (#1131).
+    """
+    recorded: Optional[bool] = None
+    line = ""
+    for attempt in range(REPORT_ATTEMPTS):
+        _pause_before(attempt)
+        recorded, line = _send(client, agent_id, records, task_id)
+        if recorded is not None:
+            break
+    return recorded, line
+
+
+def _connect(url: str) -> Tuple[Optional[Any], str]:
+    """Connect to Marcus, trying again while the server does not answer.
+
+    Parameters
+    ----------
+    url : str
+        The server's MCP address.
+
+    Returns
+    -------
+    Tuple[Optional[Any], str]
+        A connected client, or ``None`` after :data:`CONNECT_ATTEMPTS`
+        failed tries; and the last error. A server handing out a card can
+        hold a new connection for many seconds, so one failed connect is not
+        a server that is gone (#1131).
+    """
+    error = ""
+    for attempt in range(CONNECT_ATTEMPTS):
+        _pause_before(attempt)
+        client = MarcusMCPClient(url, timeout=TIMEOUT_SECONDS)
+        if client.connect():
+            return client, ""
+        error = str(getattr(client, "last_error", "") or "")
+    return None, error
+
+
+def _log_to(path: Path, command: str, chore: Optional[int]) -> Say:
+    """Return a ``say`` that prints a line and also appends it to ``path``.
+
+    Parameters
+    ----------
+    path : Path
+        The run's cost log, beside the session's snapshot.
+    command : str
+        ``snapshot`` or ``report``, written on every line.
+    chore : Optional[int]
+        The chore, written on every line.
+
+    Returns
+    -------
+    Say
+        Prints for the session's pane and appends a stamped copy to the
+        file. A file that cannot be written never stops the session.
+    """
+
+    def say(line: str) -> None:
+        print(line)
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a") as log:
+                log.write(f"{stamp} chore {chore} {command}: {line}\n")
+        except OSError:
+            pass
+
+    return say
 
 
 def _project_id(project_info: Path) -> str:
@@ -539,6 +659,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--provider", default="anthropic")
     parser.add_argument("--chore", type=int)
     args = parser.parse_args(argv)
+    say = _log_to(args.state.parent / LOG_NAME, args.command, args.chore)
     try:
         if args.command == "snapshot":
             # Before anything that can fail: the file still holds the
@@ -546,16 +667,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # unknown in its place, never that (Codex P2 on PR #1121).
             _write_snapshot(args.state, args.chore, None)
         project_id = _project_id(args.project_info)
-        client = MarcusMCPClient(args.url)
-        if not client.connect():
+        client, error = _connect(args.url)
+        if client is None:
             if args.command == "report" and args.result is not None:
                 _show(args.result)
-            print(f"[cost] could not reach Marcus at {args.url}; nothing was reported")
+            say(
+                f"[cost] could not reach Marcus at {args.url} after"
+                f" {CONNECT_ATTEMPTS} tries ({error}); nothing was reported"
+            )
             return 0
         if args.command == "snapshot":
             snapshot(client, project_id, args.agent, args.state, args.chore)
         elif args.result is None:
-            print("[cost] report needs --result")
+            say("[cost] report needs --result")
         else:
             report(
                 client,
@@ -564,10 +688,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 args.result,
                 args.state,
                 args.provider,
+                say=say,
                 chore=args.chore,
             )
     except Exception as error:  # noqa: BLE001 - a session never stops for cost
-        print(f"[cost] {args.command} failed and was skipped: {error}")
+        say(f"[cost] {args.command} failed and was skipped: {error}")
     return 0
 
 

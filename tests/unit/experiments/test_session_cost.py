@@ -68,6 +68,12 @@ def _task(task_id: str, status: str, agent: Optional[str]) -> Dict[str, Any]:
     return {"task_id": task_id, "status": status, "assigned_to": agent}
 
 
+@pytest.fixture(autouse=True)
+def _no_pauses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retries wait between tries; the tests do not."""
+    monkeypatch.setattr(session_cost, "_pause", lambda seconds: None)
+
+
 class FakeBoard:
     """A client that answers the two tools the reporter calls."""
 
@@ -477,13 +483,18 @@ class TestSnapshotAndReport:
         assert outcome["reported"] == 0
         assert any("report_cost" in line and "2.5.0" in line for line in said)
 
-    def test_no_reply_about_a_card_is_not_retried_or_called_a_refusal(
+    def test_no_reply_is_retried_with_the_same_card_and_never_called_a_refusal(
         self, tmp_path: Path
     ) -> None:
-        """Only a kernel that answered and refused the card is asked again."""
+        """A report that got no reply is sent again, card and all (#1131).
+
+        The kernel counts a call sent twice once (its seq is the session id
+        and the model), so sending again is safe. The 0.4.3 baseline run lost
+        two chores' totals because a report that got no reply was dropped.
+        """
         files = _files(tmp_path)
         files["state"].write_text(json.dumps({"done": []}))
-        board = FakeBoard([_task("b", "in_progress", "w1")], [None])
+        board = FakeBoard([_task("b", "in_progress", "w1")], [None, RECEIPT])
         said: List[str] = []
 
         outcome = session_cost.report(
@@ -496,10 +507,35 @@ class TestSnapshotAndReport:
             say=said.append,
         )
 
-        assert len(board.cost_calls()) == 1
-        assert outcome["reported"] == 0
-        assert not any("refused" in line for line in said)
-        assert sum("2.5.0" in line for line in said) == 1
+        assert (
+            [c.get("task_id") for c in board.cost_calls()],
+            outcome["reported"] > 0,
+            any("was refused" in line for line in said),
+        ) == (["b", "b"], True, False)
+
+    def test_no_reply_every_time_is_named_once_after_the_last_try(
+        self, tmp_path: Path
+    ) -> None:
+        """A kernel that never answers is tried a few times, then named once."""
+        files = _files(tmp_path)
+        board = FakeBoard([], [None])
+        said: List[str] = []
+
+        outcome = session_cost.report(
+            board,
+            "w1",
+            "p-1",
+            files["result"],
+            files["state"],
+            "anthropic",
+            say=said.append,
+        )
+
+        assert (
+            len(board.cost_calls()),
+            outcome["reported"],
+            sum("2.5.0" in line for line in said),
+        ) == (session_cost.REPORT_ATTEMPTS, 0, 1)
 
     def test_a_result_that_is_not_json_is_shown_and_nothing_is_sent(
         self, tmp_path: Path
@@ -679,3 +715,98 @@ class TestTheCommandLine:
         )
 
         assert json.loads(state.read_text()) == {"chore": 2, "done": None}
+
+
+class _FlakyBoard(FakeBoard):
+    """A board whose first connections fail, as when the server is busy."""
+
+    made: List["_FlakyBoard"] = []
+    failures_left = 0
+
+    def __init__(self, url: str, timeout: float = 10.0) -> None:
+        super().__init__([_task("b", "in_progress", "w1")])
+        self.url = url
+        self.timeout = timeout
+        self.last_error = "timed out"
+        _FlakyBoard.made.append(self)
+
+    def connect(self) -> bool:
+        """Fail while failures are left, then succeed."""
+        if _FlakyBoard.failures_left > 0:
+            _FlakyBoard.failures_left -= 1
+            return False
+        return True
+
+
+def _report_argv(files: Dict[str, Path]) -> List[str]:
+    """Return the command line the session script runs after a chore."""
+    return [
+        "report",
+        "--agent",
+        "w1",
+        "--project-info",
+        str(files["info"]),
+        "--url",
+        "http://127.0.0.1:1/mcp",
+        "--state",
+        str(files["state"]),
+        "--result",
+        str(files["result"]),
+        "--provider",
+        "anthropic",
+        "--chore",
+        "1",
+    ]
+
+
+class TestABusyServer:
+    """A server that is slow to answer must not lose a chore's totals (#1131)."""
+
+    @pytest.fixture(autouse=True)
+    def _flaky(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Stand in for the server with a board whose connects can fail."""
+        _FlakyBoard.made = []
+        _FlakyBoard.failures_left = 0
+        monkeypatch.setattr(session_cost, "MarcusMCPClient", _FlakyBoard)
+
+    def test_a_connect_that_fails_is_tried_again(self, tmp_path: Path) -> None:
+        """Two failed connects, then the report is sent."""
+        files = _files(tmp_path)
+        files["state"].write_text(json.dumps({"chore": 1, "done": []}))
+        _FlakyBoard.failures_left = 2
+
+        session_cost.main(_report_argv(files))
+
+        assert sum(len(b.cost_calls()) for b in _FlakyBoard.made) == 1
+
+    def test_the_client_waits_longer_than_a_card_hand_out(self, tmp_path: Path) -> None:
+        """The client allows a minute, more than a hand-out's ~21 seconds."""
+        files = _files(tmp_path)
+
+        session_cost.main(_report_argv(files))
+
+        assert _FlakyBoard.made[0].timeout >= 60
+
+    def test_what_happened_is_written_to_a_file_beside_the_snapshot(
+        self, tmp_path: Path
+    ) -> None:
+        """The run keeps each report's outcome after the session's pane closes."""
+        files = _files(tmp_path)
+        files["state"].write_text(json.dumps({"chore": 1, "done": []}))
+
+        session_cost.main(_report_argv(files))
+
+        log = (files["state"].parent / "cost.log").read_text()
+        assert "chore 1" in log and "[cost] reported" in log
+
+    def test_a_server_never_reached_is_written_to_the_file(
+        self, tmp_path: Path
+    ) -> None:
+        """Even giving up leaves a line in the run folder."""
+        files = _files(tmp_path)
+        _FlakyBoard.failures_left = 99
+
+        session_cost.main(_report_argv(files))
+
+        log = (files["state"].parent / "cost.log").read_text()
+        assert "could not reach Marcus" in log

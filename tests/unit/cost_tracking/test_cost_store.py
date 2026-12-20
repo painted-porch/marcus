@@ -8,20 +8,21 @@ v_event_cost view's price-versioning behavior.
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.unit
-
 from src.cost_tracking.cost_store import (
+    DEFAULT_SEED,
     CostStore,
     ModelPrice,
     Run,
     TokenEvent,
     _b,
 )
+
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
@@ -1160,7 +1161,7 @@ class TestRecordPrice:
         assert row[0] == 1
 
     def test_versioned_prices_coexist(self, store: CostStore) -> None:
-        """Two prices for the same (model, provider) at different effective_from coexist."""
+        """Two prices for one (model, provider) at different effective_from coexist."""
         for ef in (
             datetime(2025, 1, 1, tzinfo=timezone.utc),
             datetime(2026, 1, 1, tzinfo=timezone.utc),
@@ -1315,7 +1316,7 @@ class TestCodexP2TimestampFormat:
     def test_event_with_default_timestamp_joins_iso_priced_row(
         self, store: CostStore
     ) -> None:
-        """Insert price first, then event without a timestamp; v_event_cost row exists."""
+        """Price first, then an event with no timestamp: its v_event_cost row exists."""
         store.record_price(
             ModelPrice(
                 model="m",
@@ -1885,3 +1886,57 @@ class TestCloseCurrentRunForProject:
         )
         end = datetime(2026, 5, 13, 12, tzinfo=timezone.utc)
         assert store.close_current_run_for_project(dashed, ended_at=end) == "r_canon"
+
+
+class TestCurrentModelsArePriced:
+    """The price list covers the models Marcus's agents run on (#1131).
+
+    Before this, a worker's calls on ``claude-fable-5-2`` or
+    ``claude-haiku-5-5`` were recorded at $0.00, so a spend stop line could
+    never be reached by them. Prices are per million tokens, from
+    https://platform.claude.com/docs/en/about-claude/pricing (2026-12-20):
+    input, output, 5-minute cache write, cache read.
+    """
+
+    @pytest.mark.parametrize(
+        "model,prices",
+        [
+            ("claude-fable-5-2", (8.0, 40.0, 10.0, 0.20)),
+            ("claude-opus-5-5", (4.0, 20.0, 5.0, 0.20)),
+            ("claude-sonnet-5-5", (2.0, 10.0, 2.50, 0.10)),
+            ("claude-haiku-5-5", (0.10, 0.50, 0.125, 0.01)),
+        ],
+    )
+    def test_the_default_list_holds_the_official_price(
+        self, model: str, prices: tuple
+    ) -> None:
+        """Each current model has its published input, output and cache prices."""
+        row = next(p for p in DEFAULT_SEED if p.model == model)
+        assert (
+            row.input_per_million,
+            row.output_per_million,
+            row.cache_creation_per_million,
+            row.cache_read_per_million,
+        ) == pytest.approx(prices)
+
+    def test_a_fable_call_is_priced_in_the_cost_view(self, store: CostStore) -> None:
+        """A seeded ledger prices a Fable 5.2 call instead of dropping it."""
+        store.load_seed_prices()
+        store.record_event(
+            TokenEvent(
+                run_id="exp_1",
+                project_id="proj_1",
+                agent_id="worker",
+                agent_role="worker",
+                operation="session",
+                provider="anthropic",
+                model="claude-fable-5-2",
+                input_tokens=1_000_000,
+                cache_creation_tokens=0,
+                cache_read_tokens=1_000_000,
+                output_tokens=100_000,
+            )
+        )
+        cost = store.conn.execute("SELECT cost_usd FROM v_event_cost").fetchone()[0]
+        # 1M input * $8 + 1M cache read * $0.20 + 100K output * $40 = $12.20
+        assert cost == pytest.approx(12.20, rel=1e-9)

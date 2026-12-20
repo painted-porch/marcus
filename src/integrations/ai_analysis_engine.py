@@ -94,7 +94,10 @@ class AIAnalysisEngine:
         The resolved state is kept on the instance so :meth:`initialize` can
         announce it in one line (issue #905).
         """
-        self.client: Optional[anthropic.Anthropic] = None
+        # The asynchronous client: a model call must not stop the server's
+        # event loop while it waits, or every client opening a connection in
+        # that time waits for the whole call (#1131).
+        self.client: Optional[anthropic.AsyncAnthropic] = None
         self.ai_enabled: bool = True
         self.api_key_present: bool = False
         self.provider: str = "anthropic"
@@ -125,17 +128,8 @@ class AIAnalysisEngine:
                 self.client = None
             else:
                 # Try different initialization approaches based on version
-                try:
-                    # First try simple initialization
-                    self.client = anthropic.Anthropic(api_key=api_key)
-                    # Don't print during initialization - it interferes with MCP stdio
-                except TypeError as te:
-                    # If we get a TypeError about proxies, just use basic initialization
-                    if "proxies" in str(te):
-                        # Retry without any extra parameters
-                        self.client = anthropic.Anthropic(api_key=api_key)
-                    else:
-                        raise te
+                # Don't print during initialization - it interferes with MCP stdio
+                self.client = anthropic.AsyncAnthropic(api_key=api_key)
 
         except Exception:
             # Failed to read config or build the client: fallback responses.
@@ -1657,7 +1651,7 @@ Return JSON with this format:
 
         try:
             _start = time.monotonic()
-            response = self.client.messages.create(
+            response = await self.client.messages.create(
                 model=self.model,
                 max_tokens=2000,
                 temperature=0.7,

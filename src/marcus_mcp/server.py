@@ -2549,15 +2549,33 @@ class MarcusServer:
                     True when the caller is a controlling process such as a
                     planner; its calls are never charged to a card.
                 """
+                from src.logging.mcp_tool_logger import log_mcp_tool_response
+
                 from .tools.cost_tracking import report_cost as impl
 
-                return await impl(
+                result = await impl(
                     agent_id=agent_id,
                     cost=cost,
                     task_id=task_id,
                     controller=controller,
                     state=server,
                 )
+
+                # A cost report is on the record like every other agent
+                # write, so a report that was refused or never arrived can
+                # be told apart afterwards (#1131).
+                log_mcp_tool_response(
+                    tool_name="report_cost",
+                    arguments={
+                        "agent_id": agent_id,
+                        "cost": cost,
+                        "task_id": task_id,
+                        "controller": controller,
+                    },
+                    response=result,
+                )
+
+                return result
 
         if "export_case" in allowed_tools:
 

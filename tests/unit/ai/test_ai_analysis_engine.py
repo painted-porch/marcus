@@ -14,7 +14,7 @@ import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, List
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -22,7 +22,6 @@ import pytest
 from src.core.models import (
     BlockerReport,
     Priority,
-    ProjectRisk,
     ProjectState,
     RiskLevel,
     Task,
@@ -57,10 +56,11 @@ class TestAIAnalysisEngine:
         The Anthropic client is mocked to avoid real API calls during tests.
         This fixture runs before each test method.
         """
-        with patch("anthropic.Anthropic") as mock_anthropic:
+        with patch("anthropic.AsyncAnthropic"):
             engine = AIAnalysisEngine()
             # Mock the client to avoid real API calls in tests
             engine.client = Mock()
+            engine.client.messages.create = AsyncMock()
             return engine
 
     @pytest.fixture
@@ -200,7 +200,10 @@ class TestAIAnalysisEngine:
         mock_response = {
             "recommended_task_id": "TASK-003",  # The urgent payment bug
             "confidence_score": 0.95,
-            "reasoning": "Urgent payment bug requires immediate attention from experienced developer",
+            "reasoning": (
+                "Urgent payment bug requires immediate attention"
+                " from experienced developer"
+            ),
             "alternative_tasks": ["TASK-001"],
             "considerations": ["Critical business impact", "Matches developer skills"],
         }
@@ -376,8 +379,13 @@ Remember: Take your time, test thoroughly, and ask questions!"""
 
         # Mock AI response for critical blocker
         mock_analysis = {
-            "root_cause": "Database query optimization needed - missing indexes on large tables",
-            "impact_assessment": "All users experiencing slow response times, potential data loss",
+            "root_cause": (
+                "Database query optimization needed"
+                " - missing indexes on large tables"
+            ),
+            "impact_assessment": (
+                "All users experiencing slow response times," " potential data loss"
+            ),
             "needs_coordination": True,
             "resolution_steps": [
                 "1. Immediately add read replica to distribute load",
@@ -470,7 +478,10 @@ Remember: Take your time, test thoroughly, and ask questions!"""
                 {
                     "type": "resource",
                     "severity": "high",
-                    "description": "Team is overloaded - 30 tasks in progress with only 5 developers",
+                    "description": (
+                        "Team is overloaded - 30 tasks in progress"
+                        " with only 5 developers"
+                    ),
                 },
                 {
                     "type": "technical",
@@ -480,12 +491,16 @@ Remember: Take your time, test thoroughly, and ask questions!"""
                 {
                     "type": "timeline",
                     "severity": "high",
-                    "description": "Current velocity of 3 tasks/week won't meet deadline",
+                    "description": (
+                        "Current velocity of 3 tasks/week" " won't meet deadline"
+                    ),
                 },
             ],
             "recommendations": [
                 {
-                    "action": "Immediately limit work in progress to 2 tasks per developer",
+                    "action": (
+                        "Immediately limit work in progress" " to 2 tasks per developer"
+                    ),
                     "priority": "high",
                     "owner": "Project Manager",
                 },
@@ -495,7 +510,10 @@ Remember: Take your time, test thoroughly, and ask questions!"""
                     "owner": "Tech Lead",
                 },
                 {
-                    "action": "Consider bringing in additional resources or extending timeline",
+                    "action": (
+                        "Consider bringing in additional resources"
+                        " or extending timeline"
+                    ),
                     "priority": "medium",
                     "owner": "Stakeholders",
                 },
@@ -601,13 +619,16 @@ Remember: Take your time, test thoroughly, and ask questions!"""
                 "src.integrations.ai_analysis_engine.anthropic"
             ) as mock_anthropic:
                 mock_client = Mock()
-                mock_anthropic.Anthropic.return_value = mock_client
+                mock_client.messages.create = AsyncMock()
+                mock_anthropic.AsyncAnthropic.return_value = mock_client
 
                 # Create engine - should initialize client
                 engine = AIAnalysisEngine()
 
                 assert engine.client == mock_client
-                mock_anthropic.Anthropic.assert_called_once_with(api_key="test-api-key")
+                mock_anthropic.AsyncAnthropic.assert_called_once_with(
+                    api_key="test-api-key"
+                )
 
     @pytest.mark.asyncio
     async def test_client_initialization_failure(self, monkeypatch, capsys):
@@ -623,7 +644,9 @@ Remember: Take your time, test thoroughly, and ask questions!"""
             with patch(
                 "src.integrations.ai_analysis_engine.anthropic"
             ) as mock_anthropic:
-                mock_anthropic.Anthropic.side_effect = Exception("Connection failed")
+                mock_anthropic.AsyncAnthropic.side_effect = Exception(
+                    "Connection failed"
+                )
 
                 engine = AIAnalysisEngine()
 
@@ -812,6 +835,8 @@ Write unit tests for auth flow
         mock_response.content = [Mock(text="AI response")]
 
         ai_engine.client = Mock()
+
+        ai_engine.client.messages.create = AsyncMock()
         ai_engine.client.messages.create.return_value = mock_response
 
         result = await ai_engine._call_claude("test prompt")
@@ -836,6 +861,7 @@ Write unit tests for auth flow
     async def test_call_claude_api_error(self, ai_engine, capsys):
         """Test Claude call with API error"""
         ai_engine.client = Mock()
+        ai_engine.client.messages.create = AsyncMock()
         ai_engine.client.messages.create.side_effect = Exception("API rate limit")
 
         with pytest.raises(Exception):
@@ -885,6 +911,8 @@ Write unit tests for auth flow
         mock_response.usage = None
 
         ai_engine.client = Mock()
+
+        ai_engine.client.messages.create = AsyncMock()
         ai_engine.client.messages.create.return_value = mock_response
 
         result = await ai_engine._call_claude("test prompt")
@@ -892,7 +920,7 @@ Write unit tests for auth flow
 
     @pytest.mark.asyncio
     async def test_call_claude_fence_stripping_real_blocker_shape(self, ai_engine):
-        """Fence stripping works on realistic blocker analysis response with trailing prose"""
+        """Fence stripping works on a realistic blocker response with trailing prose."""
         blocker_json = json.dumps(
             {
                 "root_cause": "Validator bug",
@@ -907,6 +935,8 @@ Write unit tests for auth flow
         mock_response.usage = None
 
         ai_engine.client = Mock()
+
+        ai_engine.client.messages.create = AsyncMock()
         ai_engine.client.messages.create.return_value = mock_response
 
         result = await ai_engine._call_claude("blocker prompt")
@@ -916,17 +946,18 @@ Write unit tests for auth flow
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "completed,blocked,overdue_count,velocity,risk_level,progress_percent,expected_health,expected_on_track",
+        "completed,blocked,overdue_count,velocity,risk_level,progress_percent,"
+        "expected_health,expected_on_track",
         [
-            # High risk project with many issues - completion rate (20/100=0.2) >= progress (0.4) = False
+            # High risk, many issues: completion (20/100=0.2) >= progress (0.4) is False
             (20, 5, 3, 1.5, RiskLevel.HIGH, 40.0, "red", False),
-            # Medium risk project - completion rate (50/100=0.5) >= progress (0.5) = True
+            # Medium risk: completion (50/100=0.5) >= progress (0.5) is True
             (50, 3, 0, 5.0, RiskLevel.MEDIUM, 50.0, "yellow", True),
-            # Low risk healthy project - completion rate (50/100=0.5) >= progress (0.5) = True
+            # Low risk, healthy: completion (50/100=0.5) >= progress (0.5) is True
             (50, 0, 0, 5.0, RiskLevel.LOW, 50.0, "green", True),
-            # Project ahead of schedule - completion rate (60/100=0.6) >= progress (0.5) = True
+            # Ahead of schedule: completion (60/100=0.6) >= progress (0.5) is True
             (60, 0, 0, 5.0, RiskLevel.LOW, 50.0, "green", True),
-            # Project behind schedule - completion rate (30/100=0.3) >= progress (0.5) = False
+            # Behind schedule: completion (30/100=0.3) >= progress (0.5) is False
             (30, 1, 1, 3.0, RiskLevel.MEDIUM, 50.0, "yellow", False),
         ],
     )
@@ -1219,10 +1250,11 @@ Write unit tests for auth flow
         """Test successful initialization"""
         with patch("src.integrations.ai_analysis_engine.anthropic") as mock_anthropic:
             mock_client = Mock()
+            mock_client.messages.create = AsyncMock()
             mock_response = Mock()
             mock_response.content = [Mock(text="test")]
             mock_client.messages.create.return_value = mock_response
-            mock_anthropic.Anthropic.return_value = mock_client
+            mock_anthropic.AsyncAnthropic.return_value = mock_client
 
             with patch.dict(os.environ, {"CLAUDE_API_KEY": "test-key"}):
                 engine = AIAnalysisEngine()
@@ -1250,7 +1282,9 @@ Write unit tests for auth flow
 
     @pytest.mark.asyncio
     async def test_initialize_does_not_probe_and_keeps_the_client(self):
-        """A failing provider cannot disable the client at startup: no probe is sent (#905).
+        """A failing provider cannot disable the client at startup (#905).
+
+        No probe is sent.
 
         Before the fix, initialize() sent a real ``messages.create`` and set
         ``client = None`` when it raised, silently turning AI off for the
@@ -1258,8 +1292,9 @@ Write unit tests for auth flow
         """
         with patch("src.integrations.ai_analysis_engine.anthropic") as mock_anthropic:
             mock_client = Mock()
+            mock_client.messages.create = AsyncMock()
             mock_client.messages.create.side_effect = Exception("Connection failed")
-            mock_anthropic.Anthropic.return_value = mock_client
+            mock_anthropic.AsyncAnthropic.return_value = mock_client
 
             with patch.dict(os.environ, {"CLAUDE_API_KEY": "test-key"}):
                 engine = AIAnalysisEngine()
@@ -1333,6 +1368,7 @@ class TestCallClaudeCostRecording:
         engine = AIAnalysisEngine.__new__(AIAnalysisEngine)
         engine.model = "claude-3-5-sonnet-20241022"
         engine.client = Mock()
+        engine.client.messages.create = AsyncMock()
         engine.client.messages.create.return_value = self._mock_sdk_response(
             input_tokens=120,
             output_tokens=45,
@@ -1380,6 +1416,7 @@ class TestCallClaudeCostRecording:
         engine = AIAnalysisEngine.__new__(AIAnalysisEngine)
         engine.model = "claude-3-5-sonnet-20241022"
         engine.client = Mock()
+        engine.client.messages.create = AsyncMock()
         engine.client.messages.create.return_value = self._mock_sdk_response(
             input_tokens=7, output_tokens=3
         )
@@ -1408,6 +1445,7 @@ class TestCallClaudeCostRecording:
         engine = AIAnalysisEngine.__new__(AIAnalysisEngine)
         engine.model = "claude-3-5-sonnet-20241022"
         engine.client = Mock()
+        engine.client.messages.create = AsyncMock()
         engine.client.messages.create.return_value = self._mock_sdk_response(
             input_tokens=7, output_tokens=3
         )
@@ -1434,6 +1472,7 @@ class TestCallClaudeCostRecording:
         engine = AIAnalysisEngine.__new__(AIAnalysisEngine)
         engine.model = "claude-3-5-sonnet-20241022"
         engine.client = Mock()
+        engine.client.messages.create = AsyncMock()
         # A bare Mock response: .usage is an auto-Mock whose token
         # attributes are Mocks, not ints.
         bare = Mock()

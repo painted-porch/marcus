@@ -75,7 +75,7 @@ def _ai_engine_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
 def anthropic_module() -> Iterator[Mock]:
     """Replace the anthropic SDK module the engine imports with a mock."""
     with patch(f"{ENGINE_MODULE}.anthropic") as module:
-        module.Anthropic.return_value = Mock(name="anthropic_client")
+        module.AsyncAnthropic.return_value = Mock(name="anthropic_client")
         yield module
 
 
@@ -99,7 +99,7 @@ class TestDisabledAIBuildsNoClient:
             engine = AIAnalysisEngine()
 
         assert engine.client is None
-        anthropic_module.Anthropic.assert_not_called()
+        anthropic_module.AsyncAnthropic.assert_not_called()
 
     def test_disabled_ignores_the_environment_key_fallback(
         self, anthropic_module: Mock, monkeypatch: pytest.MonkeyPatch
@@ -110,7 +110,7 @@ class TestDisabledAIBuildsNoClient:
             engine = AIAnalysisEngine()
 
         assert engine.client is None
-        anthropic_module.Anthropic.assert_not_called()
+        anthropic_module.AsyncAnthropic.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_disabled_initialize_makes_no_provider_call(
@@ -124,7 +124,7 @@ class TestDisabledAIBuildsNoClient:
             await engine.initialize()
 
         assert engine.client is None
-        anthropic_module.Anthropic.assert_not_called()
+        anthropic_module.AsyncAnthropic.assert_not_called()
 
 
 class TestInitializeNeverProbesTheProvider:
@@ -134,8 +134,8 @@ class TestInitializeNeverProbesTheProvider:
     async def test_enabled_initialize_sends_no_connectivity_probe(
         self, anthropic_module: Mock, no_env_key: None
     ) -> None:
-        """No ``messages.create`` happens at startup; the first use is the first call."""
-        client = anthropic_module.Anthropic.return_value
+        """No ``messages.create`` at startup; the first use is the first call."""
+        client = anthropic_module.AsyncAnthropic.return_value
         with patch(
             GET_CONFIG, return_value=_config(enabled=True, key="sk-placeholder")
         ):
@@ -149,7 +149,7 @@ class TestInitializeNeverProbesTheProvider:
         self, anthropic_module: Mock, no_env_key: None
     ) -> None:
         """Startup never disables a client; only real calls can learn the key is bad."""
-        client = anthropic_module.Anthropic.return_value
+        client = anthropic_module.AsyncAnthropic.return_value
         with patch(
             GET_CONFIG, return_value=_config(enabled=True, key="sk-placeholder")
         ):
@@ -184,7 +184,7 @@ class TestInitializeAnnouncesTheResolvedState:
     async def test_enabled_state_announces_the_deferred_first_call(
         self, anthropic_module: Mock, no_env_key: None, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """An enabled engine names the model and says the first call waits for first use."""
+        """An enabled engine names the model; the first call waits for first use."""
         caplog.set_level(logging.INFO, logger=ENGINE_MODULE)
         with patch(
             GET_CONFIG, return_value=_config(enabled=True, key="sk-placeholder")
@@ -231,13 +231,19 @@ class TestInitializeAnnouncesTheResolvedState:
 
 
 class TestDisabledAIHasNoSideDoor:
-    """``ai.enabled: false`` gates every path, not only the startup client (Codex P2 on #906)."""
+    """``ai.enabled: false`` gates every path, not only the startup client.
+
+    Codex P2 on #906.
+    """
 
     @pytest.mark.asyncio
     async def test_structured_response_is_refused_without_building_a_provider(
         self, anthropic_module: Mock, no_env_key: None
     ) -> None:
-        """generate_structured_response builds its own LLMAbstraction; disabled means it never does."""
+        """generate_structured_response builds its own LLMAbstraction.
+
+        Disabled means it never does.
+        """
         with patch(
             GET_CONFIG,
             return_value=_config(enabled=False, key="sk-ant-valid-looking-0123456789"),
