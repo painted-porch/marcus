@@ -442,6 +442,32 @@ class TestVerdictWhenDrained:
         assert verdict.drained is False
         assert verdict.reason == "claimable"
 
+    @pytest.mark.asyncio
+    async def test_a_card_no_registered_agent_may_take_keeps_the_board_open(
+        self,
+    ) -> None:
+        """Issue #1115: the verdict ignores who may take a card, by design.
+
+        A card declared ``offered_to_roles: ["major"]`` with only a minor
+        registered waits for a major to register; the board must not be
+        called finished while it waits.
+        """
+        from tests.utils.task_types import declaring_registry
+
+        card = _task("r")
+        card.task_type = "repair"
+        state = _state([card])
+        state.project_registry = declaring_registry(
+            {"repair": {"offered_to_roles": ["major"]}}, PROJECT
+        )
+        minor = Mock()
+        minor.role = "minor"
+        state.agent_status = {"minor-1": minor}
+
+        verdict = await compute_board_drain(state, PROJECT)
+
+        assert (verdict.drained, verdict.tasks_claimable) == (False, 1)
+
     def test_verdict_serializes(self) -> None:
         """The verdict rides inside the MCP response as plain data."""
         verdict = DrainVerdict(

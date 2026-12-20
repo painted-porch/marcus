@@ -10,6 +10,7 @@ report lands in the ledger with a receipt (section 7). Each test checks one
 of those promises against what the scenario's real server did.
 """
 
+import json
 import re
 from typing import Any, Dict
 
@@ -165,6 +166,30 @@ class TestEligibilityAndDependencies:
     ) -> None:
         """The verify goes to the agent the rule allows."""
         assert record.facts["checker_offer"]["task"]["id"] == "chain-verify"
+
+
+class TestRolesAndSkills:
+    """Sections 5 and 6, 2.7.0: a card type may declare who may take it."""
+
+    def test_a_minor_is_offered_only_the_undeclared_card(self, record: Record) -> None:
+        """Neither the majors' card nor the card needing a skill it lacks."""
+        assert record.facts["minor_first_offer"]["task"]["id"] == "caste-open"
+
+    def test_with_only_declared_cards_left_the_minor_hears_no_task(
+        self, record: Record
+    ) -> None:
+        """The refusal looks like an empty board."""
+        assert _no_task(record.facts["minor_with_only_declared_cards_left"])
+
+    def test_a_major_with_every_skill_is_offered_both(self, record: Record) -> None:
+        """Case and surrounding spaces are ignored on role and skills."""
+        assert sorted(record.facts["major_offers"]) == ["caste-heavy", "caste-migrate"]
+
+    def test_a_role_given_as_a_string_is_refused(self, record: Record) -> None:
+        """The declaration must name roles as a list."""
+        reply = record.facts["role_as_a_string"]
+
+        assert reply["success"] is False and "offered_to_roles" in json.dumps(reply)
 
 
 class TestTheVerifiersView:

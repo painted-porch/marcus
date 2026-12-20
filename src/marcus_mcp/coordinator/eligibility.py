@@ -23,6 +23,12 @@ The rules, in full:
   named ``"verify"`` still gets this guarantee.
 - An ``approve`` task is offered only to a ``human`` principal.
 - Every other task type is offered only to an ``agent`` principal.
+- Issue #1115: a card type whose declaration names ``offered_to_roles``
+  is offered only to an agent whose registered ``role`` is one of them,
+  and one that names ``required_skills`` only to an agent whose
+  registered ``skills`` include all of them. Names are compared after
+  trimming and ignoring case; a card type that names neither is offered
+  to any agent.
 
 Both assignment entry points (``_find_optimal_task_original_logic`` in
 ``src/marcus_mcp/tools/task.py`` and the coordinator's
@@ -39,7 +45,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.core.models import Task, TaskStatus, WorkerStatus
-from src.marcus_mcp.coordinator.task_type_registration import verified_task_type
+from src.marcus_mcp.coordinator.task_type_registration import (
+    task_type_registration,
+    verified_task_type,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +131,54 @@ def _claim_authors(task: Task, producer_type: str, state: Any) -> List[Tuple[str
     return authors
 
 
+def _names(values: Any) -> Set[str]:
+    """Normalize a list of role or skill names: trimmed, lower case, non-empty."""
+    return {str(value).strip().lower() for value in values or [] if str(value).strip()}
+
+
+def _role_and_skill_refusal(agent: WorkerStatus, task: Task, state: Any) -> str:
+    """Return why a card type's declared roles or skills exclude this agent.
+
+    Issue #1115. The card's own project's task-type declaration may name
+    ``offered_to_roles`` (any of) and ``required_skills`` (all of). The
+    agent's role and skills are the ones it registered with, read on every
+    request, so an agent that registers mid-run is judged like any other.
+
+    Parameters
+    ----------
+    agent : WorkerStatus
+        The worker asking for work, as registered.
+    task : Task
+        The candidate card.
+    state : Any
+        Marcus server state, passed through to the declaration lookup.
+
+    Returns
+    -------
+    str
+        The reason the card may not be offered, or ``""`` when the
+        declaration names neither key or the agent qualifies.
+    """
+    registration = task_type_registration(
+        task.task_type, state, getattr(task, "project_id", None)
+    )
+    if not registration:
+        return ""
+    roles = _names(registration.get("offered_to_roles"))
+    if roles and str(agent.role or "").strip().lower() not in roles:
+        return (
+            f"role {agent.role!r} may not take {task.task_type!r} cards "
+            f"(offered to roles {sorted(roles)})"
+        )
+    missing = _names(registration.get("required_skills")) - _names(agent.skills)
+    if missing:
+        return (
+            f"{task.task_type!r} cards require skills the agent did not "
+            f"register: {sorted(missing)}"
+        )
+    return ""
+
+
 def is_eligible(agent: WorkerStatus, task: Task, state: Any) -> Tuple[bool, str]:
     """Decide whether the board may offer this task to this worker.
 
@@ -165,6 +222,10 @@ def is_eligible(agent: WorkerStatus, task: Task, state: Any) -> Tuple[bool, str]
                     False,
                     f"same vendor as the claim's author ({author_vendor})",
                 )
+
+    refusal = _role_and_skill_refusal(agent, task, state)
+    if refusal:
+        return False, refusal
 
     return True, ""
 
