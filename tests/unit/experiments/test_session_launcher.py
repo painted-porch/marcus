@@ -391,7 +391,7 @@ class TestSessionScriptReportsCost:
         state = tmp_path / "session-costs" / "agent_unicorn_1" / "before.json"
         shared = (
             f"--agent agent_unicorn_1 --project-info {tmp_path / 'project_info.json'}"
-            f' --url "$MARCUS_MCP_URL" --state "{state}"'
+            f' --url "$MARCUS_MCP_URL" --state "{state}" --chore "$chore"'
         )
 
         assert f"{self.COST} snapshot {shared}" in script

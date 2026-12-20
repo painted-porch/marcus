@@ -302,7 +302,7 @@ class TestSnapshotAndReport:
 
         session_cost.snapshot(board, "p-1", "w1", files["state"])
 
-        assert json.loads(files["state"].read_text()) == {"done": ["a"]}
+        assert json.loads(files["state"].read_text()) == {"chore": None, "done": ["a"]}
         assert board.calls[0] == (
             "query_project_history",
             {"project_id": "p-1", "query_type": "tasks", "agent_id": "w1"},
@@ -314,7 +314,7 @@ class TestSnapshotAndReport:
 
         session_cost.snapshot(FakeBoard(None), "p-1", "w1", files["state"])
 
-        assert json.loads(files["state"].read_text()) == {"done": None}
+        assert json.loads(files["state"].read_text()) == {"chore": None, "done": None}
 
     def test_a_chore_that_finished_one_card_is_charged_to_it(
         self, tmp_path: Path
@@ -388,6 +388,55 @@ class TestSnapshotAndReport:
         )
 
         assert "task_id" not in board.cost_calls()[0]
+
+    def test_a_snapshot_names_the_chore_it_was_taken_for(self, tmp_path: Path) -> None:
+        """So a later chore can tell it from its own."""
+        files = _files(tmp_path)
+
+        session_cost.snapshot(
+            FakeBoard([_task("a", "done", "w1")]), "p-1", "w1", files["state"], chore=3
+        )
+
+        assert json.loads(files["state"].read_text()) == {"chore": 3, "done": ["a"]}
+
+    def test_another_chores_snapshot_is_never_used(self, tmp_path: Path) -> None:
+        """A snapshot that failed must not leave the previous chore's in its place.
+
+        Chore 1 finished card a. Chore 2's snapshot failed, so the file still
+        holds chore 1's reading, in which a was not yet done. Chore 2 found no
+        work; charging its tokens to a would be wrong.
+        """
+        files = _files(tmp_path)
+        files["state"].write_text(json.dumps({"chore": 1, "done": []}))
+        board = FakeBoard([_task("a", "done", "w1")])
+        said: List[str] = []
+
+        outcome = session_cost.report(
+            board,
+            "w1",
+            "p-1",
+            files["result"],
+            files["state"],
+            "anthropic",
+            say=said.append,
+            chore=2,
+        )
+
+        assert "task_id" not in board.cost_calls()[0]
+        assert outcome["task_id"] is None
+        assert any("could not say" in line for line in said)
+
+    def test_the_chores_own_snapshot_is_used(self, tmp_path: Path) -> None:
+        """The same chore number before and after."""
+        files = _files(tmp_path)
+        files["state"].write_text(json.dumps({"chore": 2, "done": ["a"]}))
+        board = FakeBoard([_task("a", "done", "w1"), _task("b", "done", "w1")])
+
+        outcome = session_cost.report(
+            board, "w1", "p-1", files["result"], files["state"], "anthropic", chore=2
+        )
+
+        assert outcome["task_id"] == "b"
 
     def test_a_refusal_of_the_card_is_retried_without_it(self, tmp_path: Path) -> None:
         """The card was reassigned in between; the spend must not be lost."""
@@ -580,3 +629,53 @@ class TestTheCommandLine:
         )
 
         assert code == 0
+
+    def test_a_snapshot_that_cannot_reach_marcus_replaces_the_old_one_with_unknown(
+        self, tmp_path: Path
+    ) -> None:
+        """The previous chore's reading must not survive a failed snapshot."""
+        files = _files(tmp_path)
+        files["state"].write_text(json.dumps({"chore": 1, "done": []}))
+
+        session_cost.main(
+            [
+                "snapshot",
+                "--agent",
+                "w1",
+                "--project-info",
+                str(files["info"]),
+                "--url",
+                "http://127.0.0.1:1/mcp",
+                "--state",
+                str(files["state"]),
+                "--chore",
+                "2",
+            ]
+        )
+
+        assert json.loads(files["state"].read_text()) == {"chore": 2, "done": None}
+
+    def test_a_snapshot_that_fails_early_still_replaces_the_old_one(
+        self, tmp_path: Path
+    ) -> None:
+        """Even a missing project_info file leaves unknown, not the old reading."""
+        state = tmp_path / "before.json"
+        state.write_text(json.dumps({"chore": 1, "done": []}))
+
+        session_cost.main(
+            [
+                "snapshot",
+                "--agent",
+                "w1",
+                "--project-info",
+                str(tmp_path / "missing.json"),
+                "--url",
+                "http://127.0.0.1:1/mcp",
+                "--state",
+                str(state),
+                "--chore",
+                "2",
+            ]
+        )
+
+        assert json.loads(state.read_text()) == {"chore": 2, "done": None}

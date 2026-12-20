@@ -335,6 +335,7 @@ def build_session_script(
         cost_args = (
             f"--agent {sid} --project-info {project_info_file}"
             f' --url "$MARCUS_MCP_URL" --state "{cost_dir}/before.json"'
+            ' --chore "$chore"'
         )
         cost_setup = f'mkdir -p "{cost_dir}"'
         # Before the chore: which of this agent's cards are already done, so

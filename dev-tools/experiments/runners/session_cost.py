@@ -14,7 +14,10 @@ result in a file and calls this module twice around the chore:
 
 ``snapshot``
     Before the chore, ask the board which of the agent's cards are already
-    done, and write that down.
+    done, and write that down with the chore's number. A snapshot that
+    fails leaves "unknown" behind, and the report uses a snapshot only when
+    it names the same chore, so one chore's reading never stands in for
+    another's.
 ``report``
     After the chore, show what the agent said, work out which card the chore
     worked from the board, and hand the session's totals to the kernel's
@@ -284,7 +287,33 @@ def _tasks(client: Any, project_id: str, agent_id: str) -> Any:
     return reply.get("data")
 
 
-def snapshot(client: Any, project_id: str, agent_id: str, state_file: Path) -> None:
+def _write_snapshot(
+    state_file: Path, chore: Optional[int], done: Optional[Set[str]]
+) -> None:
+    """Write a snapshot: the chore it is for, and the done cards or unknown.
+
+    Parameters
+    ----------
+    state_file : Path
+        Where the snapshot is kept until the chore ends.
+    chore : Optional[int]
+        The chore the snapshot was taken for.
+    done : Optional[Set[str]]
+        The agent's cards that were done, or ``None`` for unknown.
+    """
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(
+        json.dumps({"chore": chore, "done": sorted(done) if done is not None else None})
+    )
+
+
+def snapshot(
+    client: Any,
+    project_id: str,
+    agent_id: str,
+    state_file: Path,
+    chore: Optional[int] = None,
+) -> None:
     """Write down which of the agent's cards are done, before a chore.
 
     Parameters
@@ -296,23 +325,41 @@ def snapshot(client: Any, project_id: str, agent_id: str, state_file: Path) -> N
     agent_id : str
         The session's agent.
     state_file : Path
-        Where the answer is kept until the chore ends. ``{"done": null}``
-        is written when the board could not be read, so that the report
-        does not guess.
+        Where the answer is kept until the chore ends. Unknown is written
+        when the board could not be read, so that the report does not guess.
+    chore : Optional[int]
+        The chore this snapshot is for. The report uses a snapshot only when
+        it names the same chore, so one chore's reading can never stand in
+        for another's (Codex P2 on PR #1121).
     """
-    done = done_cards(_tasks(client, project_id, agent_id), agent_id)
-    state_file.parent.mkdir(parents=True, exist_ok=True)
-    state_file.write_text(
-        json.dumps({"done": sorted(done) if done is not None else None})
+    _write_snapshot(
+        state_file, chore, done_cards(_tasks(client, project_id, agent_id), agent_id)
     )
 
 
-def _done_before(state_file: Path) -> Optional[Set[str]]:
-    """Read the snapshot; ``None`` when there is none or it says unknown."""
+def _done_before(state_file: Path, chore: Optional[int] = None) -> Optional[Set[str]]:
+    """Read this chore's snapshot.
+
+    Parameters
+    ----------
+    state_file : Path
+        Where the snapshot is kept.
+    chore : Optional[int]
+        The chore being reported.
+
+    Returns
+    -------
+    Optional[Set[str]]
+        The cards that were done before the chore, or ``None`` when there is
+        no snapshot, it says unknown, or it was taken for another chore.
+    """
     try:
-        done = json.loads(state_file.read_text()).get("done")
-    except (OSError, ValueError, AttributeError):
+        state = json.loads(state_file.read_text())
+    except (OSError, ValueError):
         return None
+    if not isinstance(state, dict) or state.get("chore") != chore:
+        return None
+    done = state.get("done")
     return {str(card) for card in done} if isinstance(done, list) else None
 
 
@@ -368,6 +415,7 @@ def report(
     state_file: Path,
     provider: str,
     say: Say = print,
+    chore: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Show what a chore said and hand its totals to the cost ledger.
 
@@ -387,6 +435,9 @@ def report(
         The vendor the harness calls.
     say : Callable[[str], None]
         Receives each line for the session's pane.
+    chore : Optional[int]
+        The chore being reported; only a snapshot taken for the same chore
+        is used to work out the card.
 
     Returns
     -------
@@ -417,7 +468,7 @@ def report(
     if not records:
         return outcome
 
-    before = _done_before(state_file)
+    before = _done_before(state_file, chore)
     cards = (
         chore_cards(_tasks(client, project_id, agent_id), agent_id, before)
         if before is not None
@@ -486,8 +537,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--result", type=Path)
     parser.add_argument("--provider", default="anthropic")
+    parser.add_argument("--chore", type=int)
     args = parser.parse_args(argv)
     try:
+        if args.command == "snapshot":
+            # Before anything that can fail: the file still holds the
+            # previous chore's reading, and a snapshot that fails must leave
+            # unknown in its place, never that (Codex P2 on PR #1121).
+            _write_snapshot(args.state, args.chore, None)
         project_id = _project_id(args.project_info)
         client = MarcusMCPClient(args.url)
         if not client.connect():
@@ -496,12 +553,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"[cost] could not reach Marcus at {args.url}; nothing was reported")
             return 0
         if args.command == "snapshot":
-            snapshot(client, project_id, args.agent, args.state)
+            snapshot(client, project_id, args.agent, args.state, args.chore)
         elif args.result is None:
             print("[cost] report needs --result")
         else:
             report(
-                client, args.agent, project_id, args.result, args.state, args.provider
+                client,
+                args.agent,
+                project_id,
+                args.result,
+                args.state,
+                args.provider,
+                chore=args.chore,
             )
     except Exception as error:  # noqa: BLE001 - a session never stops for cost
         print(f"[cost] {args.command} failed and was skipped: {error}")
