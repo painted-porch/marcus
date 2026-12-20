@@ -393,3 +393,74 @@ class TestWhereTheToolIsOffered:
             await handlers.handle_tool_call("report_cost", arguments, state)
 
         assert impl.await_args.kwargs == {**arguments, "state": state}
+
+
+class TestCacheLifetimeAndSessionTotals:
+    """A record can say how much of its cache was one-hour, and that it sums calls.
+
+    Kernel contract 2.6.0 (#1131): ``cache_creation_1h_tokens`` is the part of
+    ``cache_creation_tokens`` written to the one-hour cache, priced at twice
+    the input price; ``aggregate`` marks a record that sums several model
+    requests, such as a launcher's per-session totals.
+    """
+
+    def _stored(self, store: CostStore) -> Dict[str, Any]:
+        """Read the one stored row's new fields."""
+        row = store.conn.execute(
+            "SELECT cache_creation_tokens, cache_creation_1h_tokens, aggregate"
+            " FROM token_events"
+        ).fetchone()
+        return {"writes": row[0], "one_hour": row[1], "aggregate": row[2]}
+
+    @pytest.mark.asyncio
+    async def test_the_one_hour_writes_and_the_total_flag_are_stored(
+        self, state: SimpleNamespace, store: CostStore
+    ) -> None:
+        """Both new fields reach the ledger as sent."""
+        record = dict(
+            _call(),
+            cache_creation_tokens=500,
+            cache_creation_1h_tokens=300,
+            aggregate=True,
+        )
+        await report_cost("worker-2", [record], state=state)
+
+        assert self._stored(store) == {"writes": 500, "one_hour": 300, "aggregate": 1}
+
+    @pytest.mark.asyncio
+    async def test_a_record_without_them_is_one_call_with_no_one_hour_writes(
+        self, state: SimpleNamespace, store: CostStore
+    ) -> None:
+        """Both fields are optional; leaving them out changes nothing."""
+        await report_cost(
+            "worker-2", [dict(_call(), cache_creation_tokens=500)], state=state
+        )
+
+        assert self._stored(store) == {"writes": 500, "one_hour": 0, "aggregate": 0}
+
+    @pytest.mark.parametrize(
+        "fields,named",
+        [
+            (
+                {"cache_creation_tokens": 100, "cache_creation_1h_tokens": 101},
+                "cache_creation_1h_tokens",
+            ),
+            ({"cache_creation_1h_tokens": -1}, "cache_creation_1h_tokens"),
+            ({"aggregate": "yes"}, "aggregate"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_an_impossible_value_is_refused_and_named(
+        self,
+        state: SimpleNamespace,
+        store: CostStore,
+        fields: Dict[str, Any],
+        named: str,
+    ) -> None:
+        """More one-hour writes than writes, a negative count, or a non-boolean flag."""
+        reply = await report_cost("worker-2", [dict(_call(), **fields)], state=state)
+
+        assert (
+            store.conn.execute("SELECT COUNT(*) FROM token_events").fetchone()[0],
+            named in str(reply),
+        ) == (0, True)

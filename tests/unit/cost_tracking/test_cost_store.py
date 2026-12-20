@@ -8,20 +8,22 @@ v_event_cost view's price-versioning behavior.
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Dict
 
 import pytest
 
-pytestmark = pytest.mark.unit
-
 from src.cost_tracking.cost_store import (
+    DEFAULT_SEED,
     CostStore,
     ModelPrice,
     Run,
     TokenEvent,
     _b,
 )
+
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
@@ -1160,7 +1162,7 @@ class TestRecordPrice:
         assert row[0] == 1
 
     def test_versioned_prices_coexist(self, store: CostStore) -> None:
-        """Two prices for the same (model, provider) at different effective_from coexist."""
+        """Two prices for one (model, provider) at different effective_from coexist."""
         for ef in (
             datetime(2025, 1, 1, tzinfo=timezone.utc),
             datetime(2026, 1, 1, tzinfo=timezone.utc),
@@ -1315,7 +1317,7 @@ class TestCodexP2TimestampFormat:
     def test_event_with_default_timestamp_joins_iso_priced_row(
         self, store: CostStore
     ) -> None:
-        """Insert price first, then event without a timestamp; v_event_cost row exists."""
+        """Price first, then an event with no timestamp: its v_event_cost row exists."""
         store.record_price(
             ModelPrice(
                 model="m",
@@ -1885,3 +1887,206 @@ class TestCloseCurrentRunForProject:
         )
         end = datetime(2026, 5, 13, 12, tzinfo=timezone.utc)
         assert store.close_current_run_for_project(dashed, ended_at=end) == "r_canon"
+
+
+class TestCurrentModelsArePriced:
+    """The price list covers the models Marcus's agents run on (#1131).
+
+    Before this, a worker's calls on ``claude-fable-5-2`` or
+    ``claude-haiku-5-5`` were recorded at $0.00, so a spend stop line could
+    never be reached by them. Prices are per million tokens, from
+    https://platform.claude.com/docs/en/about-claude/pricing (2026-12-20):
+    input, output, 5-minute cache write, cache read.
+    """
+
+    @pytest.mark.parametrize(
+        "model,prices",
+        [
+            ("claude-fable-5-2", (8.0, 40.0, 10.0, 0.20)),
+            ("claude-opus-5-5", (4.0, 20.0, 5.0, 0.20)),
+            ("claude-sonnet-5-5", (2.0, 10.0, 2.50, 0.10)),
+            ("claude-haiku-5-5", (0.10, 0.50, 0.125, 0.01)),
+        ],
+    )
+    def test_the_default_list_holds_the_official_price(
+        self, model: str, prices: tuple
+    ) -> None:
+        """Each current model has its published input, output and cache prices."""
+        row = next(p for p in DEFAULT_SEED if p.model == model)
+        assert (
+            row.input_per_million,
+            row.output_per_million,
+            row.cache_creation_per_million,
+            row.cache_read_per_million,
+        ) == pytest.approx(prices)
+
+    def test_a_fable_call_is_priced_in_the_cost_view(self, store: CostStore) -> None:
+        """A seeded ledger prices a Fable 5.2 call instead of dropping it."""
+        store.load_seed_prices()
+        store.record_event(
+            TokenEvent(
+                run_id="exp_1",
+                project_id="proj_1",
+                agent_id="worker",
+                agent_role="worker",
+                operation="session",
+                provider="anthropic",
+                model="claude-fable-5-2",
+                input_tokens=1_000_000,
+                cache_creation_tokens=0,
+                cache_read_tokens=1_000_000,
+                output_tokens=100_000,
+            )
+        )
+        cost = store.conn.execute("SELECT cost_usd FROM v_event_cost").fetchone()[0]
+        # 1M input * $8 + 1M cache read * $0.20 + 100K output * $40 = $12.20
+        assert cost == pytest.approx(12.20, rel=1e-9)
+
+
+def _priced(store: CostStore, **tokens: Any) -> float:
+    """Record one event with the given fields and return its computed cost."""
+    store.load_seed_prices()
+    fields: Dict[str, Any] = {
+        "run_id": "exp_1",
+        "project_id": "proj_1",
+        "agent_id": "worker",
+        "agent_role": "worker",
+        "operation": "call",
+        "provider": "anthropic",
+    }
+    fields.update(tokens)
+    store.record_event(TokenEvent(**fields))
+    row = store.conn.execute("SELECT cost_usd FROM v_event_cost").fetchone()
+    return float(row[0])
+
+
+class TestOneHourCacheWrites:
+    """A one-hour cache write is priced at twice the input price (#1131).
+
+    Claude Code writes its cache with the one-hour lifetime. The ledger
+    priced every write at the five-minute rate (1.25x input), so a Fable 5.2
+    session Claude Code put at $15.40 came out at $13.60.
+    """
+
+    def test_one_hour_writes_cost_twice_the_input_price(self, store: CostStore) -> None:
+        """1M one-hour write tokens on Haiku 4.5 ($1 input) cost $2."""
+        cost = _priced(
+            store,
+            model="claude-haiku-4-5",
+            cache_creation_tokens=1_000_000,
+            cache_creation_1h_tokens=1_000_000,
+        )
+        assert cost == pytest.approx(2.0, rel=1e-9)
+
+    def test_a_mix_of_lifetimes_is_priced_by_each(self, store: CostStore) -> None:
+        """600K five-minute ($10) and 400K one-hour ($16) Fable 5.2 writes: $12.40."""
+        cost = _priced(
+            store,
+            model="claude-fable-5-2",
+            cache_creation_tokens=1_000_000,
+            cache_creation_1h_tokens=400_000,
+        )
+        assert cost == pytest.approx(12.40, rel=1e-9)
+
+    def test_the_lost_session_matches_claude_codes_own_figure(
+        self, store: CostStore
+    ) -> None:
+        """The 0.4.3 baseline's lost chore-1, which Claude Code put at $15.40."""
+        cost = _priced(
+            store,
+            model="claude-fable-5-2",
+            input_tokens=114,
+            cache_creation_tokens=299_610,
+            cache_creation_1h_tokens=299_610,
+            cache_read_tokens=11_696_565,
+            output_tokens=206_589,
+            aggregate=True,
+        )
+        assert cost == pytest.approx(15.397545, rel=1e-9)
+
+
+class TestHaikuLongPrompts:
+    """Claude Haiku 5.5 costs more for a prompt over 100,000 tokens (#1131)."""
+
+    def test_one_call_over_the_threshold_pays_the_higher_prices(
+        self, store: CostStore
+    ) -> None:
+        """150K input + 10K output on one call: 150K x $0.50 + 10K x $2.50 = $0.10."""
+        cost = _priced(
+            store, model="claude-haiku-5-5", input_tokens=150_000, output_tokens=10_000
+        )
+        assert cost == pytest.approx(0.10, rel=1e-9)
+
+    def test_cache_reads_count_toward_the_prompt_length(self, store: CostStore) -> None:
+        """50K input + 60K cache read is a 110K prompt: $0.025 + $0.003 = $0.028."""
+        cost = _priced(
+            store,
+            model="claude-haiku-5-5",
+            input_tokens=50_000,
+            cache_read_tokens=60_000,
+        )
+        assert cost == pytest.approx(0.028, rel=1e-9)
+
+    def test_exactly_the_threshold_pays_the_lower_prices(
+        self, store: CostStore
+    ) -> None:
+        """A 100,000-token prompt is not over 100,000: 100K x $0.10 = $0.01."""
+        cost = _priced(store, model="claude-haiku-5-5", input_tokens=100_000)
+        assert cost == pytest.approx(0.01, rel=1e-9)
+
+    def test_a_session_total_keeps_the_lower_prices(self, store: CostStore) -> None:
+        """A row summing many calls cannot be tiered: 150K x $0.10 = $0.015."""
+        cost = _priced(
+            store, model="claude-haiku-5-5", input_tokens=150_000, aggregate=True
+        )
+        assert cost == pytest.approx(0.015, rel=1e-9)
+
+
+class TestAnExistingLedgerIsUpgraded:
+    """A ledger written by an earlier Marcus gains the new columns and prices."""
+
+    def _old_ledger(self, path: Path) -> None:
+        """Write a ledger with the schema as it was before #1131."""
+        old = Path(__file__).parent / "fixtures" / "cost_schema_before_1131.sql"
+        conn = sqlite3.connect(str(path))
+        conn.executescript(old.read_text())
+        conn.commit()
+        conn.close()
+
+    def test_old_ledger_prices_one_hour_writes_after_opening(
+        self, tmp_path: Path
+    ) -> None:
+        """Opening an old ledger adds the columns and the new pricing."""
+        db = tmp_path / "costs.db"
+        self._old_ledger(db)
+        store = CostStore(db_path=db)
+        cost = _priced(
+            store,
+            model="claude-haiku-4-5",
+            cache_creation_tokens=1_000_000,
+            cache_creation_1h_tokens=1_000_000,
+        )
+        assert cost == pytest.approx(2.0, rel=1e-9)
+
+    def test_seeding_fills_the_long_prompt_prices_of_an_existing_row(
+        self, store: CostStore
+    ) -> None:
+        """A Haiku 5.5 row stored without its higher prices gets them."""
+        store.record_price(
+            ModelPrice(
+                "claude-haiku-5-5",
+                "anthropic",
+                next(
+                    p for p in DEFAULT_SEED if p.model == "claude-haiku-5-5"
+                ).effective_from,
+                0.10,
+                0.50,
+                0.125,
+                0.01,
+                "default",
+            )
+        )
+        cost = _priced(
+            store, model="claude-haiku-5-5", input_tokens=150_000, output_tokens=10_000
+        )
+        assert cost == pytest.approx(0.10, rel=1e-9)

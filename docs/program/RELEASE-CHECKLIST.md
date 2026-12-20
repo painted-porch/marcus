@@ -62,6 +62,10 @@ Record each result, with its exact output, under `~/marcus-experiments/release-<
    The spec, the judging steps and the baseline result are in `~/marcus-experiments/release-942/baseline/` (recorded for the first release, #942).
    It is judged by running the app against the spec, not by the share of cards closed.
    This is a paid run: it needs its own `APPROVED by Larry <date>` line on the Program board before it starts.
+   The run has a stop line, a dollar amount at which it is stopped, named in the approval.
+   The stop line counts only spend billed to an API key: Marcus's own model calls, made with `CLAUDE_API_KEY`.
+   The worker sessions run on the Claude subscription, with every provider key removed from their environment, so their calls are recorded in the cost ledger, with their tokens and Claude Code's own dollar figure, but do not count toward the stop line (Lawrence Gray, 2026-12-20: "it only means spend on api key because the claude subscription doesn't really cost anything but we still need to record its token/cost").
+   The watch that enforces it reads the run's cost ledger directly and adds up only the rows Marcus wrote itself (`reported_by` empty), and it stops the run if that total cannot be read five times in a row (#1131).
 5. **The CHANGELOG entry names the contract version.**
    Every MAJOR contract change since the last release lists every consumer that had to change, and how.
 
