@@ -42,7 +42,7 @@ def canonical_project_id(project_id: Optional[str]) -> Optional[str]:
     stores them in dashless hex form (``uuid.uuid4().hex``). Both can
     end up in ``data/marcus_state/projects.json`` depending on the
     code path that created the project, and downstream callers
-    (PlannerContext, WorkerJSONLIngester) may receive either form.
+    (``PlannerContext``, ``ingest_usage_records``) may receive either form.
 
     For ``token_events.project_id`` we pick **dashless** as the
     canonical form. Rationale: it matches the bulk of existing rows

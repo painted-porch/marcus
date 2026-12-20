@@ -2,11 +2,12 @@
 
 K8's third consequence names the problem directly: per-task agent cost
 must arrive through an ingestion API, not by parsing one vendor's
-session transcripts. ``WorkerJSONLIngester`` (Claude-Code-specific) was
+session transcripts. A reader of Claude Code's session logs was once
 the only path cost could reach :class:`~src.cost_tracking.cost_store.CostStore`
 through; this module is the vendor-neutral API any runtime posts the
-same unit to instead, with ``WorkerJSONLIngester`` becoming one adapter
-that posts through it rather than writing ``token_events`` directly.
+same unit to instead. That reader became one caller of this API and
+then left the kernel for the software-building extension (issue #958),
+so nothing in the kernel reads a vendor's log.
 
 The record shape is the one agreed on issue #742 with the Minecraft
 harness -- the first non-Claude-Code consumer, whose agents are Node
@@ -118,13 +119,12 @@ class UsageRecord:
         High-level operation name for this call. Defaults to
         ``"model_call"``, the generic label for a caller with no
         finer-grained concept; a caller that already has one (the
-        planner's own ``parse_prd``/``decompose_prd`` names, or
-        ``WorkerJSONLIngester``'s existing ``"turn"``) passes it
-        through unchanged.
+        planner's own ``parse_prd``/``decompose_prd`` names, or a
+        transcript reader's ``"turn"``) passes it through unchanged.
     tool_intent, turn_index, session_id, parent_agent_id, subtask_id : optional
         Pass-through fields for a caller that already tracks these
-        (``WorkerJSONLIngester`` does, from Claude Code's own session
-        shape); ``None`` for a caller with no such concept.
+        (a reader of Claude Code's session logs does, from that log's
+        own shape); ``None`` for a caller with no such concept.
     """
 
     run_id: str
@@ -269,9 +269,8 @@ def ingest_usage_records(
         Not carried per-record: a caller already knows which project
         its own run is registered under. Normalized to the canonical
         dashless form (:func:`canonical_project_id`) before storage,
-        the same normalization ``PlannerContext`` and
-        ``WorkerJSONLIngester`` already apply -- a caller-supplied
-        dashed ``ProjectRegistry`` id would otherwise split this
+        the same normalization ``PlannerContext`` already applies --
+        a caller-supplied dashed ``ProjectRegistry`` id would otherwise split this
         project's ledger into two halves ``CostAggregator`` never
         joins back together.
     records : Sequence[UsageRecord]

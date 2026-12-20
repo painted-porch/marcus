@@ -1,7 +1,8 @@
 """Ingest non-git worker usage into the cost store (issue #737, step 8).
 
-The existing worker ingester (``worker_ingester.py``) attributes
-Claude-session costs through the ``worktrees/<agent_id>`` path shape.
+The reader of Claude Code's session logs (in this package until issue
+#958, now in the software-building extension) attributed Claude-session
+costs through the ``worktrees/<agent_id>`` path shape.
 Pull-loop workers (the Tow finder) have no worktree and no Claude
 session; they write one JSONL row per engine call with the fields the
 record needs: ``agent_id``, ``task_id``, ``case_id``, token counts,

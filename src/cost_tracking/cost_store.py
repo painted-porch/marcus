@@ -116,12 +116,15 @@ CREATE TABLE IF NOT EXISTS token_events (
   task_id               TEXT,
   subtask_id            TEXT,
   operation             TEXT NOT NULL,
-  -- ``tool_intent`` (Marcus #527 Phase 2): which Claude Code tool the
-  -- agent invoked on this turn. Populated by ``worker_intent.py`` from
-  -- the JSONL ``message.content`` tool_use blocks. NULL on planner
-  -- rows and on legacy worker rows from before the parser landed.
-  -- Values: worker_marcus_call / worker_mcp_call / worker_edit /
-  -- worker_bash / worker_search / worker_read / worker_text / unknown.
+  -- ``tool_intent`` (Marcus #527 Phase 2): what kind of work the agent
+  -- did on this call. The kernel does not work it out. A caller of
+  -- ``ingest_usage_records`` may pass it (``UsageRecord.tool_intent``);
+  -- the one caller that did, the reader of Claude Code's session logs,
+  -- moved to the software-building extension in issue #958, and no
+  -- kernel tool takes it, so it is NULL on every row written since
+  -- and on planner rows. The values that reader wrote:
+  -- worker_marcus_call / worker_mcp_call / worker_edit / worker_bash /
+  -- worker_search / worker_read / worker_text / unknown.
   tool_intent           TEXT,
   provider              TEXT NOT NULL,
   model                 TEXT NOT NULL,
@@ -197,13 +200,13 @@ CREATE INDEX IF NOT EXISTS idx_te_task      ON token_events(task_id);
 CREATE INDEX IF NOT EXISTS idx_te_op_model  ON token_events(operation, model);
 CREATE INDEX IF NOT EXISTS idx_te_intent    ON token_events(tool_intent);
 CREATE INDEX IF NOT EXISTS idx_te_timestamp ON token_events(timestamp);
--- Partial unique index for dedup. Worker JSONL ingestion may sweep the
--- same session files repeatedly (e.g. Cato's 30s dashboard poll re-runs
--- run_ingest with a fresh ingester whose in-memory ``_seen_uuids`` set
--- is empty). Without DB-level dedup, every poll re-inserts every event
--- and token counts double silently. ``request_id`` is Claude Code's
--- per-call ID — unique per real LLM call. Partial WHERE clause keeps
--- the NULL case (older rows, non-Claude providers) unconstrained.
+-- Partial unique index for dedup. A reporter may send the same call
+-- more than once: a report is retried, a batch is replayed after a
+-- crash, a log is read again. Without DB-level dedup every repeat
+-- inserts the call again and token counts double silently.
+-- ``request_id`` is the reporter's id for one real model call (the
+-- vendor's own request id, or a hash of the reporter's ``seq``).
+-- Partial WHERE clause keeps the NULL case (older rows) unconstrained.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_te_request_id
     ON token_events(request_id) WHERE request_id IS NOT NULL;
 
@@ -212,8 +215,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_te_request_id
 -- attributed to those projects stay. To keep the dashboard from
 -- showing opaque hex IDs after a project is deleted, Marcus snapshots
 -- the human-readable name into this table whenever a PlannerContext
--- is pushed (or a worker JSONL is ingested with a known name). Cato
--- reads from here first, then falls back to projects.json.
+-- is pushed or a project is created. Cato reads from here first, then
+-- falls back to projects.json.
 CREATE TABLE IF NOT EXISTS project_names (
   project_id    TEXT PRIMARY KEY,
   name          TEXT NOT NULL,
@@ -693,8 +696,8 @@ class CostStore:
 
     Notes
     -----
-    The connection is opened with ``check_same_thread=False`` so background
-    ingesters can write from a different thread than queries. Callers are
+    The connection is opened with ``check_same_thread=False`` so a
+    background writer can write from a different thread than queries. Callers are
     responsible for serializing writes if multi-threaded access is needed;
     SQLite's WAL mode gives concurrent readers + one writer for free.
     """
@@ -707,9 +710,9 @@ class CostStore:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         # Wait up to 5s for the lock on startup DDL / contended writes
-        # before raising OperationalError. Cato polls run_ingest every
-        # 30s; bare 0ms timeout caused Marcus startup to die immediately
-        # when Cato held the WAL.
+        # before raising OperationalError. A second process may hold the
+        # write lock (Cato, the dashboard, opens this file too); a bare
+        # 0ms timeout made Marcus startup die immediately when it did.
         self.conn.execute("PRAGMA busy_timeout=5000")
         self._init_schema()
 
@@ -1111,56 +1114,6 @@ class CostStore:
         if event_id is None:  # pragma: no cover - sqlite3 always returns rowid
             raise RuntimeError("sqlite3 did not return lastrowid")
         return event_id, True
-
-    def update_attribution(
-        self,
-        request_id: str,
-        *,
-        task_id: Optional[str] = None,
-        tool_intent: Optional[str] = None,
-    ) -> int:
-        """Backfill ``task_id`` and/or ``tool_intent`` on an existing row.
-
-        Used by the worker JSONL backfill path (Marcus #527 Phase 1.5
-        + 2): historical rows were written before the ingester knew
-        how to populate these fields. A re-walk of the JSONL files
-        runs the parser and calls this helper to fill in the gaps.
-
-        Idempotent and side-effect-light: only updates columns whose
-        current value is NULL, so re-running on already-backfilled
-        rows is a no-op. Returns the number of rows updated (0 or 1)
-        so callers can report progress.
-
-        Parameters
-        ----------
-        request_id : str
-            The Claude Code per-call ID used as the upsert key.
-        task_id : str, optional
-            New ``task_id``. Only written if the row's current
-            ``task_id`` is NULL.
-        tool_intent : str, optional
-            New ``tool_intent``. Only written if the row's current
-            ``tool_intent`` is NULL.
-
-        Returns
-        -------
-        int
-            ``cur.rowcount`` from the UPDATE — 0 if no row matched
-            the ``request_id``, 1 if a row was updated. Note: SQLite
-            still reports 1 when the WHERE clause matched but the
-            COALESCE guards left every column unchanged.
-        """
-        cur = self.conn.execute(
-            """
-            UPDATE token_events
-               SET task_id     = COALESCE(task_id, ?),
-                   tool_intent = COALESCE(tool_intent, ?)
-             WHERE request_id = ?
-            """,
-            (task_id, tool_intent, request_id),
-        )
-        self.conn.commit()
-        return cur.rowcount
 
     def record_run(self, run: Run) -> None:
         """Upsert one ``runs`` row keyed by ``run_id``.
@@ -1703,8 +1656,8 @@ class CostStore:
         """Snapshot a project's human-readable name into cost storage.
 
         Called whenever Marcus knows both the project_id and its name —
-        most importantly at PlannerContext push and at WorkerJSONLIngester
-        binding resolution. Idempotent: same (project_id, name) is a no-op
+        most importantly at PlannerContext push and at project creation.
+        Idempotent: same (project_id, name) is a no-op
         after the first call; a name change updates in place and bumps
         ``last_seen``.
 

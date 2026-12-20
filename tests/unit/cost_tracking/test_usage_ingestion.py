@@ -306,10 +306,9 @@ class TestApiFieldRoundTrips:
 
 class TestProjectIdIsCanonicalized:
     """Codex review (round 1 on #867): a dashed ProjectRegistry id
-    must be normalized the same way PlannerContext and
-    WorkerJSONLIngester already do, or this API's rows silently
-    split off into their own, invisible half of the project's
-    ledger."""
+    must be normalized the same way PlannerContext already does,
+    or this API's rows silently split off into their own, invisible
+    half of the project's ledger."""
 
     def test_dashed_project_id_is_stored_canonical(self, tmp_path: Path) -> None:
         store = CostStore(db_path=tmp_path / "costs.db")

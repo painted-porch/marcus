@@ -240,7 +240,7 @@ class TestCanonicalProjectId:
 
     Marcus has two project-id generators: ProjectRegistry uses dashed
     UUIDs, SQLiteKanban auto-discovery uses dashless hex. Both flow
-    into PlannerContext / WorkerJSONLIngester. The normalizer picks
+    into PlannerContext / ingest_usage_records. The normalizer picks
     one canonical form so every token_events row matches.
     """
 

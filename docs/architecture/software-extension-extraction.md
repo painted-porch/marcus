@@ -396,6 +396,13 @@ Two pieces are specific to this gate, and they are why its estimate did not fall
 That was the single biggest piece of this concern's original estimate (building the transport, 2-3 days of the original 5-8).
 What remains, below, is the rest.
 
+**Status update, 2026-12-19: the two vendor-coupled modules have left the kernel** (step 25, #958).
+`worker_ingester.py` and `worker_intent.py` are deleted here, with `CostStore.update_attribution`, whose only caller was the reader.
+They live in `painted-porch/marcus-software` as `marcus_software/transcript_reader.py` and `marcus_software/worker_intent.py`; there the reader hands back call records and writes nothing, and nothing calls it yet.
+Four steps had to come first (24.5 to 24.8: #1116, #1119, #1120, #1123), because Cato, the dashboard, was the reader's one real caller and the only way a Claude Code session's cost reached the ledger.
+That cost now arrives through the contract tool `report_cost`, sent by the software launcher after each session.
+The file list, the table rows and the line numbers below describe the package as it stood before the move.
+
 ### The K8-consequence-3 verdict
 
 **Kernel, already neutral — nothing to move:**
@@ -569,6 +576,7 @@ The decision of 2026-11-13 shrank this list, because two of the items on it were
   The smoke-gate block has a cheaper exit than the other two: once the smoke verdict lives on a `verify` card, the duty belongs on that card's own description, which the decomposer writes.
 - **K8 consequence 3 (cost ingestion API):** the entire §4 vendor-coupled half (`worker_ingester.py`, `worker_intent.py`).
   The transport itself shipped in PR #867.
+  Both modules left the kernel on 2026-12-19 (step 25, #958).
 
 Neither remaining consequence blocks the other concerns from moving.
 **On additivity (Codex review on PR #866, still correct):** K8's three-consequence total of 6-8 engineer-days is not fully additive to this document's total.
@@ -630,7 +638,7 @@ Package by package:
 | `src/cli/` | Kernel and dead | `approvals.py` is the human approval CLI (a kernel client); `analyze_task_redundancy.py` is referenced nowhere. |
 | `src/config/` | Mostly kernel | `decomposer_config.py`, `outcome_coverage_config.py` and `hybrid_inference_config.py` are decomposer settings; `marcus_config.py` is mixed only through its `HybridInferenceSettings` section. |
 | `src/core/` | Mostly kernel; 5 software, 5 mixed, 5 dead | `phase_dependency_enforcer.py`, `task_classification.py`, `task_graph_validator.py`, `code_analyzer.py` and `ai_powered_task_assignment.py` are software; `context.py` and `assignment_lease.py` are mixed (below). |
-| `src/cost_tracking/` | Kernel, with two software modules | Classified in §4: the transport is kernel, `worker_ingester.py` and `worker_intent.py` move with step 1.1 (#958). |
+| `src/cost_tracking/` | Kernel, with two software modules | Classified in §4: the transport is kernel, `worker_ingester.py` and `worker_intent.py` move with step 1.1 (#958). Moved on 2026-12-19; the package holds no software module now. |
 | `src/detection/` | Software building | Picks a "mode" from PRD keywords and scores design/development/testing phases; its result is only logged as a warning (`nlp_tools.py:416-417`). |
 | `src/enhancements/` | Dead | `configurable_pm_agent.py` imports `src.legacy.marcus_mvp`, which does not exist, so it cannot even be imported. |
 | `src/integrations/` | Kernel and software, two mixed | Providers, the factory, `kanban_interface` and `seeded_tasks` are kernel; ten decomposer and verification helpers are software; `nlp_tools.py` and `ai_analysis_engine.py` are mixed; `providers/planka_kanban.py` is a superseded adapter that one diagnostic script still builds. |

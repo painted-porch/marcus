@@ -65,10 +65,10 @@ class Harness(Protocol):
         pre-flight.
     provider : str
         Cost-tracking provider label (``"anthropic"`` / ``"openai"``).
-        Reserved for the cost ingester work tracked in issue #582 —
-        ``src/cost_tracking/worker_ingester.py`` writes
-        ``provider="anthropic"`` today; once #582 lands the codex
-        ingester will read this field rather than hardcoding a
+        Reserved for the cost work tracked in issue #582 —
+        ``session_cost.py`` writes ``provider="anthropic"`` for a
+        Claude Code session today; a harness that reports another
+        vendor's usage will read this field rather than hardcoding a
         provider string per code path.
     needs_trust_dialog_poll : bool
         ``True`` when the harness raises an interactive trust dialog
