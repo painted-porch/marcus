@@ -48,7 +48,7 @@ HARNESSES
 """
 
 from pathlib import Path
-from typing import Dict, List, Protocol, Tuple, runtime_checkable
+from typing import Dict, List, Optional, Protocol, Tuple, runtime_checkable
 
 
 @runtime_checkable
@@ -84,6 +84,11 @@ class Harness(Protocol):
         For codex, both ``CLAUDE.md`` and ``AGENTS.md`` are written —
         the latter is the codex-specific convention
         (https://developers.openai.com/codex/guides/agents-md).
+    reports_usage : bool
+        ``True`` when a single-shot invocation can print a result object
+        that carries the session's token totals, which the session script
+        hands to Marcus's cost ledger (issue #1120).  Claude only: what
+        Codex and Gemini print when a session ends has not been checked.
     """
 
     name: str
@@ -92,6 +97,7 @@ class Harness(Protocol):
     needs_trust_dialog_poll: bool
     needs_pretrust_directory: bool
     workflow_files: Tuple[str, ...]
+    reports_usage: bool
 
     def build_agent_command(
         self,
@@ -100,6 +106,7 @@ class Harness(Protocol):
         *,
         model_flag: str,
         print_mode: bool = False,
+        result_file: Optional[str] = None,
     ) -> str:
         """Return the per-pane shell command line that launches the agent."""
         ...
@@ -129,6 +136,7 @@ class ClaudeHarness:
     needs_trust_dialog_poll: bool = True
     needs_pretrust_directory: bool = True
     workflow_files: Tuple[str, ...] = ("CLAUDE.md", "AGENTS.md")
+    reports_usage: bool = True
 
     def build_agent_command(
         self,
@@ -137,6 +145,7 @@ class ClaudeHarness:
         *,
         model_flag: str,
         print_mode: bool = False,
+        result_file: Optional[str] = None,
     ) -> str:
         """Render the ``claude`` invocation for one pane.
 
@@ -154,6 +163,15 @@ class ClaudeHarness:
         print_mode : bool, optional
             When ``True``, append ``--print`` so claude exits with
             stdout flushed.  Used by the project-creator pane.
+        result_file : Optional[str]
+            A shell word naming the file the chore's result goes to, for
+            example ``"$CHORE_RESULT"``.  With ``print_mode``, claude is
+            asked for its result as JSON (``--output-format json``, the
+            documented result object with the session's token totals)
+            and standard output is redirected there, so the session
+            script can report what the session spent (issue #1120).
+            Ignored without ``print_mode``: only a single-shot
+            invocation has a result to print.
 
         Returns
         -------
@@ -182,11 +200,15 @@ class ClaudeHarness:
             r"{\"type\":\"http\",\"url\":\"$MARCUS_MCP_URL\","
             r'\"alwaysLoad\":true}}}"'
         )
+        output = ""
+        if print_mode and result_file:
+            print_flag += "--output-format json "
+            output = f" > {result_file}"
         return (
             f"claude --add-dir {workdir} \\\n"
             f"  --strict-mcp-config --mcp-config {marcus_only_mcp} \\\n"
             f"  {model_flag}--dangerously-skip-permissions "
-            f"{print_flag}< {prompt_file}"
+            f"{print_flag}< {prompt_file}{output}"
         )
 
     def build_mcp_register_snippet(self) -> str:
@@ -229,6 +251,7 @@ class CodexHarness:
     needs_trust_dialog_poll: bool = False
     needs_pretrust_directory: bool = False
     workflow_files: Tuple[str, ...] = ("CLAUDE.md", "AGENTS.md")
+    reports_usage: bool = False
 
     def build_agent_command(
         self,
@@ -237,6 +260,7 @@ class CodexHarness:
         *,
         model_flag: str,
         print_mode: bool = False,
+        result_file: Optional[str] = None,
     ) -> str:
         """Render the ``codex exec`` invocation for one pane.
 
@@ -345,6 +369,7 @@ class GeminiHarness:
     # codex).  All three are written into the implementation dir;
     # harmless when not the active harness.
     workflow_files: Tuple[str, ...] = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+    reports_usage: bool = False
 
     def build_agent_command(
         self,
@@ -353,6 +378,7 @@ class GeminiHarness:
         *,
         model_flag: str,
         print_mode: bool = False,
+        result_file: Optional[str] = None,
     ) -> str:
         """Render the ``gemini`` invocation for one pane.
 

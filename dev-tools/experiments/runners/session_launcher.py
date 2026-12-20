@@ -34,8 +34,10 @@ contract and the small loop around it.
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -190,6 +192,27 @@ def render_session_prompt(
     )
 
 
+def session_cost_command() -> str:
+    """Return the shell command that runs :mod:`runners.session_cost`.
+
+    The session script runs in a worker's pane, where neither this
+    interpreter nor the ``runners`` package is on any path. The command
+    names both: the interpreter running the launcher, and the directory
+    that holds ``runners``.
+
+    Returns
+    -------
+    str
+        A shell command to which ``snapshot`` or ``report`` and their
+        arguments are appended.
+    """
+    runners_parent = Path(__file__).resolve().parent.parent
+    return (
+        f"PYTHONPATH={shlex.quote(str(runners_parent))} "
+        f"{shlex.quote(sys.executable)} -m runners.session_cost"
+    )
+
+
 def build_session_script(
     *,
     agent: Dict[str, Any],
@@ -203,6 +226,9 @@ def build_session_script(
     max_chores: int = DEFAULT_MAX_CHORES,
     reap_grace_seconds: int = REAP_GRACE_SECONDS,
     chore_gap_seconds: int = CHORE_GAP_SECONDS,
+    cost_command: str = "",
+    cost_dir: Optional[Path] = None,
+    cost_provider: str = "anthropic",
 ) -> str:
     """Return the bash script that runs one session until it goes home.
 
@@ -263,6 +289,19 @@ def build_session_script(
         SIGKILL. Tests that run the real script pass 0 (#1020).
     chore_gap_seconds : int
         Seconds between one chore ending and the next starting.
+    cost_command : str
+        The shell command that runs :mod:`runners.session_cost`, for a
+        harness whose chore prints a result with the session's token
+        totals (issue #1120). The script calls it with ``snapshot`` before
+        each chore and ``report`` after it, and never lets either stop the
+        session. Empty for a harness that does not report usage; the script
+        then says so once and runs the loop as before.
+    cost_dir : Optional[Path]
+        Where each chore's result and the snapshot are kept. It must be
+        outside the worktree, so a result can never be committed into the
+        project being built. Required with ``cost_command``.
+    cost_provider : str
+        The vendor the harness calls, stamped on each reported call.
 
     Returns
     -------
@@ -272,8 +311,16 @@ def build_session_script(
     Raises
     ------
     ValueError
-        If either wait is negative.
+        If either wait is negative, or ``cost_command`` is given without
+        ``cost_dir``.
+
+    Notes
+    -----
+    With a cost step, ``chore_command`` must write the chore's result to
+    ``"$CHORE_RESULT"``, which the script sets before each chore.
     """
+    if cost_command and cost_dir is None:
+        raise ValueError("cost_dir is required with cost_command")
     for name, value in (
         ("reap_grace_seconds", reap_grace_seconds),
         ("chore_gap_seconds", chore_gap_seconds),
@@ -284,6 +331,31 @@ def build_session_script(
     chore_marker = workspace / CHORE_DONE_MARKER
     retry_marker = workspace / RETRY_MARKER
     sid = agent["id"]
+    if cost_command:
+        cost_args = (
+            f"--agent {sid} --project-info {project_info_file}"
+            f' --url "$MARCUS_MCP_URL" --state "{cost_dir}/before.json"'
+        )
+        cost_setup = f'mkdir -p "{cost_dir}"'
+        # Before the chore: which of this agent's cards are already done, so
+        # the card this chore works can be told from the ones before it.
+        cost_before = (
+            f'    CHORE_RESULT="{cost_dir}/chore-$chore.json"\n'
+            f"    {cost_command} snapshot {cost_args} || true\n"
+        )
+        # After it: show what the agent said and hand the session's totals
+        # to Marcus's cost ledger. A failure here never stops the session.
+        cost_after = (
+            f"    {cost_command} report {cost_args}"
+            f' --result "$CHORE_RESULT" --provider {cost_provider} || true\n'
+        )
+    else:
+        cost_setup = (
+            f'echo "[session {sid}] this harness does not report usage;'
+            ' nothing is sent to the cost ledger"'
+        )
+        cost_before = ""
+        cost_after = ""
     return f"""#!/bin/bash
 [ -f ~/.zshrc ] && source ~/.zshrc
 [ -f ~/.bashrc ] && source ~/.bashrc
@@ -392,6 +464,7 @@ echo "=========================================="
 cp {project_info_file} ./project_info.json
 MARCUS_MCP_URL="{marcus_mcp_url}"
 {register_snippet}
+{cost_setup}
 chore=0
 while true; do
     chore=$((chore + 1))
@@ -411,7 +484,7 @@ while true; do
         # main under a half-finished card is the agent's call, not ours.
         echo "[session {sid}] resuming the held task on {branch}"
     fi
-    # The harness runs as a background job we wait on: a kill of this
+{cost_before}    # The harness runs as a background job we wait on: a kill of this
     # session is handled at once (bash defers traps while a foreground
     # command runs), and with job control on the job is its own process
     # group, so the trap can stop the harness and its children before
@@ -422,7 +495,7 @@ while true; do
     rc=$?
     reap_chore
     echo "[session {sid}] chore $chore ended rc=$rc"
-    if [ -f {marker} ]; then
+{cost_after}    if [ -f {marker} ]; then
         echo "[session {sid}] board drained, going home"
         break
     fi
@@ -825,6 +898,11 @@ class SessionLauncher:
         )
         prompt_file = Path(self.config.prompts_dir) / f"{agent['id']}.txt"
         prompt_file.write_text(prompt)
+        # A harness whose chore prints the session's totals gets a result
+        # file and a cost step (issue #1120). The files live in the run's
+        # folder, not the worktree, so they can never be committed.
+        reports_usage = self.host.harness_impl.reports_usage is True
+        cost_dir = Path(self.config.experiment_dir) / "session-costs" / agent["id"]
         script = build_session_script(
             agent=agent,
             workspace=workspace,
@@ -834,9 +912,15 @@ class SessionLauncher:
             marcus_mcp_url=self.host.marcus_mcp_url,
             register_snippet=self.host.build_mcp_register_snippet(),
             chore_command=self.host.build_agent_command(
-                workspace, prompt_file, print_mode=True
+                workspace,
+                prompt_file,
+                print_mode=True,
+                result_file='"$CHORE_RESULT"' if reports_usage else None,
             ),
             max_chores=self.max_chores,
+            cost_command=session_cost_command() if reports_usage else "",
+            cost_dir=cost_dir if reports_usage else None,
+            cost_provider=str(self.host.harness_impl.provider),
         )
         script_file = Path(self.config.prompts_dir) / f"{agent['id']}.sh"
         script_file.write_text(script)

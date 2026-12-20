@@ -333,6 +333,104 @@ class TestSessionScript:
         )
 
 
+class TestSessionScriptReportsCost:
+    """The loop hands each chore's totals to the cost ledger (issue #1120)."""
+
+    COST = (
+        "PYTHONPATH=/x/dev-tools/experiments /usr/bin/python3 -m runners.session_cost"
+    )
+
+    def _script(self, tmp_path: Path, **overrides: Any) -> str:
+        agent = plan_sessions(_agents(1), 1)[0]
+        kwargs: Dict[str, Any] = dict(
+            agent=agent,
+            workspace=tmp_path / "worktrees" / "agent_unicorn_1",
+            branch="marcus/agent_unicorn_1",
+            repo=tmp_path / "implementation",
+            project_info_file=tmp_path / "project_info.json",
+            marcus_mcp_url="http://127.0.0.1:4298/mcp",
+            register_snippet="true",
+            chore_command='claude --print --output-format json < /p.txt > "$CHORE_RESULT"',
+            max_chores=7,
+            cost_command=self.COST,
+            cost_dir=tmp_path / "session-costs" / "agent_unicorn_1",
+            cost_provider="anthropic",
+        )
+        kwargs.update(overrides)
+        return build_session_script(**kwargs)
+
+    def test_each_chore_gets_its_own_result_file_outside_the_worktree(
+        self, tmp_path: Path
+    ) -> None:
+        """A result inside the worktree could be committed into the project."""
+        script = self._script(tmp_path)
+        cost_dir = tmp_path / "session-costs" / "agent_unicorn_1"
+
+        assert f'mkdir -p "{cost_dir}"' in script
+        assert f'CHORE_RESULT="{cost_dir}/chore-$chore.json"' in script
+        assert "worktrees" not in str(cost_dir)
+
+    def test_the_board_is_read_before_the_chore_and_the_totals_sent_after(
+        self, tmp_path: Path
+    ) -> None:
+        """snapshot, then the harness, then report."""
+        script = self._script(tmp_path)
+
+        snapshot = script.index(f"{self.COST} snapshot")
+        chore = script.index(
+            'claude --print --output-format json < /p.txt > "$CHORE_RESULT" &'
+        )
+        report = script.index(f"{self.COST} report")
+        assert snapshot < chore < script.index("reap_chore\n    echo") < report
+
+    def test_both_calls_name_the_agent_the_project_and_the_server(
+        self, tmp_path: Path
+    ) -> None:
+        """The reporter reads the project id from the run's project_info file."""
+        script = self._script(tmp_path)
+        state = tmp_path / "session-costs" / "agent_unicorn_1" / "before.json"
+        shared = (
+            f"--agent agent_unicorn_1 --project-info {tmp_path / 'project_info.json'}"
+            f' --url "$MARCUS_MCP_URL" --state "{state}"'
+        )
+
+        assert f"{self.COST} snapshot {shared}" in script
+        assert (
+            f'{self.COST} report {shared} --result "$CHORE_RESULT" --provider anthropic'
+            in script
+        )
+
+    def test_a_failing_cost_command_never_stops_the_session(
+        self, tmp_path: Path
+    ) -> None:
+        """Both calls are followed by || true."""
+        script = self._script(tmp_path)
+        lines = [line for line in script.splitlines() if self.COST in line]
+
+        assert len(lines) == 2
+        assert all(line.rstrip().endswith("|| true") for line in lines)
+
+    def test_without_a_cost_command_the_script_has_no_cost_step(
+        self, tmp_path: Path
+    ) -> None:
+        """A harness that does not report usage runs the loop as before."""
+        script = self._script(
+            tmp_path,
+            cost_command="",
+            cost_dir=None,
+            chore_command="codex exec < /p.txt",
+        )
+
+        assert "session_cost" not in script and "CHORE_RESULT" not in script
+        assert "does not report" in script
+        assert "codex exec < /p.txt &" in script
+
+    def test_a_cost_command_without_a_folder_is_an_error(self, tmp_path: Path) -> None:
+        """The result has to go somewhere outside the worktree."""
+        with pytest.raises(ValueError, match="cost_dir"):
+            self._script(tmp_path, cost_dir=None)
+
+
 def _config(tmp_path: Path, agents: int = 2) -> SimpleNamespace:
     experiment = tmp_path / "exp"
     (experiment / "implementation").mkdir(parents=True)
@@ -922,3 +1020,44 @@ class TestCollisionLine:
             tmp_path, {"total_tasks": 1, "completed": 1, "unfinished_tasks": []}
         )
         assert "[Collisions]" not in log
+
+
+class TestLauncherWiresCost:
+    """The launcher asks a reporting harness for results and passes them on."""
+
+    def _launch(self, tmp_path: Path, reports_usage: bool) -> Any:
+        launcher = SessionLauncher(
+            _config(tmp_path),
+            TEMPLATE.parent,
+            sessions=1,
+            host=_host(tmp_path),
+            mcp_factory=lambda timeout: _mcp({"success": True, "project_id": "p1"}),
+            sleep=lambda s: None,
+        )
+        launcher.host.harness_impl.reports_usage = reports_usage
+        launcher.host.harness_impl.provider = "anthropic"
+        launcher.launch_session(plan_sessions(_agents(1), 1)[0])
+        return launcher
+
+    def test_a_reporting_harness_gets_a_result_file_and_a_cost_step(
+        self, tmp_path: Path
+    ) -> None:
+        """The script's cost step runs the launcher's own interpreter."""
+        launcher = self._launch(tmp_path, reports_usage=True)
+
+        kwargs = launcher.host.build_agent_command.call_args.kwargs
+        assert kwargs["result_file"] == '"$CHORE_RESULT"'
+        script = (launcher.config.prompts_dir / "agent_unicorn_1.sh").read_text()
+        cost_dir = launcher.config.experiment_dir / "session-costs" / "agent_unicorn_1"
+        assert f'CHORE_RESULT="{cost_dir}/chore-$chore.json"' in script
+        assert "-m runners.session_cost report" in script
+        assert "--provider anthropic" in script
+
+    def test_a_harness_that_does_not_report_gets_neither(self, tmp_path: Path) -> None:
+        """Codex and Gemini sessions run exactly as before."""
+        launcher = self._launch(tmp_path, reports_usage=False)
+
+        kwargs = launcher.host.build_agent_command.call_args.kwargs
+        assert kwargs.get("result_file") is None
+        script = (launcher.config.prompts_dir / "agent_unicorn_1.sh").read_text()
+        assert "session_cost" not in script
