@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **The reader of Claude Code's session logs leaves the kernel** (#958, step 25 of the modularization program).
+  `src/cost_tracking/worker_ingester.py` (383 lines) and `src/cost_tracking/worker_intent.py` (254 lines) are deleted, with their two test files (866 lines).
+  They read the private log files Claude Code writes under `~/.claude/projects/` and matched Claude Code's own tool names, so they were software-building code inside the kernel, and the last kernel code that named one vendor's log format.
+  They now live in `painted-porch/marcus-software` as `marcus_software/transcript_reader.py` and `marcus_software/worker_intent.py`, where the reader hands back call records and writes nothing.
+  `CostStore.update_attribution` is deleted with them: the reader was its only caller.
+  Nothing else in the kernel, the toolkit or any extension imported either module, and no tool, argument or reply changes, so the kernel contract stays at 2.5.1.
+  Since #1120 a software-building session's spend reaches the ledger through `report_cost`, sent by the launcher, so no cost is lost by this.
+  **Upgrading: update Cato with Marcus.**
+  A Cato older than its commit `5464f19a` (painted-porch/cato#64) imports the deleted module each time its Cost tab loads, so against this kernel its `POST /api/cost/ingest` fails on every load.
+  A Cato at `5464f19a` or later does not call it.
+
 ## [0.4.3] - 2026-12-19
 
 Agents' reasons reach the board, and model calls without a card reach the cost ledger.
