@@ -2162,3 +2162,70 @@ class TestTheCostViewsAreReplacedSafely:
         }
         conn.close()
         assert "v_probe" in views
+
+
+class TestOldSessionTotalsAreMarkedAsTotals:
+    """A launcher's session totals written before #1131 are priced as totals.
+
+    Codex P2 on #1138: an upgraded ledger marked every old row as a single
+    request, so a Claude Code session whose Haiku 5.5 calls added up to more
+    than 100,000 tokens got the long-prompt prices ($0.10 for 200,000 input
+    tokens instead of $0.02), though no one request was that long.
+    """
+
+    _SESSION_ROW = (
+        "INSERT INTO token_events (run_id, project_id, agent_id, agent_role,"
+        " operation, provider, model, input_tokens, api, reported_by, timestamp)"
+        " VALUES ('r', 'p', 'w1', 'worker', 'session', 'anthropic',"
+        " 'claude-haiku-5-5', 200000, ?, 'harness', '2026-12-20T07:30:00+00:00')"
+    )
+
+    def _cost(self, db: Path, api: str) -> float:
+        """Open the ledger with the current code and read the row's cost."""
+        store = CostStore(db_path=db)
+        store.load_seed_prices()
+        row = store.conn.execute(
+            "SELECT cost_usd FROM v_event_cost WHERE api = ?", (api,)
+        ).fetchone()
+        store.conn.close()
+        return float(row[0])
+
+    def test_a_session_total_in_an_old_ledger_keeps_the_lower_prices(
+        self, tmp_path: Path
+    ) -> None:
+        """Written before #1131, priced after it: 200,000 x $0.10 = $0.02."""
+        db = tmp_path / "costs.db"
+        old = Path(__file__).parent / "fixtures" / "cost_schema_before_1131.sql"
+        conn = sqlite3.connect(str(db))
+        conn.executescript(old.read_text())
+        conn.execute(self._SESSION_ROW, ("claude-code-session",))
+        conn.commit()
+        conn.close()
+
+        assert self._cost(db, "claude-code-session") == pytest.approx(0.02)
+
+    def test_a_ledger_upgraded_before_this_fix_is_corrected(
+        self, tmp_path: Path
+    ) -> None:
+        """A ledger the first #1131 build already upgraded is marked too."""
+        db = tmp_path / "costs.db"
+        CostStore(db_path=db).conn.close()
+        conn = sqlite3.connect(str(db))
+        conn.execute(self._SESSION_ROW, ("claude-code-session",))
+        conn.execute("DELETE FROM ledger_meta WHERE key LIKE 'backfill%'")
+        conn.commit()
+        conn.close()
+
+        assert self._cost(db, "claude-code-session") == pytest.approx(0.02)
+
+    def test_a_single_request_row_is_left_alone(self, tmp_path: Path) -> None:
+        """Only the launcher's session rows are marked; one long call stays long."""
+        db = tmp_path / "costs.db"
+        old = Path(__file__).parent / "fixtures" / "cost_schema_before_1131.sql"
+        conn = sqlite3.connect(str(db))
+        conn.executescript(old.read_text())
+        conn.execute(self._SESSION_ROW, ("anthropic-messages",))
+        conn.commit()
+        conn.close()
+
+        assert self._cost(db, "anthropic-messages") == pytest.approx(0.10)

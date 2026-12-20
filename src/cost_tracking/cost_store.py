@@ -912,7 +912,51 @@ class CostStore:
         self._price_tiers_migration()
         self.conn.executescript(SCHEMA_SQL)
         self.conn.commit()
+        self._backfill_session_totals()
         self._replace_views_if_changed()
+
+    #: ``api`` labels of rows that sum a whole session's model requests. The
+    #: software launcher (``dev-tools/experiments/runners/session_cost.py``,
+    #: ``SESSION_API``) wrote such rows before a record could say
+    #: ``aggregate`` (#1121); every one is a session's totals, never a call.
+    _SESSION_TOTAL_APIS: Tuple[str, ...] = ("claude-code-session",)
+
+    #: The ``ledger_meta`` key that records the backfill below has run.
+    _BACKFILL_KEY = "backfill_session_aggregate_v1"
+
+    def _backfill_session_totals(self) -> None:
+        """Mark the session totals written before ``aggregate`` existed, once.
+
+        A ledger upgraded to the #1131 schema gives every old row
+        ``aggregate = 0``, a single request, so an old session total whose
+        Claude Haiku 5.5 calls add up to more than 100,000 tokens would get
+        the long-prompt prices though no one request was that long (Codex P2
+        on #1138: $0.10 instead of $0.02 for 200,000 input tokens). The rows
+        the launcher wrote are known by their ``api`` label and are marked
+        as totals. It runs once per ledger, recorded in ``ledger_meta``, in
+        one transaction with that record, so a ledger the first #1131 build
+        already upgraded is corrected too.
+        """
+        done = self.conn.execute(
+            "SELECT 1 FROM ledger_meta WHERE key = ?", (self._BACKFILL_KEY,)
+        ).fetchone()
+        if done is not None:
+            return
+        labels = ", ".join(f"'{label}'" for label in self._SESSION_TOTAL_APIS)
+        script = (
+            "BEGIN IMMEDIATE;\n"
+            f"UPDATE token_events SET aggregate = 1"
+            f" WHERE aggregate = 0 AND api IN ({labels});\n"
+            "INSERT OR REPLACE INTO ledger_meta (key, value)"
+            f" VALUES ('{self._BACKFILL_KEY}', 'done');\n"
+            "COMMIT;\n"
+        )
+        try:
+            self.conn.executescript(script)
+        except sqlite3.Error:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise
 
     #: The ``ledger_meta`` key holding the fingerprint of the views a ledger has.
     _VIEWS_KEY = "cost_views_sha256"
