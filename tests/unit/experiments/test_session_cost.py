@@ -141,13 +141,43 @@ class TestCallRecords:
                 "output_tokens": 18,
                 "cache_read_tokens": 12081,
                 "cache_creation_tokens": 15793,
+                "cache_creation_1h_tokens": 0,
                 "usd": 0.0034094100000000007,
                 "priced_by": "claude-code",
                 "api": "claude-code-session",
                 "basis": "attested",
                 "reported_by": "harness",
+                "aggregate": True,
             }
         ]
+
+    def test_one_hour_cache_writes_are_passed_on(self) -> None:
+        """Claude Code's one-hour write count reaches the record (#1131).
+
+        The numbers are the 0.4.3 baseline's agent_unicorn_1 chore-1, which
+        Claude Code put at $15.40 and the ledger, without this, at $13.60.
+        """
+        result = dict(
+            REAL_RESULT,
+            modelUsage={
+                "claude-fable-5-2": {
+                    "inputTokens": 114,
+                    "outputTokens": 206589,
+                    "cacheReadInputTokens": 11696565,
+                    "cacheCreationInputTokens": 299610,
+                    "cacheCreationEphemeral5mInputTokens": 0,
+                    "cacheCreationEphemeral1hInputTokens": 299610,
+                    "costUSD": 15.397544999999997,
+                }
+            },
+        )
+        records, _ = session_cost.call_records(result, "anthropic", AT)
+
+        assert (
+            records[0]["cache_creation_tokens"],
+            records[0]["cache_creation_1h_tokens"],
+            records[0]["aggregate"],
+        ) == (299610, 299610, True)
 
     def test_two_models_become_two_records(self) -> None:
         """A session that used a second model for subagents reports both."""

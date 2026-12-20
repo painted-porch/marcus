@@ -301,6 +301,7 @@ class CostRecorder:
         request_id: Optional[str] = None,
         status: str = "ok",
         error_type: Optional[str] = None,
+        cache_creation_1h_tokens: int = 0,
     ) -> None:
         """Write one ``token_events`` row attributed to the active context.
 
@@ -317,6 +318,9 @@ class CostRecorder:
             Token counts, all default to 0.
         latency_ms, request_id, status, error_type : optional
             Trace metadata.
+        cache_creation_1h_tokens : int
+            How many of ``cache_creation_tokens`` went to the one-hour cache,
+            priced at twice the input price (#1131). Defaults to 0.
 
         Notes
         -----
@@ -401,6 +405,7 @@ class CostRecorder:
             model=model,
             input_tokens=input_tokens,
             cache_creation_tokens=cache_creation_tokens,
+            cache_creation_1h_tokens=cache_creation_1h_tokens,
             cache_read_tokens=cache_read_tokens,
             output_tokens=output_tokens,
             latency_ms=latency_ms,

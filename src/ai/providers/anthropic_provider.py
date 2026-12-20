@@ -478,6 +478,12 @@ Respond only with valid JSON array."""
                 model=str(data.get("model", self.model)),
                 input_tokens=int(usage.get("input_tokens", 0)),
                 cache_creation_tokens=int(usage.get("cache_creation_input_tokens", 0)),
+                cache_creation_1h_tokens=int(
+                    (usage.get("cache_creation") or {}).get(
+                        "ephemeral_1h_input_tokens", 0
+                    )
+                    or 0
+                ),
                 cache_read_tokens=int(usage.get("cache_read_input_tokens", 0)),
                 output_tokens=int(usage.get("output_tokens", 0)),
                 latency_ms=latency_ms,

@@ -69,6 +69,25 @@ class TestRecordPlannerCall:
         ).fetchone()
         assert row == ("exp_42", "proj_42", "planner", "parse_prd", 100, 200, 400, 50)
 
+    def test_one_hour_cache_writes_are_recorded(
+        self, recorder: CostRecorder, store: CostStore
+    ) -> None:
+        """Marcus's own call keeps how many of its writes were one-hour (#1131)."""
+        with recorder.planner_context(
+            PlannerContext(run_id="exp_42", project_id="proj_42")
+        ):
+            recorder.record_planner_call(
+                operation="parse_prd",
+                provider="anthropic",
+                model="claude-sonnet-4-6",
+                cache_creation_tokens=200,
+                cache_creation_1h_tokens=150,
+            )
+        row = store.conn.execute(
+            "SELECT cache_creation_tokens, cache_creation_1h_tokens FROM token_events"
+        ).fetchone()
+        assert row == (200, 150)
+
     def test_uses_unassigned_fallback_when_no_context(
         self, recorder: CostRecorder, store: CostStore
     ) -> None:

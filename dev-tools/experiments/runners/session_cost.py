@@ -21,7 +21,9 @@ result in a file and calls this module twice around the chore:
 ``report``
     After the chore, show what the agent said, work out which card the chore
     worked from the board, and hand the session's totals to the kernel's
-    ``report_cost`` tool (kernel contract 2.5.0, issue #1116).
+    ``report_cost`` tool (kernel contract 2.5.0, issue #1116). Each record also
+    carries the one-hour cache writes and ``aggregate`` (kernel contract 2.6.0,
+    issue #1131); a 2.5 kernel refuses such a record and names the field.
 
 The card is read from the board and never guessed. A card assigned to the
 agent that was not done before the chore is the card that chore worked.
@@ -80,6 +82,9 @@ _COUNTS: Tuple[Tuple[str, str, bool], ...] = (
     ("output_tokens", "outputTokens", True),
     ("cache_read_tokens", "cacheReadInputTokens", False),
     ("cache_creation_tokens", "cacheCreationInputTokens", False),
+    # Claude Code writes its cache with the one-hour lifetime, which costs
+    # twice the input price, so the ledger must know how much (#1131).
+    ("cache_creation_1h_tokens", "cacheCreationEphemeral1hInputTokens", False),
 )
 
 Say = Callable[[str], None]
@@ -215,6 +220,9 @@ def call_records(
         record["api"] = SESSION_API
         record["basis"] = "attested"
         record["reported_by"] = "harness"
+        # A session's totals sum many model requests, so a price that
+        # depends on one request's prompt length cannot be applied (#1131).
+        record["aggregate"] = True
         records.append(record)
     return records, notes
 

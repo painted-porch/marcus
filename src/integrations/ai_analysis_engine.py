@@ -1761,6 +1761,13 @@ Return JSON with this format:
                 cache_creation_tokens=_coerce_int(
                     getattr(usage, "cache_creation_input_tokens", 0)
                 ),
+                cache_creation_1h_tokens=_coerce_int(
+                    getattr(
+                        getattr(usage, "cache_creation", None),
+                        "ephemeral_1h_input_tokens",
+                        0,
+                    )
+                ),
                 cache_read_tokens=_coerce_int(
                     getattr(usage, "cache_read_input_tokens", 0)
                 ),

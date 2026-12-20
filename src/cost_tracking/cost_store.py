@@ -192,7 +192,15 @@ CREATE TABLE IF NOT EXISTS token_events (
   reasoning_tokens      INTEGER,
   -- ``api``: the call's own API/endpoint label, when the caller's
   -- ledger carries one (e.g. 'anthropic-messages').
-  api                   TEXT
+  api                   TEXT,
+  -- ``cache_creation_1h_tokens``: how many of ``cache_creation_tokens``
+  -- were written to the one-hour cache, which costs twice the input
+  -- price where the five-minute cache costs 1.25 times it (#1131).
+  cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0,
+  -- ``aggregate``: 1 when the row sums more than one model request (a
+  -- launcher's per-session totals), so a price that depends on one
+  -- request's prompt length cannot be applied to it (#1131).
+  aggregate             INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_te_run       ON token_events(run_id);
 CREATE INDEX IF NOT EXISTS idx_te_project   ON token_events(project_id);
@@ -264,15 +272,79 @@ CREATE TABLE IF NOT EXISTS model_prices (
   cache_read_per_million       REAL,
   output_per_million           REAL NOT NULL,
   source                       TEXT,
+  -- The one-hour cache write; NULL means the published rule, twice the
+  -- input price (#1131).
+  cache_creation_1h_per_million REAL,
+  -- Prices for a request whose prompt (input, cache reads and cache
+  -- writes together) is over ``long_prompt_threshold`` tokens, for a
+  -- model priced that way (Claude Haiku 5.5). NULL threshold: one price
+  -- at any length. A NULL long price falls back to the base one (#1131).
+  long_prompt_threshold        INTEGER,
+  long_input_per_million       REAL,
+  long_output_per_million      REAL,
+  long_cache_creation_per_million REAL,
+  long_cache_creation_1h_per_million REAL,
+  long_cache_read_per_million  REAL,
   PRIMARY KEY (model, provider, effective_from)
 );
 
+"""
+
+#: Whether a row is priced at a model's long-prompt prices: a single request
+#: (not a session total) whose prompt (input, cache reads and cache writes)
+#: is over the model's threshold (#1131).
+_LONG = (
+    "(p.long_prompt_threshold IS NOT NULL AND t.aggregate = 0"
+    " AND t.input_tokens + t.cache_read_tokens + t.cache_creation_tokens"
+    " > p.long_prompt_threshold)"
+)
+
+
+def _price(base: str, long: str) -> str:
+    """Return the SQL for one price: the long-prompt one when it applies."""
+    return f"(CASE WHEN {_LONG} THEN COALESCE(p.{long}, p.{base}) ELSE p.{base} END)"
+
+
+#: The one-hour cache write price: as stored, or twice the input price.
+_ONE_HOUR_PRICE = (
+    f"(CASE WHEN {_LONG} THEN COALESCE(p.long_cache_creation_1h_per_million,"
+    " 2 * COALESCE(p.long_input_per_million, p.input_per_million))"
+    " ELSE COALESCE(p.cache_creation_1h_per_million, 2 * p.input_per_million) END)"
+)
+
+#: One-hour write tokens, never more than the write tokens they are part of.
+_ONE_HOUR_TOKENS = "MIN(t.cache_creation_1h_tokens, t.cache_creation_tokens)"
+
+#: The cost of one ``token_events`` row in US dollars, from its tokens and
+#: the price row ``p`` (#1131: one-hour cache writes and long prompts). Each
+#: term is divided by a million on its own, in the order the views always
+#: summed them, so a row with no one-hour writes and no long prompt costs
+#: exactly what it did before, to the last floating-point digit.
+_COST_EXPRESSION = (
+    "(t.input_tokens * "
+    + _price("input_per_million", "long_input_per_million")
+    + " / 1e6"
+    + f" + (t.cache_creation_tokens - {_ONE_HOUR_TOKENS}) * COALESCE("
+    + _price("cache_creation_per_million", "long_cache_creation_per_million")
+    + ", 0) / 1e6"
+    + f" + {_ONE_HOUR_TOKENS} * {_ONE_HOUR_PRICE} / 1e6"
+    + " + t.cache_read_tokens * COALESCE("
+    + _price("cache_read_per_million", "long_cache_read_per_million")
+    + ", 0) / 1e6"
+    + " + t.output_tokens * "
+    + _price("output_per_million", "long_output_per_million")
+    + " / 1e6)"
+)
+
+#: The two cost views. They are dropped and made again each time a ledger is
+#: opened, so a ledger written by an earlier Marcus prices by these (#1131).
+VIEWS_SQL: str = (
+    """
 CREATE VIEW IF NOT EXISTS v_event_cost AS
 SELECT t.*,
-       (t.input_tokens          * p.input_per_million          / 1e6
-      + t.cache_creation_tokens * COALESCE(p.cache_creation_per_million, 0) / 1e6
-      + t.cache_read_tokens     * COALESCE(p.cache_read_per_million, 0)     / 1e6
-      + t.output_tokens         * p.output_per_million         / 1e6) AS cost_usd
+       """
+    + _COST_EXPRESSION
+    + """ AS cost_usd
 FROM token_events t
 JOIN model_prices p
   ON t.model = p.model AND t.provider = p.provider
@@ -290,13 +362,9 @@ JOIN model_prices p
 -- unpriced rows so SUM still works (Codex P2 on PR #513).
 CREATE VIEW IF NOT EXISTS v_event_cost_inclusive AS
 SELECT t.*,
-       COALESCE(
-           t.input_tokens          * p.input_per_million          / 1e6
-         + t.cache_creation_tokens * COALESCE(p.cache_creation_per_million, 0) / 1e6
-         + t.cache_read_tokens     * COALESCE(p.cache_read_per_million, 0)     / 1e6
-         + t.output_tokens         * p.output_per_million         / 1e6,
-         0
-       ) AS cost_usd
+       COALESCE("""
+    + _COST_EXPRESSION
+    + """, 0) AS cost_usd
 FROM token_events t
 LEFT JOIN model_prices p
   ON t.model = p.model AND t.provider = p.provider
@@ -306,6 +374,7 @@ LEFT JOIN model_prices p
          AND effective_from <= t.timestamp
      );
 """
+)
 
 # Default seed prices loaded on first use unless caller provides their own.
 # Values pulled from the official Anthropic pricing page on _SEED_DATE
@@ -447,6 +516,8 @@ class TokenEvent:
     priced_by: Optional[str] = None
     reasoning_tokens: Optional[int] = None
     api: Optional[str] = None
+    cache_creation_1h_tokens: int = 0
+    aggregate: bool = False
 
 
 @dataclass
@@ -494,6 +565,48 @@ class ModelPrice:
     cache_creation_per_million: Optional[float] = None
     cache_read_per_million: Optional[float] = None
     source: str = "default"
+    cache_creation_1h_per_million: Optional[float] = None
+    long_prompt_threshold: Optional[int] = None
+    long_input_per_million: Optional[float] = None
+    long_output_per_million: Optional[float] = None
+    long_cache_creation_per_million: Optional[float] = None
+    long_cache_creation_1h_per_million: Optional[float] = None
+    long_cache_read_per_million: Optional[float] = None
+
+
+#: Price columns the seed may fill on a row that lacks them (#1131).
+_FILLABLE_PRICE_COLUMNS: Tuple[str, ...] = (
+    "cache_creation_per_million",
+    "cache_read_per_million",
+    "cache_creation_1h_per_million",
+    "long_prompt_threshold",
+    "long_input_per_million",
+    "long_output_per_million",
+    "long_cache_creation_per_million",
+    "long_cache_creation_1h_per_million",
+    "long_cache_read_per_million",
+)
+
+
+def _price_values(price: "ModelPrice") -> Tuple[Any, ...]:
+    """Return a price's values in ``model_prices`` insert order."""
+    return (
+        price.model,
+        price.provider,
+        price.effective_from.isoformat(),
+        price.input_per_million,
+        price.cache_creation_per_million,
+        price.cache_read_per_million,
+        price.output_per_million,
+        price.source,
+        price.cache_creation_1h_per_million,
+        price.long_prompt_threshold,
+        price.long_input_per_million,
+        price.long_output_per_million,
+        price.long_cache_creation_per_million,
+        price.long_cache_creation_1h_per_million,
+        price.long_cache_read_per_million,
+    )
 
 
 # Populate DEFAULT_SEED after the dataclass is defined.
@@ -505,13 +618,13 @@ class ModelPrice:
 _SEED_DATE = datetime(2026, 5, 11, tzinfo=timezone.utc)
 # Authoritative Anthropic prices sourced from the official pricing page
 # (claude.com/pricing, captured 2026-05-11). Per the spec, prices are:
-#   input | 5m cache write (1.25× input) | 1h cache write (2× input, NOT stored —
-#   our schema has one cache-write column representing the common 5m case) |
-#   cache read (0.1× input) | output
+#   input | 5m cache write (1.25x input) | 1h cache write (2x input) |
+#   cache read (0.1x input on most models) | output
 #
-# Our schema's cache_creation_per_million column maps to the 5-minute cache
-# write multiplier. Cato displays the 5m rate; users who need 1h pricing
-# can insert a versioned override via Cato's pricing form. See #409 docs.
+# cache_creation_per_million is the 5-minute write. The 1-hour write is
+# cache_creation_1h_per_million; when it is not set the cost views use the
+# published rule, twice the input price, so the rows below leave it unset
+# (#1131).
 #
 # Tuple order for the positional constructor:
 #   (model, provider, effective_from, input, output,
@@ -547,11 +660,11 @@ DEFAULT_SEED.extend(
             0.10,
             "default",
         ),
-        # Claude Haiku 5.5 is priced by prompt length: these are its prices
-        # for a prompt of up to 100,000 tokens. Over that, a request costs
-        # $0.50 / $2.50 / $0.625 / $0.05. The ledger holds one price per
-        # model, and a row reported for a whole session sums many requests,
-        # so the higher tier is not applied; see #1131 for the size of it.
+        # Claude Haiku 5.5 is priced by prompt length: a request whose
+        # prompt (input, cache reads and cache writes) is over 100,000 tokens
+        # pays the higher prices. A row that sums several requests (a
+        # launcher's session totals) cannot be split, so it keeps the lower
+        # ones; the caller's own figure is kept beside it in reported_usd.
         ModelPrice(
             "claude-haiku-5-5",
             "anthropic",
@@ -561,6 +674,13 @@ DEFAULT_SEED.extend(
             0.125,
             0.01,
             "default",
+            cache_creation_1h_per_million=0.20,
+            long_prompt_threshold=100_000,
+            long_input_per_million=0.50,
+            long_output_per_million=2.50,
+            long_cache_creation_per_million=0.625,
+            long_cache_creation_1h_per_million=1.00,
+            long_cache_read_per_million=0.05,
         ),
         # ── Claude Opus 4.5–4.7 (cheaper than 4.0–4.1!) ──
         ModelPrice(
@@ -781,7 +901,13 @@ class CostStore:
         self._tool_intent_migration()
         self._phase0_persist_signals_migration()
         self._usage_ingestion_migration()
+        self._price_tiers_migration()
         self.conn.executescript(SCHEMA_SQL)
+        # The views hold no data; they are made again from VIEWS_SQL each
+        # time, so an older ledger's views price by the current rules.
+        self.conn.execute("DROP VIEW IF EXISTS v_event_cost")
+        self.conn.execute("DROP VIEW IF EXISTS v_event_cost_inclusive")
+        self.conn.executescript(VIEWS_SQL)
         self.conn.commit()
 
     def _runs_rename_migration(self) -> None:
@@ -972,6 +1098,50 @@ class CostStore:
 
         self.conn.commit()
 
+    #: Columns #1131 adds: one-hour cache writes and long-prompt prices.
+    _PRICE_TIER_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+        "token_events": (
+            ("cache_creation_1h_tokens", "INTEGER NOT NULL DEFAULT 0"),
+            ("aggregate", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+        "model_prices": (
+            ("cache_creation_1h_per_million", "REAL"),
+            ("long_prompt_threshold", "INTEGER"),
+            ("long_input_per_million", "REAL"),
+            ("long_output_per_million", "REAL"),
+            ("long_cache_creation_per_million", "REAL"),
+            ("long_cache_creation_1h_per_million", "REAL"),
+            ("long_cache_read_per_million", "REAL"),
+        ),
+    }
+
+    def _price_tiers_migration(self) -> None:
+        """Add the #1131 columns to a ledger written by an earlier Marcus.
+
+        Fresh installs get them from ``SCHEMA_SQL``. Idempotent: each column
+        is added only when ``PRAGMA table_info`` does not list it, and a
+        table that does not exist yet is left to ``SCHEMA_SQL``. Old rows
+        get 0 one-hour writes, are single requests, and have no long-prompt
+        prices, which prices them exactly as before.
+        """
+        tables = {
+            r[0]
+            for r in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        for table, columns in self._PRICE_TIER_COLUMNS.items():
+            if table not in tables:
+                continue
+            present = {
+                row[1]
+                for row in self.conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            for name, kind in columns:
+                if name not in present:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        self.conn.commit()
+
     #: Generic usage-ingestion columns (ADR-0013 K8 consequence 3,
     #: issue #742). All nullable so legacy rows survive without backfill.
     _USAGE_INGESTION_TOKEN_EVENTS_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -1105,9 +1275,10 @@ class CostStore:
                 cache_read_tokens, output_tokens, latency_ms, session_id,
                 turn_index, request_id, status, error_type, was_retry,
                 retry_reason, attribution, reported_by, basis,
-                reported_usd, priced_by, reasoning_tokens, api, timestamp
+                reported_usd, priced_by, reasoning_tokens, api,
+                cache_creation_1h_tokens, aggregate, timestamp
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                      ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                       COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
             """,
             (
@@ -1141,6 +1312,8 @@ class CostStore:
                 event.priced_by,
                 event.reasoning_tokens,
                 event.api,
+                event.cache_creation_1h_tokens,
+                1 if event.aggregate else 0,
                 event.timestamp.isoformat() if event.timestamp else None,
             ),
         )
@@ -1681,19 +1854,13 @@ class CostStore:
             INSERT INTO model_prices (
                 model, provider, effective_from, input_per_million,
                 cache_creation_per_million, cache_read_per_million,
-                output_per_million, source
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                output_per_million, source, cache_creation_1h_per_million,
+                long_prompt_threshold, long_input_per_million,
+                long_output_per_million, long_cache_creation_per_million,
+                long_cache_creation_1h_per_million, long_cache_read_per_million
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (
-                price.model,
-                price.provider,
-                price.effective_from.isoformat(),
-                price.input_per_million,
-                price.cache_creation_per_million,
-                price.cache_read_per_million,
-                price.output_per_million,
-                price.source,
-            ),
+            _price_values(price),
         )
         self.conn.commit()
 
@@ -1871,31 +2038,30 @@ class CostStore:
 
         Notes
         -----
-        Idempotent: rows whose ``(model, provider, effective_from)`` already
-        exist are skipped (``INSERT OR IGNORE``).
+        Idempotent: a row whose ``(model, provider, effective_from)``
+        already exists keeps every price it holds. A price it lacks (a
+        column an earlier Marcus did not have, such as a long-prompt
+        price) is filled from the default, never overwriting one that is
+        set (#1131).
         """
         rows = prices if prices is not None else DEFAULT_SEED
+        fill = ", ".join(
+            f"{name} = COALESCE(model_prices.{name}, excluded.{name})"
+            for name in _FILLABLE_PRICE_COLUMNS
+        )
         self.conn.executemany(
-            """
-            INSERT OR IGNORE INTO model_prices (
+            f"""
+            INSERT INTO model_prices (
                 model, provider, effective_from, input_per_million,
                 cache_creation_per_million, cache_read_per_million,
-                output_per_million, source
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                (
-                    p.model,
-                    p.provider,
-                    p.effective_from.isoformat(),
-                    p.input_per_million,
-                    p.cache_creation_per_million,
-                    p.cache_read_per_million,
-                    p.output_per_million,
-                    p.source,
-                )
-                for p in rows
-            ],
+                output_per_million, source, cache_creation_1h_per_million,
+                long_prompt_threshold, long_input_per_million,
+                long_output_per_million, long_cache_creation_per_million,
+                long_cache_creation_1h_per_million, long_cache_read_per_million
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (model, provider, effective_from) DO UPDATE SET {fill}
+            """,  # nosec B608 - column names are this module's constants
+            [_price_values(p) for p in rows],
         )
         self.conn.commit()
 

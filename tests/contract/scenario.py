@@ -77,6 +77,20 @@ NO_CARD_COST = {**_CALL, "seq": "no-card", "input_tokens": 7, "output_tokens": 3
 HELD_COST = {**_CALL, "seq": "held", "input_tokens": 11, "output_tokens": 5}
 CONTROLLER_COST = {**_CALL, "seq": "planner", "input_tokens": 13, "output_tokens": 2}
 AFTER_DRAIN_COST = {**_CALL, "seq": "late", "input_tokens": 17, "output_tokens": 1}
+#: Contract 2.6.0 (#1131): one-hour cache writes and a session's totals.
+ONE_HOUR_COST = {
+    **_CALL,
+    "seq": "one-hour",
+    "cache_creation_tokens": 20,
+    "cache_creation_1h_tokens": 12,
+    "aggregate": True,
+}
+TOO_MANY_ONE_HOUR_COST = {
+    **_CALL,
+    "seq": "too-many",
+    "cache_creation_tokens": 5,
+    "cache_creation_1h_tokens": 6,
+}
 
 
 @dataclass
@@ -523,6 +537,10 @@ def _cost_outside_a_report(
         "report_cost", {"agent_id": "nobody-registered", "cost": [NO_CARD_COST]}
     )
     facts["ledger_stamps"] = _ledger_stamps(data_dir, project)
+    facts["cost_one_hour_and_aggregate"] = driver.call(
+        "report_cost",
+        {"agent_id": "finder", "cost": [ONE_HOUR_COST, TOO_MANY_ONE_HOUR_COST]},
+    )
 
 
 def _redo(driver: _Driver, roots: Path, record: Record) -> None:
