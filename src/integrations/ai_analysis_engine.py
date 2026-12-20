@@ -38,9 +38,6 @@ from src.core.models import (
     Task,
     WorkerStatus,
 )
-from src.cost_tracking.ai_usage_middleware import (
-    ai_usage_middleware,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -98,8 +95,6 @@ class AIAnalysisEngine:
         announce it in one line (issue #905).
         """
         self.client: Optional[anthropic.Anthropic] = None
-        self.current_project_id: Optional[str] = None
-        self.current_agent_id: Optional[str] = None
         self.ai_enabled: bool = True
         self.api_key_present: bool = False
         self.provider: str = "anthropic"
@@ -141,10 +136,6 @@ class AIAnalysisEngine:
                         self.client = anthropic.Anthropic(api_key=api_key)
                     else:
                         raise te
-                # Token-usage tracking used to be attached only after a
-                # successful startup probe. Constructing a client sends
-                # nothing, so attach it here instead.
-                self.client = ai_usage_middleware.wrap_ai_provider(self.client)
 
         except Exception:
             # Failed to read config or build the client: fallback responses.
@@ -358,9 +349,6 @@ Identify risks and provide JSON:
         Falls back to skill-based matching if AI is unavailable.
         Considers up to 10 tasks to avoid context limits.
         """
-        # Set project context for token tracking
-        self.current_project_id = project_state.project_name or project_state.board_id
-        self.current_agent_id = agent.worker_id
         if not available_tasks:
             return None
 
@@ -1668,12 +1656,6 @@ Return JSON with this format:
             raise Exception("Anthropic client not available")
 
         try:
-            # Set context for token tracking if available
-            if self.current_project_id and self.current_agent_id:
-                ai_usage_middleware.set_project_context(
-                    self.current_agent_id, self.current_project_id
-                )
-
             _start = time.monotonic()
             response = self.client.messages.create(
                 model=self.model,
@@ -1698,29 +1680,6 @@ Return JSON with this format:
                 self._record_cost_event(
                     response, operation=operation, latency_ms=_latency_ms
                 )
-
-            # Extract token usage if available
-            if hasattr(response, "usage"):
-                usage = response.usage
-                if self.current_project_id:
-                    # Manually track tokens since we're calling the API directly
-                    import asyncio
-
-                    from src.cost_tracking.token_tracker import token_tracker
-
-                    asyncio.create_task(
-                        token_tracker.track_tokens(
-                            project_id=self.current_project_id,
-                            input_tokens=usage.input_tokens,
-                            output_tokens=usage.output_tokens,
-                            model=self.model,
-                            metadata={
-                                "agent_id": self.current_agent_id,
-                                "function": "ai_analysis_engine",
-                                "prompt_length": len(prompt),
-                            },
-                        )
-                    )
 
             # Handle different response block types
             content = response.content[0]

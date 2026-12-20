@@ -396,7 +396,7 @@ data/marcus_state/agent_status.json     ← Agent registry and current status
 data/assignments/                       ← Future task assignment tracking
 data/marcus_state/memory/              ← Learning patterns about agent types
 data/audit_logs/                       ← Complete audit trail of registration
-data/token_usage.json                 ← AI costs for skill evaluation
+~/.marcus/costs.db                    ← Cost ledger: one row per AI model call
 ```
 
 ### System State Changes:

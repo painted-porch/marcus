@@ -1,20 +1,9 @@
 """
-Cost Tracking Module for Marcus.
+Cost tracking for Marcus.
 
-Provides token-based cost tracking for AI usage across projects.
+The cost ledger is ``costs.db`` (``cost_store.CostStore``), one row per model
+call in table ``token_events``. Marcus's own calls are recorded by
+``cost_recorder.CostRecorder``; calls an agent or a launcher made arrive
+through ``report_task_progress(cost=[...])`` and ``report_cost``
+(``report_cost.py``, ``usage_ingestion.py``). Import from the submodules.
 """
-
-from .ai_usage_middleware import (
-    AIUsageMiddleware,
-    ai_usage_middleware,
-    track_project_tokens,
-)
-from .token_tracker import TokenTracker, token_tracker
-
-__all__ = [
-    "TokenTracker",
-    "token_tracker",
-    "AIUsageMiddleware",
-    "ai_usage_middleware",
-    "track_project_tokens",
-]

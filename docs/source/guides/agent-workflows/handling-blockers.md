@@ -719,7 +719,7 @@ data/marcus_state/blockers/               ← Active blocker tracking and resolu
 data/marcus_state/memory/                ← Learning patterns from blocker resolution
 data/assignments/                        ← Updated assignment status and lease extensions
 data/audit_logs/                         ← Complete audit trail of blocker handling
-data/token_usage.json                    ← AI costs for blocker analysis
+~/.marcus/costs.db                       ← Cost ledger: one row per AI model call
 ```
 
 ### System State Changes:

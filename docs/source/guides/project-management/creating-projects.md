@@ -284,7 +284,7 @@ data/marcus_state/projects.json     ← Project registry and metadata
 data/assignments/                   ← Task assignment tracking
 data/marcus_state/memory/          ← Learning patterns and outcomes
 data/audit_logs/                   ← Complete audit trail of creation
-data/token_usage.json             ← AI API costs for this project
+~/.marcus/costs.db                ← Cost ledger: one row per AI model call
 ```
 
 ### System State Changes:

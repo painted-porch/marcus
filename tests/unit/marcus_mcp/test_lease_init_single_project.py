@@ -57,13 +57,7 @@ class TestInitializeBuildsTheLeaseSystem:
         """The default mode must build the lease manager and monitor (issue #763)."""
         fake = _fake_server(kanban_client=Mock())
 
-        with (
-            patch("src.marcus_mcp.server.get_config", return_value=_config(True)),
-            patch(
-                "src.marcus_mcp.server.ai_usage_middleware.wrap_ai_provider",
-                side_effect=lambda x: x,
-            ),
-        ):
+        with patch("src.marcus_mcp.server.get_config", return_value=_config(True)):
             await MarcusServer.initialize(fake)  # type: ignore[arg-type]
 
         fake.initialize_kanban.assert_awaited_once()
@@ -76,13 +70,7 @@ class TestInitializeBuildsTheLeaseSystem:
         """The multi-project path keeps doing what it did."""
         fake = _fake_server(kanban_client=Mock())
 
-        with (
-            patch("src.marcus_mcp.server.get_config", return_value=_config(False)),
-            patch(
-                "src.marcus_mcp.server.ai_usage_middleware.wrap_ai_provider",
-                side_effect=lambda x: x,
-            ),
-        ):
+        with patch("src.marcus_mcp.server.get_config", return_value=_config(False)):
             await MarcusServer.initialize(fake)  # type: ignore[arg-type]
 
         fake._initialize_monitoring_systems.assert_awaited()

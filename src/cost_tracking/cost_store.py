@@ -173,7 +173,8 @@ CREATE TABLE IF NOT EXISTS token_events (
   -- ``basis``: 'attested' (unverified, worker/relay-reported) or
   -- 'vendor_usage_block' (relayed straight from the provider's own
   -- usage block, never touched by the model) or 'metered' (Marcus
-  -- observed the call itself, e.g. ai_usage_middleware.py).
+  -- observed the call itself). Marcus's own calls, written by
+  -- ``CostRecorder``, leave it NULL.
   basis                 TEXT,
   -- ``reported_usd``: the vendor- or relay-priced dollar figure, when
   -- the caller has one (e.g. pi's own per-call price). This is

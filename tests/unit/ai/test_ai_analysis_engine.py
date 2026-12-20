@@ -1332,8 +1332,6 @@ class TestCallClaudeCostRecording:
 
         engine = AIAnalysisEngine.__new__(AIAnalysisEngine)
         engine.model = "claude-3-5-sonnet-20241022"
-        engine.current_project_id = None
-        engine.current_agent_id = None
         engine.client = Mock()
         engine.client.messages.create.return_value = self._mock_sdk_response(
             input_tokens=120,
@@ -1381,8 +1379,6 @@ class TestCallClaudeCostRecording:
 
         engine = AIAnalysisEngine.__new__(AIAnalysisEngine)
         engine.model = "claude-3-5-sonnet-20241022"
-        engine.current_project_id = None
-        engine.current_agent_id = None
         engine.client = Mock()
         engine.client.messages.create.return_value = self._mock_sdk_response(
             input_tokens=7, output_tokens=3
@@ -1411,8 +1407,6 @@ class TestCallClaudeCostRecording:
         """
         engine = AIAnalysisEngine.__new__(AIAnalysisEngine)
         engine.model = "claude-3-5-sonnet-20241022"
-        engine.current_project_id = None
-        engine.current_agent_id = None
         engine.client = Mock()
         engine.client.messages.create.return_value = self._mock_sdk_response(
             input_tokens=7, output_tokens=3
@@ -1439,8 +1433,6 @@ class TestCallClaudeCostRecording:
 
         engine = AIAnalysisEngine.__new__(AIAnalysisEngine)
         engine.model = "claude-3-5-sonnet-20241022"
-        engine.current_project_id = None
-        engine.current_agent_id = None
         engine.client = Mock()
         # A bare Mock response: .usage is an auto-Mock whose token
         # attributes are Mocks, not ints.
