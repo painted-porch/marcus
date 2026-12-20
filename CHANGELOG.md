@@ -7,64 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Removed
+## [0.4.3] - 2026-12-20
 
-- **The reader of Claude Code's session logs leaves the kernel** (#958, step 25 of the modularization program).
-  `src/cost_tracking/worker_ingester.py` (383 lines) and `src/cost_tracking/worker_intent.py` (254 lines) are deleted, with their two test files (866 lines).
-  They read the private log files Claude Code writes under `~/.claude/projects/` and matched Claude Code's own tool names, so they were software-building code inside the kernel, and the last kernel code that named one vendor's log format.
-  They now live in `painted-porch/marcus-software` as `marcus_software/transcript_reader.py` and `marcus_software/worker_intent.py`, where the reader hands back call records and writes nothing.
-  `CostStore.update_attribution` is deleted with them: the reader was its only caller.
-  Nothing else in the kernel, the toolkit or any extension imported either module, and no tool, argument or reply changes, so the kernel contract stays at 2.5.1.
-  Since #1120 a software-building session's spend reaches the ledger through `report_cost`, sent by the launcher, so no cost is lost by this.
-  **Upgrading: update Cato with Marcus.**
-  A Cato older than its commit `5464f19a` (painted-porch/cato#64) imports the deleted module each time its Cost tab loads, so against this kernel its `POST /api/cost/ingest` answers 500 (`No module named 'src.cost_tracking.worker_ingester'`) on every load.
-  Its Cost tab still draws what the ledger holds, and it writes no worker cost.
-  A Cato at `5464f19a` or later has no such route and does not call it.
-
-- **The second, older cost system is deleted** (#959, step 26 of the modularization program).
-  `src/cost_tracking/token_tracker.py` (`TokenTracker`, 347 lines) and `src/cost_tracking/ai_usage_middleware.py` (`AIUsageMiddleware`, 185 lines) are gone, with their re-exports from `src/cost_tracking/__init__.py`.
-  The pair priced every model at a fixed $0.03 per thousand tokens and wrote `token_usage.json`; a search of the kernel, Cato, the toolkit, every extension and the experiment scripts found nothing that read that file, and it existed nowhere on disk.
-  The server no longer wraps its AI engine's methods at startup, and `AIAnalysisEngine` no longer schedules a write to the old tracker after each call.
-  Marcus's own model calls still reach the cost ledger exactly as before, through `CostRecorder`; that path never went through the pair.
-  `docs/source/systems/operations/13-cost-tracking.md` now describes the cost ledger instead of the deleted pair.
-  No tool, argument or reply changes, so the kernel contract stays at 2.5.1.
-
-### Fixed
-
-- **What a run spends can now be trusted: no lost cost reports, a server that keeps answering during a hand-out, prices for the current models, and a stop line that counts only API-key spend** (#1131).
-  The 0.4.3 release's second candidate passed every checklist line, but its baseline run found that the cost record was wrong in four ways, and Lawrence Gray ruled "you never knowingly publish broken code".
-  **Handing out a card froze the server.** `AIAnalysisEngine._call_claude` (`src/integrations/ai_analysis_engine.py`), which asks the model for a card's instructions and for dependency checks, used the synchronous Anthropic client inside `async` code. While it waited, 5 to 16 seconds with a real model, the server could not open a connection for anyone else. The engine now uses `anthropic.AsyncAnthropic`; reproduced with a fake model API that answers in 3 seconds, a new connection opened during a hand-out took 2.51 seconds before and 0.01 seconds after.
-  **Two worker sessions' costs were lost.** The software launcher (`dev-tools/experiments/runners/session_cost.py`) opens a connection for every cost report and gave up after 10 seconds, so 2 of 292 sessions ($24.58 of $86.92 at Claude Code's own figure) never reached the ledger; they were the two sessions that finished a card just as another agent's pull froze the server, and so also the two cards that were never charged. It now allows 60 seconds, tries a connect up to 4 times and a report that got no reply up to 3 times (safe: the kernel counts a call with the same seq once), and keeps every `[cost]` line in `cost.log` beside the session's snapshot, so the run's record outlives the session's tmux pane.
-  **A cost report left no record.** The HTTP `report_cost` tool now writes to the conversation log like every other agent write.
-  **The current models had no price**, so a worker's calls on `claude-fable-5-2` or `claude-haiku-5-5` were recorded at $0.00. The price list (`src/cost_tracking/cost_store.py`) now holds `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5` at the published prices, and every server start adds them to an existing ledger. How the list is kept current from now on stays undecided (#1117).
-  **The ledger priced every cache write at the five-minute rate.** Claude Code writes its cache with the one-hour lifetime, which costs twice the input price instead of 1.25 times, so a Fable 5.2 session Claude Code put at $15.40 came out at $13.60. A cost record can now say how many of its writes were one-hour (`cache_creation_1h_tokens`), the launcher passes on Claude Code's own count, and the cost views price them at the one-hour rate; with the fix the same session prices at $15.40, to the cent of Claude Code's figure.
-  **Claude Haiku 5.5's price for a long prompt.** A Haiku 5.5 request whose prompt is over 100,000 tokens costs five times as much; the price list now holds both sets of prices and the views apply the higher one to such a request. A record that sums several requests says so (`aggregate`), and keeps the lower prices, because its prompts cannot be told apart; the launcher's per-session totals are such records, with Claude Code's own figure kept beside them.
-  **Kernel contract 2.6.0 (MINOR):** the two optional cost-record fields above. A record without them is priced exactly as before, to the last digit. Older ledgers gain the new columns, and their cost views are rebuilt, the first time this version opens them.
-  **The stop line.** `docs/program/RELEASE-CHECKLIST.md` now says the baseline run's stop line counts only spend billed to an API key, and that subscription sessions are recorded but not counted.
-
-### Changed
-
-- **The kernel's task offer no longer holds cards back by software-building words** (#961, step 28 of the modularization program).
-  After the dependency filter, the kernel used to pass over any card named `README` while under 90% of the other cards were done and another card could be offered, on every project.
-  On a project that set `enforce_phase_order` it also held cards behind earlier software phases (design, implementation, testing) among cards sharing a label; no tool set that field, and none of 3,942 saved projects had it on.
-  All three rules are deleted, with the drain verdict's use of them, so an agent is offered whatever the board's own dependency edges allow.
-  The decomposer now makes every README card it creates, including one the model wrote as an ordinary card, depend on every other card except documentation, final and verification cards, as its own README card already did; on the 1,894 saved boards on the maintainer's machine 83 of 89 README cards already waited for everything the rule counted.
-  **What an extension may notice:** a card with "README" in its name on a board the decomposer did not build is no longer passed over; a README card whose remaining cards are all blocked is never offered, where before it could go once it was the only card left; and cards added later with `add_feature` are not upstream of the project's README card, because the board has no operation to add an edge to an existing card.
-  The `enforce_phase_order` field is gone from project records; a saved record that still carries it loads, and the field is dropped.
-  No tool, argument or reply changes, and the kernel contract never described these rules, so it stays at its current version.
-
-### Documentation
-
-- `docs/architecture/software-extension-extraction.md` records what the kernel's task-offer gate does today (step 27, #960): a README rule that runs for every project, and two phase rules that no project has switched on since #852, with a proposed replacement for each.
-
-## [0.4.3] - 2026-12-19
-
-Agents' reasons reach the board, and model calls without a card reach the cost ledger.
-It implements **kernel contract 2.5.1** (`docs/architecture/kernel-contract.md`).
+Agents' reasons reach the board, and what a run spends can be trusted.
+It implements **kernel contract 2.6.0** (`docs/architecture/kernel-contract.md`).
 An agent reporting progress can now send its reason with the marker it leaves, and a decision logged with `log_decision` keeps its reason whole instead of losing it at the first period.
-A new tool, `report_cost`, records model calls that have no progress report to ride on, and the software launcher uses it to report what each Claude Code session spent.
-All three are new optional arguments or a new tool, so every extension keeps working unchanged; an extension that wants its agents' reasons on the board passes `why`.
-The first candidate for this release (`main` at `a662efc6`, contract 2.4.0) passed every checklist line but was not tagged: its baseline run found two defects in how reasons were recorded, fixed in #1122 before this candidate was cut.
+A new tool, `report_cost`, records model calls that have no progress report to ride on, and the software launcher uses it to report what each Claude Code session spent, priced the way the vendor bills it: one-hour cache writes at the one-hour rate, and Claude Haiku 5.5's long prompts at their own price.
+The kernel's task offer no longer holds cards back by software-building words: a README card waits by its dependency edges instead (#961).
+The new parts are optional arguments, optional fields and a new tool, so every extension keeps working unchanged; an extension that wants its agents' reasons on the board passes `why`.
+The first candidate for this release (`main` at `a662efc6`, contract 2.4.0) passed every checklist line but was not tagged: its baseline run found two defects in how reasons were recorded, fixed in #1122.
+The second (`main` at `97ebc7a5`, contract 2.5.1) also passed every line, but its baseline run found that the cost record could not be trusted: two worker sessions' costs were lost, the server stopped opening connections while it handed out a card, the current models had no price, and one-hour cache writes were priced at the five-minute rate. Lawrence Gray: "you never knowingly publish broken code". All of it was fixed in #1131 before this candidate was cut.
 It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
 
 Contract versions since 0.4.2, and who had to change:
@@ -76,6 +28,10 @@ Contract versions since 0.4.2, and who had to change:
 | 2.4.0 | MINOR | `log_decision` takes an optional `why`, and a decision sentence is split at its first "because", never at a period (#1111). | none; agents that read only a decision's `what` no longer see a reason that the old split left there by accident (the war game: 120 of 6,363 recorded decisions) |
 | 2.5.0 | MINOR | A new contract tool, `report_cost`, records model calls with or without a card (#1116). | none; an extension or launcher may report its spend through it |
 | 2.5.1 | PATCH | A decision sent with an explicit `why` has its closing "This affects ..." sentence stored as its impact, as one without `why` already had (#1122). | none; a reader of such a decision's `what` no longer finds the impact sentence at its end |
+| 2.6.0 | MINOR | A cost record takes `cache_creation_1h_tokens`, the one-hour cache writes, and `aggregate`, for a record that sums several requests (#1131). | none; a record without them is priced exactly as before. marcus-toolkit 0.1.4's `call_record` sends them |
+
+**Upgrading: update Cato with Marcus.**
+A Cato older than its commit `5464f19a` (painted-porch/cato#64) imports a module this release deletes each time its Cost tab loads, so against this kernel its `POST /api/cost/ingest` answers 500; its Cost tab still draws what the ledger holds. A Cato at `5464f19a` or later has no such route. Cost ledgers written by an earlier Marcus gain two columns and rebuilt cost views the first time this version opens them; nothing is deleted.
 
 ### Added
 
@@ -100,7 +56,29 @@ Contract versions since 0.4.2, and who had to change:
 
 - **`report_task_progress` takes an optional `why`**: the agent's reason for the work it reports. When a `subject` is given and the report is accepted, the marker opinion it writes now keeps that reason; before, the marker's `why` was always empty and stored as "Not specified", so an extension reporting through progress could record what an agent did but never why. Omitting `why` changes nothing, and a refused report still records no marker. Kernel contract 2.3.0, a MINOR change. (#1109)
 
+### Changed
+
+- **The kernel's task offer no longer holds cards back by software-building words** (#961, step 28 of the modularization program).
+  After the dependency filter, the kernel used to pass over any card named `README` while under 90% of the other cards were done and another card could be offered, on every project.
+  On a project that set `enforce_phase_order` it also held cards behind earlier software phases (design, implementation, testing) among cards sharing a label; no tool set that field, and none of 3,942 saved projects had it on.
+  All three rules are deleted, with the drain verdict's use of them, so an agent is offered whatever the board's own dependency edges allow.
+  The decomposer now makes every README card it creates, including one the model wrote as an ordinary card, depend on every other card except documentation, final and verification cards, as its own README card already did; on the 1,894 saved boards on the maintainer's machine 83 of 89 README cards already waited for everything the rule counted.
+  **What an extension may notice:** a card with "README" in its name on a board the decomposer did not build is no longer passed over; a README card whose remaining cards are all blocked is never offered, where before it could go once it was the only card left; and cards added later with `add_feature` are not upstream of the project's README card, because the board has no operation to add an edge to an existing card.
+  The `enforce_phase_order` field is gone from project records; a saved record that still carries it loads, and the field is dropped.
+  No tool, argument or reply changes, and the kernel contract never described these rules, so it stays at its current version.
+
 ### Fixed
+
+- **What a run spends can now be trusted: no lost cost reports, a server that keeps answering during a hand-out, prices for the current models, and a stop line that counts only API-key spend** (#1131).
+  The 0.4.3 release's second candidate passed every checklist line, but its baseline run found that the cost record was wrong in four ways, and Lawrence Gray ruled "you never knowingly publish broken code".
+  **Handing out a card froze the server.** `AIAnalysisEngine._call_claude` (`src/integrations/ai_analysis_engine.py`), which asks the model for a card's instructions and for dependency checks, used the synchronous Anthropic client inside `async` code. While it waited, 5 to 16 seconds with a real model, the server could not open a connection for anyone else. The engine now uses `anthropic.AsyncAnthropic`; reproduced with a fake model API that answers in 3 seconds, a new connection opened during a hand-out took 2.51 seconds before and 0.01 seconds after.
+  **Two worker sessions' costs were lost.** The software launcher (`dev-tools/experiments/runners/session_cost.py`) opens a connection for every cost report and gave up after 10 seconds, so 2 of 292 sessions ($24.58 of $86.92 at Claude Code's own figure) never reached the ledger; they were the two sessions that finished a card just as another agent's pull froze the server, and so also the two cards that were never charged. It now allows 60 seconds, tries a connect up to 4 times and a report that got no reply up to 3 times (safe: the kernel counts a call with the same seq once), and keeps every `[cost]` line in `cost.log` beside the session's snapshot, so the run's record outlives the session's tmux pane.
+  **A cost report left no record.** The HTTP `report_cost` tool now writes to the conversation log like every other agent write.
+  **The current models had no price**, so a worker's calls on `claude-fable-5-2` or `claude-haiku-5-5` were recorded at $0.00. The price list (`src/cost_tracking/cost_store.py`) now holds `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5` at the published prices, and every server start adds them to an existing ledger. How the list is kept current from now on stays undecided (#1117).
+  **The ledger priced every cache write at the five-minute rate.** Claude Code writes its cache with the one-hour lifetime, which costs twice the input price instead of 1.25 times, so a Fable 5.2 session Claude Code put at $15.40 came out at $13.60. A cost record can now say how many of its writes were one-hour (`cache_creation_1h_tokens`), the launcher passes on Claude Code's own count, and the cost views price them at the one-hour rate; with the fix the same session prices at $15.40, to the cent of Claude Code's figure.
+  **Claude Haiku 5.5's price for a long prompt.** A Haiku 5.5 request whose prompt is over 100,000 tokens costs five times as much; the price list now holds both sets of prices and the views apply the higher one to such a request. A record that sums several requests says so (`aggregate`), and keeps the lower prices, because its prompts cannot be told apart; the launcher's per-session totals are such records, with Claude Code's own figure kept beside them.
+  **Kernel contract 2.6.0 (MINOR):** the two optional cost-record fields above. A record without them is priced exactly as before, to the last digit. Older ledgers gain the new columns, and their cost views are rebuilt, the first time this version opens them.
+  **The stop line.** `docs/program/RELEASE-CHECKLIST.md` now says the baseline run's stop line counts only spend billed to an API key, and that subscription sessions are recorded but not counted.
 
 - **A decision's impact sentence is stored as its impact when the reason comes separately, and the call log records every reason** (#1122, kernel contract 2.5.1, PATCH).
   The 0.4.3 release's baseline run found both.
@@ -111,9 +89,31 @@ Contract versions since 0.4.2, and who had to change:
 
 ### Removed
 
+- **The reader of Claude Code's session logs leaves the kernel** (#958, step 25 of the modularization program).
+  `src/cost_tracking/worker_ingester.py` (383 lines) and `src/cost_tracking/worker_intent.py` (254 lines) are deleted, with their two test files (866 lines).
+  They read the private log files Claude Code writes under `~/.claude/projects/` and matched Claude Code's own tool names, so they were software-building code inside the kernel, and the last kernel code that named one vendor's log format.
+  They now live in `painted-porch/marcus-software` as `marcus_software/transcript_reader.py` and `marcus_software/worker_intent.py`, where the reader hands back call records and writes nothing.
+  `CostStore.update_attribution` is deleted with them: the reader was its only caller.
+  Nothing else in the kernel, the toolkit or any extension imported either module, and no tool, argument or reply changes, so the kernel contract stays at 2.5.1.
+  Since #1120 a software-building session's spend reaches the ledger through `report_cost`, sent by the launcher, so no cost is lost by this.
+  **Upgrading: update Cato with Marcus.**
+  A Cato older than its commit `5464f19a` (painted-porch/cato#64) imports the deleted module each time its Cost tab loads, so against this kernel its `POST /api/cost/ingest` answers 500 (`No module named 'src.cost_tracking.worker_ingester'`) on every load.
+  Its Cost tab still draws what the ledger holds, and it writes no worker cost.
+  A Cato at `5464f19a` or later has no such route and does not call it.
+
+- **The second, older cost system is deleted** (#959, step 26 of the modularization program).
+  `src/cost_tracking/token_tracker.py` (`TokenTracker`, 347 lines) and `src/cost_tracking/ai_usage_middleware.py` (`AIUsageMiddleware`, 185 lines) are gone, with their re-exports from `src/cost_tracking/__init__.py`.
+  The pair priced every model at a fixed $0.03 per thousand tokens and wrote `token_usage.json`; a search of the kernel, Cato, the toolkit, every extension and the experiment scripts found nothing that read that file, and it existed nowhere on disk.
+  The server no longer wraps its AI engine's methods at startup, and `AIAnalysisEngine` no longer schedules a write to the old tracker after each call.
+  Marcus's own model calls still reach the cost ledger exactly as before, through `CostRecorder`; that path never went through the pair.
+  `docs/source/systems/operations/13-cost-tracking.md` now describes the cost ledger instead of the deleted pair.
+  No tool, argument or reply changes, so the kernel contract stays at 2.5.1.
+
 - **The four `get_code_*` tools** (`get_code_metrics`, `get_repository_metrics`, `get_code_review_metrics`, `get_code_quality_metrics`) and their module `src/marcus_mcp/tools/code_metrics.py` (483 lines). None did what it said: two failed on every call with `'MarcusServer' object has no attribute '_project_contexts'`, and two answered `success: true` with numbers written into their own source code (78.5% code coverage, 12 reviews given) for any repository, including one that does not exist. They were outside the kernel contract, in the tier due to move to the software-building extension, and Lawrence Gray decided on 2026-12-11 to delete them instead of moving them. A server now offers 42 tools, not 46. Kernel contract 2.2.5, a wording-only PATCH: section 3.3 lists one tool leaving with the extraction (`add_feature`), not five. (#994)
 
 ### Documentation
+
+- `docs/architecture/software-extension-extraction.md` records what the kernel's task-offer gate does today (step 27, #960): a README rule that runs for every project, and two phase rules that no project has switched on since #852, with a proposed replacement for each.
 
 - The modularization plan and the onboarding guide record three decisions of 2026-12-11: `painted-porch/marcus-software` exists and is public (step 24, #957); #1100, the rest of the kernel speed work, is step 85, after the kernel's task tools are split; and #918 stays in this repository. The order is 85 steps. (#957)
 
