@@ -137,6 +137,19 @@ None of this is a defect; it is simply why `_create_project_inner` cannot be lif
 **The kernel's decision about what work to offer an agent currently depends on the software-building extension's own vocabulary.**
 This has to be broken — a kernel-owned replacement for phase/type classification, or a K2-based declaration the kernel reads instead — before the decomposer can be extracted without leaving a residual import.
 
+**Status update, 2026-12-20: what the gate does today, mapped** (step 27, #960).
+`apply_board_wide_gates` (now `task.py:11006`) applies three rules after the dependency filter, and the drain verdict (`src/marcus_mcp/coordinator/drain.py`) applies the same function.
+
+| Rule | What it does | Runs for | Does the board already impose it? | Proposed replacement |
+| --- | --- | --- | --- | --- |
+| README hold | A card whose name contains `README` is passed over while under 90% of the other cards are done (cards labelled `documentation`, `final` or `verification` are not counted) and some other card can be offered. Once it is the only card left to offer, it is offered whatever the share done. | Every project; nothing switches it off | For the decomposer's own README card, yes: `documentation_tasks.py` makes it depend on every non-documentation card. On the saved boards, 83 of 89 README cards depend, directly or through a chain, on every counted card. The other 6 are three projects, each saved twice, whose README card the model wrote as an ordinary card. | The decomposer writes those edges for every README card it creates, and the kernel rule is deleted. Needs Larry's decision, because it changes offers; see below. |
+| Phase hold, in progress | A card is held while a card of an earlier phase that shares a label with it is in progress. | Only a project whose registration sets `enforce_phase_order`. No tool sets it, and none of 3,942 projects in 1,662 saved registries has it on. | For cards the decomposer builds, yes: `PhaseDependencyEnforcer.enforce_phase_dependencies` (called from `nlp_base.apply_safety_checks`) makes each card depend on every earlier-phase card of its feature. The gate groups cards more broadly (any shared label), and covers cards added after creation. | Delete it, with `enforce_phase_order` and `project_declares_phase_order`. No offer changes on any existing project. |
+| Phase hold, earlier phase unfinished | A card is held while some earlier phase present among cards that share a label with it is not finished. | Same as above | Same as above | Same as above |
+
+The phase rules have been opt-in since 2026-11-06 (#852, pull request #861) and nothing has opted in, so they have not changed an offer since.
+With them go `_classify_task_cached` and the classifier cache, `_FeaturePhases`, and the phase-hold note `calculate_retry_after_seconds` reads.
+The live check and the census scripts are in `~/marcus-experiments/step27-phase-gates/`.
+
 ### The graph-authoring write path already exists; the gap is schema richness
 
 (Corrected from an earlier draft of this document, Codex review on PR #866: the mechanism below was previously described as missing.

@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Kernel contract 2.6.0 (MINOR):** the two optional cost-record fields above. A record without them is priced exactly as before, to the last digit. Older ledgers gain the new columns, and their cost views are rebuilt, the first time this version opens them.
   **The stop line.** `docs/program/RELEASE-CHECKLIST.md` now says the baseline run's stop line counts only spend billed to an API key, and that subscription sessions are recorded but not counted.
 
+### Documentation
+
+- `docs/architecture/software-extension-extraction.md` records what the kernel's task-offer gate does today (step 27, #960): a README rule that runs for every project, and two phase rules that no project has switched on since #852, with a proposed replacement for each.
+
 ## [0.4.3] - 2026-12-19
 
 Agents' reasons reach the board, and model calls without a card reach the cost ledger.
