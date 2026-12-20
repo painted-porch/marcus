@@ -12,7 +12,7 @@ issue #706).  Path 1 is ``_find_optimal_task_original_logic`` in
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Any, List, Optional
+from typing import List, Optional
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -183,6 +183,59 @@ class TestOriginalLogicPathEnforcesEligibility:
 
         assert result is None
         assert len(state.eligibility_refusals) == 1
+
+
+class TestOriginalLogicPathEnforcesRoles:
+    """Issue #1115: path 1 applies a card type's ``offered_to_roles``."""
+
+    @pytest.mark.asyncio
+    async def test_a_minor_is_offered_the_open_card_not_the_majors_card(
+        self,
+    ) -> None:
+        """The declared card is refused silently; the open card is offered."""
+        repair = _make_task("repair-1", "Repair the nest wall", task_type="repair")
+        feed = _make_task("feed-1", "Feed the brood", task_type="feed")
+        minor = _make_worker("minor-1")
+        minor.role = "minor"
+        state = _make_state([repair, feed], [minor])
+        state.project_registry = declaring_registry(
+            {"repair": {"offered_to_roles": ["major"]}}, PROJECT_ID
+        )
+
+        result = await task_module._find_optimal_task_original_logic(
+            agent_id="minor-1", state=state
+        )
+
+        assert (result.id if result else None, len(state.eligibility_refusals)) == (
+            "feed-1",
+            1,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_deployment_card_set_aside_is_offered_when_the_rest_are_refused(
+        self,
+    ) -> None:
+        """Codex P2 on PR #1143: deployment cards wait only while other work is offerable.
+
+        The search sets deployment cards aside while any other card is a
+        candidate. If every other candidate is one this agent may not take,
+        the deployment card must still be offered, or the agent waits on
+        work it can never be given.
+        """
+        repair = _make_task("repair-1", "Repair the nest wall", task_type="repair")
+        deploy = _make_task("deploy-1", "Deploy the release", task_type="chore")
+        minor = _make_worker("minor-1")
+        minor.role = "minor"
+        state = _make_state([repair, deploy], [minor])
+        state.project_registry = declaring_registry(
+            {"repair": {"offered_to_roles": ["major"]}}, PROJECT_ID
+        )
+
+        result = await task_module._find_optimal_task_original_logic(
+            agent_id="minor-1", state=state
+        )
+
+        assert (result.id if result else None) == "deploy-1"
 
 
 class TestSubtaskPathEnforcesEligibility:

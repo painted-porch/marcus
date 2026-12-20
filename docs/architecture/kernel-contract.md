@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.6.0**
+**Contract version: 2.7.0**
 
 ## What this is, briefly
 
@@ -30,6 +30,7 @@ Version 2.4.0 (issue #1111) adds an optional `why` to `log_decision` and writes 
 Version 2.5.0 (issue #1116) adds `report_cost`, which records model calls that have no progress report to ride on, with or without a card (sections 3.1 and 7).
 Version 2.5.1 (issue #1122) stores a decision's closing impact sentence as its impact when the reason is given separately as `why`, as it already was when the reason followed "because" (section 3).
 Version 2.6.0 (issue #1131) adds two optional fields to a cost record: `cache_creation_1h_tokens`, the one-hour cache writes, and `aggregate`, for a record that sums several model requests (section 7).
+Version 2.7.0 (issue #1115) lets a card type declare which registered roles may take it and which skills a taker must have, and the kernel enforces it when it offers a card (sections 3, 5 and 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -90,6 +91,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.7.0 | #1115 | MINOR. A card type's declaration (section 5) may name `offered_to_roles`, a list of roles of which the agent's registered `role` must be one, and `required_skills`, a list of skills the agent's registered `skills` must all include. The kernel enforces both when it offers a card (section 6), comparing names after trimming and ignoring case. A type that names neither is offered as before, so no existing project changes. |
 | 2.6.0 | #1131 | MINOR. A cost record (section 7) takes two optional fields. `cache_creation_1h_tokens` says how many of its cache writes went to the one-hour cache, so they are priced at twice the input price instead of the five-minute 1.25 times; Claude Code writes its cache with the one-hour lifetime, so the ledger had priced every Claude Code session low (one Fable 5.2 session at $13.60 that Claude Code put at $15.40). `aggregate` says the record sums several model requests, so a per-request price tier, such as Claude Haiku 5.5's price for a prompt over 100,000 tokens, is not applied to it. A record without them is priced as before. Found by the 0.4.3 release's second baseline run. |
 | 2.5.1 | #1122 | PATCH. A decision logged with an explicit `why` has its closing impact sentence ("This affects", "This impacts", "This requires" or "This will affect") stored as the impact, as one without `why` always had; 2.4.0 stored the whole `decision` as the what, so the sentence stayed at the end of the what and the impact was the default. Found by the 0.4.3 release's baseline run, where 15 of 21 decisions were stored that way. |
 | 2.5.0 | #1116 | MINOR. A new contract tool, `report_cost`, records model calls that have no progress report to ride on: a list of calls from a registered agent, with the card optional and a `controller` flag for a planner's calls (sections 3.1 and 7). The kernel stamps the project, the run (the open run, or the project's most recent run when none is open) and the attribution (`held`, `between_tasks` or `controller`); a named card must be assigned to the agent. Both ways in share one duplicate rule, so a call sent on a progress report and again through `report_cost` is one row. `report_task_progress(cost=[...])` is unchanged. |
@@ -172,7 +174,8 @@ Each lists its arguments, exactly as the server advertises them, then its reply 
 The registration is the only source of the project for every later write by this agent (ADR-0013 K6): decisions, opinions, artifacts, cost and the conversation log are all filed under it.
 `vendor` names who runs the agent's model; offer-time eligibility (section 6) compares it.
 `principal` is `"agent"` or `"human"`; an approval card is offered only to a human, and every other card only to an agent.
-`role` and `skills` are recorded and never enforced.
+`role` and `skills` are recorded, and enforced only where a project's task-type declaration asks for it (sections 5 and 6).
+They are read each time the agent asks for work, so an agent that registers while a run is going is judged like any other.
 
 ##### `get_agent_status`
 
@@ -614,6 +617,8 @@ It is validated before anything is written, by `validate_task_type_registrations
 | `checks_injectable` | boolean | whether a verification extension may inject checks into this type (ADR-0013 K4) |
 | `injected_checks` | list of `{name, description}` | the injected checks; allowed only when `checks_injectable` is `true` |
 | `requires_source_tree` | boolean | `false` says the type's work produces no source files (ADR-0013 K3) |
+| `offered_to_roles` | list of strings | a card of this type is offered only to an agent whose registered `role` is one of these (section 6) |
+| `required_skills` | list of strings | a card of this type is offered only to an agent whose registered `skills` include all of these (section 6) |
 
 The citation verifier's declaration is the worked example, `TASK_TYPE_REGISTRATIONS` in `citation_verifier/runner.py` of [painted-porch/citation-verifier](https://github.com/painted-porch/citation-verifier):
 
@@ -625,6 +630,9 @@ The citation verifier's declaration is the worked example, `TASK_TYPE_REGISTRATI
 **Declare every type you want a rule applied to.**
 A type the project does not declare is an ordinary card, whatever it is called: its close is not evidence-gated, it is offered to any agent, and its evidence is neither recorded nor handed off.
 The kernel knows one type name of its own, `approve`, because the approval rule is the kernel's (section 6); declaring `approve` as well adds an evidence gate to it.
+`offered_to_roles` and `required_skills`, when present, must each be a non-empty list of non-empty strings; a single string or an empty list is refused with the project.
+Leave a key out to offer the type to every agent.
+
 Before version 2.2.0 (#941) the kernel applied the evidence gate, the self-check exclusion and the handoff to `find`, `verify` and `synthesize` by name, on a project that declared nothing.
 
 ## 6. The rules the kernel enforces on cards
@@ -648,6 +656,11 @@ A card whose type verifies another type is never offered to the agent that close
 Its `get_task_context` reply is its own `inputs` alone (section 3).
 The refused agent sees the ordinary no-task reply, so the rule cannot be probed.
 An approval card is offered only to an agent registered with `principal: "human"`, and every other card only to `principal: "agent"`.
+A card whose type names `offered_to_roles` is offered only to an agent whose registered `role` is one of them, and one whose type names `required_skills` only to an agent whose registered `skills` include all of them (#1115).
+This holds for approval cards too, among the humans they are offered to.
+Names are compared after trimming surrounding spaces and ignoring case, and must then match exactly.
+The declaration read is the card's own project's, so two projects may give the same type different rules.
+A card no registered agent may take waits on the board; the drain verdict counts it as claimable, so the project is not reported finished while it waits.
 
 **Dependencies.**
 A card is offered only when every card it depends on is done.

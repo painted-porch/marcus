@@ -216,6 +216,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _blocker(driver, roots)
     _fence(driver, roots, record)
     _undeclared(driver, roots, record)
+    _castes(driver, roots, record)
     _generated_ids(driver, roots, data_dir, record)
     _around_the_board(driver, data_dir)
     return record
@@ -707,6 +708,83 @@ def _undeclared(driver: _Driver, roots: Path, record: Record) -> None:
     record.facts["undeclared_author_pulls_the_verify"] = driver.pull("plain-author")
     record.facts["undeclared_verify_close_without_evidence"] = driver.report(
         "plain-author", "plain-verify", "completed"
+    )
+
+
+def _castes(driver: _Driver, roots: Path, record: Record) -> None:
+    """Contract 2.7.0 (#1115): a card type may declare who may take it.
+
+    A ``heavy`` card only majors may take, a ``migrate`` card needing two
+    skills, and an undeclared card. A minor with one of the two skills may
+    take only the undeclared card; a major registered with odd case and
+    spaces, and every skill, may take both declared cards. A declaration
+    that names a single role as a string is refused before anything is
+    written.
+    """
+    declaration = {
+        "heavy": {"offered_to_roles": ["major"]},
+        "migrate": {"required_skills": ["sql", "postgres"]},
+    }
+    seeded = driver.call(
+        "create_project",
+        {
+            "project_name": "contract-castes",
+            "description": "Contract suite, castes scenario.",
+            "options": {
+                "mode": "new_project",
+                "provider": "sqlite",
+                "project_root": str(roots / "castes"),
+                "tasks": [
+                    {"id": "caste-heavy", "name": "Heavy", "task_type": "heavy"},
+                    {"id": "caste-migrate", "name": "Migrate", "task_type": "migrate"},
+                    {"id": "caste-open", "name": "Open", "task_type": "chore"},
+                ],
+                "task_type_registrations": declaration,
+            },
+        },
+    )
+    project = str(seeded["project_id"])
+    for agent, role, skills in (
+        ("minor", "minor", ["sql"]),
+        ("major", " Major", ["SQL ", "postgres", "python"]),
+    ):
+        driver.call(
+            "register_agent",
+            {
+                "agent_id": agent,
+                "name": agent,
+                "role": role,
+                "skills": skills,
+                "project_id": project,
+                "vendor": "vendor-a",
+            },
+        )
+    first = driver.pull("minor")
+    record.facts["minor_first_offer"] = first
+    driver.report("minor", "caste-open", "completed")
+    record.facts["minor_with_only_declared_cards_left"] = driver.pull("minor")
+    offered = []
+    for _ in range(2):
+        reply = driver.pull("major")
+        task_id = (reply.get("task") or {}).get("id")
+        offered.append(task_id)
+        if task_id:
+            # A declared type closes with evidence (section 6).
+            driver.report("major", task_id, "completed", evidence={"done": True})
+    record.facts["major_offers"] = offered
+    record.facts["role_as_a_string"] = driver.call(
+        "create_project",
+        {
+            "project_name": "contract-castes-bad",
+            "description": "Contract suite, a role given as a string.",
+            "options": {
+                "mode": "new_project",
+                "provider": "sqlite",
+                "project_root": str(roots / "castes-bad"),
+                "tasks": [{"name": "Heavy", "task_type": "heavy"}],
+                "task_type_registrations": {"heavy": {"offered_to_roles": "major"}},
+            },
+        },
     )
 
 
