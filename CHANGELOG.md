@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.4.3] - 2026-12-18
+## [0.4.3] - 2026-12-19
 
-Agents' reasons reach the board.
-It implements **kernel contract 2.4.0** (`docs/architecture/kernel-contract.md`).
+Agents' reasons reach the board, and model calls without a card reach the cost ledger.
+It implements **kernel contract 2.5.1** (`docs/architecture/kernel-contract.md`).
 An agent reporting progress can now send its reason with the marker it leaves, and a decision logged with `log_decision` keeps its reason whole instead of losing it at the first period.
-Both are new optional arguments, so every extension keeps working unchanged; an extension that wants its agents' reasons on the board passes `why`.
+A new tool, `report_cost`, records model calls that have no progress report to ride on, and the software launcher uses it to report what each Claude Code session spent.
+All three are new optional arguments or a new tool, so every extension keeps working unchanged; an extension that wants its agents' reasons on the board passes `why`.
+The first candidate for this release (`main` at `a662efc6`, contract 2.4.0) passed every checklist line but was not tagged: its baseline run found two defects in how reasons were recorded, fixed in #1122 before this candidate was cut.
 It was tagged only after every line of `docs/program/RELEASE-CHECKLIST.md` passed; the evidence is linked in the GitHub release notes.
 
 Contract versions since 0.4.2, and who had to change:
@@ -22,12 +24,40 @@ Contract versions since 0.4.2, and who had to change:
 | 2.2.5 | PATCH | Wording only: section 3.3 no longer lists the four deleted `get_code_*` tools (#994). | none |
 | 2.3.0 | MINOR | `report_task_progress` takes an optional `why`, stored as the marker opinion's reason (#1109). | none; an extension may pass `why` |
 | 2.4.0 | MINOR | `log_decision` takes an optional `why`, and a decision sentence is split at its first "because", never at a period (#1111). | none; agents that read only a decision's `what` no longer see a reason that the old split left there by accident (the war game: 120 of 6,363 recorded decisions) |
+| 2.5.0 | MINOR | A new contract tool, `report_cost`, records model calls with or without a card (#1116). | none; an extension or launcher may report its spend through it |
+| 2.5.1 | PATCH | A decision sent with an explicit `why` has its closing "This affects ..." sentence stored as its impact, as one without `why` already had (#1122). | none; a reader of such a decision's `what` no longer finds the impact sentence at its end |
 
 ### Added
+
+- **`report_cost`, a new contract tool: model calls reach the cost ledger with or without a card** (#1116, kernel contract 2.5.0, MINOR).
+  `report_task_progress(cost=[...])` needs a progress report, and a progress report needs a card.
+  A session that asked for work and got none, an agent that only posts opinions, and a planner therefore had no way to tell Marcus what they spent, and neither did a launcher that sees a worker's token counts when the worker does not.
+  `report_cost(agent_id, cost=[...], task_id=None, controller=False)` takes those calls in the same record shape.
+  Marcus stamps the project, the run and the attribution (`held` with a card, `between_tasks` without, `controller` for a planner), and a named card must be assigned to the agent.
+  The run is the project's open run, or its most recent run when none is open, so a report made just after the board drains stays with its run.
+  A call sent on a progress report and sent again through `report_cost` is counted once.
+  `report_task_progress(cost=[...])` is unchanged, and no extension or launcher uses the new tool yet.
+
+- **The software launcher reports what each Claude Code session spent** (#1120).
+  A session's model calls reached the cost ledger only when someone opened Cato's Cost tab, which read Claude Code's private log files.
+  Each chore now runs with `--output-format json`, the launcher keeps its result under `<run folder>/session-costs/<agent id>/`, and after the chore it hands the session's totals to `report_cost`: one record per model, with Claude Code's own dollar figure kept beside Marcus's price.
+  The card a chore worked is read from the board: exactly one card assigned to the agent that was not already done before the chore is charged, a chore that got no card is recorded against no card, and a chore that worked more than one is recorded against no card and says so.
+  Reporting never stops a session, and a kernel older than contract 2.5.0 is named in the session's output.
+  Codex and Gemini sessions are not reported yet, and the output says so once.
+  Cato still reads Claude Code's logs; that stops only after a real run shows these totals arriving.
 
 - **`log_decision` takes an optional `why`**, the agent's reason, stored whole; and a decision sentence is now split at its first "because", never at a period. Before, the sentence was cut at its first period, so a reason holding a number such as 1.37, or a second sentence of reasoning, was cut short, and a period before "because" stored no reason at all (8 of 23 commander decisions in one war-game run lost part of their reason; all 10 decisions in one Minecraft run stored none). Kernel contract 2.4.0, a MINOR change. (#1111)
 
 - **`report_task_progress` takes an optional `why`**: the agent's reason for the work it reports. When a `subject` is given and the report is accepted, the marker opinion it writes now keeps that reason; before, the marker's `why` was always empty and stored as "Not specified", so an extension reporting through progress could record what an agent did but never why. Omitting `why` changes nothing, and a refused report still records no marker. Kernel contract 2.3.0, a MINOR change. (#1109)
+
+### Fixed
+
+- **A decision's impact sentence is stored as its impact when the reason comes separately, and the call log records every reason** (#1122, kernel contract 2.5.1, PATCH).
+  The 0.4.3 release's baseline run found both.
+  When an agent sent its reason in `log_decision`'s `why`, the whole `decision` was stored as the what, so a closing "This affects ..." sentence stayed at the end of it and the impact was the default; 15 of that run's 21 decisions were stored this way.
+  The sentence is now the impact whether the reason comes in `why` or after "because".
+  The HTTP wrappers for `log_decision` and `report_task_progress` (`src/marcus_mcp/server.py`) wrote the call to the conversation log by listing its arguments by hand and left out `why`, and `report_task_progress` also left out `lease_epoch`, `observation` and `cost`, so the log of what an agent sent could not show its reasons.
+  Both now log every argument, and a unit test checks that each wrapper that logs lists exactly its own parameters.
 
 ### Removed
 

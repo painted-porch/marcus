@@ -177,3 +177,30 @@ class TestGetCostSummary:
             "p-1",
             None,
         )
+
+
+class TestReportCost:
+    """Cost outside a progress report is on the contract's own surface (#1116)."""
+
+    @pytest.mark.asyncio
+    async def test_every_argument_reaches_the_implementation(self) -> None:
+        """HTTP serves the tool stdio serves, with the same arguments."""
+        call = {
+            "seq": 1,
+            "at": "2026-12-19T18:04:11Z",
+            "provider": "anthropic",
+            "model": "claude-haiku-4-5",
+        }
+        impl = await _call(
+            "report_cost",
+            {"agent_id": "worker-2", "cost": [call], "task_id": "card-1"},
+            "src.marcus_mcp.tools.cost_tracking.report_cost",
+        )
+
+        kwargs = impl.await_args.kwargs
+        assert (
+            kwargs["agent_id"],
+            kwargs["cost"],
+            kwargs["task_id"],
+            kwargs["controller"],
+        ) == ("worker-2", [call], "card-1", False)

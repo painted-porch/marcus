@@ -413,6 +413,7 @@ class WorkerHost:
         prompt_file: Path,
         *,
         print_mode: bool = False,
+        result_file: Optional[str] = None,
     ) -> str:
         """Return the shell command that runs the agent CLI once.
 
@@ -425,6 +426,10 @@ class WorkerHost:
         print_mode : bool
             For claude, run non-interactively and exit when done; ignored
             by harnesses that are already non-interactive.
+        result_file : Optional[str]
+            A shell word naming the file a single-shot chore's result goes
+            to, for a harness that reports a session's totals (issue
+            #1120); ignored by the others.
 
         Returns
         -------
@@ -436,6 +441,7 @@ class WorkerHost:
             prompt_file,
             model_flag=self.model_flag,
             print_mode=print_mode,
+            result_file=result_file,
         )
 
     @staticmethod

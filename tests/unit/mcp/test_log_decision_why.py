@@ -100,6 +100,31 @@ class TestExplicitWhy:
         )
 
     @pytest.mark.asyncio
+    async def test_an_explicit_why_still_splits_out_the_impact(self) -> None:
+        """With why, a closing 'This affects ...' sentence is still the impact.
+
+        The 0.4.3 baseline run (#1122) stored 15 of 21 such decisions with
+        the impact sentence left at the end of what and the default impact.
+        """
+        captured = await _log(
+            decision="I chose one storage layout. This affects every reader.",
+            why="The docs disagreed.",
+        )
+        assert (captured["what"], captured["impact"]) == (
+            "I chose one storage layout.",
+            "This affects every reader",
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_explicit_why_without_impact_keeps_the_default(self) -> None:
+        """With why and no impact sentence, what is the text and impact the default."""
+        captured = await _log(decision="Hold the ridge.", why="It is high.")
+        assert (captured["what"], captured["impact"]) == (
+            "Hold the ridge.",
+            "May affect dependent tasks",
+        )
+
+    @pytest.mark.asyncio
     async def test_a_blank_why_falls_back_to_the_sentence(self) -> None:
         """An empty why is no reason; the sentence is parsed as before."""
         captured = await _log(decision="Hold because the ridge is high.", why="  ")
@@ -141,5 +166,6 @@ class TestEntryPoints:
                 "log_decision",
                 {"agent_id": "a", "task_id": "t", "decision": "d", "why": "w"},
             )
+        assert impl.await_args is not None
         sent: Optional[str] = impl.await_args.kwargs.get("why")
         assert sent == "w"

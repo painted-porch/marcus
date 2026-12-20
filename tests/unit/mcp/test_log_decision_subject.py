@@ -169,6 +169,7 @@ class TestTheToolForwardsTheSubject:
             }
         )
 
+        assert impl.await_args is not None
         assert impl.await_args.kwargs["subject"] == "Wood Shortage!"
 
     @pytest.mark.asyncio
@@ -182,6 +183,7 @@ class TestTheToolForwardsTheSubject:
             }
         )
 
+        assert impl.await_args is not None
         assert impl.await_args.kwargs.get("subject") is None
 
 
@@ -233,6 +235,7 @@ class TestTheStdioToolForwardsTheSubject:
                 state,
             )
 
+        assert impl.await_args is not None
         assert impl.await_args.kwargs["subject"] == "wood.shortage"
 
 
@@ -246,7 +249,7 @@ class TestADecisionIsNeverAnOpinion:
         the same subject leaves the count at 2.
         """
         from src.analysis.query_api import group_opinions_by_subject
-        from src.core.context import Decision
+        from src.core.project_history import Decision
 
         when = datetime(2026, 11, 6, 13, 0, tzinfo=timezone.utc)
 

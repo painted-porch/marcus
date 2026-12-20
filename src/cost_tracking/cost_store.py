@@ -1510,6 +1510,44 @@ class CostStore:
         (run_id,) = row
         return str(run_id)
 
+    def get_latest_run_for_project(self, project_id: str) -> Optional[str]:
+        """Return the project's most recently started run, open or closed.
+
+        A launcher reports a session's model calls after the session ends
+        (issue #1116). The last card's completion drains the board, and the
+        drain closes the run, a few seconds before that report arrives. The
+        calls still belong to the run that just closed, which
+        :meth:`get_latest_open_run_for_project` can no longer see.
+
+        Parameters
+        ----------
+        project_id : str
+            Project identifier in either dashed or dashless form; normalized
+            the way :meth:`get_latest_open_run_for_project` normalizes it.
+
+        Returns
+        -------
+        Optional[str]
+            The ``run_id`` with the latest ``started_at``, or ``None`` when
+            the project has never had a run.
+        """
+        from src.cost_tracking.cost_recorder import canonical_project_id
+
+        normalized = canonical_project_id(project_id) or project_id
+        row = self.conn.execute(
+            """
+            SELECT run_id FROM runs
+             WHERE project_id = ?
+             ORDER BY started_at DESC
+             LIMIT 1
+            """,
+            (normalized,),
+        ).fetchone()
+        if row is None:
+            return None
+        (run_id,) = row
+        return str(run_id)
+
     def close_latest_open_run_for_project(
         self,
         project_id: str,

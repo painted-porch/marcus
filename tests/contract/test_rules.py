@@ -13,7 +13,13 @@ of those promises against what the scenario's real server did.
 import re
 from typing import Any, Dict
 
-from tests.contract.scenario import FIRST_COST, Record
+from tests.contract.scenario import (
+    CONTROLLER_COST,
+    FIRST_COST,
+    HELD_COST,
+    NO_CARD_COST,
+    Record,
+)
 
 
 def _no_task(reply: Dict[str, Any]) -> bool:
@@ -296,6 +302,88 @@ class TestCost:
         )
 
 
+class TestCostOutsideAProgressReport:
+    """Section 7: ``report_cost`` takes calls that have no progress report."""
+
+    def test_a_call_with_no_card_is_recorded_between_tasks(
+        self, record: Record
+    ) -> None:
+        """The kernel stamps the agent, no card and ``between_tasks``."""
+        receipt = record.facts["cost_no_card"]["cost"]
+        row = record.facts["ledger_stamps"][str(NO_CARD_COST["input_tokens"])]
+
+        assert (receipt["accepted"], row["agent_id"], row["task_id"]) == (
+            1,
+            "finder",
+            None,
+        )
+        assert row["attribution"] == "between_tasks"
+
+    def test_a_resent_call_is_counted_once(self, record: Record) -> None:
+        """Dedup on run, agent and ``seq``."""
+        receipt = record.facts["cost_no_card_resent"]["cost"]
+
+        assert (receipt["accepted"], receipt["already_present"]) == (0, 1)
+
+    def test_a_call_already_sent_on_a_progress_report_is_counted_once(
+        self, record: Record
+    ) -> None:
+        """Both ways in share one duplicate rule."""
+        receipt = record.facts["cost_already_on_a_report"]["cost"]
+
+        assert (receipt["accepted"], receipt["already_present"]) == (0, 1)
+
+    def test_a_call_on_the_agents_own_finished_card_is_held(
+        self, record: Record
+    ) -> None:
+        """A finished card keeps its assignee, so a late report is accepted."""
+        row = record.facts["ledger_stamps"][str(HELD_COST["input_tokens"])]
+
+        assert record.facts["cost_on_own_card"]["success"] is True
+        assert (row["task_id"], row["attribution"]) == ("chain-find", "held")
+
+    def test_another_agents_card_records_nothing(self, record: Record) -> None:
+        """A worker cannot charge its calls to someone else's card."""
+        reply = record.facts["cost_on_anothers_card"]
+
+        assert (reply["success"], reply["cost"]["recorded"]) == (False, False)
+        assert "chain-verify" in reply["error"]
+
+    def test_a_controllers_call_is_a_planners_and_never_a_cards(
+        self, record: Record
+    ) -> None:
+        """``controller`` rows carry the planner role and no card."""
+        row = record.facts["ledger_stamps"][str(CONTROLLER_COST["input_tokens"])]
+
+        assert (
+            row["attribution"],
+            row["agent_role"],
+            row["task_id"],
+            row["reported_by"],
+        ) == ("controller", "planner", None, "controller")
+
+    def test_a_controller_naming_a_card_records_nothing(self, record: Record) -> None:
+        """A planner's spend is never a card's."""
+        reply = record.facts["cost_of_a_controller_on_a_card"]
+
+        assert (reply["success"], reply["cost"]["recorded"]) == (False, False)
+
+    def test_an_unregistered_agent_records_nothing(self, record: Record) -> None:
+        """There is no project to attribute the spend to."""
+        reply = record.facts["cost_of_a_stranger"]
+
+        assert (reply["success"], reply["cost"]["recorded"]) == (False, False)
+
+    def test_a_report_after_the_board_drains_lands_in_the_run_that_closed(
+        self, record: Record
+    ) -> None:
+        """The most recent run, not ``unassigned``."""
+        receipt = record.facts["cost_after_drain"]["cost"]
+
+        assert receipt["recorded"] is True
+        assert receipt["run_id"] == record.facts["completion"]["cost"]["run_id"]
+
+
 class TestRegisteringAnExistingBoard:
     """Section 3: ``add_project`` registers a board under the caller's name."""
 
@@ -411,4 +499,15 @@ class TestDecisionReason:
 
         assert decisions.get("I chose the second edition.") == (
             "It corrects the table. The first edition misprints it."
+        )
+
+    def test_an_explicit_why_still_stores_the_impact_sentence_as_impact(
+        self, record: Record
+    ) -> None:
+        """With why, a closing 'This affects ...' sentence is the impact (2.5.1)."""
+        rows = record.facts["decisions_on_board"].get("data") or []
+        impacts = {str(row.get("what")): str(row.get("impact")) for row in rows}
+
+        assert impacts.get("I chose the archive copy.") == (
+            "This affects the citation step"
         )

@@ -34,6 +34,35 @@ _IMPACT = re.compile(
 )
 
 
+def split_impact(decision: str) -> Tuple[str, str]:
+    """
+    Separate a closing impact sentence from a decision (#1122).
+
+    A closing sentence beginning "This affects", "This impacts", "This
+    requires" or "This will affect" is the impact. It is split off whether or
+    not the reason is given separately, so the impact lands in its own field
+    either way.
+
+    Parameters
+    ----------
+    decision : str
+        The agent's decision text.
+
+    Returns
+    -------
+    Tuple[str, str]
+        The text without the impact sentence (ending in a period when one was
+        removed) and the impact ("May affect dependent tasks" when none is
+        named).
+    """
+    text = decision.strip()
+    found = _IMPACT.search(text)
+    if not found:
+        return text, "May affect dependent tasks"
+    impact = found.group(1).strip().removesuffix(".").strip()
+    return text[: found.start()].strip() + ".", impact
+
+
 def parse_decision(decision: str) -> Tuple[str, str, str]:
     """
     Split a decision sentence into what, why and impact (#1111).
@@ -55,12 +84,7 @@ def parse_decision(decision: str) -> Tuple[str, str, str]:
         ``what``, ``why`` ("Not specified" when there is no reason) and
         ``impact`` ("May affect dependent tasks" when none is named).
     """
-    text = decision.strip()
-    impact = "May affect dependent tasks"
-    found = _IMPACT.search(text)
-    if found:
-        impact = found.group(1).strip().removesuffix(".").strip()
-        text = text[: found.start()].strip() + "."
+    text, impact = split_impact(decision)
     split = _BECAUSE.search(text)
     if not split:
         return decision.strip(), "Not specified", impact
@@ -110,8 +134,8 @@ async def log_decision(
         means no subject.
     why : Optional[str]
         The agent's reason, stored as given (#1111); ``decision`` is then
-        the what, unchanged. Without it the sentence is split by
-        :func:`parse_decision`.
+        the what, less any closing impact sentence (:func:`split_impact`,
+        #1122). Without it the sentence is split by :func:`parse_decision`.
 
     Returns
     -------
@@ -132,9 +156,10 @@ async def log_decision(
             slug = None
 
         # An explicit reason is stored as given; otherwise the sentence is
-        # split at "because", never at a period (#1111).
+        # split at "because", never at a period (#1111). Either way a
+        # closing "This affects ..." sentence is the impact (#1122).
         if why and why.strip():
-            what, impact = decision.strip(), "May affect dependent tasks"
+            what, impact = split_impact(decision)
             why = why.strip()
         else:
             what, why, impact = parse_decision(decision)

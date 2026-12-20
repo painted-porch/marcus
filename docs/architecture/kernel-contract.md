@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.4.0**
+**Contract version: 2.5.1**
 
 ## What this is, briefly
 
@@ -27,6 +27,8 @@ Version 2.2.4 (issue #1087) writes down that a card has one holder at a time (se
 Version 2.2.5 (issue #994) changes wording only: section 3.3 no longer lists four software-building tools, outside the door, that were deleted because two of them failed on every call and the other two answered with numbers written into their own source code.
 Version 2.3.0 (issue #1109) adds an optional `why` to `report_task_progress`, so the marker it writes keeps the agent's reason for the work as well as what it did (section 3).
 Version 2.4.0 (issue #1111) adds an optional `why` to `log_decision` and writes down how a decision sentence is split: at the first "because", never at a period, so a reason is kept whole (section 3).
+Version 2.5.0 (issue #1116) adds `report_cost`, which records model calls that have no progress report to ride on, with or without a card (sections 3.1 and 7).
+Version 2.5.1 (issue #1122) stores a decision's closing impact sentence as its impact when the reason is given separately as `why`, as it already was when the reason followed "because" (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -87,6 +89,8 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.5.1 | #1122 | PATCH. A decision logged with an explicit `why` has its closing impact sentence ("This affects", "This impacts", "This requires" or "This will affect") stored as the impact, as one without `why` always had; 2.4.0 stored the whole `decision` as the what, so the sentence stayed at the end of the what and the impact was the default. Found by the 0.4.3 release's baseline run, where 15 of 21 decisions were stored that way. |
+| 2.5.0 | #1116 | MINOR. A new contract tool, `report_cost`, records model calls that have no progress report to ride on: a list of calls from a registered agent, with the card optional and a `controller` flag for a planner's calls (sections 3.1 and 7). The kernel stamps the project, the run (the open run, or the project's most recent run when none is open) and the attribution (`held`, `between_tasks` or `controller`); a named card must be assigned to the agent. Both ways in share one duplicate rule, so a call sent on a progress report and again through `report_cost` is one row. `report_task_progress(cost=[...])` is unchanged. |
 | 2.4.0 | #1111 | MINOR. `log_decision` takes an optional `why`, the agent's reason stored as given, with `decision` then stored unchanged as the decision. Without `why`, the sentence is split at the first whole word "because", never at a period; before this version it was cut at its first period, so a reason holding a number such as 1.37, or a second sentence, was cut short, and a period before "because" stored no reason at all. A closing sentence beginning "This affects", "This impacts", "This requires" or "This will affect" is still the impact, and a decision with no "because" is stored as before. |
 | 2.3.0 | #1109 | MINOR. `report_task_progress` takes an optional `why`: the agent's reason for the work it reports. When a `subject` is given and the report is accepted, it is stored as the marker opinion's `why`; before this version the marker's `why` was always empty (stored as "Not specified"), so no extension reporting through progress could put a reason on the board. Omitting `why` changes nothing, and a refused report still records no marker. |
 | 2.2.5 | #994 | PATCH. Wording only. Section 3.3 no longer lists four tools (`get_code_metrics`, `get_repository_metrics`, `get_code_review_metrics`, `get_code_quality_metrics`), and the count of tools leaving with Track C in section 3 is 1, not 5. They were outside the door; two failed on every call and two answered `success: true` with numbers written into their own source code, whatever repository was asked about. They are deleted, not moved to `painted-porch/marcus-software`. No contract tool, argument, reply or rule changed. |
@@ -126,7 +130,7 @@ The tiers are `CONTRACT_TOOLS`, `OPERATOR_TOOLS` and `LEAVING_WITH_TRACK_C` in `
 
 | Tier | Count | What it means for an extension |
 | --- | --- | --- |
-| Contract | 20 | Rely on it. Specified below; a change bumps the version. |
+| Contract | 21 | Rely on it. Specified below; a change bumps the version. |
 | Operator | 21 | Kernel code a person running a server uses. Do not depend on it. |
 | Leaving with Track C | 1 | A software-building tool moving to `marcus-software`. Do not depend on it. |
 
@@ -323,7 +327,7 @@ A refusal carries `error_code`: `project_not_found`, `agent_not_registered` or `
 
 **Rules.**
 Write the decision as "I chose X because Y. This affects Z.", or send the reason separately as `why`.
-With `why`, `decision` is stored unchanged as what was decided and `why` as the reason.
+With `why`, `why` is stored as the reason and `decision` as what was decided, less a closing impact sentence, which is the impact (2.5.1; before it the whole `decision` was the what).
 Without it, the sentence is split at its first whole word "because", never at a period; a closing sentence beginning "This affects", "This impacts", "This requires" or "This will affect" is the impact, and a decision with no "because" is stored whole with no reason.
 `subject` names the board subject the decision answers and is normalised exactly as an opinion's subject is.
 A decision never counts as an opinion or as support for proposed work.
@@ -514,6 +518,25 @@ The project's tasks are the cards on its board, each with the board's status: `t
 Give one of `run_id` or `project_id`; with neither the call is refused.
 `total_cost_usd` is Marcus's own price, from token counts and its price table; a worker's reported `usd` is kept as provenance and never overrides it (section 7).
 
+##### `report_cost`
+
+| Argument | Type | Required | Default |
+| --- | --- | --- | --- |
+| `agent_id` | string | yes |  |
+| `cost` | array | yes |  |
+| `task_id` | string | no | `null` |
+| `controller` | boolean | no | `false` |
+
+**Reply when recorded:** `success: true` and `cost`, the receipt of section 7.
+
+**Reply when nothing was recorded:** `success: false`, `error` and `cost`, the receipt saying so.
+
+**Rules.**
+It records model calls that have no progress report to ride on; `report_task_progress(cost=[...])` stays the way to report a card's calls with its progress.
+Each entry of `cost` is one model call, in the record shape of section 7.
+A `task_id` must be a card on the agent's project board that is assigned to that agent, and `controller: true` may not name one.
+What the kernel stamps, what it refuses and how duplicates are counted are in section 7.
+
 #### Measurement
 
 ##### `get_desired_agent_count`
@@ -676,6 +699,27 @@ An entry that is not an object at all, or a `cost` that is not a list, fails the
 The receipt carries `recorded: false` and a `reason` when the board refused the report, when the agent is not registered to a project, or when the server has no cost store.
 A refused report records nothing, the same rule the opinion marker follows.
 Send the same records again with your next report: records are deduplicated on run, agent and `seq`, so a resend is never counted twice and appears as `already_present`.
+
+**Cost outside a progress report.**
+Not every model call has a progress report to ride on: a session that asked for work and got none, an agent that only posts opinions, a planner that holds no card, and any worker whose launcher sees its token counts when the worker does not.
+`report_cost(agent_id, cost=[...])` takes those calls (issue #1116).
+Each entry of `cost` is the record above, under the same rules: a record with a bad field is refused by itself, and a record that tries to set a stamp is refused.
+
+**What the kernel stamps for `report_cost`.**
+The agent is `agent_id`, and the project is that agent's registration.
+The card is the call's `task_id` when it gives one, and the row's attribution is then `held`; with no `task_id` the row has no card and its attribution is `between_tasks`.
+A `task_id` must be a card on the agent's project board that is assigned to that agent; a finished card keeps its assignee, so a report made after the work is done is accepted.
+With `controller: true` the row's attribution is `controller` and the row is filed under the planner role, never against a card; a controller call that names a `task_id` is refused.
+The run is the project's open run when the call arrives; when none is open it is the project's most recent run, and `"unassigned"` only when the project has never had one.
+A launcher reports a session after it ends, and the last completion may have closed the run a moment earlier, which is why this rule differs from the progress report's.
+`reported_by` defaults to `agent`, and to `controller` on a controller call.
+
+**One ledger, one duplicate rule.**
+Both ways in deduplicate on run, agent and `seq`, so a call sent on a progress report and sent again through `report_cost` is one row, and the second receipt counts it as `already_present`.
+
+**When `report_cost` records nothing.**
+`success` is `false`, `error` says why, and `cost` carries `recorded: false` with the same `reason`.
+That happens when the agent is not registered to a project, when the `task_id` is not that agent's card or the board could not be read to check it, when a controller call names a card, or when the server has no cost store.
 
 **What the numbers mean.**
 Every reported row is labelled testimony: `basis` and `reported_by` travel with it into `get_cost_summary` and the `costs` of `export_case`.

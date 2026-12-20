@@ -369,3 +369,80 @@ class TestProtocolConformance:
     def test_gemini_implements_harness_protocol(self) -> None:
         """isinstance check passes — GeminiHarness has every method/attr."""
         assert isinstance(harness.get_harness("gemini"), harness.Harness)
+
+
+# ---------------------------------------------------------------------------
+# A session's totals (issue #1120)
+# ---------------------------------------------------------------------------
+
+
+class TestSessionTotals:
+    """Which harness can hand over a session's totals, and how it is asked."""
+
+    def test_only_claude_reports_usage(self) -> None:
+        """Codex's and Gemini's end-of-session output has not been checked."""
+        assert harness.get_harness("claude").reports_usage is True
+        assert harness.get_harness("codex").reports_usage is False
+        assert harness.get_harness("gemini").reports_usage is False
+
+    def test_claude_prints_its_result_as_json_into_the_result_file(
+        self, tmp_path: Path
+    ) -> None:
+        """The documented result object goes to the file, not the pane."""
+        cmd = harness.get_harness("claude").build_agent_command(
+            tmp_path / "w",
+            tmp_path / "p.txt",
+            model_flag="",
+            print_mode=True,
+            result_file='"$CHORE_RESULT"',
+        )
+
+        assert cmd.endswith(
+            f'--print --output-format json < {tmp_path / "p.txt"} > "$CHORE_RESULT"'
+        )
+
+    def test_claude_without_a_result_file_is_unchanged(self, tmp_path: Path) -> None:
+        """The project-creator pane and every existing caller keep their command."""
+        claude = harness.get_harness("claude")
+        plain = claude.build_agent_command(
+            tmp_path / "w", tmp_path / "p.txt", model_flag="", print_mode=True
+        )
+
+        assert "--output-format" not in plain and " > " not in plain
+        assert plain == claude.build_agent_command(
+            tmp_path / "w",
+            tmp_path / "p.txt",
+            model_flag="",
+            print_mode=True,
+            result_file=None,
+        )
+
+    def test_a_result_file_without_print_mode_is_ignored(self, tmp_path: Path) -> None:
+        """Only a single-shot chore has a result to print."""
+        cmd = harness.get_harness("claude").build_agent_command(
+            tmp_path / "w",
+            tmp_path / "p.txt",
+            model_flag="",
+            print_mode=False,
+            result_file='"$CHORE_RESULT"',
+        )
+
+        assert "--output-format" not in cmd and "CHORE_RESULT" not in cmd
+
+    @pytest.mark.parametrize("name", ["codex", "gemini"])
+    def test_other_harnesses_ignore_the_result_file(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        """Their command is the same with or without one."""
+        impl = harness.get_harness(name)
+        plain = impl.build_agent_command(
+            tmp_path / "w", tmp_path / "p.txt", model_flag="", print_mode=True
+        )
+
+        assert plain == impl.build_agent_command(
+            tmp_path / "w",
+            tmp_path / "p.txt",
+            model_flag="",
+            print_mode=True,
+            result_file='"$CHORE_RESULT"',
+        )

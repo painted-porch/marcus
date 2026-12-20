@@ -2004,6 +2004,10 @@ class MarcusServer:
                         "verifications": verifications,
                         "evidence": evidence,
                         "subject": subject,
+                        "lease_epoch": lease_epoch,
+                        "observation": observation,
+                        "cost": cost,
+                        "why": why,
                     },
                     response=result,
                 )
@@ -2528,6 +2532,41 @@ class MarcusServer:
 
                 return await impl(run_id=run_id, project_id=project_id, state=server)
 
+        if "report_cost" in allowed_tools:
+
+            @app.tool()  # type: ignore[misc]
+            async def report_cost(
+                agent_id: str,
+                cost: List[Dict[str, Any]],
+                task_id: Optional[str] = None,
+                controller: bool = False,
+            ) -> Dict[str, Any]:
+                """Record model calls an agent made, with or without a card.
+
+                Parameters
+                ----------
+                agent_id : str
+                    The registered agent the calls belong to.
+                cost : List[Dict[str, Any]]
+                    One object per model call, in the record shape of
+                    ``report_task_progress(cost=[...])``.
+                task_id : Optional[str]
+                    The card the calls were spent on, when known; it must be
+                    assigned to the agent.
+                controller : bool
+                    True when the caller is a controlling process such as a
+                    planner; its calls are never charged to a card.
+                """
+                from .tools.cost_tracking import report_cost as impl
+
+                return await impl(
+                    agent_id=agent_id,
+                    cost=cost,
+                    task_id=task_id,
+                    controller=controller,
+                    state=server,
+                )
+
         if "export_case" in allowed_tools:
 
             @app.tool()  # type: ignore[misc]
@@ -2804,6 +2843,7 @@ class MarcusServer:
                         "task_id": task_id,
                         "decision": decision,
                         "subject": subject,
+                        "why": why,
                     },
                     response=result,
                 )

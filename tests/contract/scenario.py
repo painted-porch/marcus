@@ -72,6 +72,11 @@ STAMPED_COST = {
     "output_tokens": 10,
     "task_id": "x",
 }
+#: Calls that have no progress report to ride on, sent with ``report_cost``.
+NO_CARD_COST = {**_CALL, "seq": "no-card", "input_tokens": 7, "output_tokens": 3}
+HELD_COST = {**_CALL, "seq": "held", "input_tokens": 11, "output_tokens": 5}
+CONTROLLER_COST = {**_CALL, "seq": "planner", "input_tokens": 13, "output_tokens": 2}
+AFTER_DRAIN_COST = {**_CALL, "seq": "late", "input_tokens": 17, "output_tokens": 1}
 
 
 @dataclass
@@ -311,6 +316,15 @@ def _chain(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None
             "why": "It corrects the table. The first edition misprints it.",
         },
     )
+    driver.call(
+        "log_decision",
+        {
+            "agent_id": "finder",
+            "task_id": "chain-find",
+            "decision": "I chose the archive copy. This affects the citation step.",
+            "why": "The scan is legible.",
+        },
+    )
     record.facts["decisions_on_board"] = driver.call(
         "query_project_history",
         {"project_id": project, "query_type": "decisions"},
@@ -442,10 +456,73 @@ def _chain(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None
     driver.call("get_cost_summary", {"project_id": project}, "project")
     run_id = (record.facts["completion"].get("cost") or {}).get("run_id")
     driver.call("get_cost_summary", {"run_id": run_id}, "run")
+    _cost_outside_a_report(driver, data_dir, record, project)
 
     driver.pull("finder")
     driver.report("finder", "chain-followup", "completed")
     driver.pull("finder", "drained")
+    # The board has drained and the drain closed the run. A launcher reports
+    # a session after it ends, so its calls arrive now and still belong there.
+    record.facts["cost_after_drain"] = driver.call(
+        "report_cost", {"agent_id": "finder", "cost": [AFTER_DRAIN_COST]}
+    )
+
+
+def _cost_outside_a_report(
+    driver: _Driver, data_dir: Path, record: Record, project: str
+) -> None:
+    """Report calls with ``report_cost``: no card, a card, a controller.
+
+    Runs after ``chain-find`` is done and assigned to the finder, and after
+    ``chain-verify`` is done and assigned to the checker, with the run open.
+
+    Parameters
+    ----------
+    driver : _Driver
+        Calls the tools and files the replies.
+    data_dir : Path
+        The server's data directory, read for the ledger's own rows.
+    record : Record
+        Where the replies and facts go.
+    project : str
+        The chain project's id.
+    """
+    facts = record.facts
+    facts["cost_no_card"] = driver.call(
+        "report_cost", {"agent_id": "finder", "cost": [NO_CARD_COST]}, "recorded"
+    )
+    facts["cost_no_card_resent"] = driver.call(
+        "report_cost", {"agent_id": "finder", "cost": [NO_CARD_COST]}
+    )
+    facts["cost_already_on_a_report"] = driver.call(
+        "report_cost", {"agent_id": "finder", "cost": [FIRST_COST]}
+    )
+    facts["cost_on_own_card"] = driver.call(
+        "report_cost",
+        {"agent_id": "finder", "cost": [HELD_COST], "task_id": "chain-find"},
+    )
+    facts["cost_on_anothers_card"] = driver.call(
+        "report_cost",
+        {"agent_id": "finder", "cost": [HELD_COST], "task_id": "chain-verify"},
+        "not_recorded",
+    )
+    facts["cost_of_a_controller"] = driver.call(
+        "report_cost",
+        {"agent_id": "checker", "cost": [CONTROLLER_COST], "controller": True},
+    )
+    facts["cost_of_a_controller_on_a_card"] = driver.call(
+        "report_cost",
+        {
+            "agent_id": "checker",
+            "cost": [CONTROLLER_COST],
+            "task_id": "chain-verify",
+            "controller": True,
+        },
+    )
+    facts["cost_of_a_stranger"] = driver.call(
+        "report_cost", {"agent_id": "nobody-registered", "cost": [NO_CARD_COST]}
+    )
+    facts["ledger_stamps"] = _ledger_stamps(data_dir, project)
 
 
 def _redo(driver: _Driver, roots: Path, record: Record) -> None:
@@ -709,6 +786,31 @@ def _edges_by_name(data_dir: Path, project: str) -> Dict[str, List[str]]:
     for name, upstream in rows:
         edges.setdefault(name, []).append(upstream)
     return edges
+
+
+def _ledger_stamps(data_dir: Path, project: str) -> Dict[str, Dict[str, Any]]:
+    """Read what the kernel stamped on each cost row, keyed by input tokens.
+
+    Every call the scenario reports has a distinct ``input_tokens``, which
+    names the row without depending on how the ledger derives its own ids.
+    """
+    with sqlite3.connect(f"file:{data_dir / 'costs.db'}?mode=ro", uri=True) as conn:
+        rows = conn.execute(
+            "SELECT input_tokens, agent_id, agent_role, task_id, attribution,"
+            " reported_by, run_id FROM token_events WHERE project_id = ?",
+            (project,),
+        ).fetchall()
+    return {
+        str(tokens): {
+            "agent_id": agent,
+            "agent_role": role,
+            "task_id": task,
+            "attribution": attribution,
+            "reported_by": reported_by,
+            "run_id": run,
+        }
+        for tokens, agent, role, task, attribution, reported_by, run in rows
+    }
 
 
 def _ledger_rows(data_dir: Path, project: str) -> int:

@@ -177,6 +177,9 @@ The three coats, and how **Option A (D3 first)** settles each:
 
 - **Non-Claude workers need their instruction files.** The machinery being deleted is the only code that writes `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`. Delete it carelessly and Codex/Gemini workers start blank and silently do nothing. The launcher keeps this one job.
 - **The workspace path shape is a cross-repo contract.** Cost tracking (in the separate Cato repo) identifies workers by reading the `worktrees/<worker-id>` path. Rename it and cost tracking stops silently, in both repos. Keep the shape, or change Cato in lockstep.
+  Since #1120 the launcher also reports each Claude Code session's totals itself, through the kernel's `report_cost` tool, from the result each chore prints (`dev-tools/experiments/runners/session_cost.py`).
+  That report does not depend on the path shape.
+  Cato's reading of Claude Code's logs does, and it stays until a real run has shown the launcher's totals arriving.
 - **Everyone wakes at once.** Idle workers are all told "wait 30 seconds" — the same 30. Five started together poll in lockstep forever. Add jitter — but only once a real loop exists to test it against.
 
 ---
