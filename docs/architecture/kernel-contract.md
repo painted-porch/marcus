@@ -413,6 +413,7 @@ So does `verification_cards` (#966), off by default: an object with `commands`, 
 When it is on, the decomposer declares the types `implement`, `verify`, `integration` and `verify-product` on the project (merged into `task_type_registrations`, a type the caller declares itself winning), writes a `verify` card after every `implement` card and a `verify-product` card after every `integration` card, each carrying the commands as `verification_commands` and the card it checks as `implement_card` or `integration_card`, and makes every card that depended on a builder's card also depend on its check.
 The cards the option types are never split into subtasks, since each is closed once, by the agent that claimed it, with its evidence, and the two verify types are declared with `requires_source_tree: false`, since a verifier commits nothing.
 A malformed `verification_cards`, or one sent with `options.tasks`, is refused with `error_code: "verification_cards_invalid"`.
+With the option on, the board write is all or nothing, as a seeded board's is: if the board refuses one card, the call fails rather than leave a card that waited on a lost check claimable.
 The whole call is validated before anything is written; a refusal names every problem.
 
 ##### `create_tasks`

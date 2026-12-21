@@ -447,3 +447,30 @@ class TestCodexP1s:
 
         queued = [c.args[0].name for c in decompose.await_args_list]
         assert queued == ["Build the docs site"]
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_check_fails_to_be_created_is_refused() -> None:
+    """Codex P2 on #1147: a lost check would drop the edges that make it a gate.
+
+    The board refuses ``Verify: Build the lexer``; the write is refused as a
+    whole, as a seeded batch is, rather than leaving B claimable as soon as A
+    is done.
+    """
+    from src.core.error_framework import KanbanIntegrationError
+
+    async def create_task(data: Dict[str, Any]) -> Task:
+        if data["name"] == "Verify: Build the lexer":
+            raise ValueError("the board refused this card")
+        return _card(f"uuid-{data['name']}", data["name"])
+
+    kanban = Mock()
+    kanban.board_id = "b"
+    kanban.create_task = AsyncMock(side_effect=create_task)
+    kanban.update_task = AsyncMock()
+    creator = _Creator(kanban_client=kanban)
+
+    with pytest.raises(KanbanIntegrationError):
+        await creator.create_tasks_on_board(
+            vc.add_verification_cards(_board()[1:3], _config()), skip_validation=True
+        )
