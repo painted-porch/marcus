@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-It implements **kernel contract 2.7.0** (`docs/architecture/kernel-contract.md`).
+It implements **kernel contract 2.8.0** (`docs/architecture/kernel-contract.md`).
 
 ### Added
 
@@ -21,6 +21,14 @@ It implements **kernel contract 2.7.0** (`docs/architecture/kernel-contract.md`)
   A card nobody registered may take waits, and the project is not reported finished while it does.
   A declaration that gives either key as a single string, an empty list, or a blank name is refused before anything is written.
   A card type that names neither key is offered to any agent, exactly as before, so no existing project changes.
+
+- **The handoff carries the closing card's baseline commit** (#962, step 29 of the modularization program, kernel contract 2.8.0, MINOR).
+  A verifier checking a builder's work needs the commit that work started from, and the kernel records it when the card is claimed, but it never reached the cards downstream.
+  When a card closes with evidence, the handoff now writes that commit into each dependent's `inputs` under `baseline_commit.<closing card id>`.
+  An agent's evidence may not write any key beginning `baseline_commit.`, so it cannot hand on a baseline of its own choosing, for its own card or another.
+  The key names the card, so a dependent of two cards receives both.
+  It is written only when a baseline was recorded: for a card whose project folder is a git repository and whose type does not declare `requires_source_tree: false`.
+  Capturing a commit is git plumbing that leaves the kernel later in the program (step 4.4); this key is how a verifier reads it until then.
 
 ## [0.4.3] - 2026-12-20
 

@@ -1228,8 +1228,33 @@ def _apply_approval_gate(
     }
 
 
+#: The handoff's key for a closing card's baseline commit (issue #962,
+#: kernel contract 2.8.0). The key names the closing card, so two upstream
+#: cards that close into one dependent never collide.
+BASELINE_INPUT_PREFIX = "baseline_commit."
+
+
+def baseline_input_key(task_id: str) -> str:
+    """Return the ``inputs`` key that carries a closing card's baseline commit.
+
+    Parameters
+    ----------
+    task_id : str
+        The id of the card that closed.
+
+    Returns
+    -------
+    str
+        ``baseline_commit.<task_id>``.
+    """
+    return f"{BASELINE_INPUT_PREFIX}{task_id}"
+
+
 async def _handoff_evidence_to_dependents(
-    task: Task, evidence: Dict[str, Any], state: Any
+    task: Task,
+    evidence: Dict[str, Any],
+    state: Any,
+    agent_id: Optional[str] = None,
 ) -> None:
     """Copy a closed task's evidence minus ``raw`` into dependents' inputs.
 
@@ -1254,16 +1279,34 @@ async def _handoff_evidence_to_dependents(
     state : Any
         Marcus server state with ``project_tasks`` and
         ``kanban_client``.
+    agent_id : Optional[str]
+        The agent closing the card. Issue #962: when given, the baseline
+        commit recorded when that agent claimed this card is handed on
+        under :func:`baseline_input_key`, after the evidence, so the
+        agent cannot replace it. No baseline, no key.
     """
     # Accumulative: the closing task's own inputs ride along with its
     # evidence, so case state builds down the chain (a sampled case's
     # synthesize task depends on approve, not verify, and still needs
     # the claim and the verdict). ``raw`` is stripped at every hop.
+    # Codex P2 on PR #1144: an agent's evidence may not write any key in
+    # the baseline namespace. Card A naming ``baseline_commit.B`` would
+    # otherwise reach a shared dependent first, and the handoff keeps a
+    # key another card contributed, so B's recorded baseline would lose.
+    # Baselines in the closing card's own inputs were written by the
+    # kernel's earlier handoffs and ride on.
+    own_evidence = {
+        k: v for k, v in evidence.items() if not k.startswith(BASELINE_INPUT_PREFIX)
+    }
     payload = {
         k: v
-        for k, v in {**(task.inputs or {}), **evidence}.items()
+        for k, v in {**(task.inputs or {}), **own_evidence}.items()
         if k != RAW_EVIDENCE_FIELD
     }
+    if agent_id:
+        baseline = await _baseline_commit_for_task(state, agent_id, task.id)
+        if baseline:
+            payload[baseline_input_key(task.id)] = baseline
     persistence = getattr(state, "assignment_persistence", None)
     for dependent in getattr(state, "project_tasks", None) or []:
         if task.id not in (dependent.dependencies or []):
@@ -8636,7 +8679,9 @@ async def _record_progress(
             ):
                 update_data["source_context"] = {"evidence": evidence}
                 _clear_smoke_attempts(task_id)
-                await _handoff_evidence_to_dependents(task, evidence, state)
+                await _handoff_evidence_to_dependents(
+                    task, evidence, state, agent_id=agent_id
+                )
 
             # Handle subtask completion
             if hasattr(state, "subtask_manager") and state.subtask_manager:

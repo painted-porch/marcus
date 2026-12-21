@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.7.0**
+**Contract version: 2.8.0**
 
 ## What this is, briefly
 
@@ -31,6 +31,7 @@ Version 2.5.0 (issue #1116) adds `report_cost`, which records model calls that h
 Version 2.5.1 (issue #1122) stores a decision's closing impact sentence as its impact when the reason is given separately as `why`, as it already was when the reason followed "because" (section 3).
 Version 2.6.0 (issue #1131) adds two optional fields to a cost record: `cache_creation_1h_tokens`, the one-hour cache writes, and `aggregate`, for a record that sums several model requests (section 7).
 Version 2.7.0 (issue #1115) lets a card type declare which registered roles may take it and which skills a taker must have, and the kernel enforces it when it offers a card (sections 3, 5 and 6).
+Version 2.8.0 (issue #962) adds one key to the handoff: the commit a closing card's claim started from, `baseline_commit.<card id>`, when the kernel recorded one (section 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -91,6 +92,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.8.0 | #962 | MINOR. The handoff (section 6) also writes the closing card's baseline commit, the commit its claim started from, into each dependent's `inputs` under `baseline_commit.<closing card id>`. It is written only when the kernel recorded a baseline at claim time, which it does for a card whose project folder is a git repository and whose type does not declare `requires_source_tree: false`. Evidence fields beginning `baseline_commit.` are dropped. Nothing else in the handoff changes. |
 | 2.7.0 | #1115 | MINOR. A card type's declaration (section 5) may name `offered_to_roles`, a list of roles of which the agent's registered `role` must be one, and `required_skills`, a list of skills the agent's registered `skills` must all include. The kernel enforces both when it offers a card (section 6), comparing names after trimming and ignoring case. A type that names neither is offered as before, so no existing project changes. |
 | 2.6.0 | #1131 | MINOR. A cost record (section 7) takes two optional fields. `cache_creation_1h_tokens` says how many of its cache writes went to the one-hour cache, so they are priced at twice the input price instead of the five-minute 1.25 times; Claude Code writes its cache with the one-hour lifetime, so the ledger had priced every Claude Code session low (one Fable 5.2 session at $13.60 that Claude Code put at $15.40). `aggregate` says the record sums several model requests, so a per-request price tier, such as Claude Haiku 5.5's price for a prompt over 100,000 tokens, is not applied to it. A record without them is priced as before. Found by the 0.4.3 release's second baseline run. |
 | 2.5.1 | #1122 | PATCH. A decision logged with an explicit `why` has its closing impact sentence ("This affects", "This impacts", "This requires" or "This will affect") stored as the impact, as one without `why` always had; 2.4.0 stored the whole `decision` as the what, so the sentence stayed at the end of the what and the impact was the default. Found by the 0.4.3 release's baseline run, where 15 of 21 decisions were stored that way. |
@@ -649,6 +651,9 @@ Anything that should happen only on a passing verdict is the extension's own act
 When a card of a declared type, or an approval card, closes with evidence, its evidence and its own inputs, minus the `raw` field, are copied into the `inputs` of every card that depends on it.
 A dependent's seeded inputs are never overwritten.
 When a card is sent back and closes again, only the keys it contributed last time are replaced (ADR-0013 K7).
+When the kernel recorded a baseline commit at the closing card's claim (the commit its work started from, for a card whose project folder is a git repository), the handoff also writes it under `baseline_commit.<closing card id>` (#962).
+The key names the closing card, so a card with two upstream cards receives both, and a verifier finds the baseline of the card it checks by that card's id.
+An agent's evidence may not write any key beginning `baseline_commit.`: such fields are dropped, so an agent cannot hand on a baseline of its own choosing, for its own card or another.
 The handoff is the only way upstream results reach a downstream worker.
 
 **Offer-time eligibility.**

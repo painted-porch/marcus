@@ -15,6 +15,7 @@ Every text here is invented. Nothing is a real case or a real source.
 """
 
 import sqlite3
+import subprocess  # nosec B404 - the contract suite's own git fixture
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -217,6 +218,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _fence(driver, roots, record)
     _undeclared(driver, roots, record)
     _castes(driver, roots, record)
+    _baseline_handoff(driver, roots, record)
     _generated_ids(driver, roots, data_dir, record)
     _around_the_board(driver, data_dir)
     return record
@@ -786,6 +788,65 @@ def _castes(driver: _Driver, roots: Path, record: Record) -> None:
             },
         },
     )
+
+
+def _baseline_handoff(driver: _Driver, roots: Path, record: Record) -> None:
+    """Contract 2.8.0 (#962): the handoff carries the closing card's baseline.
+
+    The project's folder is a git repository with one commit, so the claim
+    records that commit as the build card's baseline. The build card closes
+    with evidence; the check card that depends on it must receive the
+    commit under ``baseline_commit.<build card id>``.
+    """
+    root = roots / "baseline-chain"
+    root.mkdir(parents=True, exist_ok=True)
+    git = ["git", "-C", str(root), "-c", "user.name=contract", "-c", "user.email=c@x"]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / "README.md").write_text("baseline\n")
+    subprocess.run([*git, "add", "README.md"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "baseline"], check=True)
+    record.facts["baseline_head"] = subprocess.run(
+        [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    created = driver.call(
+        "create_project",
+        {
+            "project_name": "contract-baseline-chain",
+            "description": "Contract suite, baseline handoff scenario.",
+            "options": {
+                "mode": "new_project",
+                "provider": "sqlite",
+                "project_root": str(root),
+                "tasks": [
+                    {"id": "gb-build", "name": "Build", "task_type": "build"},
+                    {
+                        "id": "gb-check",
+                        "name": "Check",
+                        "task_type": "check",
+                        "depends_on": ["gb-build"],
+                    },
+                ],
+                "task_type_registrations": {
+                    "build": {
+                        "evidence_schema": {"type": "object", "required": ["done"]}
+                    },
+                    "check": {"verifies_task_type": "build"},
+                },
+            },
+        },
+    )
+    project = str(created["project_id"])
+    driver.register("git-builder", project, "vendor-a")
+    driver.register("git-checker", project, "vendor-b")
+    offer = driver.pull("git-builder")
+    driver.report(
+        "git-builder",
+        "gb-build",
+        "completed",
+        evidence={"done": "built"},
+        lease_epoch=offer.get("lease_epoch"),
+    )
+    record.facts["baseline_checker_offer"] = driver.pull("git-checker")
 
 
 def _generated_ids(
