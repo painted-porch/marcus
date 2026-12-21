@@ -18,10 +18,15 @@ import shutil
 import subprocess
 import threading
 import time
-from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
+from contextlib import (
+    AbstractContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
 
 from src.core.ai_powered_task_assignment import find_optimal_task_for_agent_ai_powered
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
@@ -8151,6 +8156,18 @@ async def _record_progress(
     _held_close_lock: Optional[asyncio.Lock] = None
 
     try:
+        # Issue #963 (Codex P2 on PR #1145): any other report on a verifier
+        # also writes its status, so it holds the card's close lock for the
+        # whole call, like a close, and every ownership check below runs
+        # under it. A redo resetting the card therefore lands wholly before
+        # (the report then finds the claim released and writes nothing) or
+        # wholly after. A completed report takes the lock later, once its
+        # validation is done; a card that checks nothing takes none.
+        if status != "completed" and _is_verifier_card(state, task_id):
+            _report_lock = _close_lock(task_id)
+            await _report_lock.acquire()
+            _held_close_lock = _report_lock
+
         # Initialize kanban if needed
         await state.initialize_kanban()
         _timer.mark("kanban_init")
@@ -9859,6 +9876,23 @@ async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
 _VERIFIER_RESET_WRITE_DELAYS: Tuple[float, ...] = (0.0, 0.5, 1.0)
 
 
+def _card_list(state: Any) -> List[Task]:
+    """Return the server's current cards, or an empty list if it has none.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+
+    Returns
+    -------
+    List[Task]
+        ``state.project_tasks`` when it is a list, else an empty list.
+    """
+    cards = getattr(state, "project_tasks", None)
+    return list(cards) if isinstance(cards, list) else []
+
+
 def _find_card(state: Any, card_id: str) -> Optional[Task]:
     """Return the card with this id from the current card list, or None.
 
@@ -9874,10 +9908,7 @@ def _find_card(state: Any, card_id: str) -> Optional[Task]:
     Optional[Task]
         The card, read now rather than from an earlier snapshot.
     """
-    return next(
-        (c for c in getattr(state, "project_tasks", None) or [] if c.id == card_id),
-        None,
-    )
+    return next((c for c in _card_list(state) if c.id == card_id), None)
 
 
 async def _write_verifier_reset(
@@ -9960,7 +9991,7 @@ async def _hold_verifier_for_claim(
     lock = _close_lock(task.id)
     await lock.acquire()
     try:
-        cards = list(getattr(state, "project_tasks", None) or [])
+        cards = _card_list(state)
         resolved = resolve_dependency_ids(task, build_slug_to_id(cards))
         # The board, not memory: a refresh during a redo can swap in card
         # objects read before the redo wrote, while the redo writes the board
@@ -9983,6 +10014,59 @@ async def _hold_verifier_for_claim(
         )
         return False, None
     return True, lock
+
+
+def _is_verifier_card(state: Any, card_id: str) -> bool:
+    """Say whether a card's declared type verifies another type.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    card_id : str
+        The card.
+
+    Returns
+    -------
+    bool
+        True when the card is in the current card list and its type declares
+        ``verifies_task_type``. A card's type never changes, so a cached
+        object is good enough here.
+    """
+    card = _find_card(state, card_id)
+    if card is None:
+        return False
+    return (
+        verified_task_type(card.task_type, state, getattr(card, "project_id", None))
+        is not None
+    )
+
+
+@asynccontextmanager
+async def _verifier_write_lock(state: Any, card_id: str) -> AsyncIterator[None]:
+    """Hold a verifier's close lock around a tool call that writes its status.
+
+    A redo resetting a verifier holds the same lock, so the call lands wholly
+    before or wholly after the reset, and its own ownership checks run under
+    the lock (Codex P2 on PR #1145). A card that checks nothing takes no lock.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    card_id : str
+        The card the call writes.
+
+    Yields
+    ------
+    None
+        While the lock, if any, is held.
+    """
+    if not _is_verifier_card(state, card_id):
+        yield
+        return
+    async with _close_lock(card_id):
+        yield
 
 
 def _live_holder(state: Any, card_id: str) -> Optional[str]:
@@ -10027,7 +10111,7 @@ def _verifier_ids_of(task: Task, state: Any) -> List[str]:
         Each card that depends on ``task`` and whose declared type verifies
         ``task``'s type (``verifies_task_type``).
     """
-    cards = list(getattr(state, "project_tasks", None) or [])
+    cards = _card_list(state)
     # A dependency may name a design card by its slug (Codex P2 on PR #1145),
     # resolved the way the claim gate resolves it.
     slug_to_id = build_slug_to_id(cards)
@@ -10569,6 +10653,37 @@ async def request_task_decline(
     reason: str,
     state: Any,
 ) -> Dict[str, Any]:
+    """Decline a card; see :func:`_request_task_decline_body` for the behavior.
+
+    On a verifier card the call runs under the card's close lock, so it
+    never interleaves with a redo resetting the card (issue #963).
+
+    Parameters
+    ----------
+    agent_id : str
+        The declining agent.
+    task_id : str
+        The card.
+    reason : str
+        Why it cannot be verified.
+    state : Any
+        Marcus server state.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The reply of :func:`_request_task_decline_body`.
+    """
+    async with _verifier_write_lock(state, task_id):
+        return await _request_task_decline_body(agent_id, task_id, reason, state)
+
+
+async def _request_task_decline_body(
+    agent_id: str,
+    task_id: str,
+    reason: str,
+    state: Any,
+) -> Dict[str, Any]:
     """
     Mark a task DECLINED: this could not be verified, terminally.
 
@@ -10793,6 +10908,45 @@ async def request_task_decline(
 
 
 async def report_blocker(
+    agent_id: str,
+    task_id: str,
+    blocker_description: str,
+    severity: str,
+    state: Any,
+    skip_ai_analysis: bool = False,
+) -> Dict[str, Any]:
+    """Report a blocker; see :func:`_report_blocker_body` for the behavior.
+
+    On a verifier card the call runs under the card's close lock, so it
+    never interleaves with a redo resetting the card (issue #963).
+
+    Parameters
+    ----------
+    agent_id : str
+        The reporting agent.
+    task_id : str
+        The blocked card.
+    blocker_description : str
+        What blocks it.
+    severity : str
+        How bad it is.
+    state : Any
+        Marcus server state.
+    skip_ai_analysis : bool
+        Skip the model's analysis of the blocker.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The reply of :func:`_report_blocker_body`.
+    """
+    async with _verifier_write_lock(state, task_id):
+        return await _report_blocker_body(
+            agent_id, task_id, blocker_description, severity, state, skip_ai_analysis
+        )
+
+
+async def _report_blocker_body(
     agent_id: str,
     task_id: str,
     blocker_description: str,
@@ -12136,6 +12290,32 @@ async def _board_assignee(state: Any, task_id: str) -> Optional[str]:
 
 
 async def unassign_task(
+    task_id: str, agent_id: Optional[str], state: Any
+) -> Dict[str, Any]:
+    """Unassign a card; see :func:`_unassign_task_body` for the behavior.
+
+    On a verifier card the call runs under the card's close lock, so it
+    never interleaves with a redo resetting the card (issue #963).
+
+    Parameters
+    ----------
+    task_id : str
+        The card.
+    agent_id : Optional[str]
+        The agent to unassign it from, or None for whoever holds it.
+    state : Any
+        Marcus server state.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The reply of :func:`_unassign_task_body`.
+    """
+    async with _verifier_write_lock(state, task_id):
+        return await _unassign_task_body(task_id, agent_id, state)
+
+
+async def _unassign_task_body(
     task_id: str, agent_id: Optional[str], state: Any
 ) -> Dict[str, Any]:
     """

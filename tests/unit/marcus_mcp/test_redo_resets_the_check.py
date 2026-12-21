@@ -820,3 +820,120 @@ async def test_a_redo_cancelled_mid_write_rolls_the_board_back() -> None:
         ("y", {"status": TaskStatus.IN_PROGRESS, "assigned_to": "checker"}),
         True,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_progress_report_waiting_on_a_redo_does_not_undo_it() -> None:
+    """Codex P2 on #1145: an in-progress report on Y waits for a redo of X.
+
+    The redo holds Y's lock and releases the checker's claim; the report,
+    rechecking ownership once it has the lock, writes nothing.
+    """
+    state = _closing_state()
+    y = _card("y", "check", TaskStatus.IN_PROGRESS, "checker", ["x"])
+    state.project_tasks = [y]
+    state.project_registry = declaring_registry(DECLARATION, PROJECT)
+    state.lease_manager = Mock(active_leases={"y": Mock(agent_id="checker")})
+    lock = task_module._close_lock("y")
+    await lock.acquire()
+    report = asyncio.create_task(
+        report_task_progress(
+            agent_id="checker",
+            task_id="y",
+            status="in_progress",
+            progress=50,
+            message="halfway",
+            state=state,
+        )
+    )
+    for _ in range(50):
+        await asyncio.sleep(0)
+    waited = not report.done()
+    # The redo releases the checker's claim and lease while the report waits.
+    state.agent_tasks.clear()
+    state.lease_manager.active_leases.clear()
+    lock.release()
+    reply = await report
+
+    assert (
+        waited,
+        reply.get("status"),
+        state.kanban_client.update_task.await_count,
+        state.kanban_client.update_task_progress.await_count,
+    ) == (True, "lease_recovered", 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_progress_report_on_a_card_that_checks_nothing_takes_no_lock() -> None:
+    """Every other card's progress reports are unchanged."""
+    state = _closing_state()
+    lock = task_module._close_lock("y")
+    await lock.acquire()
+
+    await asyncio.wait_for(
+        report_task_progress(
+            agent_id="checker",
+            task_id="y",
+            status="in_progress",
+            progress=50,
+            message="halfway",
+            state=state,
+        ),
+        timeout=1.0,
+    )
+    lock.release()
+
+
+_STATUS_TOOLS = [
+    (
+        "report_blocker",
+        lambda state: task_module.report_blocker(
+            agent_id="checker",
+            task_id="y",
+            blocker_description="stuck",
+            severity="medium",
+            state=state,
+            skip_ai_analysis=True,
+        ),
+    ),
+    (
+        "request_task_decline",
+        lambda state: task_module.request_task_decline(
+            agent_id="checker", task_id="y", reason="cannot verify", state=state
+        ),
+    ),
+    (
+        "unassign_task",
+        lambda state: task_module.unassign_task(
+            task_id="y", agent_id="checker", state=state
+        ),
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,call", _STATUS_TOOLS, ids=[n for n, _ in _STATUS_TOOLS])
+async def test_every_status_write_on_a_verifier_waits_for_a_redo(
+    name: str, call: Any
+) -> None:
+    """Codex P2 on #1145: each tool that writes a verifier's status serializes.
+
+    While a redo holds Y's lock, the tool does not start; once released, it
+    runs to its end.
+    """
+    _, state = _board()
+    lock = task_module._close_lock("y")
+    await lock.acquire()
+    running = asyncio.create_task(call(state))
+    for _ in range(50):
+        await asyncio.sleep(0)
+    waited = not running.done()
+    lock.release()
+    try:
+        await asyncio.wait_for(running, timeout=2.0)
+    except asyncio.TimeoutError:
+        raise
+    except Exception:  # noqa: BLE001 - the mock board may refuse; only order matters
+        pass
+
+    assert waited is True

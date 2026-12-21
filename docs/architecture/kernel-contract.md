@@ -276,6 +276,7 @@ Whoever holds one of them, usually the caller, has that claim released, and take
 Every earlier claim on each such card, listed or not, is void: from then on only an agent that holds the card, or has claimed it since the redo, may complete it.
 Anyone else's `report_task_progress` completing it is refused with `status: "sent_back_for_recheck"`, whether it held the card, closed it, reported it blocked or let its lease lapse, so no verdict on the replaced work can release the cards that wait on it.
 A completion of such a card that is in progress when the redo arrives either finishes first and is then sent back, or is refused; it never lands after the reset.
+The same holds for every other call that changes such a card's status: a progress report, `report_blocker`, `request_task_decline` and `unassign_task`.
 None of these cards can be claimed until the target itself is back on the board, so no fresh claimant can check the work being replaced.
 When the target has such cards, their reset and the target's own change are written to the board all or nothing: if the board refuses one, the redo is refused with `error: "board_write_failed"` and `retryable: true` before anything changes, so the caller still holds its card and may ask again.
 The agent that next claims it starts with a fresh allowance of evidence rejections.
