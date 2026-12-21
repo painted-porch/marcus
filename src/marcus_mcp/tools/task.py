@@ -44,9 +44,15 @@ from src.core.models import (
     TaskStatus,
     WorkerStatus,
 )
-from src.core.task_claimability import COORDINATOR_ASSIGNEE, build_slug_to_id
+from src.core.task_claimability import (
+    COORDINATOR_ASSIGNEE,
+    build_slug_to_id,
+)
 from src.core.task_claimability import deps_allow_claim as _deps_allow_claim
 from src.core.task_claimability import is_integration_task as _is_integration_task
+from src.core.task_claimability import (
+    resolve_dependency_ids,
+)
 from src.core.task_classification import get_task_type
 from src.cost_tracking.report_cost import record_report_cost, resolve_report_run
 from src.integrations.behavior_evidence import (
@@ -9955,8 +9961,7 @@ async def _hold_verifier_for_claim(
     await lock.acquire()
     try:
         cards = list(getattr(state, "project_tasks", None) or [])
-        slug_to_id = build_slug_to_id(cards)
-        resolved = [slug_to_id.get(dep, dep) for dep in (task.dependencies or [])]
+        resolved = resolve_dependency_ids(task, build_slug_to_id(cards))
         # The board, not memory: a refresh during a redo can swap in card
         # objects read before the redo wrote, while the redo writes the board
         # under this lock (Codex P2 on PR #1145).
@@ -10022,10 +10027,14 @@ def _verifier_ids_of(task: Task, state: Any) -> List[str]:
         Each card that depends on ``task`` and whose declared type verifies
         ``task``'s type (``verifies_task_type``).
     """
+    cards = list(getattr(state, "project_tasks", None) or [])
+    # A dependency may name a design card by its slug (Codex P2 on PR #1145),
+    # resolved the way the claim gate resolves it.
+    slug_to_id = build_slug_to_id(cards)
     return sorted(
         card.id
-        for card in getattr(state, "project_tasks", None) or []
-        if task.id in (card.dependencies or [])
+        for card in cards
+        if task.id in resolve_dependency_ids(card, slug_to_id)
         and verified_task_type(card.task_type, state, getattr(card, "project_id", None))
         == task.task_type
     )
@@ -10130,7 +10139,9 @@ async def _reset_verifiers_of(
             written.append(card)
         if redone_fields is not None:
             await _write_verifier_reset(state, task.id, redone_fields, requested_by)
-    except KanbanIntegrationError:
+    except BaseException:
+        # A refusal, and also a cancellation (Codex P2 on PR #1145): either
+        # way the writes already made are undone before the locks are let go.
         for done in reversed(written):
             status, assignee = before[done.id]
             try:

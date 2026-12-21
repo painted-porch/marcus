@@ -777,3 +777,46 @@ async def test_a_verifier_held_only_by_a_lease_is_released() -> None:
         reply["verifiers_reset"],
         state.lease_manager.release_lease.await_args.args[0],
     ) == (["y", "y2"], "y")
+
+
+@pytest.mark.asyncio
+async def test_a_verifier_that_names_its_work_by_design_slug_is_reset() -> None:
+    """Codex P2 on #1145: dependencies may name a design card by its slug."""
+    cards, state = _board()
+    x = cards["x"]
+    x.name, x.labels = "Design the parser", ["design", "architecture", "parser"]
+    cards["y"].dependencies = ["design_parser"]
+
+    reply = await _redo(state)
+
+    assert reply["verifiers_reset"] == ["y", "y2"]
+
+
+@pytest.mark.asyncio
+async def test_a_redo_cancelled_mid_write_rolls_the_board_back() -> None:
+    """Codex P2 on #1145: cancellation takes the rollback path too.
+
+    Y is written TODO, then the redo is cancelled while Y2's write waits.
+    Y goes back to what it was, and the checker still holds it.
+    """
+    _, state = _board()
+    written: List[tuple] = []
+    stuck = asyncio.Event()
+
+    async def update_task(card_id: str, data: dict) -> None:
+        if card_id == "y2" and data.get("status") == TaskStatus.TODO:
+            await stuck.wait()
+        written.append((card_id, dict(data)))
+
+    state.kanban_client.update_task = AsyncMock(side_effect=update_task)
+    redo = asyncio.create_task(_redo(state))
+    for _ in range(50):
+        await asyncio.sleep(0)
+    redo.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await redo
+
+    assert (written[-1], "checker" in state.agent_tasks) == (
+        ("y", {"status": TaskStatus.IN_PROGRESS, "assigned_to": "checker"}),
+        True,
+    )
