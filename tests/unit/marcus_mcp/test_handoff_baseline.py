@@ -162,3 +162,45 @@ async def test_another_cards_baseline_is_not_taken_for_this_one() -> None:
 def test_the_key_is_named_by_the_closing_card() -> None:
     """The contract's name for the key."""
     assert task_module.baseline_input_key("build-1") == "baseline_commit.build-1"
+
+
+@pytest.mark.asyncio
+async def test_an_agent_cannot_preempt_another_cards_baseline() -> None:
+    """Codex P2 on PR #1144: evidence may not write any baseline key.
+
+    Card A closes first with evidence naming ``baseline_commit.docs-1``; if
+    that reached the dependent, the handoff would keep it when docs-1
+    closes and the verifier would read an agent-chosen commit.
+    """
+    build, docs = _card("build-1"), _card("docs-1")
+    check = _card("check-1", ["build-1", "docs-1"])
+    state = _state([build, docs, check], {"build-1": SHA_BUILD, "docs-1": SHA_DOCS})
+
+    await task_module._handoff_evidence_to_dependents(
+        build,
+        {"done": True, "baseline_commit.docs-1": "f" * 40},
+        state,
+        agent_id="agent-build-1",
+    )
+    await task_module._handoff_evidence_to_dependents(
+        docs, {"done": True}, state, agent_id="agent-docs-1"
+    )
+
+    assert check.inputs["baseline_commit.docs-1"] == SHA_DOCS
+
+
+@pytest.mark.asyncio
+async def test_a_baseline_the_kernel_handed_on_earlier_still_travels() -> None:
+    """A key in the closing card's own inputs came from the kernel, and rides on."""
+    build = _card("build-1", inputs={"baseline_commit.design-1": SHA_DOCS})
+    check = _card("check-1", ["build-1"])
+    state = _state([build, check], {"build-1": SHA_BUILD})
+
+    await task_module._handoff_evidence_to_dependents(
+        build, {"done": True}, state, agent_id="agent-build-1"
+    )
+
+    assert (
+        check.inputs["baseline_commit.design-1"],
+        check.inputs["baseline_commit.build-1"],
+    ) == (SHA_DOCS, SHA_BUILD)

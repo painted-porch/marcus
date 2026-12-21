@@ -1289,9 +1289,18 @@ async def _handoff_evidence_to_dependents(
     # evidence, so case state builds down the chain (a sampled case's
     # synthesize task depends on approve, not verify, and still needs
     # the claim and the verdict). ``raw`` is stripped at every hop.
+    # Codex P2 on PR #1144: an agent's evidence may not write any key in
+    # the baseline namespace. Card A naming ``baseline_commit.B`` would
+    # otherwise reach a shared dependent first, and the handoff keeps a
+    # key another card contributed, so B's recorded baseline would lose.
+    # Baselines in the closing card's own inputs were written by the
+    # kernel's earlier handoffs and ride on.
+    own_evidence = {
+        k: v for k, v in evidence.items() if not k.startswith(BASELINE_INPUT_PREFIX)
+    }
     payload = {
         k: v
-        for k, v in {**(task.inputs or {}), **evidence}.items()
+        for k, v in {**(task.inputs or {}), **own_evidence}.items()
         if k != RAW_EVIDENCE_FIELD
     }
     if agent_id:
