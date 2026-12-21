@@ -738,3 +738,42 @@ async def test_with_no_verifier_type_a_refused_write_of_the_card_is_as_before() 
     reply = await _redo(state)
 
     assert reply["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_verifier_memory_shows_todo_but_someone_holds_is_reset() -> None:
+    """Codex P2 on #1145: a refresh left a stale TODO object for a held card.
+
+    The board says in progress and the checker holds Y; the redo decides
+    from those, resets Y and releases the claim.
+    """
+    cards, state = _board()
+    cards["y"].status, cards["y"].assigned_to = TaskStatus.TODO, None
+    on_board = {"y": _card("y", "check", TaskStatus.IN_PROGRESS, "checker", ["x"])}
+    state.kanban_client.get_task_by_id = AsyncMock(
+        side_effect=lambda card_id: on_board.get(card_id)
+    )
+
+    reply = await _redo(state)
+
+    assert (reply["verifiers_reset"], "checker" in state.agent_tasks) == (
+        ["y", "y2"],
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_verifier_held_only_by_a_lease_is_released() -> None:
+    """Ownership comes from the live records, whatever any card object says."""
+    cards, state = _board()
+    cards["y"].status, cards["y"].assigned_to = TaskStatus.TODO, None
+    state.agent_tasks["checker"] = Mock(task_id="w")
+    state.agent_status["checker"].current_tasks = []
+    state.lease_manager.active_leases = {"y": Mock(agent_id="checker-b")}
+
+    reply = await _redo(state)
+
+    assert (
+        reply["verifiers_reset"],
+        state.lease_manager.release_lease.await_args.args[0],
+    ) == (["y", "y2"], "y")

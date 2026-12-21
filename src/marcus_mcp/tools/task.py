@@ -9980,6 +9980,32 @@ async def _hold_verifier_for_claim(
     return True, lock
 
 
+def _live_holder(state: Any, card_id: str) -> Optional[str]:
+    """Return the agent that holds a card now, from assignments and leases.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    card_id : str
+        The card.
+
+    Returns
+    -------
+    Optional[str]
+        The agent whose assignment names the card, else the holder of its
+        active lease, else None. Neither record is replaced by a board
+        refresh, unlike the card objects.
+    """
+    for agent_id, assignment in (getattr(state, "agent_tasks", None) or {}).items():
+        if getattr(assignment, "task_id", None) == card_id:
+            return str(agent_id)
+    leases = getattr(getattr(state, "lease_manager", None), "active_leases", None)
+    lease = leases.get(card_id) if isinstance(leases, dict) else None
+    holder = getattr(lease, "agent_id", None)
+    return holder if isinstance(holder, str) and holder else None
+
+
 def _verifier_ids_of(task: Task, state: Any) -> List[str]:
     """Return the ids of the cards that verify ``task``, in id order.
 
@@ -10070,11 +10096,26 @@ async def _reset_verifiers_of(
         for card in (_find_card(state, card_id) for card_id in verifier_ids)
         if card is not None
     ]
-    to_reset = [card for card in cards if card.status != TaskStatus.TODO]
-    # Read before any write: a board provider may update the very card
-    # objects held in memory when it writes (sqlite does), so after the
-    # write these fields would already say TODO and unassigned.
-    before = {card.id: (card.status, card.assigned_to) for card in to_reset}
+    # Decide from the board and from live ownership, not from the cached
+    # card objects: a refresh while a claim was committing can leave an
+    # object that still says TODO for a card the board shows in progress and
+    # an agent holds (Codex P2 on PR #1145). The assignments and leases are
+    # never replaced by a refresh. An unreadable board falls back to memory;
+    # its writes below would then be refused anyway. Read before any write:
+    # a board provider may update card objects when it writes (sqlite does).
+    current: Dict[str, Tuple[Any, Optional[str]]] = {}
+    holders: Dict[str, Optional[str]] = {}
+    for card in cards:
+        on_board = await _board_card(state, card.id, tolerate_failure=True)
+        source = on_board if on_board is not None else card
+        current[card.id] = (source.status, source.assigned_to)
+        holders[card.id] = _live_holder(state, card.id)
+    to_reset = [
+        card
+        for card in cards
+        if current[card.id][0] != TaskStatus.TODO or holders[card.id]
+    ]
+    before = {card.id: current[card.id] for card in to_reset}
 
     # 1. The board, all or nothing: every verifier, then the redone card.
     written: List[Task] = []
@@ -10121,8 +10162,11 @@ async def _reset_verifiers_of(
     for card in to_reset:
         # Only a card someone holds now has a claim to release; a
         # closed card's assignee is history and may hold another card.
-        status, holder = before[card.id]
-        if holder and status == TaskStatus.IN_PROGRESS:
+        status, assignee = before[card.id]
+        holder = holders[card.id] or (
+            assignee if status == TaskStatus.IN_PROGRESS else None
+        )
+        if holder:
             await _release_claim_on(state, holder, card.id)
         card.status = TaskStatus.TODO
         card.assigned_to = None
