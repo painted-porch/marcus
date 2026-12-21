@@ -484,6 +484,37 @@ def _handoff_lock(dependent_id: str) -> asyncio.Lock:
         return lock
 
 
+#: One lock per CARD around committing its close and around a redo sending
+#: it back (issue #963, Codex P2 on PR #1145). A verifier's close checks
+#: that its claim was not voided, then validates and writes DONE; a redo of
+#: the card it checks voids that claim and writes TODO. Without the lock the
+#: redo can land between the close's check and its DONE write, and the stale
+#: verdict releases the cards downstream while the work is being redone.
+_CLOSE_LOCKS: Dict[str, asyncio.Lock] = {}
+_CLOSE_LOCKS_GUARD = threading.Lock()
+
+
+def _close_lock(task_id: str) -> asyncio.Lock:
+    """Return the lock that serialises a card's close with a redo resetting it.
+
+    Parameters
+    ----------
+    task_id : str
+        The card being closed or sent back.
+
+    Returns
+    -------
+    asyncio.Lock
+        A lock unique to this card for the life of the process.
+    """
+    with _CLOSE_LOCKS_GUARD:
+        lock = _CLOSE_LOCKS.get(task_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            _CLOSE_LOCKS[task_id] = lock
+        return lock
+
+
 def _reconciliation_lock(task_id: str) -> asyncio.Lock:
     """Return the lock that serialises card creation for one task.
 
@@ -8081,6 +8112,10 @@ async def _record_progress(
     # (a rejected duplicate must not clear the in-progress call's marker).
     _completion_inflight_acquired: bool = False
 
+    # The card's close lock (issue #963), held from just before a completed
+    # report commits until this call returns; the finally releases it.
+    _held_close_lock: Optional[asyncio.Lock] = None
+
     try:
         # Initialize kanban if needed
         await state.initialize_kanban()
@@ -8735,6 +8770,22 @@ async def _record_progress(
                 )
 
         _timer.mark("validation")
+
+        if status == "completed":
+            # Issue #963 (Codex P2 on PR #1145): the void check above ran
+            # before validation awaited. A redo of the card this one checks
+            # may have voided the claim since, so check again under the
+            # card's close lock, which a redo also takes, and keep it until
+            # this call returns: the DONE write and the progress write that
+            # follows it then land wholly before or wholly after a reset.
+            # Named as held only once acquired, so the finally never
+            # releases a hold that belongs to someone else.
+            _card_close_lock = _close_lock(task_id)
+            await _card_close_lock.acquire()
+            _held_close_lock = _card_close_lock
+            _voided = await _voided_claim_refusal(state, task_id, agent_id)
+            if _voided is not None:
+                return _voided
 
         # Sentinel: holds a failed merge result to be returned AFTER the
         # kanban update. The task must always be finalized on the board
@@ -9550,6 +9601,8 @@ async def _record_progress(
         # completion never leaves the task permanently un-completable.
         if _completion_inflight_acquired:
             _completion_in_flight.discard(task_id)
+        if _held_close_lock is not None:
+            _held_close_lock.release()
         # #206 MVP Phase 4 (Kaia review fix): single release site for
         # ALL exits — normal success, early returns at terminal-state
         # points, and the outer except. ``_release_locks_on_exit`` is
@@ -9797,55 +9850,124 @@ async def _reset_verifiers_of(
         The ids of the cards reset, in board order.
     """
     reset: List[str] = []
-    for card in getattr(state, "project_tasks", None) or []:
-        if task.id not in (card.dependencies or []) or card.status == TaskStatus.TODO:
-            continue
-        checks = verified_task_type(
-            card.task_type, state, getattr(card, "project_id", None)
-        )
-        if checks is None or checks != task.task_type:
-            continue
-        # Only a card someone holds now has a claim to release; a closed
-        # card's assignee is history and may hold another card by now.
-        holder = card.assigned_to
-        if holder and card.status == TaskStatus.IN_PROGRESS:
-            await _release_claim_on(state, holder, card.id)
-        # Either way that agent's verdict is void: it may not complete the
-        # card again until it claims it again, or the late-completion rule
-        # (issue #667) would take its report, since nobody else holds it.
-        record_voided = getattr(
-            getattr(state, "assignment_persistence", None), "record_voided_claim", None
-        )
-        if holder and record_voided is not None:
-            try:
-                await record_voided(card.id, holder)
-            except Exception as e:  # noqa: BLE001 - logged, not fatal
-                logger.warning(
-                    "request_task_redo: could not void %s's claim on %s: %s",
-                    holder,
-                    card.id,
-                    e,
-                )
-        card.status = TaskStatus.TODO
-        card.assigned_to = None
-        card.updated_at = datetime.now(timezone.utc)
-        try:
-            await state.kanban_client.update_task(
-                card.id, {"status": TaskStatus.TODO, "assigned_to": None}
+    verifiers = [
+        card.id
+        for card in getattr(state, "project_tasks", None) or []
+        if task.id in (card.dependencies or [])
+        and verified_task_type(card.task_type, state, getattr(card, "project_id", None))
+        == task.task_type
+        and task.task_type is not None
+    ]
+    for card_id in verifiers:
+        # Codex P2 on PR #1145: a close of this card in flight holds its
+        # close lock until it has committed, so its status is read here,
+        # under the lock, from the current card list.
+        async with _close_lock(card_id):
+            card = next(
+                (
+                    c
+                    for c in getattr(state, "project_tasks", None) or []
+                    if c.id == card_id
+                ),
+                None,
             )
-        except Exception as e:  # noqa: BLE001 - the model update stands
-            logger.warning("request_task_redo: could not reset %s: %s", card.id, e)
-        try:
-            await state.kanban_client.add_comment(
-                card.id,
-                f"🔁 Back on the board: {task.id}, the card this one checks, "
-                f"was sent back for redo by {requested_by}. Its verdict was on "
-                f"the work being replaced.\n\nReason: {reason}",
-            )
-        except Exception as e:  # noqa: BLE001 - a comment is not load-bearing
-            logger.warning("request_task_redo: comment failed for %s: %s", card.id, e)
-        reset.append(card.id)
+            if card is not None and await _reset_one_verifier(
+                card, task, requested_by, reason, state
+            ):
+                reset.append(card.id)
     return reset
+
+
+async def _void_claim(state: Any, card_id: str, holder: str) -> None:
+    """Record that ``holder`` may not complete ``card_id`` on its old claim.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    card_id : str
+        The card sent back.
+    holder : str
+        The agent whose verdict on it no longer applies.
+    """
+    record_voided = getattr(
+        getattr(state, "assignment_persistence", None), "record_voided_claim", None
+    )
+    if record_voided is None:
+        return
+    try:
+        await record_voided(card_id, holder)
+    except Exception as e:  # noqa: BLE001 - logged, not fatal
+        logger.warning(
+            "request_task_redo: could not void %s's claim on %s: %s",
+            holder,
+            card_id,
+            e,
+        )
+
+
+async def _reset_one_verifier(
+    card: Task, task: Task, requested_by: str, reason: str, state: Any
+) -> bool:
+    """Send one verifier of ``task`` back to the board; called under its lock.
+
+    Parameters
+    ----------
+    card : Task
+        The verifier card, as the board holds it now.
+    task : Task
+        The card being sent back, which ``card`` checks.
+    requested_by : str
+        The agent that asked for the redo, for the comment.
+    reason : str
+        The redo's reason, for the comment.
+    state : Any
+        Marcus server state.
+
+    Returns
+    -------
+    bool
+        True when the card was sent back; False when it was already TODO.
+    """
+    if card.status == TaskStatus.TODO:
+        # Nobody holds it, but whoever held it when its lease lapsed may
+        # still report; the late-completion rule (issue #667) would take
+        # that report, since nobody else has claimed it (Codex P2 on PR
+        # #1145).
+        info = getattr(card, "recovery_info", None)
+        previous = getattr(info, "recovered_from_agent", None) if info else None
+        if isinstance(previous, str) and previous and previous != "unknown":
+            await _void_claim(state, card.id, previous)
+        return False
+    # Only a card someone holds now has a claim to release; a closed
+    # card's assignee is history and may hold another card by now.
+    holder = card.assigned_to
+    if holder and card.status == TaskStatus.IN_PROGRESS:
+        await _release_claim_on(state, holder, card.id)
+    # Either way that agent's verdict is void: it may not complete the
+    # card again until it claims it again, or the late-completion rule
+    # (issue #667) would take its report, since nobody else holds it.
+    if holder:
+        await _void_claim(state, card.id, holder)
+    card.status = TaskStatus.TODO
+    card.assigned_to = None
+    card.updated_at = datetime.now(timezone.utc)
+    try:
+        await state.kanban_client.update_task(
+            card.id, {"status": TaskStatus.TODO, "assigned_to": None}
+        )
+    except Exception as e:  # noqa: BLE001 - the model update stands
+        logger.warning("request_task_redo: could not reset %s: %s", card.id, e)
+    try:
+        await state.kanban_client.add_comment(
+            card.id,
+            f"🔁 Back on the board: {task.id}, the card this one checks, "
+            f"was sent back for redo by {requested_by}. Its verdict was on "
+            f"the work being replaced.\n\nReason: {reason}",
+        )
+    except Exception as e:  # noqa: BLE001 - a comment is not load-bearing
+        logger.warning("request_task_redo: comment failed for %s: %s", card.id, e)
+    return True
 
 
 async def request_task_redo(

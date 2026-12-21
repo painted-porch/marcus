@@ -34,6 +34,7 @@ It implements **kernel contract 2.9.0** (`docs/architecture/kernel-contract.md`)
   When a verifier rejected work with `request_task_redo`, only the work went back to the board; the verifier's own card stayed claimed, and closing it, with any verdict, released the cards that wait on it while the work was being redone, because a dependency is satisfied by status, not verdict.
   Now every card that depends on the redone card and whose declared type verifies its type (`verifies_task_type`) goes back to the board too, whatever its status, with a comment saying why, and the reply lists them as `verifiers_reset`.
   Whoever held one has that claim released; the last holder of each may not complete it again until it claims it again (`report_task_progress` refuses with `status: "sent_back_for_recheck"`), which closes the late-completion route (#667) by which such a verdict was still accepted.
+  That includes the agent that held a verifier whose lease lapsed before the redo, and a completion already in progress when the redo arrives either lands wholly before the reset, and is then sent back, or is refused.
   The voided claims are kept in a new store, `voided_claims.json`, beside the other task-keyed stores, so they survive a restart.
   A project that declares no verifier type is unchanged, so software building's integration agent keeps its card after a redo.
   **For an extension's verifier:** after sending work back, take the card again through `request_next_task` once the work is redone, rather than closing it.

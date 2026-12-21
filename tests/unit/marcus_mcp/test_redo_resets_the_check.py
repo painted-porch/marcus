@@ -10,17 +10,35 @@ released. A dependent that is not a verifier is untouched, and a project that
 declares no verifier type behaves exactly as before.
 """
 
+import asyncio
 from datetime import datetime, timezone
-from typing import Any, List, Optional
+from typing import Any, Iterator, List, Optional
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
 from src.core.models import Priority, Task, TaskStatus
-from src.marcus_mcp.tools.task import _voided_claim_refusal, request_task_redo
+from src.marcus_mcp.tools import task as task_module
+from src.marcus_mcp.tools.task import (
+    _voided_claim_refusal,
+    report_task_progress,
+    request_task_redo,
+)
+from tests.utils.board_mocks import cards_by_id
 from tests.utils.task_types import declaring_registry
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _fresh_module_locks() -> Iterator[None]:
+    """Each test runs on its own event loop; module-level locks must not leak."""
+    task_module._CLOSE_LOCKS.clear()
+    task_module._completion_in_flight.clear()
+    yield
+    task_module._CLOSE_LOCKS.clear()
+    task_module._completion_in_flight.clear()
+
 
 PROJECT = "proj-1"
 DECLARATION = {
@@ -265,3 +283,113 @@ async def test_a_claim_never_voided_is_not_refused() -> None:
         await _voided_claim_refusal(_reporting_state(False, False), "y", "checker")
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_a_verifier_whose_lease_lapsed_has_its_old_holder_voided() -> None:
+    """Y is TODO after lease recovery; its previous holder still loses its verdict.
+
+    Codex P2 on #1145: the late-completion rule (issue #667) would otherwise
+    take that holder's report, since nobody else has claimed Y.
+    """
+    cards, state = _board()
+    y = cards["y"]
+    y.status, y.assigned_to = TaskStatus.TODO, None
+    y.recovery_info = Mock(recovered_from_agent="checker-old")
+    # The caller is active on another card; nobody holds Y.
+    state.agent_tasks["checker"] = Mock(task_id="w")
+    state.agent_status["checker"].current_tasks = []
+
+    await _redo(state)
+
+    voided = [
+        c.args for c in state.assignment_persistence.record_voided_claim.await_args_list
+    ]
+    assert ("y", "checker-old") in voided
+
+
+@pytest.mark.asyncio
+async def test_a_reset_waits_for_a_close_of_the_same_card_in_flight() -> None:
+    """Codex P2 on #1145: the reset and a close of Y never interleave.
+
+    While a close holds Y's lock the reset does not touch Y. Once the close
+    has committed, the reset runs and sends the closed card back.
+    """
+    cards, state = _board()
+    lock = task_module._close_lock("y")
+    await lock.acquire()
+    redo = asyncio.create_task(_redo(state))
+    for _ in range(50):
+        await asyncio.sleep(0)
+    untouched = (cards["y"].status, redo.done())
+    cards["y"].status = TaskStatus.DONE
+    lock.release()
+    reply = await redo
+
+    assert (untouched, cards["y"].status, reply["verifiers_reset"]) == (
+        (TaskStatus.IN_PROGRESS, False),
+        TaskStatus.TODO,
+        ["y", "y2"],
+    )
+
+
+def _closing_state() -> Mock:
+    """A board where ``checker`` holds Y and closes it."""
+    state = Mock()
+    state.initialize_kanban = AsyncMock()
+    state.kanban_client = Mock()
+    state.kanban_client.get_all_tasks = AsyncMock(return_value=[])
+    cards_by_id(state.kanban_client)
+    state.kanban_client.update_task = AsyncMock()
+    state.kanban_client.update_task_progress = AsyncMock()
+    state.kanban_client._load_workspace_state = Mock(return_value=None)
+    state.agent_tasks = {"checker": Mock(task_id="y")}
+    state.project_tasks = []
+    state.lease_manager = None
+    state.agent_status = {}
+    state.assignment_persistence = Mock()
+    state.assignment_persistence.remove_assignment = AsyncMock()
+    state.assignment_persistence.claim_is_voided = AsyncMock(return_value=False)
+    state.memory = None
+    state.provider = "sqlite"
+    state.code_analyzer = None
+    state.subtask_manager = None
+    state.file_lock_registry = Mock(release=AsyncMock(return_value=0))
+    return state
+
+
+@pytest.mark.asyncio
+async def test_a_close_waiting_on_a_reset_is_refused_once_the_reset_lands() -> None:
+    """Codex P2 on #1145: a close that passed the first check is checked again.
+
+    The checker's close passes the early check, then waits while a reset of Y
+    holds Y's lock. The reset releases the claim and voids it. The close must
+    be refused, and must not write DONE.
+    """
+    state = _closing_state()
+    lock = task_module._close_lock("y")
+    await lock.acquire()
+    close = asyncio.create_task(
+        report_task_progress(
+            agent_id="checker",
+            task_id="y",
+            status="completed",
+            progress=100,
+            message="rejected",
+            state=state,
+        )
+    )
+    for _ in range(50):
+        await asyncio.sleep(0)
+    # The reset lands while the close waits on the lock.
+    state.agent_tasks.clear()
+    state.assignment_persistence.claim_is_voided = AsyncMock(return_value=True)
+    lock.release()
+    reply = await close
+
+    done_writes = [
+        c
+        for c in state.kanban_client.update_task.await_args_list
+        if (c.args[1] or {}).get("status") == TaskStatus.DONE
+    ]
+    assert (reply.get("error"), done_writes) == ("claim_voided", [])
