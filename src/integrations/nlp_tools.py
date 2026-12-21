@@ -42,6 +42,13 @@ from src.integrations.enhanced_task_classifier import (  # noqa: E402
 # Import refactored base classes and utilities
 from src.integrations.nlp_base import NaturalLanguageTaskCreator  # noqa: E402
 from src.integrations.nlp_task_utils import TaskType  # noqa: E402
+from src.integrations.verification_cards import (  # noqa: E402
+    apply_option as apply_verification_option,
+)
+from src.integrations.verification_cards import (  # noqa: E402
+    option_on as verification_option_on,
+)
+from src.integrations.verification_cards import remap_card_inputs  # noqa: E402
 from src.logging.agent_events import log_agent_event  # noqa: E402
 from src.marcus_mcp.coordinator.scheduler import (  # noqa: E402
     calculate_optimal_agents,
@@ -1552,6 +1559,37 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             logger.info(f"Safety checks added {added_tasks} dependency tasks")
         return safe_tasks
 
+    async def _create_cards_with_checks(
+        self, tasks: List[Task], options: Optional[Dict[str, Any]]
+    ) -> Tuple[List[Task], List[Task]]:
+        """
+        Write the decomposer's cards, with verify cards when the option is on.
+
+        Issue #966: with ``options.verification_cards`` on, the cards are typed
+        and a verify card follows every builder's card
+        (``src/integrations/verification_cards.py``); after the board write,
+        each verify card's ``implement_card`` is pointed at its card's board
+        id. Off by default, and then the cards are written exactly as before.
+
+        Parameters
+        ----------
+        tasks : List[Task]
+            The decomposer's cards, augmented.
+        options : Optional[Dict[str, Any]]
+            ``create_project``'s options, already validated.
+
+        Returns
+        -------
+        Tuple[List[Task], List[Task]]
+            The cards as written (with any verify cards) and the cards the
+            board returned.
+        """
+        cards = apply_verification_option(tasks, options)
+        created = await self.create_tasks_on_board(cards)
+        if verification_option_on(options):
+            await remap_card_inputs(self.kanban_client, cards, created)
+        return cards, created
+
     async def create_project_from_description(
         self,
         description: str,
@@ -1763,7 +1801,9 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                     "task_count": len(safe_tasks),
                 },
             ):
-                created_tasks = await self.create_tasks_on_board(safe_tasks)
+                safe_tasks, created_tasks = await self._create_cards_with_checks(
+                    safe_tasks, options
+                )
                 logger.info(f"Created {len(created_tasks)} tasks on board")
                 _timer.mark("kanban_persist")
 

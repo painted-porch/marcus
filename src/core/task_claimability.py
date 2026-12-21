@@ -15,7 +15,7 @@ This module is the single home for the rule so the selector
 layer.
 """
 
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from src.core.models import Task, TaskStatus
 
@@ -28,6 +28,21 @@ from src.core.models import Task, TaskStatus
 BEST_EFFORT_MIN_DONE_FRACTION = 0.8
 
 SETTLED_FOR_BEST_EFFORT = {TaskStatus.DONE, TaskStatus.BLOCKED, TaskStatus.DECLINED}
+
+
+#: The ``source_context`` key that marks a card as a verification check: a
+#: card whose done means "the work it checks passed". Written by the software
+#: decomposer's verification cards (``src/integrations/verification_cards.py``,
+#: issue #966). Such a dependency is settled only when it is DONE, even for a
+#: best-effort integration card: a blocked or declined check is unverified
+#: work, not a dead lane (Codex P2 on PR #1147).
+VERIFICATION_CHECK_KEY = "verification_check"
+
+
+def _is_verification_check(task: Optional[Task]) -> bool:
+    """Say whether a card is marked as a verification check."""
+    context = getattr(task, "source_context", None)
+    return isinstance(context, dict) and context.get(VERIFICATION_CHECK_KEY) is True
 
 
 def is_integration_task(task: Task) -> bool:
@@ -103,6 +118,13 @@ def deps_allow_claim(
 
     if any(
         dep is None or dep.status not in SETTLED_FOR_BEST_EFFORT for dep in dep_tasks
+    ):
+        return False, []
+    if any(
+        _is_verification_check(dep)
+        and dep is not None
+        and dep.status != TaskStatus.DONE
+        for dep in dep_tasks
     ):
         return False, []
 

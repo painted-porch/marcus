@@ -76,6 +76,28 @@ class TestTaskTypeDeclaration:
         assert reply["success"] is False and "checks_injectable" in reply["error"]
 
 
+class TestVerificationCardsOption:
+    """Section 3, ``create_project`` (2.10.0): the option is checked at the door."""
+
+    def test_the_option_on_a_seeded_board_is_refused(self, record: Record) -> None:
+        """A seeded board declares its own types and cards."""
+        reply = record.facts["verification_cards_seeded"]
+
+        assert (reply.get("success"), reply.get("error_code")) == (
+            False,
+            "verification_cards_invalid",
+        )
+
+    def test_a_malformed_option_is_refused(self, record: Record) -> None:
+        """``true`` alone names no commands for the verify cards to run."""
+        reply = record.facts["verification_cards_malformed"]
+
+        assert (
+            reply.get("error_code"),
+            "commands" in reply.get("error", ""),
+        ) == ("verification_cards_invalid", True)
+
+
 class TestEvidenceGate:
     """Section 6: at close, a declared type must carry its required evidence."""
 

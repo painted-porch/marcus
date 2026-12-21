@@ -271,19 +271,27 @@ class NaturalLanguageTaskCreator(ABC):
         # A seeded board is exactly the cards the caller named, or it is
         # refused (Codex P2 on PR #919): going on without a failed card
         # would drop every edge into it and leave its dependents
-        # claimable at once, behind a reply that said success. The cards
-        # already created are named so the operator can see the board's
-        # actual state; they are not removed here.
-        if (
-            failed_tasks
-            and tasks
-            and all(getattr(t, "source_type", None) == "seeded" for t in tasks)
-        ):
+        # claimable at once, behind a reply that said success. A batch
+        # carrying verification cards is refused the same way (Codex P2
+        # on PR #1147): a lost check would drop the edges that make it a
+        # gate, so the cards after it could start on unverified work. The
+        # cards already created are named so the operator can see the
+        # board's actual state; they are not removed here.
+        from src.integrations.verification_cards import under_verification_contract
+
+        seeded = bool(tasks) and all(
+            getattr(t, "source_type", None) == "seeded" for t in tasks
+        )
+        verified = any(under_verification_contract(t) for t in tasks)
+        if failed_tasks and (seeded or verified):
             from src.core.error_framework import ErrorContext, KanbanIntegrationError
 
+            kind = "A seeded board" if seeded else "A board with verification cards"
             raise KanbanIntegrationError(
                 board_name=getattr(self.kanban_client, "board_id", "unknown"),
-                operation="seeded_batch_creation",
+                operation=(
+                    "seeded_batch_creation" if seeded else "verification_batch_creation"
+                ),
                 context=ErrorContext(
                     operation="create_tasks_on_board",
                     integration_name="natural_language_tools",
@@ -292,7 +300,7 @@ class NaturalLanguageTaskCreator(ABC):
                         "failed_tasks": [t.name for t, _ in failed_tasks],
                         "created_tasks": [t.name for t in created_tasks],
                         "details": (
-                            "A seeded board is all or nothing: "
+                            f"{kind} is all or nothing: "
                             f"{len(failed_tasks)} of {len(tasks)} cards failed "
                             f"({', '.join(t.name for t, _ in failed_tasks)}); "
                             f"{len(created_tasks)} were already created and "
@@ -656,6 +664,7 @@ class NaturalLanguageTaskCreator(ABC):
 
         import asyncio
 
+        from src.integrations.verification_cards import under_verification_contract
         from src.marcus_mcp.coordinator import decompose_task, should_decompose
 
         # Create mapping of task names to original tasks (for estimated_hours)
@@ -674,6 +683,15 @@ class NaturalLanguageTaskCreator(ABC):
             # A seeded task is exactly what the caller asked for: never split it.
             if getattr(original_task, "source_type", None) == "seeded":
                 logger.info(f"Seeded task '{original_task.name}' is not decomposed")
+                continue
+            if under_verification_contract(original_task):
+                # Issue #966 (Codex P1 on #1147): a builder's card or a check
+                # is closed once, by its claimant, with evidence; subtasks
+                # would close it with neither evidence nor verdict.
+                logger.info(
+                    f"Card '{original_task.name}' is under the verification "
+                    "contract and is not decomposed"
+                )
                 continue
             # Check if task should be decomposed
             # Pass complexity for prototype mode check

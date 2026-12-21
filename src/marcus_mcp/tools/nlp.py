@@ -11,7 +11,7 @@ import logging
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.event_loop_utils import EventLoopLockManager
 from src.core.paths import marcus_db_path
@@ -780,6 +780,72 @@ def _validate_task_type_registrations_option(
     return None
 
 
+def _apply_verification_cards_option(
+    options: Optional[Dict[str, Any]], project_name: str
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Check ``options.verification_cards`` and declare its types (issue #966).
+
+    The option is off by default. When it is on, the software-building
+    decomposer types its cards and writes a ``verify`` card after every
+    ``implement`` card (``src/integrations/verification_cards.py``), so the
+    project must declare the four software types; they are merged into
+    ``options.task_type_registrations``, a type the caller declared itself
+    winning, before the project record is written. A seeded board
+    (``options.tasks``) declares its own types and cards, so the option is
+    refused there rather than ignored.
+
+    Parameters
+    ----------
+    options : Optional[Dict[str, Any]]
+        The ``create_project`` options; not edited.
+    project_name : str
+        For the log line.
+
+    Returns
+    -------
+    Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]
+        ``(rejection, options)``: a rejection with ``error_code:
+        "verification_cards_invalid"`` and the options unchanged, or None
+        and the options to go on with.
+    """
+    from src.integrations import verification_cards
+
+    if not isinstance(options, dict) or verification_cards.OPTION not in options:
+        return None, options
+
+    def refuse(problem: str) -> Dict[str, Any]:
+        logger.warning(
+            f"create_project for {project_name!r} rejected: {verification_cards.OPTION}"
+            f": {problem}"
+        )
+        return {
+            "success": False,
+            "error": f"options.{verification_cards.OPTION}: {problem}",
+            "error_code": "verification_cards_invalid",
+            "error_type": "InvalidConfigurationError",
+        }
+
+    try:
+        config = verification_cards.parse_option(options[verification_cards.OPTION])
+    except ValueError as exc:
+        return refuse(str(exc)), options
+    if config is None:
+        return None, options
+    if options.get("tasks"):
+        return (
+            refuse(
+                "applies to boards the decomposer writes; a seeded board "
+                "(options.tasks) declares its own types and cards"
+            ),
+            options,
+        )
+    declared = {
+        **verification_cards.registrations(config),
+        **dict(options.get("task_type_registrations") or {}),
+    }
+    return None, {**options, "task_type_registrations": declared}
+
+
 def _validate_objective_option(
     options: Optional[Dict[str, Any]], project_name: str
 ) -> Optional[Dict[str, Any]]:
@@ -1347,6 +1413,15 @@ async def _create_project_inner(
         if _registrations_rejection is not None:
             _recent_create_project_calls.pop(dedup_key, None)
             return _registrations_rejection
+
+        # Issue #966: verification cards, off by default; when on, the four
+        # software types join the declaration stamped on the project record.
+        _verification_rejection, options = _apply_verification_cards_option(
+            options, project_name
+        )
+        if _verification_rejection is not None:
+            _recent_create_project_calls.pop(dedup_key, None)
+            return _verification_rejection
 
         # Log before calling the function
         state.log_event("create_project_calling", {"project_name": project_name})

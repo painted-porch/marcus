@@ -240,6 +240,27 @@ def _refusals_before_anything_is_written(
             {"id": "c-b", "name": "B", "depends_on": ["c-a"]},
         ],
     )
+    # Contract 2.10.0 (#966): the decomposer's verification_cards option is
+    # checked at the door too; with options.tasks it is refused, and so is a
+    # malformed one, before any project exists.
+    for fact, option in (
+        ("verification_cards_seeded", {"commands": ["pytest -q"]}),
+        ("verification_cards_malformed", True),
+    ):
+        record.facts[fact] = driver.call(
+            "create_project",
+            {
+                "project_name": f"contract-{fact.replace('_', '-')}",
+                "description": "Contract suite, verification cards refused.",
+                "options": {
+                    "mode": "new_project",
+                    "provider": "sqlite",
+                    "project_root": str(roots / fact),
+                    "tasks": [{"name": "A card"}],
+                    "verification_cards": option,
+                },
+            },
+        )
     record.facts["bad_declaration"] = driver.call(
         "create_project",
         {

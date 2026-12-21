@@ -1,0 +1,551 @@
+"""
+Unit tests: the decomposer declares the software types and emits verify cards (#966).
+
+Verification becomes a card (decided 2026-11-13): a builder closes an
+``implement`` card on its own evidence, and a dependent ``verify`` card, taken
+by a verifier agent, carries the verdict. Behind the ``create_project`` option
+``verification_cards``, off by default, the decomposer declares the four
+software types and writes a ``verify`` card for every ``implement`` card and a
+``verify-product`` card for every ``integration`` card. Every card that waited
+on a builder's card also waits on its verify card, so nothing downstream starts
+on unverified work. With the option off, nothing changes.
+"""
+
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from src.core.models import Priority, Task, TaskStatus
+from src.core.project_registry import validate_task_type_registrations
+from src.integrations import verification_cards as vc
+from src.integrations.nlp_base import NaturalLanguageTaskCreator
+
+pytestmark = pytest.mark.unit
+
+NOW = datetime(2026, 12, 21, tzinfo=timezone.utc)
+OPTION = {"commands": ["pytest -q"], "product_commands": ["python -m app --smoke"]}
+
+
+def _card(
+    card_id: str,
+    name: str,
+    *,
+    labels: Optional[List[str]] = None,
+    deps: Optional[List[str]] = None,
+    assigned_to: Optional[str] = None,
+) -> Task:
+    """One card as the decomposer holds it before it reaches the board."""
+    return Task(
+        id=card_id,
+        name=name,
+        description="Do the work.",
+        status=TaskStatus.TODO,
+        priority=Priority.MEDIUM,
+        labels=labels or [],
+        dependencies=deps or [],
+        estimated_hours=1.0,
+        assigned_to=assigned_to,
+        created_at=NOW,
+        updated_at=NOW,
+        due_date=None,
+    )
+
+
+def _board() -> List[Task]:
+    """A design card, two builders' cards, an integration card and a README."""
+    return [
+        _card(
+            "design_parser",
+            "Design the parser",
+            labels=["design"],
+            assigned_to="Marcus",
+        ),
+        _card("a", "Build the lexer", deps=["design_parser"]),
+        _card("b", "Build the parser", deps=["a"]),
+        _card("i", "Integrate the CLI", labels=["type:integration"], deps=["a", "b"]),
+        _card("r", "Write the README", labels=["documentation"], deps=["a", "b", "i"]),
+    ]
+
+
+def _by_id(tasks: List[Task]) -> Dict[str, Task]:
+    return {t.id: t for t in tasks}
+
+
+class _Creator(NaturalLanguageTaskCreator):
+    """The shared board write, with the decomposer step left out."""
+
+    async def process_natural_language(
+        self, description: str, **kwargs: Any
+    ) -> List[Task]:
+        return []
+
+
+def _config() -> vc.VerificationConfig:
+    config = vc.parse_option(OPTION)
+    assert config is not None
+    return config
+
+
+class TestTheOption:
+    """``options.verification_cards`` is read and checked before anything runs."""
+
+    @pytest.mark.parametrize("value", [None, False, {}])
+    def test_absent_or_false_is_off(self, value: Any) -> None:
+        """Off by default: no value, ``false`` or an empty object turns nothing on."""
+        assert vc.parse_option(value) is None
+
+    def test_true_without_commands_is_refused(self) -> None:
+        """A verify card with nothing to run could only be declined."""
+        with pytest.raises(ValueError, match="commands"):
+            vc.parse_option(True)
+
+    def test_the_commands_must_be_a_list_of_strings(self) -> None:
+        """One bare string is refused, so no command is split or guessed."""
+        with pytest.raises(ValueError, match="commands"):
+            vc.parse_option({"commands": "pytest"})
+
+    def test_builder_roles_must_be_names(self) -> None:
+        """The roles builder cards are offered to are non-empty strings."""
+        with pytest.raises(ValueError, match="builder_roles"):
+            vc.parse_option({"commands": ["pytest"], "builder_roles": "worker"})
+
+    def test_an_unknown_key_is_refused(self) -> None:
+        """A misspelt key would otherwise silently do nothing."""
+        with pytest.raises(ValueError, match="comands"):
+            vc.parse_option({"comands": ["pytest"]})
+
+    def test_product_commands_default_to_the_commands(self) -> None:
+        """Without its own list, a verify-product card runs the project's commands."""
+        config = vc.parse_option({"commands": ["pytest"]})
+
+        assert config is not None and config.product_commands == ("pytest",)
+
+
+class TestTheDeclaration:
+    """The four software types, as the scoping document's table declares them."""
+
+    def test_the_four_types_pass_the_kernels_own_validation(self) -> None:
+        """What the option declares is a declaration the kernel accepts."""
+        validate_task_type_registrations(vc.registrations(_config()))
+
+    def test_each_verify_type_checks_its_builders_type(self) -> None:
+        """K12 refuses each verify card to the author of the work it checks."""
+        declared = vc.registrations(_config())
+
+        assert (
+            declared["verify"]["verifies_task_type"],
+            declared["verify-product"]["verifies_task_type"],
+        ) == ("implement", "integration")
+
+    def test_verify_cards_are_offered_only_to_verifiers(self) -> None:
+        """No builder is ever handed a card that checks work."""
+        declared = vc.registrations(_config())
+
+        assert (
+            declared["verify"]["offered_to_roles"],
+            declared["verify-product"]["offered_to_roles"],
+        ) == (["verifier"], ["verifier"])
+
+    def test_builder_cards_are_offered_to_every_role_unless_named(self) -> None:
+        """The kernel cannot list a run's builder roles; the option can."""
+        open_to_all = vc.registrations(_config())
+        named_config = vc.parse_option(
+            {"commands": ["pytest"], "builder_roles": ["backend"]}
+        )
+        assert named_config is not None
+        named = vc.registrations(named_config)
+
+        assert (
+            "offered_to_roles" in open_to_all["implement"],
+            named["implement"]["offered_to_roles"],
+            named["integration"]["offered_to_roles"],
+        ) == (False, ["backend"], ["backend"])
+
+    def test_an_implement_close_must_carry_what_the_verifier_reads(self) -> None:
+        """The verifier reads ``commit`` and ``branch`` from the handoff."""
+        required = vc.registrations(_config())["implement"]["evidence_schema"][
+            "required"
+        ]
+
+        assert {"commit", "branch"} <= set(required)
+
+
+class TestTheCards:
+    """A verify card for every builder's card, and the edges that make it a gate."""
+
+    def test_builders_cards_are_typed(self) -> None:
+        """Builders' cards get their types; design and documentation get their own.
+
+        Those two types are not declared, so they stay ordinary cards: no
+        evidence gate, offered to anyone, and no verify card.
+        """
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+
+        assert (
+            cards["a"].task_type,
+            cards["b"].task_type,
+            cards["i"].task_type,
+            cards["design_parser"].task_type,
+            cards["r"].task_type,
+        ) == ("implement", "implement", "integration", "design", "documentation")
+
+    def test_every_implement_card_has_a_verify_card_after_it(self) -> None:
+        """Each verify card depends on exactly the card it checks."""
+        cards = vc.add_verification_cards(_board(), _config())
+
+        verify = {
+            c.inputs["implement_card"]: c for c in cards if c.task_type == "verify"
+        }
+        assert {k: v.dependencies for k, v in verify.items()} == {
+            "a": ["a"],
+            "b": ["b"],
+        }
+
+    def test_a_verify_card_carries_the_commands_written_at_setup(self) -> None:
+        """The verifier runs these, never the builder's choice (Proclamation v2)."""
+        cards = vc.add_verification_cards(_board(), _config())
+
+        verify = next(c for c in cards if c.task_type == "verify")
+        assert verify.inputs["verification_commands"] == ["pytest -q"]
+
+    def test_every_integration_card_has_a_verify_product_card(self) -> None:
+        """The product check carries the product commands and names its card."""
+        cards = vc.add_verification_cards(_board(), _config())
+
+        product = [c for c in cards if c.task_type == "verify-product"]
+        assert [(c.dependencies, c.inputs) for c in product] == [
+            (
+                ["i"],
+                {
+                    "verification_commands": ["python -m app --smoke"],
+                    "integration_card": "i",
+                },
+            )
+        ]
+
+    def test_cards_that_waited_on_a_builder_also_wait_on_its_check(self) -> None:
+        """Nothing downstream starts on unverified work."""
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+        verify_of = {
+            c.inputs.get("implement_card") or c.inputs.get("integration_card"): c.id
+            for c in cards.values()
+            if c.task_type in ("verify", "verify-product")
+        }
+
+        assert (
+            verify_of["a"] in cards["b"].dependencies,
+            {verify_of["a"], verify_of["b"]} <= set(cards["i"].dependencies),
+            {verify_of["a"], verify_of["b"], verify_of["i"]}
+            <= set(cards["r"].dependencies),
+        ) == (True, True, True)
+
+    def test_a_design_card_and_a_readme_get_no_verify_card(self) -> None:
+        """Design is the coordinator's, documentation has no tests to run."""
+        cards = vc.add_verification_cards(_board(), _config())
+
+        checked = {
+            c.inputs.get("implement_card") for c in cards if c.task_type == "verify"
+        }
+        assert checked & {"design_parser", "r"} == set()
+
+    def test_verify_card_names_are_unique(self) -> None:
+        """The board's id remap after creation matches cards by name."""
+        cards = vc.add_verification_cards(_board(), _config())
+
+        names = [c.name for c in cards]
+        assert len(names) == len(set(names))
+
+    def test_a_builders_card_says_what_its_close_must_carry(self) -> None:
+        """The builder learns the evidence its close must carry from its card."""
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+
+        assert all(key in cards["a"].description for key in ("commit", "branch"))
+
+    def test_the_input_list_is_left_as_it_was(self) -> None:
+        """The cards are copies; the caller's list is not edited in place."""
+        board = _board()
+
+        vc.add_verification_cards(board, _config())
+
+        assert (board[1].dependencies, len(board)) == (["design_parser"], 5)
+
+
+class TestTheBoardWrite:
+    """The cards reach the board, and the verify cards name real card ids."""
+
+    @pytest.mark.asyncio
+    async def test_every_implement_card_on_the_board_has_a_verify_dependent(
+        self,
+    ) -> None:
+        """Through ``create_tasks_on_board``, each implement card gains a check."""
+        written: List[Dict[str, Any]] = []
+
+        async def create_task(data: Dict[str, Any]) -> Task:
+            written.append(data)
+            made = _card(f"uuid-{len(written)}", data["name"])
+            made.dependencies = list(data.get("dependencies") or [])
+            made.inputs = dict(data.get("inputs") or {})
+            made.task_type = data.get("task_type", "implement")
+            return made
+
+        kanban = Mock()
+        kanban.create_task = AsyncMock(side_effect=create_task)
+        kanban.update_task = AsyncMock()
+        kanban.board_id = "b"
+        creator = _Creator(kanban_client=kanban)
+
+        created = await creator.create_tasks_on_board(
+            vc.add_verification_cards(_board()[1:3], _config()), skip_validation=True
+        )
+
+        types = [c.task_type for c in created]
+        assert (types.count("implement"), types.count("verify")) == (2, 2)
+
+    @pytest.mark.asyncio
+    async def test_the_card_a_verify_card_checks_is_named_by_its_board_id(
+        self,
+    ) -> None:
+        """``implement_card`` is remapped from the decomposer's id to the board's."""
+        originals = vc.add_verification_cards(_board()[1:2], _config())
+        created = []
+        for n, card in enumerate(originals):
+            made = _card(f"uuid-{n}", card.name)
+            made.inputs = dict(card.inputs or {})
+            made.task_type = card.task_type
+            created.append(made)
+        kanban = Mock()
+        kanban.update_task = AsyncMock()
+
+        await vc.remap_card_inputs(kanban, originals, created)
+
+        kanban.update_task.assert_awaited_once_with(
+            "uuid-1",
+            {
+                "inputs": {
+                    "verification_commands": ["pytest -q"],
+                    "implement_card": "uuid-0",
+                }
+            },
+        )
+
+
+class TestOffChangesNothing:
+    """With the option off, the decomposer's cards are exactly as before."""
+
+    def test_apply_with_the_option_off_returns_the_same_cards(self) -> None:
+        """No types, no new cards, no new edges."""
+        board = _board()
+
+        assert vc.apply_option(board, {}) is board
+
+    def test_apply_with_the_option_on_adds_the_cards(self) -> None:
+        """Two verify cards and one verify-product card are added."""
+        assert len(vc.apply_option(_board(), {"verification_cards": OPTION})) == 8
+
+
+def _project_creator() -> Any:
+    """The decomposer's creator with its collaborators stubbed out."""
+    from unittest.mock import patch
+
+    from src.integrations.nlp_tools import NaturalLanguageProjectCreator
+
+    with (
+        patch("src.integrations.nlp_tools.AdvancedPRDParser"),
+        patch("src.integrations.nlp_tools.BoardAnalyzer"),
+        patch("src.integrations.nlp_tools.ContextDetector"),
+    ):
+        creator = NaturalLanguageProjectCreator(
+            kanban_client=Mock(), ai_engine=Mock(), subtask_manager=None
+        )
+    creator.kanban_client.update_task = AsyncMock()
+
+    async def write(cards: List[Task]) -> List[Task]:
+        written = []
+        for n, card in enumerate(cards):
+            made = _card(f"uuid-{n}", card.name)
+            made.task_type = card.task_type
+            made.inputs = dict(card.inputs or {})
+            written.append(made)
+        return written
+
+    board_write = AsyncMock(side_effect=write)
+    creator.create_tasks_on_board = board_write  # type: ignore[method-assign]
+    return creator
+
+
+class TestTheDecomposerPath:
+    """``create_project_from_description`` writes its cards through one seam."""
+
+    @pytest.mark.asyncio
+    async def test_with_the_option_on_the_verify_cards_are_written(self) -> None:
+        """The board write receives the checks, and their inputs are remapped."""
+        creator = _project_creator()
+
+        cards, _ = await creator._create_cards_with_checks(
+            _board()[1:3], {"verification_cards": OPTION}
+        )
+
+        assert (
+            [c.task_type for c in creator.create_tasks_on_board.await_args.args[0]],
+            creator.kanban_client.update_task.await_count,
+        ) == (["implement", "implement", "verify", "verify"], 2)
+
+    @pytest.mark.asyncio
+    async def test_with_the_option_off_the_cards_are_written_as_before(self) -> None:
+        """The same cards, unchanged, and no input is rewritten."""
+        creator = _project_creator()
+        board = _board()
+
+        cards, _ = await creator._create_cards_with_checks(board, {})
+
+        assert (
+            creator.create_tasks_on_board.await_args.args[0] is board,
+            creator.kanban_client.update_task.await_count,
+        ) == (True, 0)
+
+
+class TestCodexP1s:
+    """Codex P1s on #1147: checks are never split up, and verifiers commit nothing."""
+
+    def test_the_verify_types_need_no_source_tree(self) -> None:
+        """A verifier reads the builder's commit; its own close needs no commits."""
+        declared = vc.registrations(_config())
+
+        assert (
+            declared["verify"]["requires_source_tree"],
+            declared["verify-product"]["requires_source_tree"],
+        ) == (False, False)
+
+    def test_every_card_under_the_contract_is_marked(self) -> None:
+        """Builders' cards and checks are marked; design and documentation are not."""
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+
+        marked = sorted(
+            c.id for c in cards.values() if vc.under_verification_contract(c)
+        )
+        assert marked == ["a", "a-verify", "b", "b-verify", "i", "i-verify-product"]
+
+    @pytest.mark.asyncio
+    async def test_a_card_under_the_contract_is_never_decomposed(self) -> None:
+        """Splitting it would close it through subtasks, with no evidence or verdict."""
+        from unittest.mock import patch
+
+        cards = vc.add_verification_cards(_board()[1:2], _config())
+        plain = _card("p", "Build the docs site")
+        kanban = Mock()
+        kanban.board_id = "b"
+        creator = _Creator(kanban_client=kanban)
+        creator.ai_engine = Mock()
+        decompose = AsyncMock(return_value={"success": False})
+        with (
+            patch("src.marcus_mcp.coordinator.should_decompose", return_value=True),
+            patch("src.marcus_mcp.coordinator.decompose_task", decompose),
+        ):
+            await creator._decompose_and_add_subtasks(cards + [plain], cards + [plain])
+
+        queued = [c.args[0].name for c in decompose.await_args_list]
+        assert queued == ["Build the docs site"]
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_check_fails_to_be_created_is_refused() -> None:
+    """Codex P2 on #1147: a lost check would drop the edges that make it a gate.
+
+    The board refuses ``Verify: Build the lexer``; the write is refused as a
+    whole, as a seeded batch is, rather than leaving B claimable as soon as A
+    is done.
+    """
+    from src.core.error_framework import KanbanIntegrationError
+
+    async def create_task(data: Dict[str, Any]) -> Task:
+        if data["name"] == "Verify: Build the lexer":
+            raise ValueError("the board refused this card")
+        return _card(f"uuid-{data['name']}", data["name"])
+
+    kanban = Mock()
+    kanban.board_id = "b"
+    kanban.create_task = AsyncMock(side_effect=create_task)
+    kanban.update_task = AsyncMock()
+    creator = _Creator(kanban_client=kanban)
+
+    with pytest.raises(KanbanIntegrationError):
+        await creator.create_tasks_on_board(
+            vc.add_verification_cards(_board()[1:3], _config()), skip_validation=True
+        )
+
+
+class TestCodexThirdPass:
+    """Codex P2s on #1147: a check gates integration strictly; a lost remap fails."""
+
+    def test_only_checks_carry_the_check_flag(self) -> None:
+        """The claim gate tells a check from a builder's card by this flag."""
+        from src.core.task_claimability import VERIFICATION_CHECK_KEY
+
+        cards = vc.add_verification_cards(_board(), _config())
+
+        flagged = sorted(
+            c.id
+            for c in cards
+            if (c.source_context or {}).get(VERIFICATION_CHECK_KEY) is True
+        )
+        assert flagged == ["a-verify", "b-verify", "i-verify-product"]
+
+    def test_a_declined_check_keeps_the_integration_card_waiting(self) -> None:
+        """Best effort lets settled work through, but never an unpassed check."""
+        from src.core.task_claimability import deps_allow_claim
+
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+        for card in cards.values():
+            card.status = TaskStatus.DONE
+        cards["b-verify"].status = TaskStatus.DECLINED
+        # Enough finished work that best effort alone would let it through.
+        extra = [f"w{n}" for n in range(5)]
+        for card_id in extra:
+            cards[card_id] = _card(card_id, f"Work {card_id}")
+            cards[card_id].status = TaskStatus.DONE
+        integration = cards["i"]
+
+        claimable, _ = deps_allow_claim(
+            integration, integration.dependencies + extra, cards
+        )
+
+        assert claimable is False
+
+    def test_a_declined_ordinary_card_still_lets_integration_through(self) -> None:
+        """The best-effort rule for ordinary upstream work is unchanged."""
+        from src.core.task_claimability import deps_allow_claim
+
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+        for card in cards.values():
+            card.status = TaskStatus.DONE
+        extra = [f"w{n}" for n in range(5)]
+        for card_id in extra:
+            cards[card_id] = _card(card_id, f"Work {card_id}")
+            cards[card_id].status = TaskStatus.DONE
+        cards["w0"].status = TaskStatus.DECLINED
+        integration = cards["i"]
+
+        claimable, _ = deps_allow_claim(
+            integration, integration.dependencies + extra, cards
+        )
+
+        assert claimable is True
+
+    @pytest.mark.asyncio
+    async def test_a_remap_the_board_refuses_fails_the_write(self) -> None:
+        """A check left naming a card that does not exist would strand the board."""
+        from src.core.error_framework import KanbanIntegrationError
+
+        originals = vc.add_verification_cards(_board()[1:2], _config())
+        created = []
+        for n, card in enumerate(originals):
+            made = _card(f"uuid-{n}", card.name)
+            made.inputs = dict(card.inputs or {})
+            created.append(made)
+        kanban = Mock()
+        kanban.update_task = AsyncMock(side_effect=ConnectionError("board down"))
+
+        with pytest.raises(KanbanIntegrationError):
+            await vc.remap_card_inputs(kanban, originals, created, pause=0.0)
