@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-It implements **kernel contract 2.8.0** (`docs/architecture/kernel-contract.md`).
+It implements **kernel contract 2.9.0** (`docs/architecture/kernel-contract.md`).
 
 ### Added
 
@@ -29,6 +29,16 @@ It implements **kernel contract 2.8.0** (`docs/architecture/kernel-contract.md`)
   The key names the card, so a dependent of two cards receives both.
   It is written only when a baseline was recorded: for a card whose project folder is a git repository and whose type does not declare `requires_source_tree: false`.
   Capturing a commit is git plumbing that leaves the kernel later in the program (step 4.4); this key is how a verifier reads it until then.
+
+- **Sending work back also sends back the cards that check it** (#963, step 30 of the modularization program, kernel contract 2.9.0, MINOR).
+  When a verifier rejected work with `request_task_redo`, only the work went back to the board; the verifier's own card stayed claimed, and closing it, with any verdict, released the cards that wait on it while the work was being redone, because a dependency is satisfied by status, not verdict.
+  Now every card that depends on the redone card and whose declared type verifies its type (`verifies_task_type`) goes back to the board too, whatever its status, with a comment saying why, and the reply lists them as `verifiers_reset`.
+  Whoever holds one has that claim released, and every earlier claim on each is void: only an agent that holds the card, or has claimed it since, may complete it (anyone else is refused with `status: "sent_back_for_recheck"`), which closes the late-completion route (#667) by which a verdict on the replaced work was still accepted, from the agent that held the card, closed it, reported it blocked or let its lease lapse.
+  A completion already in progress when the redo arrives lands wholly before the reset, and is then sent back, or is refused.
+  The reset and the redone card's own change are all or nothing on the board: if the board refuses one, the redo is refused as retryable (`error: "board_write_failed"`) before anything changes. A claim of a verifier waits for a redo in progress and then rechecks the board. The next verifier of a reset card starts with a fresh allowance of evidence rejections.
+  The voided claims are kept in a new store, `voided_claims.json`, beside the other task-keyed stores, so they survive a restart.
+  A project that declares no verifier type is unchanged, so software building's integration agent keeps its card after a redo.
+  **For an extension's verifier:** after sending work back, take the card again through `request_next_task` once the work is redone, rather than closing it.
 
 ## [0.4.3] - 2026-12-20
 

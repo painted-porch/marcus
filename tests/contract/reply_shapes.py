@@ -167,6 +167,7 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
             "success": {"$value": True},
             "task_id": None,
             "redo_count": None,
+            "verifiers_reset": None,
             "recovery_info": None,
             "message": None,
         },

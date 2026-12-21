@@ -76,6 +76,11 @@ class AssignmentPersistence:
         # last inputs it committed for each dependent, independent of
         # whether the board can echo it back.
         self.committed_inputs_file = self.storage_dir / "committed_inputs.json"
+        # Issue #963: verify cards sent back because the work they check was
+        # redone, keyed by TASK, each with the agents that have claimed the
+        # card since. Only such an agent, or the card's current holder, may
+        # complete it: every earlier verdict was on the replaced work.
+        self.voided_claims_file = self.storage_dir / "voided_claims.json"
 
         # In-memory cache
         self._assignments_cache: Dict[str, Dict[str, Any]] = {}
@@ -93,6 +98,8 @@ class AssignmentPersistence:
         self._input_provenance_loaded: bool = False
         self._committed_inputs_cache: Dict[str, Dict[str, Any]] = {}
         self._committed_inputs_loaded: bool = False
+        self._voided_claims_cache: Dict[str, Dict[str, Any]] = {}
+        self._voided_claims_loaded: bool = False
         self._lock_manager = EventLoopLockManager()
 
     @property
@@ -325,6 +332,115 @@ class AssignmentPersistence:
         async with aiofiles.open(tmp_path, "w") as f:
             await f.write(json.dumps(self._task_epochs_cache, indent=2))
         tmp_path.replace(self.task_epochs_file)
+
+    async def void_claims_on(self, task_id: str) -> None:
+        """
+        Void every claim on a card made before now (issue #963).
+
+        A verify card goes back to the board when the work it checks is
+        sent back for redo. Whoever held it, closed it, reported it blocked
+        or let its lease lapse gave a verdict on work that is being
+        replaced. From now on only an agent that claims the card afresh may
+        complete it; without this record the late-completion rule (issue
+        #667) would accept a report from any idle agent while nobody holds
+        the card. A second void forgets the claims made since the first.
+
+        Parameters
+        ----------
+            task_id
+                The card that was sent back.
+        """
+        async with self.lock:
+            self._ensure_voided_claims_loaded()
+            self._voided_claims_cache[task_id] = {
+                "voided_at": datetime.now(timezone.utc).isoformat(),
+                "claimed_since": [],
+            }
+            await self._write_voided_claims()
+
+    async def note_claim_since_void(self, task_id: str, worker_id: str) -> None:
+        """
+        Record that a worker claimed a voided card afresh.
+
+        Parameters
+        ----------
+            task_id
+                The card.
+            worker_id
+                The worker that claimed it.
+        """
+        async with self.lock:
+            self._ensure_voided_claims_loaded()
+            entry = self._voided_claims_cache.get(task_id)
+            if entry is None or worker_id in entry["claimed_since"]:
+                return
+            entry["claimed_since"].append(worker_id)
+            await self._write_voided_claims()
+
+    async def completion_refused_after_void(self, task_id: str, worker_id: str) -> bool:
+        """
+        Say whether a worker that does not hold a card may not complete it.
+
+        Parameters
+        ----------
+            task_id
+                The card.
+            worker_id
+                The worker reporting a completion.
+
+        Returns
+        -------
+            True when the card was voided by a redo and the worker has not
+            claimed it since.
+        """
+        async with self.lock:
+            self._ensure_voided_claims_loaded()
+            entry = self._voided_claims_cache.get(task_id)
+            return entry is not None and worker_id not in entry["claimed_since"]
+
+    def _ensure_voided_claims_loaded(self) -> None:
+        """Read the voided-claim store into the cache once. Caller holds the lock.
+
+        A corrupt store degrades to "nothing is voided", which lets a
+        voided verdict through; logged loudly for that reason.
+        """
+        if self._voided_claims_loaded:
+            return
+        self._voided_claims_loaded = True
+        if not self.voided_claims_file.exists():
+            return
+        try:
+            content = self.voided_claims_file.read_text()
+            loaded = json.loads(content) if content else {}
+            if isinstance(loaded, dict):
+                for task_id, entry in loaded.items():
+                    if not isinstance(entry, dict):
+                        continue
+                    self._voided_claims_cache.setdefault(
+                        str(task_id),
+                        {
+                            "voided_at": str(entry.get("voided_at") or ""),
+                            "claimed_since": [
+                                str(w) for w in (entry.get("claimed_since") or [])
+                            ],
+                        },
+                    )
+        except (json.JSONDecodeError, IOError, OSError) as e:
+            logger.error(
+                f"Failed to read voided claims from {self.voided_claims_file}: "
+                f"{e}. A verdict from a claim voided by a re-check (#963) may "
+                "be accepted."
+            )
+
+    async def _write_voided_claims(self) -> None:
+        """Persist the voided claims. Caller holds the lock.
+
+        Temp file and atomic rename, like the other task-keyed stores.
+        """
+        tmp_path = self.voided_claims_file.with_suffix(".json.tmp")
+        async with aiofiles.open(tmp_path, "w") as f:
+            await f.write(json.dumps(self._voided_claims_cache, indent=2))
+        tmp_path.replace(self.voided_claims_file)
 
     async def record_task_baseline(
         self, task_id: str, worker_id: str, baseline_commit: str

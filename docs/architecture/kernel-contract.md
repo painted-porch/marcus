@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.8.0**
+**Contract version: 2.9.0**
 
 ## What this is, briefly
 
@@ -32,6 +32,7 @@ Version 2.5.1 (issue #1122) stores a decision's closing impact sentence as its i
 Version 2.6.0 (issue #1131) adds two optional fields to a cost record: `cache_creation_1h_tokens`, the one-hour cache writes, and `aggregate`, for a record that sums several model requests (section 7).
 Version 2.7.0 (issue #1115) lets a card type declare which registered roles may take it and which skills a taker must have, and the kernel enforces it when it offers a card (sections 3, 5 and 6).
 Version 2.8.0 (issue #962) adds one key to the handoff: the commit a closing card's claim started from, `baseline_commit.<card id>`, when the kernel recorded one (section 6).
+Version 2.9.0 (issue #963) makes sending work back also reset the cards that check it, and names them in the reply as `verifiers_reset` (sections 3 and 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -92,6 +93,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.9.0 | #963 | MINOR. `request_task_redo` also sends back every card that depends on the redone card and whose declared type verifies its type (section 5, `verifies_task_type`), whatever their status, and releases the claim of whoever held one. The reply names them in a new field, `verifiers_reset`. Every earlier claim on each such card is void: only an agent that holds it, or has claimed it since, may complete it, and anyone else's completion is refused with `status: "sent_back_for_recheck"`. A completion in progress when the redo arrives lands wholly before the reset or is refused. A project that declares no verifier type is unchanged. A verifier that sends work back no longer holds its own card afterwards, so it takes the card again, through `request_next_task`, once the work is redone. |
 | 2.8.0 | #962 | MINOR. The handoff (section 6) also writes the closing card's baseline commit, the commit its claim started from, into each dependent's `inputs` under `baseline_commit.<closing card id>`. It is written only when the kernel recorded a baseline at claim time, which it does for a card whose project folder is a git repository and whose type does not declare `requires_source_tree: false`. Evidence fields beginning `baseline_commit.` are dropped. Nothing else in the handoff changes. |
 | 2.7.0 | #1115 | MINOR. A card type's declaration (section 5) may name `offered_to_roles`, a list of roles of which the agent's registered `role` must be one, and `required_skills`, a list of skills the agent's registered `skills` must all include. The kernel enforces both when it offers a card (section 6), comparing names after trimming and ignoring case. A type that names neither is offered as before, so no existing project changes. |
 | 2.6.0 | #1131 | MINOR. A cost record (section 7) takes two optional fields. `cache_creation_1h_tokens` says how many of its cache writes went to the one-hour cache, so they are priced at twice the input price instead of the five-minute 1.25 times; Claude Code writes its cache with the one-hour lifetime, so the ledger had priced every Claude Code session low (one Fable 5.2 session at $13.60 that Claude Code put at $15.40). `aggregate` says the record sums several model requests, so a per-request price tier, such as Claude Haiku 5.5's price for a prompt over 100,000 tokens, is not applied to it. A record without them is priced as before. Found by the 0.4.3 release's second baseline run. |
@@ -263,11 +265,21 @@ A blocker never means "this cannot be done"; that is `request_task_decline`.
 | `reason` | string | yes |  |
 | `defect_type` | string | no | `null` |
 
-**Reply:** `success`, `task_id`, `redo_count`, `recovery_info` and `message`.
+**Reply:** `success`, `task_id`, `redo_count`, `verifiers_reset`, `recovery_info` and `message`.
 
 **Rules.**
 The caller must currently hold a claimed card, typically the verify card that found the defect.
 The target must be done; it is reset to be claimed again by whoever asks next.
+Every card that depends on the target and whose declared type verifies the target's type (`verifies_task_type`, section 5) is reset too, whatever its status, because its verdict was on the work being replaced; `verifiers_reset` lists their ids (#963).
+Such a card that is already TODO is not listed.
+Whoever holds one of them, usually the caller, has that claim released, and takes the card again through `request_next_task` once the work is redone.
+Every earlier claim on each such card, listed or not, is void: from then on only an agent that holds the card, or has claimed it since the redo, may complete it.
+Anyone else's `report_task_progress` completing it is refused with `status: "sent_back_for_recheck"`, whether it held the card, closed it, reported it blocked or let its lease lapse, so no verdict on the replaced work can release the cards that wait on it.
+A completion of such a card that is in progress when the redo arrives either finishes first and is then sent back, or is refused; it never lands after the reset.
+The same holds for every other call that changes such a card's status: a progress report, `report_blocker`, `request_task_decline` and `unassign_task`.
+None of these cards can be claimed until the target itself is back on the board, so no fresh claimant can check the work being replaced.
+When the target has such cards, their reset and the target's own change are written to the board all or nothing: if the board refuses one, or stores a different status than the one written, the redo is refused with `error: "board_write_failed"` and `retryable: true` before anything changes, so the caller still holds its card and may ask again.
+The agent that next claims it starts with a fresh allowance of evidence rejections.
 `defect_type` is `"implementation_gap"`, `"model_gap"` or `"requirement_gap"`.
 A card can be sent back at most three times; the fourth request is refused with `error: "max_redo_count_exceeded"`.
 
@@ -670,6 +682,7 @@ A card no registered agent may take waits on the board; the drain verdict counts
 **Dependencies.**
 A card is offered only when every card it depends on is done.
 A declined or blocked dependency keeps it unclaimable, except for a best-effort integration card.
+The gate reads a dependency's status, not its verdict, which is why sending work back also resets the cards that check it (section 3, `request_task_redo`): otherwise closing such a card would release the cards that wait on it while the work it checked is being redone.
 
 **One holder at a time.**
 A card is offered only while the board says it is to do.
