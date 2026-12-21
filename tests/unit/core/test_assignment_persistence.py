@@ -468,3 +468,19 @@ class TestVoidedClaims:
             await store.pending_verifier_resets(),
             await store.completion_refused_after_void("check-1", "anyone"),
         ) == (set(), False)
+
+    @pytest.mark.asyncio
+    async def test_one_cards_pending_reset_can_be_asked_for(
+        self, tmp_path: Path
+    ) -> None:
+        """The refresh rechecks a card by itself, under that card's lock."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        await store.void_claims_on("check-1")
+        await store.void_claims_on("check-2")
+        await store.note_claim_since_void("check-2", "fresh")
+
+        assert (
+            await store.reset_is_pending("check-1"),
+            await store.reset_is_pending("check-2"),
+            await store.reset_is_pending("check-3"),
+        ) == (True, False, False)

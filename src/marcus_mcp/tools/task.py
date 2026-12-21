@@ -10043,21 +10043,49 @@ async def reapply_pending_verifier_resets(state: Any) -> List[str]:
         return []
     if not pending:
         return []
+    still_pending = getattr(state.assignment_persistence, "reset_is_pending", None)
     again: List[str] = []
-    for card in getattr(state, "project_tasks", None) or []:
-        if card.id not in pending or card.status == TaskStatus.TODO:
+    for card_id in sorted(pending):
+        # Codex P2 on PR #1145: while this loop awaits one card's write, a
+        # fresh claim may close another and end its void. Each card is
+        # therefore rechecked under its close lock, which a close holds
+        # until it has committed. A card being closed right now is skipped
+        # rather than waited on, so the refresh on every request_next_task
+        # never stalls behind a close; the next refresh comes back to it.
+        lock = _close_lock(card_id)
+        if lock.locked():
             continue
-        if card.status == TaskStatus.IN_PROGRESS and _card_is_held(state, card.id):
-            continue
-        card.status = TaskStatus.TODO
-        card.assigned_to = None
-        again.append(card.id)
-        try:
-            await state.kanban_client.update_task(
-                card.id, {"status": TaskStatus.TODO, "assigned_to": None}
+        async with lock:
+            if still_pending is not None:
+                try:
+                    if not await still_pending(card_id):
+                        continue
+                except Exception as e:  # noqa: BLE001 - unknown: leave it
+                    logger.warning("Pending reset of %s unreadable: %s", card_id, e)
+                    continue
+            card = next(
+                (
+                    c
+                    for c in getattr(state, "project_tasks", None) or []
+                    if c.id == card_id
+                ),
+                None,
             )
-        except Exception as e:  # noqa: BLE001 - retried on the next refresh
-            logger.warning("Re-applying the reset of %s failed again: %s", card.id, e)
+            if card is None or card.status == TaskStatus.TODO:
+                continue
+            if _card_is_held(state, card_id):
+                continue
+            card.status = TaskStatus.TODO
+            card.assigned_to = None
+            again.append(card_id)
+            try:
+                await state.kanban_client.update_task(
+                    card_id, {"status": TaskStatus.TODO, "assigned_to": None}
+                )
+            except Exception as e:  # noqa: BLE001 - retried on the next refresh
+                logger.warning(
+                    "Re-applying the reset of %s failed again: %s", card_id, e
+                )
     if again:
         logger.warning(
             "Re-applied verifier resets the board had lost (#963): %s", again

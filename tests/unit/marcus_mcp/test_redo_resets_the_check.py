@@ -475,6 +475,9 @@ def _refresh_state(pending: set) -> Mock:
     state.assignment_persistence.pending_verifier_resets = AsyncMock(
         return_value=pending
     )
+    state.assignment_persistence.reset_is_pending = AsyncMock(
+        side_effect=lambda card_id: card_id in pending
+    )
     state.kanban_client = Mock()
     state.kanban_client.update_task = AsyncMock()
     state.agent_tasks = {}
@@ -540,6 +543,38 @@ async def test_an_unheld_card_the_board_shows_in_progress_is_put_back() -> None:
     again = await task_module.reapply_pending_verifier_resets(state)
 
     assert (again, state.project_tasks[2].status) == (["w"], TaskStatus.TODO)
+
+
+@pytest.mark.asyncio
+async def test_a_reset_that_ended_since_the_snapshot_is_not_reapplied() -> None:
+    """Codex P2 on #1145: Y2 was claimed and closed while the loop wrote Y.
+
+    The loop rechecks each card's record under its close lock, so a card
+    whose void ended since the snapshot keeps its fresh verdict.
+    """
+    state = _refresh_state({"y", "y2"})
+    state.assignment_persistence.reset_is_pending = AsyncMock(
+        side_effect=lambda card_id: card_id == "y"
+    )
+
+    again = await task_module.reapply_pending_verifier_resets(state)
+
+    assert (again, state.project_tasks[1].status) == (["y"], TaskStatus.DONE)
+
+
+@pytest.mark.asyncio
+async def test_a_card_being_closed_is_skipped_without_waiting() -> None:
+    """A refresh never waits on a close in flight; the next refresh retries."""
+    state = _refresh_state({"y"})
+    lock = task_module._close_lock("y")
+    await lock.acquire()
+
+    again = await asyncio.wait_for(
+        task_module.reapply_pending_verifier_resets(state), timeout=1.0
+    )
+    lock.release()
+
+    assert (again, state.project_tasks[0].status) == ([], TaskStatus.DONE)
 
 
 @pytest.mark.asyncio

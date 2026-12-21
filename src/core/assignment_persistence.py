@@ -418,6 +418,24 @@ class AssignmentPersistence:
                 if not entry["claimed_since"]
             }
 
+    async def reset_is_pending(self, task_id: str) -> bool:
+        """
+        Say whether one card is voided and nobody has claimed it since.
+
+        Parameters
+        ----------
+            task_id
+                The card.
+
+        Returns
+        -------
+            True when the card's reset is still pending.
+        """
+        async with self.lock:
+            self._ensure_voided_claims_loaded()
+            entry = self._voided_claims_cache.get(task_id)
+            return entry is not None and not entry["claimed_since"]
+
     async def close_void_on(self, task_id: str) -> None:
         """
         End a card's void, because a holder has completed it.
