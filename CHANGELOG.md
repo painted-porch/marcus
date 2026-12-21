@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-It implements **kernel contract 2.9.0** (`docs/architecture/kernel-contract.md`).
+It implements **kernel contract 2.10.0** (`docs/architecture/kernel-contract.md`).
 
 ### Added
 
@@ -39,6 +39,12 @@ It implements **kernel contract 2.9.0** (`docs/architecture/kernel-contract.md`)
   The voided claims are kept in a new store, `voided_claims.json`, beside the other task-keyed stores, so they survive a restart.
   A project that declares no verifier type is unchanged, so software building's integration agent keeps its card after a redo.
   **For an extension's verifier:** after sending work back, take the card again through `request_next_task` once the work is redone, rather than closing it.
+- **The software decomposer can write a verify card after every builder's card** (#966, step 33 of the modularization program, kernel contract 2.10.0, MINOR).
+  Verification becomes a card: a builder closes an `implement` card on its own evidence, and a `verify` card that depends on it, taken by a verifier agent and never by the builder, carries the verdict.
+  The new `create_project` option `verification_cards`, off by default, turns this on for boards the decomposer writes: an object with `commands` (shell commands every verify card runs) and optionally `product_commands` and `builder_roles`.
+  The project then declares `implement`, `verify`, `integration` and `verify-product` (`src/integrations/verification_cards.py`), each verify card carries `verification_commands` and the card it checks, every card that depended on a builder's card also depends on its check, and each builder's card says what evidence its close must carry.
+  It is off by default because a board of verify cards with no verifier running would wait forever; software runs turn it on when they launch a verifier (#967).
+  With the option off, nothing changes.
 
 ## [0.4.3] - 2026-12-20
 
