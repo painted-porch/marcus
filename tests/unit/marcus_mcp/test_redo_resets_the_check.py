@@ -444,154 +444,108 @@ async def test_a_reset_verifier_gets_a_fresh_retry_budget() -> None:
     ) == (False, False)
 
 
-@pytest.mark.asyncio
-async def test_a_close_by_the_holder_ends_the_void() -> None:
-    """A committed DONE on a fresh claim closes the card's void record."""
-    state = _closing_state()
-    state.assignment_persistence.close_void_on = AsyncMock()
+def _failing_board(state: Mock, refuses: set, times: int = 10**6) -> List[tuple]:
+    """Make the board refuse writes to ``refuses`` the first ``times`` tries."""
+    written: List[tuple] = []
+    failures = {"left": times}
 
-    await report_task_progress(
-        agent_id="checker",
-        task_id="y",
-        status="completed",
-        progress=100,
-        message="passed",
-        state=state,
-    )
+    async def update_task(card_id: str, data: dict) -> None:
+        if card_id in refuses and failures["left"] > 0:
+            failures["left"] -= 1
+            raise ConnectionError(f"board refused {card_id}")
+        written.append((card_id, dict(data)))
 
-    state.assignment_persistence.close_void_on.assert_awaited_with("y")
+    state.kanban_client.update_task = AsyncMock(side_effect=update_task)
+    return written
 
 
-def _refresh_state(pending: set) -> Mock:
-    """State whose board reloaded Y as done although a redo sent it back."""
-    cards = {
-        "y": _card("y", "check", TaskStatus.DONE, "checker", ["x"]),
-        "y2": _card("y2", "check", TaskStatus.DONE, "checker-2", ["x"]),
-        "w": _card("w", "check", TaskStatus.IN_PROGRESS, "fresh", ["x"]),
-    }
-    state = Mock()
-    state.project_tasks = list(cards.values())
-    state.assignment_persistence = Mock()
-    state.assignment_persistence.pending_verifier_resets = AsyncMock(
-        return_value=pending
-    )
-    state.assignment_persistence.reset_is_pending = AsyncMock(
-        side_effect=lambda card_id: card_id in pending
-    )
-    state.kanban_client = Mock()
-    state.kanban_client.update_task = AsyncMock()
-    state.agent_tasks = {}
-    state.lease_manager = Mock(active_leases={})
-    state.tasks_being_assigned = set()
-    return state
+@pytest.fixture
+def _no_retry_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry the board at once, so the tests stay fast."""
+    monkeypatch.setattr(task_module, "_VERIFIER_RESET_WRITE_DELAYS", (0.0, 0.0, 0.0))
 
 
 @pytest.mark.asyncio
-async def test_a_reset_the_board_lost_is_applied_again() -> None:
-    """Codex P2 on #1145: a failed TODO write must not let a refresh reopen the gate."""
-    state = _refresh_state({"y"})
+@pytest.mark.usefixtures("_no_retry_pause")
+async def test_a_board_that_refuses_a_reset_refuses_the_redo() -> None:
+    """Codex P2s on #1145: the reset is all or nothing on the board.
 
-    again = await task_module.reapply_pending_verifier_resets(state)
-
-    y = state.project_tasks[0]
-    assert (again, y.status, y.assigned_to) == (["y"], TaskStatus.TODO, None)
-
-
-@pytest.mark.asyncio
-async def test_a_reapplied_reset_is_written_to_the_board_again() -> None:
-    """The refresh retries the board write that failed."""
-    state = _refresh_state({"y"})
-
-    await task_module.reapply_pending_verifier_resets(state)
-
-    state.kanban_client.update_task.assert_awaited_once_with(
-        "y", {"status": TaskStatus.TODO, "assigned_to": None}
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_card_held_now_is_never_put_back_by_a_refresh() -> None:
-    """A card someone holds, by assignment or lease, is left alone."""
-    state = _refresh_state({"w"})
-    state.agent_tasks = {"fresh": Mock(task_id="w")}
-
-    again = await task_module.reapply_pending_verifier_resets(state)
-
-    assert (again, state.project_tasks[2].status) == ([], TaskStatus.IN_PROGRESS)
-
-
-@pytest.mark.asyncio
-async def test_a_card_held_by_lease_alone_is_left_alone() -> None:
-    """After a restart the lease is the record of who holds a card."""
-    state = _refresh_state({"w"})
-    state.lease_manager = Mock(active_leases={"w": Mock()})
-
-    again = await task_module.reapply_pending_verifier_resets(state)
-
-    assert again == []
-
-
-@pytest.mark.asyncio
-async def test_an_unheld_card_the_board_shows_in_progress_is_put_back() -> None:
-    """Codex P2 on #1145: the reset released the claim, then its write failed.
-
-    The board still shows IN_PROGRESS, but nobody holds the card, so it would
-    never be offered again and the cards behind it would wait forever.
+    Y2's write keeps failing, so the redo is refused as retryable, before
+    anything else changes: X is still done, the checker still holds Y, and
+    nothing is voided.
     """
-    state = _refresh_state({"w"})
+    cards, state = _board()
+    _failing_board(state, {"y2"})
 
-    again = await task_module.reapply_pending_verifier_resets(state)
+    reply = await _redo(state)
 
-    assert (again, state.project_tasks[2].status) == (["w"], TaskStatus.TODO)
+    assert (
+        reply.get("error"),
+        reply.get("retryable"),
+        cards["x"].status,
+        "checker" in state.agent_tasks,
+        state.assignment_persistence.void_claims_on.await_count,
+    ) == ("board_write_failed", True, TaskStatus.DONE, True, 0)
 
 
 @pytest.mark.asyncio
-async def test_a_reset_that_ended_since_the_snapshot_is_not_reapplied() -> None:
-    """Codex P2 on #1145: Y2 was claimed and closed while the loop wrote Y.
+@pytest.mark.usefixtures("_no_retry_pause")
+async def test_a_reset_already_written_is_rolled_back_when_another_fails() -> None:
+    """Y was written TODO before Y2 failed; Y goes back to what it was."""
+    _, state = _board()
+    written = _failing_board(state, {"y2"})
 
-    The loop rechecks each card's record under its close lock, so a card
-    whose void ended since the snapshot keeps its fresh verdict.
+    await _redo(state)
+
+    assert written[-1] == (
+        "y",
+        {"status": TaskStatus.IN_PROGRESS, "assigned_to": "checker"},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_retry_pause")
+async def test_a_board_that_fails_once_is_retried() -> None:
+    """A transient refusal does not fail the redo."""
+    cards, state = _board()
+    _failing_board(state, {"y"}, times=1)
+
+    reply = await _redo(state)
+
+    assert (reply["success"], cards["y"].status) == (True, TaskStatus.TODO)
+
+
+@pytest.mark.asyncio
+async def test_the_verifiers_are_written_before_the_redone_card() -> None:
+    """X changes only once every verifier's reset is on the board."""
+    _, state = _board()
+
+    await _redo(state)
+
+    order = [c.args[0] for c in state.kanban_client.update_task.await_args_list]
+    assert order.index("x") > max(order.index("y"), order.index("y2"))
+
+
+@pytest.mark.asyncio
+async def test_a_board_that_updates_the_cards_in_memory_still_releases_the_claim() -> (
+    None
+):
+    """The sqlite board updates the card objects it holds when it writes.
+
+    The live check caught this: the reset read the holder after writing the
+    board, saw nobody, and left the checker's claim in place, so its stale
+    verdict was accepted.
     """
-    state = _refresh_state({"y", "y2"})
-    state.assignment_persistence.reset_is_pending = AsyncMock(
-        side_effect=lambda card_id: card_id == "y"
-    )
+    cards, state = _board()
 
-    again = await task_module.reapply_pending_verifier_resets(state)
+    async def update_task(card_id: str, data: dict) -> None:
+        card = cards.get(card_id)
+        if card is not None:
+            card.status = data.get("status", card.status)
+            card.assigned_to = data.get("assigned_to", card.assigned_to)
 
-    assert (again, state.project_tasks[1].status) == (["y"], TaskStatus.DONE)
+    state.kanban_client.update_task = AsyncMock(side_effect=update_task)
 
+    await _redo(state)
 
-@pytest.mark.asyncio
-async def test_a_card_being_closed_is_skipped_without_waiting() -> None:
-    """A refresh never waits on a close in flight; the next refresh retries."""
-    state = _refresh_state({"y"})
-    lock = task_module._close_lock("y")
-    await lock.acquire()
-
-    again = await asyncio.wait_for(
-        task_module.reapply_pending_verifier_resets(state), timeout=1.0
-    )
-    lock.release()
-
-    assert (again, state.project_tasks[0].status) == ([], TaskStatus.DONE)
-
-
-@pytest.mark.asyncio
-async def test_the_board_refresh_reapplies_pending_resets() -> None:
-    """``refresh_project_state`` calls the re-apply after loading the board."""
-    from src.marcus_mcp.server import MarcusServer
-
-    server = Mock()
-    server.kanban_client = Mock()
-    server.kanban_client.get_all_tasks = AsyncMock(return_value=[])
-    server.project_tasks = []
-    server._subtasks_migrated = False
-    server.subtask_manager = None
-    with patch(
-        "src.marcus_mcp.tools.task.reapply_pending_verifier_resets",
-        new=AsyncMock(return_value=[]),
-    ) as reapply:
-        await MarcusServer.refresh_project_state(server)
-
-    reapply.assert_awaited_once_with(server)
+    assert "checker" not in state.agent_tasks

@@ -10,7 +10,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional
 
 import aiofiles
 
@@ -397,58 +397,6 @@ class AssignmentPersistence:
             self._ensure_voided_claims_loaded()
             entry = self._voided_claims_cache.get(task_id)
             return entry is not None and worker_id not in entry["claimed_since"]
-
-    async def pending_verifier_resets(self) -> Set[str]:
-        """
-        Return the voided cards that nobody has claimed since their void.
-
-        Such a card should be TODO on the board. A board refresh puts it
-        back if the board still holds an older status, for instance after
-        the redo's board write failed (Codex P2 on PR #1145).
-
-        Returns
-        -------
-            The ids of those cards.
-        """
-        async with self.lock:
-            self._ensure_voided_claims_loaded()
-            return {
-                task_id
-                for task_id, entry in self._voided_claims_cache.items()
-                if not entry["claimed_since"]
-            }
-
-    async def reset_is_pending(self, task_id: str) -> bool:
-        """
-        Say whether one card is voided and nobody has claimed it since.
-
-        Parameters
-        ----------
-            task_id
-                The card.
-
-        Returns
-        -------
-            True when the card's reset is still pending.
-        """
-        async with self.lock:
-            self._ensure_voided_claims_loaded()
-            entry = self._voided_claims_cache.get(task_id)
-            return entry is not None and not entry["claimed_since"]
-
-    async def close_void_on(self, task_id: str) -> None:
-        """
-        End a card's void, because a holder has completed it.
-
-        Parameters
-        ----------
-            task_id
-                The card completed on a fresh claim.
-        """
-        async with self.lock:
-            self._ensure_voided_claims_loaded()
-            if self._voided_claims_cache.pop(task_id, None) is not None:
-                await self._write_voided_claims()
 
     def _ensure_voided_claims_loaded(self) -> None:
         """Read the voided-claim store into the cache once. Caller holds the lock.

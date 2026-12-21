@@ -18,12 +18,13 @@ import shutil
 import subprocess
 import threading
 import time
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.core.ai_powered_task_assignment import find_optimal_task_for_agent_ai_powered
+from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.kanban_project_scope import bound_project_id
 
 # Issue #629: claimability rules live in src/core/task_claimability.py so
@@ -9360,19 +9361,6 @@ async def _record_progress(
         # before releasing coordination state -- issue #858 round 2).
         if not _blocked_board_write_done:
             await state.kanban_client.update_task(task_id, update_data)
-        if update_data.get("status") == TaskStatus.DONE:
-            # Issue #963: done on a claim that may close it, so any void a
-            # redo put on this card has ended. Under the card's close lock.
-            _close_void = getattr(
-                getattr(state, "assignment_persistence", None), "close_void_on", None
-            )
-            if _close_void is not None:
-                try:
-                    await _close_void(task_id)
-                except Exception as _void_err:  # noqa: BLE001 - logged
-                    logger.warning(
-                        "Could not end the void on %s: %s", task_id, _void_err
-                    )
         _timer.mark("kanban_update")
 
         # Update task progress (including checklist items).
@@ -9838,6 +9826,74 @@ async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
     await _release_task_file_locks(state, task_id, "redo of the card it checks")
 
 
+#: Pauses before each attempt to write a verifier's reset to the board. A
+#: transient refusal is retried; a lasting one refuses the redo (#963).
+_VERIFIER_RESET_WRITE_DELAYS: Tuple[float, ...] = (0.0, 0.5, 1.0)
+
+
+def _find_card(state: Any, card_id: str) -> Optional[Task]:
+    """Return the card with this id from the current card list, or None.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    card_id : str
+        The card.
+
+    Returns
+    -------
+    Optional[Task]
+        The card, read now rather than from an earlier snapshot.
+    """
+    return next(
+        (c for c in getattr(state, "project_tasks", None) or [] if c.id == card_id),
+        None,
+    )
+
+
+async def _write_verifier_reset(
+    state: Any, card_id: str, data: Dict[str, Any], requested_by: str
+) -> None:
+    """Write one verifier's board change, retrying a transient refusal.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    card_id : str
+        The verifier card.
+    data : Dict[str, Any]
+        The fields to write.
+    requested_by : str
+        The agent that asked for the redo, for the error's context.
+
+    Raises
+    ------
+    KanbanIntegrationError
+        When every attempt is refused.
+    """
+    last_error: Optional[Exception] = None
+    for delay in _VERIFIER_RESET_WRITE_DELAYS:
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            await state.kanban_client.update_task(card_id, data)
+            return
+        except Exception as e:  # noqa: BLE001 - retried, then raised as Kanban
+            last_error = e
+            logger.warning("request_task_redo: board refused %s: %s", card_id, e)
+    raise KanbanIntegrationError(
+        board_name="project_board",
+        operation="reset_verifier",
+        context=ErrorContext(
+            operation="request_task_redo",
+            agent_id=requested_by,
+            task_id=card_id,
+        ),
+    ) from last_error
+
+
 async def _reset_verifiers_of(
     task: Task, requested_by: str, reason: str, state: Any
 ) -> List[str]:
@@ -9847,9 +9903,18 @@ async def _reset_verifiers_of(
     declaration says its type verifies ``task``'s type
     (``verifies_task_type``). Its verdict was given on work that is being
     redone, so it goes back to TODO and unassigned, whatever its status,
-    and whoever held it has the claim released. Left alone, any close of
+    and whoever holds it has the claim released. Left alone, any close of
     it would release the cards downstream on top of rejected work, since
     a dependency gate reads status, not verdict.
+
+    All or nothing on the board (Codex P2s on PR #1145). Every board
+    refresh reloads status from the board, so a reset that reached memory
+    but not the board would be undone and reopen the gate. Each verifier's
+    TODO is therefore written first, with retries; if one is still refused,
+    the writes already made are rolled back and the redo is refused before
+    anything else changes. Only then are the claims voided and released and
+    memory updated. The whole sequence holds every verifier's close lock,
+    taken in id order, so it never interleaves with a close of one.
 
     Parameters
     ----------
@@ -9865,35 +9930,98 @@ async def _reset_verifiers_of(
     Returns
     -------
     List[str]
-        The ids of the cards reset, in board order.
+        The ids of the cards sent back, in id order. A verifier already TODO
+        is voided but not listed.
+
+    Raises
+    ------
+    KanbanIntegrationError
+        When the board refuses a verifier's reset; nothing has changed.
     """
-    reset: List[str] = []
-    verifiers = [
+    verifier_ids = sorted(
         card.id
         for card in getattr(state, "project_tasks", None) or []
         if task.id in (card.dependencies or [])
         and verified_task_type(card.task_type, state, getattr(card, "project_id", None))
         == task.task_type
-        and task.task_type is not None
-    ]
-    for card_id in verifiers:
-        # Codex P2 on PR #1145: a close of this card in flight holds its
-        # close lock until it has committed, so its status is read here,
-        # under the lock, from the current card list.
-        async with _close_lock(card_id):
-            card = next(
-                (
-                    c
-                    for c in getattr(state, "project_tasks", None) or []
-                    if c.id == card_id
-                ),
-                None,
-            )
-            if card is not None and await _reset_one_verifier(
-                card, task, requested_by, reason, state
-            ):
-                reset.append(card.id)
-    return reset
+    )
+    if not verifier_ids:
+        return []
+    async with AsyncExitStack() as held_locks:
+        for card_id in verifier_ids:
+            await held_locks.enter_async_context(_close_lock(card_id))
+        cards = [
+            card
+            for card in (_find_card(state, card_id) for card_id in verifier_ids)
+            if card is not None
+        ]
+        to_reset = [card for card in cards if card.status != TaskStatus.TODO]
+        # Read before any write: a board provider may update the very card
+        # objects held in memory when it writes (sqlite does), so after the
+        # write these fields would already say TODO and unassigned.
+        before = {card.id: (card.status, card.assigned_to) for card in to_reset}
+
+        # 1. The board, all or nothing.
+        written: List[Task] = []
+        for card in to_reset:
+            try:
+                await _write_verifier_reset(
+                    state,
+                    card.id,
+                    {"status": TaskStatus.TODO, "assigned_to": None},
+                    requested_by,
+                )
+            except KanbanIntegrationError:
+                for done in reversed(written):
+                    status, assignee = before[done.id]
+                    try:
+                        await state.kanban_client.update_task(
+                            done.id, {"status": status, "assigned_to": assignee}
+                        )
+                        done.status, done.assigned_to = status, assignee
+                    except Exception as e:  # noqa: BLE001 - logged loudly
+                        logger.error(
+                            "request_task_redo: could not roll back %s: %s",
+                            done.id,
+                            e,
+                        )
+                raise
+            written.append(card)
+
+        # 2. The record and memory, once the board holds every reset.
+        for card in cards:
+            # Every claim on it so far gave, or could give, a verdict on the
+            # work being replaced: its holder, the agent that closed it, one
+            # that reported it blocked or let its lease lapse. The
+            # late-completion rule (issue #667) takes a report from any idle
+            # agent while nobody holds a card, so the card itself is voided,
+            # not one named agent.
+            await _void_claims_on(state, card.id)
+            # The next verifier starts with a fresh budget, as the redone
+            # card does.
+            clear_validation_retry(card.id)
+            _clear_smoke_attempts(card.id)
+        for card in to_reset:
+            # Only a card someone holds now has a claim to release; a
+            # closed card's assignee is history and may hold another card.
+            status, holder = before[card.id]
+            if holder and status == TaskStatus.IN_PROGRESS:
+                await _release_claim_on(state, holder, card.id)
+            card.status = TaskStatus.TODO
+            card.assigned_to = None
+            card.updated_at = datetime.now(timezone.utc)
+            try:
+                await state.kanban_client.add_comment(
+                    card.id,
+                    f"🔁 Back on the board: {task.id}, the card this one checks, "
+                    f"was sent back for redo by {requested_by}. Its verdict was "
+                    f"on the work being replaced.\n\nReason: {reason}",
+                )
+            except Exception as e:  # noqa: BLE001 - a comment is not load-bearing
+                logger.warning(
+                    "request_task_redo: comment failed for %s: %s", card.id, e
+                )
+    return [card.id for card in to_reset]
 
 
 async def _void_claims_on(state: Any, card_id: str) -> None:
@@ -9915,182 +10043,6 @@ async def _void_claims_on(state: Any, card_id: str) -> None:
         await void(card_id)
     except Exception as e:  # noqa: BLE001 - logged, not fatal
         logger.warning("request_task_redo: could not void claims on %s: %s", card_id, e)
-
-
-async def _reset_one_verifier(
-    card: Task, task: Task, requested_by: str, reason: str, state: Any
-) -> bool:
-    """Send one verifier of ``task`` back to the board; called under its lock.
-
-    Parameters
-    ----------
-    card : Task
-        The verifier card, as the board holds it now.
-    task : Task
-        The card being sent back, which ``card`` checks.
-    requested_by : str
-        The agent that asked for the redo, for the comment.
-    reason : str
-        The redo's reason, for the comment.
-    state : Any
-        Marcus server state.
-
-    Returns
-    -------
-    bool
-        True when the card was sent back; False when it was already TODO.
-    """
-    # Every claim on it so far gave, or could give, a verdict on the work
-    # being replaced: its holder, the agent that closed it, one that
-    # reported it blocked or let its lease lapse. The late-completion rule
-    # (issue #667) takes a report from any idle agent while nobody holds
-    # the card, so the card itself is voided, not one named agent (Codex
-    # P2s on PR #1145).
-    await _void_claims_on(state, card.id)
-    # The next verifier starts with a fresh budget, as the redone card does,
-    # not with rejections charged to the claim that was voided (Codex P2 on
-    # PR #1145).
-    clear_validation_retry(card.id)
-    _clear_smoke_attempts(card.id)
-    if card.status == TaskStatus.TODO:
-        return False
-    # Only a card someone holds now has a claim to release; a closed
-    # card's assignee is history and may hold another card by now.
-    holder = card.assigned_to
-    if holder and card.status == TaskStatus.IN_PROGRESS:
-        await _release_claim_on(state, holder, card.id)
-    card.status = TaskStatus.TODO
-    card.assigned_to = None
-    card.updated_at = datetime.now(timezone.utc)
-    try:
-        await state.kanban_client.update_task(
-            card.id, {"status": TaskStatus.TODO, "assigned_to": None}
-        )
-    except Exception as e:  # noqa: BLE001 - the model update stands
-        logger.warning("request_task_redo: could not reset %s: %s", card.id, e)
-    try:
-        await state.kanban_client.add_comment(
-            card.id,
-            f"🔁 Back on the board: {task.id}, the card this one checks, "
-            f"was sent back for redo by {requested_by}. Its verdict was on "
-            f"the work being replaced.\n\nReason: {reason}",
-        )
-    except Exception as e:  # noqa: BLE001 - a comment is not load-bearing
-        logger.warning("request_task_redo: comment failed for %s: %s", card.id, e)
-    return True
-
-
-def _card_is_held(state: Any, card_id: str) -> bool:
-    """Say whether any agent holds a card: an assignment, a lease, or one in flight.
-
-    Parameters
-    ----------
-    state : Any
-        Marcus server state.
-    card_id : str
-        The card.
-
-    Returns
-    -------
-    bool
-        True when some agent's assignment names the card, it has an active
-        lease, or it is being assigned right now.
-    """
-    agent_tasks = getattr(state, "agent_tasks", None) or {}
-    if any(getattr(a, "task_id", None) == card_id for a in agent_tasks.values()):
-        return True
-    leases = getattr(getattr(state, "lease_manager", None), "active_leases", None)
-    if isinstance(leases, dict) and card_id in leases:
-        return True
-    being_assigned = getattr(state, "tasks_being_assigned", None)
-    return isinstance(being_assigned, set) and card_id in being_assigned
-
-
-async def reapply_pending_verifier_resets(state: Any) -> List[str]:
-    """Put back to TODO every sent-back verifier the board still shows settled.
-
-    A redo writes each verifier it resets to the board, but a failed write
-    is logged, not fatal, and the next ``refresh_project_state`` reloads
-    the board's older DONE or BLOCKED, which would release the cards
-    waiting on the verifier while the work it checks is being redone
-    (Codex P2 on PR #1145). The void record says which cards were sent
-    back and not claimed since; each such card is set to TODO in memory
-    again and its board write retried. A card the board shows in progress
-    is put back only when nobody holds it: the reset had already released
-    its claim, so left alone it would never be offered again.
-
-    Parameters
-    ----------
-    state : Any
-        Marcus server state, just refreshed from the board.
-
-    Returns
-    -------
-    List[str]
-        The ids of the cards put back.
-    """
-    pending_lookup = getattr(
-        getattr(state, "assignment_persistence", None),
-        "pending_verifier_resets",
-        None,
-    )
-    if pending_lookup is None:
-        return []
-    try:
-        pending = await pending_lookup()
-    except Exception as e:  # noqa: BLE001 - an unreadable store changes nothing
-        logger.warning("Pending verifier resets unreadable: %s", e)
-        return []
-    if not pending:
-        return []
-    still_pending = getattr(state.assignment_persistence, "reset_is_pending", None)
-    again: List[str] = []
-    for card_id in sorted(pending):
-        # Codex P2 on PR #1145: while this loop awaits one card's write, a
-        # fresh claim may close another and end its void. Each card is
-        # therefore rechecked under its close lock, which a close holds
-        # until it has committed. A card being closed right now is skipped
-        # rather than waited on, so the refresh on every request_next_task
-        # never stalls behind a close; the next refresh comes back to it.
-        lock = _close_lock(card_id)
-        if lock.locked():
-            continue
-        async with lock:
-            if still_pending is not None:
-                try:
-                    if not await still_pending(card_id):
-                        continue
-                except Exception as e:  # noqa: BLE001 - unknown: leave it
-                    logger.warning("Pending reset of %s unreadable: %s", card_id, e)
-                    continue
-            card = next(
-                (
-                    c
-                    for c in getattr(state, "project_tasks", None) or []
-                    if c.id == card_id
-                ),
-                None,
-            )
-            if card is None or card.status == TaskStatus.TODO:
-                continue
-            if _card_is_held(state, card_id):
-                continue
-            card.status = TaskStatus.TODO
-            card.assigned_to = None
-            again.append(card_id)
-            try:
-                await state.kanban_client.update_task(
-                    card_id, {"status": TaskStatus.TODO, "assigned_to": None}
-                )
-            except Exception as e:  # noqa: BLE001 - retried on the next refresh
-                logger.warning(
-                    "Re-applying the reset of %s failed again: %s", card_id, e
-                )
-    if again:
-        logger.warning(
-            "Re-applied verifier resets the board had lost (#963): %s", again
-        )
-    return again
 
 
 async def request_task_redo(
@@ -10329,6 +10281,28 @@ async def request_task_redo(
         ),
     )
 
+    # 0. Issue #963: the cards that check this one go back first, and the
+    # caller's claim on its own check is released with them. All or nothing
+    # on the board: a refusal refuses the redo before this card changes, so
+    # the caller, still holding its check, can simply ask again.
+    try:
+        verifiers_reset = await _reset_verifiers_of(task, agent_id, reason, state)
+    except KanbanIntegrationError as board_err:
+        logger.warning(
+            "request_task_redo: verifier reset refused for %s: %s", task_id, board_err
+        )
+        return {
+            "success": False,
+            "error": "board_write_failed",
+            "retryable": True,
+            "task_id": task_id,
+            "message": (
+                f"Could not send back the cards that check {task_id}: the board "
+                "refused the change. Nothing was changed, and you still hold your "
+                "card. Ask for the redo again."
+            ),
+        }
+
     # 1. Task model is the source of truth (mirrors lease-expiry recovery).
     task.recovery_info = recovery_info
     task.status = TaskStatus.TODO
@@ -10369,10 +10343,6 @@ async def request_task_redo(
 
     # 3. Fresh validation/smoke attempt budget for the incoming agent.
     clear_validation_retry(task_id)
-
-    # 4. Issue #963: the cards that check this one go back too, and the
-    # caller's claim on its own check is released with them.
-    verifiers_reset = await _reset_verifiers_of(task, agent_id, reason, state)
 
     log_agent_event(
         "task_redo_requested",

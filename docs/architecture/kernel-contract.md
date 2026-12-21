@@ -276,7 +276,7 @@ Whoever holds one of them, usually the caller, has that claim released, and take
 Every earlier claim on each such card, listed or not, is void: from then on only an agent that holds the card, or has claimed it since the redo, may complete it.
 Anyone else's `report_task_progress` completing it is refused with `status: "sent_back_for_recheck"`, whether it held the card, closed it, reported it blocked or let its lease lapse, so no verdict on the replaced work can release the cards that wait on it.
 A completion of such a card that is in progress when the redo arrives either finishes first and is then sent back, or is refused; it never lands after the reset.
-Until such a card is claimed again it stays TODO even if writing it to the board failed: each time the kernel reads the board, it puts back any such card that nobody holds.
+The reset is all or nothing: if the board refuses one of these cards, the redo is refused with `error: "board_write_failed"` and `retryable: true` before anything changes, so the caller still holds its card and may ask again.
 The agent that next claims it starts with a fresh allowance of evidence rejections.
 `defect_type` is `"implementation_gap"`, `"model_gap"` or `"requirement_gap"`.
 A card can be sent back at most three times; the fourth request is refused with `error: "max_redo_count_exceeded"`.
