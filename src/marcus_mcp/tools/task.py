@@ -9776,7 +9776,9 @@ def _build_escalation_error_response(
     }
 
 
-async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
+async def _release_claim_on(
+    state: Any, agent_id: str, task_id: str, keep_reserved: bool = False
+) -> None:
     """Release one agent's claim on one card, and nothing else it holds.
 
     The same steps ``request_task_decline`` and ``unassign_task`` take,
@@ -9792,6 +9794,9 @@ async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
         The agent whose claim is released.
     task_id : str
         The card it held.
+    keep_reserved : bool
+        Leave the card in ``tasks_being_assigned``: the redo has reserved it
+        against assignment until the card it checks is back on the board.
     """
     agent_tasks = getattr(state, "agent_tasks", None)
     referenced = False
@@ -9818,7 +9823,7 @@ async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
         if referenced or persisted_task_id == task_id:
             await persistence.remove_assignment(agent_id)
     being_assigned = getattr(state, "tasks_being_assigned", None)
-    if isinstance(being_assigned, set):
+    if isinstance(being_assigned, set) and not keep_reserved:
         being_assigned.discard(task_id)
     lease_manager = getattr(state, "lease_manager", None)
     if lease_manager and task_id in (lease_manager.active_leases or {}):
@@ -9894,6 +9899,31 @@ async def _write_verifier_reset(
     ) from last_error
 
 
+def _verifier_ids_of(task: Task, state: Any) -> List[str]:
+    """Return the ids of the cards that verify ``task``, in id order.
+
+    Parameters
+    ----------
+    task : Task
+        The card whose verifiers are wanted.
+    state : Any
+        Marcus server state.
+
+    Returns
+    -------
+    List[str]
+        Each card that depends on ``task`` and whose declared type verifies
+        ``task``'s type (``verifies_task_type``).
+    """
+    return sorted(
+        card.id
+        for card in getattr(state, "project_tasks", None) or []
+        if task.id in (card.dependencies or [])
+        and verified_task_type(card.task_type, state, getattr(card, "project_id", None))
+        == task.task_type
+    )
+
+
 async def _reset_verifiers_of(
     task: Task, requested_by: str, reason: str, state: Any
 ) -> List[str]:
@@ -9938,13 +9968,7 @@ async def _reset_verifiers_of(
     KanbanIntegrationError
         When the board refuses a verifier's reset; nothing has changed.
     """
-    verifier_ids = sorted(
-        card.id
-        for card in getattr(state, "project_tasks", None) or []
-        if task.id in (card.dependencies or [])
-        and verified_task_type(card.task_type, state, getattr(card, "project_id", None))
-        == task.task_type
-    )
+    verifier_ids = _verifier_ids_of(task, state)
     if not verifier_ids:
         return []
     async with AsyncExitStack() as held_locks:
@@ -10006,7 +10030,7 @@ async def _reset_verifiers_of(
             # closed card's assignee is history and may hold another card.
             status, holder = before[card.id]
             if holder and status == TaskStatus.IN_PROGRESS:
-                await _release_claim_on(state, holder, card.id)
+                await _release_claim_on(state, holder, card.id, keep_reserved=True)
             card.status = TaskStatus.TODO
             card.assigned_to = None
             card.updated_at = datetime.now(timezone.utc)
@@ -10281,68 +10305,90 @@ async def request_task_redo(
         ),
     )
 
-    # 0. Issue #963: the cards that check this one go back first, and the
-    # caller's claim on its own check is released with them. All or nothing
-    # on the board: a refusal refuses the redo before this card changes, so
-    # the caller, still holding its check, can simply ask again.
+    # Issue #963 (Codex P2 on PR #1145): from before the verifiers go back
+    # until this card is back too, nobody may claim a verifier: it would be
+    # TODO and unheld while this card still reads DONE, and a fresh claimant
+    # could then verify the work being replaced. The offer path skips any
+    # card in ``tasks_being_assigned``; only the marks made here are removed.
+    being_assigned = getattr(state, "tasks_being_assigned", None)
+    reserved: List[str] = []
+    if isinstance(being_assigned, set):
+        reserved = [
+            card_id
+            for card_id in _verifier_ids_of(task, state)
+            if card_id not in being_assigned
+        ]
+        being_assigned.update(reserved)
     try:
-        verifiers_reset = await _reset_verifiers_of(task, agent_id, reason, state)
-    except KanbanIntegrationError as board_err:
-        logger.warning(
-            "request_task_redo: verifier reset refused for %s: %s", task_id, board_err
-        )
-        return {
-            "success": False,
-            "error": "board_write_failed",
-            "retryable": True,
-            "task_id": task_id,
-            "message": (
-                f"Could not send back the cards that check {task_id}: the board "
-                "refused the change. Nothing was changed, and you still hold your "
-                "card. Ask for the redo again."
-            ),
-        }
+        # 0. Issue #963: the cards that check this one go back first, and the
+        # caller's claim on its own check is released with them. All or nothing
+        # on the board: a refusal refuses the redo before this card changes, so
+        # the caller, still holding its check, can simply ask again.
+        try:
+            verifiers_reset = await _reset_verifiers_of(task, agent_id, reason, state)
+        except KanbanIntegrationError as board_err:
+            logger.warning(
+                "request_task_redo: verifier reset refused for %s: %s",
+                task_id,
+                board_err,
+            )
+            return {
+                "success": False,
+                "error": "board_write_failed",
+                "retryable": True,
+                "task_id": task_id,
+                "message": (
+                    f"Could not send back the cards that check {task_id}: the board "
+                    "refused the change. Nothing was changed, and you still hold your "
+                    "card. Ask for the redo again."
+                ),
+            }
 
-    # 1. Task model is the source of truth (mirrors lease-expiry recovery).
-    task.recovery_info = recovery_info
-    task.status = TaskStatus.TODO
-    task.assigned_to = None
-    # Redone work gates a waiting integration agent — surface it first.
-    task.priority = Priority.URGENT
-    task.updated_at = now
+        # 1. Task model is the source of truth (mirrors lease-expiry recovery).
+        task.recovery_info = recovery_info
+        task.status = TaskStatus.TODO
+        task.assigned_to = None
+        # Redone work gates a waiting integration agent — surface it first.
+        task.priority = Priority.URGENT
+        task.updated_at = now
 
-    # 2. Board dual-write + audit comment, best-effort: the model update
-    # above is what request_next_task assigns from; a kanban miss must not
-    # fail the redo.
-    try:
-        await state.kanban_client.update_task(
-            task_id,
-            {
-                "status": TaskStatus.TODO,
-                "assigned_to": None,
-                # In-memory only would be lost: request_next_task refreshes
-                # project state from the board (Tier-1 live finding).
-                "priority": Priority.URGENT,
-            },
-        )
-    except Exception as e:
-        logger.warning("request_task_redo: kanban update failed for %s: %s", task_id, e)
-    try:
-        await state.kanban_client.add_comment(
-            task_id,
-            f"🔁 REDO requested by {agent_id} "
-            f"(redo {redo_count}/{MAX_TASK_REDO_COUNT})\n\n"
-            f"Reason: {reason}\n\n"
-            f"Previous attempt: {previous_agent or 'unknown'}"
-            + (f" on branch {previous_branch}" if previous_branch else ""),
-        )
-    except Exception as e:
-        logger.warning(
-            "request_task_redo: kanban comment failed for %s: %s", task_id, e
-        )
+        # 2. Board dual-write + audit comment, best-effort: the model update
+        # above is what request_next_task assigns from; a kanban miss must not
+        # fail the redo.
+        try:
+            await state.kanban_client.update_task(
+                task_id,
+                {
+                    "status": TaskStatus.TODO,
+                    "assigned_to": None,
+                    # In-memory only would be lost: request_next_task refreshes
+                    # project state from the board (Tier-1 live finding).
+                    "priority": Priority.URGENT,
+                },
+            )
+        except Exception as e:
+            logger.warning(
+                "request_task_redo: kanban update failed for %s: %s", task_id, e
+            )
+        try:
+            await state.kanban_client.add_comment(
+                task_id,
+                f"🔁 REDO requested by {agent_id} "
+                f"(redo {redo_count}/{MAX_TASK_REDO_COUNT})\n\n"
+                f"Reason: {reason}\n\n"
+                f"Previous attempt: {previous_agent or 'unknown'}"
+                + (f" on branch {previous_branch}" if previous_branch else ""),
+            )
+        except Exception as e:
+            logger.warning(
+                "request_task_redo: kanban comment failed for %s: %s", task_id, e
+            )
 
-    # 3. Fresh validation/smoke attempt budget for the incoming agent.
-    clear_validation_retry(task_id)
+        # 3. Fresh validation/smoke attempt budget for the incoming agent.
+        clear_validation_retry(task_id)
+    finally:
+        if isinstance(being_assigned, set):
+            being_assigned.difference_update(reserved)
 
     log_agent_event(
         "task_redo_requested",

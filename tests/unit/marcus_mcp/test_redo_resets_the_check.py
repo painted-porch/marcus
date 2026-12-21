@@ -549,3 +549,43 @@ async def test_a_board_that_updates_the_cards_in_memory_still_releases_the_claim
     await _redo(state)
 
     assert "checker" not in state.agent_tasks
+
+
+@pytest.mark.asyncio
+async def test_the_verifiers_cannot_be_claimed_until_the_redone_card_is_back() -> None:
+    """Codex P2 on #1145: while X is still done, nobody may claim a reset Y.
+
+    The redo reserves its verifiers against assignment from before the reset
+    until X itself is back on the board, so a fresh claimant cannot verify the
+    rejected work in that window.
+    """
+    _, state = _board()
+    reserved_at: dict = {}
+
+    async def add_comment(card_id: str, text: str) -> None:
+        reserved_at[card_id] = {"y", "y2"} <= state.tasks_being_assigned
+
+    async def update_task(card_id: str, data: dict) -> None:
+        if card_id == "x":
+            reserved_at["x-write"] = {"y", "y2"} <= state.tasks_being_assigned
+
+    state.kanban_client.add_comment = AsyncMock(side_effect=add_comment)
+    state.kanban_client.update_task = AsyncMock(side_effect=update_task)
+
+    await _redo(state)
+
+    assert (reserved_at, state.tasks_being_assigned) == (
+        {"y": True, "y2": True, "x-write": True, "x": True},
+        set(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_card_another_agent_is_being_assigned_keeps_its_mark() -> None:
+    """The redo removes only the reservations it made."""
+    _, state = _board()
+    state.tasks_being_assigned.add("doc")
+
+    await _redo(state)
+
+    assert state.tasks_being_assigned == {"doc"}
