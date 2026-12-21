@@ -552,32 +552,92 @@ async def test_a_board_that_updates_the_cards_in_memory_still_releases_the_claim
 
 
 @pytest.mark.asyncio
-async def test_the_verifiers_cannot_be_claimed_until_the_redone_card_is_back() -> None:
-    """Codex P2 on #1145: while X is still done, nobody may claim a reset Y.
+async def test_the_redo_holds_the_verifiers_until_the_redone_card_is_back() -> None:
+    """Codex P2s on #1145: no claim of Y can commit while X still reads done.
 
-    The redo reserves its verifiers against assignment from before the reset
-    until X itself is back on the board, so a fresh claimant cannot verify the
-    rejected work in that window.
+    The redo holds every verifier's close lock from before the reset until X
+    is back on the board; a claim of a verifier takes the same lock.
     """
     _, state = _board()
-    reserved_at: dict = {}
+    held_at: dict = {}
+
+    def both_held() -> bool:
+        return all(task_module._close_lock(c).locked() for c in ("y", "y2"))
 
     async def add_comment(card_id: str, text: str) -> None:
-        reserved_at[card_id] = {"y", "y2"} <= state.tasks_being_assigned
+        held_at[card_id] = both_held()
 
     async def update_task(card_id: str, data: dict) -> None:
         if card_id == "x":
-            reserved_at["x-write"] = {"y", "y2"} <= state.tasks_being_assigned
+            held_at["x-write"] = both_held()
 
     state.kanban_client.add_comment = AsyncMock(side_effect=add_comment)
     state.kanban_client.update_task = AsyncMock(side_effect=update_task)
 
     await _redo(state)
 
-    assert (reserved_at, state.tasks_being_assigned) == (
+    assert (held_at, both_held()) == (
         {"y": True, "y2": True, "x-write": True, "x": True},
-        set(),
+        False,
     )
+
+
+def _claim_state(x_status: TaskStatus) -> tuple[Mock, Task]:
+    """A board where an agent has chosen Y, which checks X."""
+    cards, state = _board()
+    cards["x"].status = x_status
+    cards["y"].status, cards["y"].assigned_to = TaskStatus.TODO, None
+    return state, cards["y"]
+
+
+@pytest.mark.asyncio
+async def test_a_verifier_whose_work_is_done_may_be_claimed() -> None:
+    """The claim holds Y's close lock while it commits."""
+    state, y = _claim_state(TaskStatus.DONE)
+
+    allowed, lock = await task_module._hold_verifier_for_claim(state, y)
+
+    assert (allowed, lock is not None and lock.locked()) == (True, True)
+    lock.release()
+
+
+@pytest.mark.asyncio
+async def test_a_verifier_whose_work_was_sent_back_is_not_claimed() -> None:
+    """Codex P2 on #1145: a claim chosen before the redo rechecks the gate."""
+    state, y = _claim_state(TaskStatus.TODO)
+
+    allowed, lock = await task_module._hold_verifier_for_claim(state, y)
+
+    assert (allowed, lock, task_module._close_lock("y").locked()) == (
+        False,
+        None,
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_claim_waits_for_a_redo_and_then_sees_the_work_sent_back() -> None:
+    """The claim waits on Y's lock while the redo holds it, then refuses."""
+    state, y = _claim_state(TaskStatus.DONE)
+    lock = task_module._close_lock("y")
+    await lock.acquire()
+    claim = asyncio.create_task(task_module._hold_verifier_for_claim(state, y))
+    for _ in range(50):
+        await asyncio.sleep(0)
+    waiting = claim.done()
+    next(c for c in state.project_tasks if c.id == "x").status = TaskStatus.TODO
+    lock.release()
+
+    assert (waiting, await claim) == (False, (False, None))
+
+
+@pytest.mark.asyncio
+async def test_a_card_that_checks_nothing_is_claimed_without_the_lock() -> None:
+    """Every other claim on the hot path is unchanged."""
+    _, state = _board()
+    z = _card("z2", "ship", TaskStatus.TODO, None, ["x"])
+
+    assert await task_module._hold_verifier_for_claim(state, z) == (True, None)
 
 
 @pytest.mark.asyncio

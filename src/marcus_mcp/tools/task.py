@@ -4171,8 +4171,26 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
         optimal_task = await _confirm_card_is_still_free(agent_id, state, optimal_task)
         _mark("claim_check")
 
+        _verifier_claim_lock: Optional[asyncio.Lock] = None
         if optimal_task:
             try:
+                # Issue #963: a verifier's claim commits under its close lock,
+                # after rechecking that the work it checks is still done.
+                _claim_allowed, _verifier_claim_lock = await _hold_verifier_for_claim(
+                    state, optimal_task
+                )
+                if not _claim_allowed:
+                    state.tasks_being_assigned.discard(optimal_task.id)
+                    return {
+                        "success": False,
+                        "message": (
+                            "The card chosen for you was sent back for a "
+                            "re-check while it was being assigned. Retry shortly."
+                        ),
+                        "retry_after_seconds": jittered_retry_seconds(),
+                        "retry_reason": "sent_back_for_recheck",
+                    }
+
                 # Get implementation context if using GitHub
                 previous_implementations = None
                 if state.provider == "github" and state.code_analyzer:
@@ -4850,6 +4868,10 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 )
 
                 return {"success": False, "error": f"Failed to assign task: {str(e)}"}
+
+            finally:
+                if _verifier_claim_lock is not None:
+                    _verifier_claim_lock.release()
 
         else:
             # The drain signal (epic #706, launcher design piece 4): decided
@@ -9776,9 +9798,7 @@ def _build_escalation_error_response(
     }
 
 
-async def _release_claim_on(
-    state: Any, agent_id: str, task_id: str, keep_reserved: bool = False
-) -> None:
+async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
     """Release one agent's claim on one card, and nothing else it holds.
 
     The same steps ``request_task_decline`` and ``unassign_task`` take,
@@ -9794,9 +9814,6 @@ async def _release_claim_on(
         The agent whose claim is released.
     task_id : str
         The card it held.
-    keep_reserved : bool
-        Leave the card in ``tasks_being_assigned``: the redo has reserved it
-        against assignment until the card it checks is back on the board.
     """
     agent_tasks = getattr(state, "agent_tasks", None)
     referenced = False
@@ -9823,7 +9840,7 @@ async def _release_claim_on(
         if referenced or persisted_task_id == task_id:
             await persistence.remove_assignment(agent_id)
     being_assigned = getattr(state, "tasks_being_assigned", None)
-    if isinstance(being_assigned, set) and not keep_reserved:
+    if isinstance(being_assigned, set):
         being_assigned.discard(task_id)
     lease_manager = getattr(state, "lease_manager", None)
     if lease_manager and task_id in (lease_manager.active_leases or {}):
@@ -9899,6 +9916,58 @@ async def _write_verifier_reset(
     ) from last_error
 
 
+async def _hold_verifier_for_claim(
+    state: Any, task: Task
+) -> Tuple[bool, Optional[asyncio.Lock]]:
+    """Take a verifier's close lock for its claim, and recheck its gate there.
+
+    A claim chooses a card from one reading of the board and writes the
+    assignment several awaits later. If a redo sends back the work this card
+    checks in between, the claim would go on and its holder could verify
+    the work being replaced (Codex P2 on PR #1145). A redo holds this lock
+    from before it resets the verifiers until the redone card is back, so
+    the claim waits here, then sees the redone card no longer done. Only a
+    card whose declared type verifies another is locked; every other claim
+    is unchanged.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task : Task
+        The card chosen for the claim.
+
+    Returns
+    -------
+    Tuple[bool, Optional[asyncio.Lock]]
+        ``(allowed, lock)``. ``lock`` is held when returned and the caller
+        releases it once the claim has committed or failed; it is None for
+        a card that checks nothing, and when the claim is refused.
+    """
+    if getattr(task, "is_subtask", False):
+        return True, None
+    if (
+        verified_task_type(task.task_type, state, getattr(task, "project_id", None))
+        is None
+    ):
+        return True, None
+    lock = _close_lock(task.id)
+    await lock.acquire()
+    cards = list(getattr(state, "project_tasks", None) or [])
+    slug_to_id = build_slug_to_id(cards)
+    resolved = [slug_to_id.get(dep, dep) for dep in (task.dependencies or [])]
+    allowed, _ = _deps_allow_claim(task, resolved, {c.id: c for c in cards})
+    if not allowed:
+        lock.release()
+        logger.info(
+            "Claim of %s withdrawn: the work it checks was sent back while it "
+            "was being assigned (#963).",
+            task.id,
+        )
+        return False, None
+    return True, lock
+
+
 def _verifier_ids_of(task: Task, state: Any) -> List[str]:
     """Return the ids of the cards that verify ``task``, in id order.
 
@@ -9943,8 +10012,9 @@ async def _reset_verifiers_of(
     TODO is therefore written first, with retries; if one is still refused,
     the writes already made are rolled back and the redo is refused before
     anything else changes. Only then are the claims voided and released and
-    memory updated. The whole sequence holds every verifier's close lock,
-    taken in id order, so it never interleaves with a close of one.
+    memory updated. The caller holds every verifier's close lock, taken in
+    id order, until the redone card itself is back on the board, so this
+    never interleaves with a close or a claim of one.
 
     Parameters
     ----------
@@ -9971,80 +10041,75 @@ async def _reset_verifiers_of(
     verifier_ids = _verifier_ids_of(task, state)
     if not verifier_ids:
         return []
-    async with AsyncExitStack() as held_locks:
-        for card_id in verifier_ids:
-            await held_locks.enter_async_context(_close_lock(card_id))
-        cards = [
-            card
-            for card in (_find_card(state, card_id) for card_id in verifier_ids)
-            if card is not None
-        ]
-        to_reset = [card for card in cards if card.status != TaskStatus.TODO]
-        # Read before any write: a board provider may update the very card
-        # objects held in memory when it writes (sqlite does), so after the
-        # write these fields would already say TODO and unassigned.
-        before = {card.id: (card.status, card.assigned_to) for card in to_reset}
+    cards = [
+        card
+        for card in (_find_card(state, card_id) for card_id in verifier_ids)
+        if card is not None
+    ]
+    to_reset = [card for card in cards if card.status != TaskStatus.TODO]
+    # Read before any write: a board provider may update the very card
+    # objects held in memory when it writes (sqlite does), so after the
+    # write these fields would already say TODO and unassigned.
+    before = {card.id: (card.status, card.assigned_to) for card in to_reset}
 
-        # 1. The board, all or nothing.
-        written: List[Task] = []
-        for card in to_reset:
-            try:
-                await _write_verifier_reset(
-                    state,
-                    card.id,
-                    {"status": TaskStatus.TODO, "assigned_to": None},
-                    requested_by,
-                )
-            except KanbanIntegrationError:
-                for done in reversed(written):
-                    status, assignee = before[done.id]
-                    try:
-                        await state.kanban_client.update_task(
-                            done.id, {"status": status, "assigned_to": assignee}
-                        )
-                        done.status, done.assigned_to = status, assignee
-                    except Exception as e:  # noqa: BLE001 - logged loudly
-                        logger.error(
-                            "request_task_redo: could not roll back %s: %s",
-                            done.id,
-                            e,
-                        )
-                raise
-            written.append(card)
+    # 1. The board, all or nothing.
+    written: List[Task] = []
+    for card in to_reset:
+        try:
+            await _write_verifier_reset(
+                state,
+                card.id,
+                {"status": TaskStatus.TODO, "assigned_to": None},
+                requested_by,
+            )
+        except KanbanIntegrationError:
+            for done in reversed(written):
+                status, assignee = before[done.id]
+                try:
+                    await state.kanban_client.update_task(
+                        done.id, {"status": status, "assigned_to": assignee}
+                    )
+                    done.status, done.assigned_to = status, assignee
+                except Exception as e:  # noqa: BLE001 - logged loudly
+                    logger.error(
+                        "request_task_redo: could not roll back %s: %s",
+                        done.id,
+                        e,
+                    )
+            raise
+        written.append(card)
 
-        # 2. The record and memory, once the board holds every reset.
-        for card in cards:
-            # Every claim on it so far gave, or could give, a verdict on the
-            # work being replaced: its holder, the agent that closed it, one
-            # that reported it blocked or let its lease lapse. The
-            # late-completion rule (issue #667) takes a report from any idle
-            # agent while nobody holds a card, so the card itself is voided,
-            # not one named agent.
-            await _void_claims_on(state, card.id)
-            # The next verifier starts with a fresh budget, as the redone
-            # card does.
-            clear_validation_retry(card.id)
-            _clear_smoke_attempts(card.id)
-        for card in to_reset:
-            # Only a card someone holds now has a claim to release; a
-            # closed card's assignee is history and may hold another card.
-            status, holder = before[card.id]
-            if holder and status == TaskStatus.IN_PROGRESS:
-                await _release_claim_on(state, holder, card.id, keep_reserved=True)
-            card.status = TaskStatus.TODO
-            card.assigned_to = None
-            card.updated_at = datetime.now(timezone.utc)
-            try:
-                await state.kanban_client.add_comment(
-                    card.id,
-                    f"🔁 Back on the board: {task.id}, the card this one checks, "
-                    f"was sent back for redo by {requested_by}. Its verdict was "
-                    f"on the work being replaced.\n\nReason: {reason}",
-                )
-            except Exception as e:  # noqa: BLE001 - a comment is not load-bearing
-                logger.warning(
-                    "request_task_redo: comment failed for %s: %s", card.id, e
-                )
+    # 2. The record and memory, once the board holds every reset.
+    for card in cards:
+        # Every claim on it so far gave, or could give, a verdict on the
+        # work being replaced: its holder, the agent that closed it, one
+        # that reported it blocked or let its lease lapse. The
+        # late-completion rule (issue #667) takes a report from any idle
+        # agent while nobody holds a card, so the card itself is voided,
+        # not one named agent.
+        await _void_claims_on(state, card.id)
+        # The next verifier starts with a fresh budget, as the redone
+        # card does.
+        clear_validation_retry(card.id)
+        _clear_smoke_attempts(card.id)
+    for card in to_reset:
+        # Only a card someone holds now has a claim to release; a
+        # closed card's assignee is history and may hold another card.
+        status, holder = before[card.id]
+        if holder and status == TaskStatus.IN_PROGRESS:
+            await _release_claim_on(state, holder, card.id)
+        card.status = TaskStatus.TODO
+        card.assigned_to = None
+        card.updated_at = datetime.now(timezone.utc)
+        try:
+            await state.kanban_client.add_comment(
+                card.id,
+                f"🔁 Back on the board: {task.id}, the card this one checks, "
+                f"was sent back for redo by {requested_by}. Its verdict was "
+                f"on the work being replaced.\n\nReason: {reason}",
+            )
+        except Exception as e:  # noqa: BLE001 - a comment is not load-bearing
+            logger.warning("request_task_redo: comment failed for %s: %s", card.id, e)
     return [card.id for card in to_reset]
 
 
@@ -10305,20 +10370,15 @@ async def request_task_redo(
         ),
     )
 
-    # Issue #963 (Codex P2 on PR #1145): from before the verifiers go back
-    # until this card is back too, nobody may claim a verifier: it would be
-    # TODO and unheld while this card still reads DONE, and a fresh claimant
-    # could then verify the work being replaced. The offer path skips any
-    # card in ``tasks_being_assigned``; only the marks made here are removed.
-    being_assigned = getattr(state, "tasks_being_assigned", None)
-    reserved: List[str] = []
-    if isinstance(being_assigned, set):
-        reserved = [
-            card_id
-            for card_id in _verifier_ids_of(task, state)
-            if card_id not in being_assigned
-        ]
-        being_assigned.update(reserved)
+    # Issue #963 (Codex P2s on PR #1145): from before the verifiers go back
+    # until this card is back too, every verifier's close lock is held. A
+    # close of a verifier, and a claim of one (``_hold_verifier_for_claim``),
+    # take the same lock, so neither can commit while a verifier is TODO and
+    # this card still reads DONE: a claim waits, then rechecks its gate and
+    # finds this card sent back. Locks are taken in id order.
+    held_locks = AsyncExitStack()
+    for verifier_id in _verifier_ids_of(task, state):
+        await held_locks.enter_async_context(_close_lock(verifier_id))
     try:
         # 0. Issue #963: the cards that check this one go back first, and the
         # caller's claim on its own check is released with them. All or nothing
@@ -10387,8 +10447,7 @@ async def request_task_redo(
         # 3. Fresh validation/smoke attempt budget for the incoming agent.
         clear_validation_retry(task_id)
     finally:
-        if isinstance(being_assigned, set):
-            being_assigned.difference_update(reserved)
+        await held_locks.aclose()
 
     log_agent_event(
         "task_redo_requested",
