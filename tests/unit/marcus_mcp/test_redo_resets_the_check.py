@@ -477,6 +477,9 @@ def _refresh_state(pending: set) -> Mock:
     )
     state.kanban_client = Mock()
     state.kanban_client.update_task = AsyncMock()
+    state.agent_tasks = {}
+    state.lease_manager = Mock(active_leases={})
+    state.tasks_being_assigned = set()
     return state
 
 
@@ -505,12 +508,38 @@ async def test_a_reapplied_reset_is_written_to_the_board_again() -> None:
 
 @pytest.mark.asyncio
 async def test_a_card_held_now_is_never_put_back_by_a_refresh() -> None:
-    """Only DONE or BLOCKED cards are reset again; a card in progress is left."""
+    """A card someone holds, by assignment or lease, is left alone."""
     state = _refresh_state({"w"})
+    state.agent_tasks = {"fresh": Mock(task_id="w")}
 
     again = await task_module.reapply_pending_verifier_resets(state)
 
     assert (again, state.project_tasks[2].status) == ([], TaskStatus.IN_PROGRESS)
+
+
+@pytest.mark.asyncio
+async def test_a_card_held_by_lease_alone_is_left_alone() -> None:
+    """After a restart the lease is the record of who holds a card."""
+    state = _refresh_state({"w"})
+    state.lease_manager = Mock(active_leases={"w": Mock()})
+
+    again = await task_module.reapply_pending_verifier_resets(state)
+
+    assert again == []
+
+
+@pytest.mark.asyncio
+async def test_an_unheld_card_the_board_shows_in_progress_is_put_back() -> None:
+    """Codex P2 on #1145: the reset released the claim, then its write failed.
+
+    The board still shows IN_PROGRESS, but nobody holds the card, so it would
+    never be offered again and the cards behind it would wait forever.
+    """
+    state = _refresh_state({"w"})
+
+    again = await task_module.reapply_pending_verifier_resets(state)
+
+    assert (again, state.project_tasks[2].status) == (["w"], TaskStatus.TODO)
 
 
 @pytest.mark.asyncio

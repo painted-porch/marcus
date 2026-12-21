@@ -9980,6 +9980,32 @@ async def _reset_one_verifier(
     return True
 
 
+def _card_is_held(state: Any, card_id: str) -> bool:
+    """Say whether any agent holds a card: an assignment, a lease, or one in flight.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    card_id : str
+        The card.
+
+    Returns
+    -------
+    bool
+        True when some agent's assignment names the card, it has an active
+        lease, or it is being assigned right now.
+    """
+    agent_tasks = getattr(state, "agent_tasks", None) or {}
+    if any(getattr(a, "task_id", None) == card_id for a in agent_tasks.values()):
+        return True
+    leases = getattr(getattr(state, "lease_manager", None), "active_leases", None)
+    if isinstance(leases, dict) and card_id in leases:
+        return True
+    being_assigned = getattr(state, "tasks_being_assigned", None)
+    return isinstance(being_assigned, set) and card_id in being_assigned
+
+
 async def reapply_pending_verifier_resets(state: Any) -> List[str]:
     """Put back to TODO every sent-back verifier the board still shows settled.
 
@@ -9989,8 +10015,9 @@ async def reapply_pending_verifier_resets(state: Any) -> List[str]:
     waiting on the verifier while the work it checks is being redone
     (Codex P2 on PR #1145). The void record says which cards were sent
     back and not claimed since; each such card is set to TODO in memory
-    again and its board write retried. A card in progress is left alone:
-    someone holds it.
+    again and its board write retried. A card the board shows in progress
+    is put back only when nobody holds it: the reset had already released
+    its claim, so left alone it would never be offered again.
 
     Parameters
     ----------
@@ -10018,10 +10045,9 @@ async def reapply_pending_verifier_resets(state: Any) -> List[str]:
         return []
     again: List[str] = []
     for card in getattr(state, "project_tasks", None) or []:
-        if card.id not in pending or card.status not in (
-            TaskStatus.DONE,
-            TaskStatus.BLOCKED,
-        ):
+        if card.id not in pending or card.status == TaskStatus.TODO:
+            continue
+        if card.status == TaskStatus.IN_PROGRESS and _card_is_held(state, card.id):
             continue
         card.status = TaskStatus.TODO
         card.assigned_to = None
