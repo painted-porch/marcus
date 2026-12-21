@@ -4577,16 +4577,17 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                     await state.assignment_persistence.record_task_baseline(
                         optimal_task.id, agent_id, assignment.baseline_commit
                     )
-                # Issue #963: a fresh claim is not the voided one.
-                _clear_voided = getattr(
-                    state.assignment_persistence, "clear_voided_claim", None
+                # Issue #963: a claim made after a redo voided the card's
+                # earlier claims is a fresh one, and may close the card.
+                _note_claim = getattr(
+                    state.assignment_persistence, "note_claim_since_void", None
                 )
-                if _clear_voided is not None:
+                if _note_claim is not None:
                     try:
-                        await _clear_voided(optimal_task.id, agent_id)
+                        await _note_claim(optimal_task.id, agent_id)
                     except Exception as _clear_err:  # noqa: BLE001 - logged
                         logger.warning(
-                            "Could not clear a voided claim on %s for %s: %s",
+                            "Could not note a fresh claim on %s for %s: %s",
                             optimal_task.id,
                             agent_id,
                             _clear_err,
@@ -7748,10 +7749,12 @@ async def _voided_claim_refusal(
     """Refuse a completion from a claim voided by a re-check (issue #963).
 
     When the work a verify card checks is sent back for redo, the verify
-    card goes back to the board and its last holder's claim is voided. That
-    agent may not complete it again until it claims it again: its verdict
-    was on the work being replaced. An agent that holds the card now has a
-    fresh claim and is not refused.
+    card goes back to the board and every claim on it made before then is
+    void: any verdict from one was on the work being replaced. Only an
+    agent that holds the card now, or has claimed it since, may complete
+    it. Anyone else is refused, which closes the late-completion rule
+    (issue #667), since that rule takes a report from any idle agent while
+    nobody holds the card.
 
     Parameters
     ----------
@@ -7777,13 +7780,15 @@ async def _voided_claim_refusal(
         lease = None
     if lease is not None and getattr(lease, "agent_id", None) == agent_id:
         return None
-    claim_is_voided = getattr(
-        getattr(state, "assignment_persistence", None), "claim_is_voided", None
+    refused_after_void = getattr(
+        getattr(state, "assignment_persistence", None),
+        "completion_refused_after_void",
+        None,
     )
-    if claim_is_voided is None:
+    if refused_after_void is None:
         return None
     try:
-        voided = await claim_is_voided(task_id, agent_id)
+        voided = await refused_after_void(task_id, agent_id)
     except Exception as e:  # noqa: BLE001 - an unreadable store refuses nothing
         logger.warning("Voided-claim lookup for %s/%s failed: %s", task_id, agent_id, e)
         return None
@@ -9878,32 +9883,25 @@ async def _reset_verifiers_of(
     return reset
 
 
-async def _void_claim(state: Any, card_id: str, holder: str) -> None:
-    """Record that ``holder`` may not complete ``card_id`` on its old claim.
+async def _void_claims_on(state: Any, card_id: str) -> None:
+    """Record that no claim on ``card_id`` made before now may complete it.
 
     Parameters
     ----------
     state : Any
         Marcus server state.
     card_id : str
-        The card sent back.
-    holder : str
-        The agent whose verdict on it no longer applies.
+        The verifier card whose verdicts no longer apply.
     """
-    record_voided = getattr(
-        getattr(state, "assignment_persistence", None), "record_voided_claim", None
+    void = getattr(
+        getattr(state, "assignment_persistence", None), "void_claims_on", None
     )
-    if record_voided is None:
+    if void is None:
         return
     try:
-        await record_voided(card_id, holder)
+        await void(card_id)
     except Exception as e:  # noqa: BLE001 - logged, not fatal
-        logger.warning(
-            "request_task_redo: could not void %s's claim on %s: %s",
-            holder,
-            card_id,
-            e,
-        )
+        logger.warning("request_task_redo: could not void claims on %s: %s", card_id, e)
 
 
 async def _reset_one_verifier(
@@ -9929,26 +9927,20 @@ async def _reset_one_verifier(
     bool
         True when the card was sent back; False when it was already TODO.
     """
+    # Every claim on it so far gave, or could give, a verdict on the work
+    # being replaced: its holder, the agent that closed it, one that
+    # reported it blocked or let its lease lapse. The late-completion rule
+    # (issue #667) takes a report from any idle agent while nobody holds
+    # the card, so the card itself is voided, not one named agent (Codex
+    # P2s on PR #1145).
+    await _void_claims_on(state, card.id)
     if card.status == TaskStatus.TODO:
-        # Nobody holds it, but whoever held it when its lease lapsed may
-        # still report; the late-completion rule (issue #667) would take
-        # that report, since nobody else has claimed it (Codex P2 on PR
-        # #1145).
-        info = getattr(card, "recovery_info", None)
-        previous = getattr(info, "recovered_from_agent", None) if info else None
-        if isinstance(previous, str) and previous and previous != "unknown":
-            await _void_claim(state, card.id, previous)
         return False
     # Only a card someone holds now has a claim to release; a closed
     # card's assignee is history and may hold another card by now.
     holder = card.assigned_to
     if holder and card.status == TaskStatus.IN_PROGRESS:
         await _release_claim_on(state, holder, card.id)
-    # Either way that agent's verdict is void: it may not complete the
-    # card again until it claims it again, or the late-completion rule
-    # (issue #667) would take its report, since nobody else holds it.
-    if holder:
-        await _void_claim(state, card.id, holder)
     card.status = TaskStatus.TODO
     card.assigned_to = None
     card.updated_at = datetime.now(timezone.utc)

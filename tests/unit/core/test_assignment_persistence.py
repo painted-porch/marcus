@@ -399,29 +399,47 @@ class TestLeaseRoundTrip:
 
 
 class TestVoidedClaims:
-    """Issue #963: a voided claim survives a restart and can be cleared."""
+    """Issue #963: after a redo, only a fresh claimant may close the card."""
 
     @pytest.mark.asyncio
-    async def test_a_voided_claim_is_remembered_across_a_reload(
-        self, tmp_path: Path
-    ) -> None:
-        """A fresh store reading the same folder still knows the claim was voided."""
+    async def test_a_void_is_remembered_across_a_reload(self, tmp_path: Path) -> None:
+        """A fresh store reading the same folder still refuses a past holder."""
         first = AssignmentPersistence(storage_dir=tmp_path)
-        await first.record_voided_claim("check-1", "checker")
+        await first.void_claims_on("check-1")
 
         reloaded = AssignmentPersistence(storage_dir=tmp_path)
 
-        assert (
-            await reloaded.claim_is_voided("check-1", "checker"),
-            await reloaded.claim_is_voided("check-1", "someone-else"),
-        ) == (True, False)
+        assert await reloaded.completion_refused_after_void("check-1", "checker")
 
     @pytest.mark.asyncio
-    async def test_claiming_the_card_again_clears_it(self, tmp_path: Path) -> None:
-        """Once the agent takes the card again, its new claim is not voided."""
+    async def test_an_agent_that_claimed_since_the_void_may_close(
+        self, tmp_path: Path
+    ) -> None:
+        """A fresh claim is allowed; any other agent still is not."""
         store = AssignmentPersistence(storage_dir=tmp_path)
-        await store.record_voided_claim("check-1", "checker")
+        await store.void_claims_on("check-1")
 
-        await store.clear_voided_claim("check-1", "checker")
+        await store.note_claim_since_void("check-1", "fresh")
 
-        assert await store.claim_is_voided("check-1", "checker") is False
+        assert (
+            await store.completion_refused_after_void("check-1", "fresh"),
+            await store.completion_refused_after_void("check-1", "checker"),
+        ) == (False, True)
+
+    @pytest.mark.asyncio
+    async def test_a_second_void_forgets_earlier_claims(self, tmp_path: Path) -> None:
+        """A claim before the latest redo is a claim on replaced work."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        await store.void_claims_on("check-1")
+        await store.note_claim_since_void("check-1", "fresh")
+
+        await store.void_claims_on("check-1")
+
+        assert await store.completion_refused_after_void("check-1", "fresh")
+
+    @pytest.mark.asyncio
+    async def test_a_card_never_voided_refuses_nobody(self, tmp_path: Path) -> None:
+        """The ordinary late completion (issue #667) is untouched."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+
+        assert not await store.completion_refused_after_void("check-1", "anyone")

@@ -96,7 +96,7 @@ def _board(declared: bool = True) -> tuple[dict, Mock]:
     state.assignment_persistence = Mock()
     state.assignment_persistence.remove_assignment = AsyncMock()
     state.assignment_persistence.get_assignment = AsyncMock(return_value=None)
-    state.assignment_persistence.record_voided_claim = AsyncMock()
+    state.assignment_persistence.void_claims_on = AsyncMock()
     state.lease_manager = Mock()
     state.lease_manager.active_leases = {"y": Mock()}
     state.lease_manager.release_lease = AsyncMock()
@@ -238,16 +238,16 @@ async def test_a_finished_verifiers_old_holder_keeps_the_card_it_holds_now() -> 
 
 
 @pytest.mark.asyncio
-async def test_each_reset_cards_last_holder_has_its_claim_voided() -> None:
-    """Y's holder and the agent that closed Y2 may not close them on old work."""
+async def test_every_verifier_of_the_redone_card_is_voided() -> None:
+    """Y and Y2 may be closed only by an agent that claims them after the redo."""
     _, state = _board()
 
     await _redo(state)
 
     voided = sorted(
-        c.args for c in state.assignment_persistence.record_voided_claim.await_args_list
+        c.args[0] for c in state.assignment_persistence.void_claims_on.await_args_list
     )
-    assert voided == [("y", "checker"), ("y2", "checker-2")]
+    assert voided == ["y", "y2"]
 
 
 def _reporting_state(voided: bool, holds: bool) -> Mock:
@@ -255,7 +255,9 @@ def _reporting_state(voided: bool, holds: bool) -> Mock:
     state.agent_tasks = {"checker": Mock(task_id="y")} if holds else {}
     state.lease_manager = Mock(active_leases={})
     state.assignment_persistence = Mock()
-    state.assignment_persistence.claim_is_voided = AsyncMock(return_value=voided)
+    state.assignment_persistence.completion_refused_after_void = AsyncMock(
+        return_value=voided
+    )
     return state
 
 
@@ -286,26 +288,41 @@ async def test_a_claim_never_voided_is_not_refused() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_verifier_whose_lease_lapsed_has_its_old_holder_voided() -> None:
-    """Y is TODO after lease recovery; its previous holder still loses its verdict.
+async def test_a_verifier_already_on_the_board_is_voided_too() -> None:
+    """Y is TODO after its lease lapsed; nobody may close it on the old work.
 
-    Codex P2 on #1145: the late-completion rule (issue #667) would otherwise
-    take that holder's report, since nobody else has claimed Y.
+    Codex P2 on #1145: the late-completion rule (issue #667) takes a close
+    from any idle agent when nobody holds the card, so the card itself is
+    voided, not one named agent.
     """
     cards, state = _board()
-    y = cards["y"]
-    y.status, y.assigned_to = TaskStatus.TODO, None
-    y.recovery_info = Mock(recovered_from_agent="checker-old")
+    cards["y"].status, cards["y"].assigned_to = TaskStatus.TODO, None
     # The caller is active on another card; nobody holds Y.
+    state.agent_tasks["checker"] = Mock(task_id="w")
+    state.agent_status["checker"].current_tasks = []
+
+    reply = await _redo(state)
+
+    voided = [
+        c.args[0] for c in state.assignment_persistence.void_claims_on.await_args_list
+    ]
+    assert ("y" in voided, reply["verifiers_reset"]) == (True, ["y2"])
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_verifier_with_no_assignee_is_voided_and_reset() -> None:
+    """Codex P2 on #1145: a blocked report clears the assignee; Y is still voided."""
+    cards, state = _board()
+    cards["y"].status, cards["y"].assigned_to = TaskStatus.BLOCKED, None
     state.agent_tasks["checker"] = Mock(task_id="w")
     state.agent_status["checker"].current_tasks = []
 
     await _redo(state)
 
     voided = [
-        c.args for c in state.assignment_persistence.record_voided_claim.await_args_list
+        c.args[0] for c in state.assignment_persistence.void_claims_on.await_args_list
     ]
-    assert ("y", "checker-old") in voided
+    assert ("y" in voided, cards["y"].status) == (True, TaskStatus.TODO)
 
 
 @pytest.mark.asyncio
@@ -349,7 +366,9 @@ def _closing_state() -> Mock:
     state.agent_status = {}
     state.assignment_persistence = Mock()
     state.assignment_persistence.remove_assignment = AsyncMock()
-    state.assignment_persistence.claim_is_voided = AsyncMock(return_value=False)
+    state.assignment_persistence.completion_refused_after_void = AsyncMock(
+        return_value=False
+    )
     state.memory = None
     state.provider = "sqlite"
     state.code_analyzer = None
@@ -383,7 +402,9 @@ async def test_a_close_waiting_on_a_reset_is_refused_once_the_reset_lands() -> N
         await asyncio.sleep(0)
     # The reset lands while the close waits on the lock.
     state.agent_tasks.clear()
-    state.assignment_persistence.claim_is_voided = AsyncMock(return_value=True)
+    state.assignment_persistence.completion_refused_after_void = AsyncMock(
+        return_value=True
+    )
     lock.release()
     reply = await close
 
