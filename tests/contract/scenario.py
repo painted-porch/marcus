@@ -217,6 +217,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _blocker(driver, roots)
     _fence(driver, roots, record)
     _undeclared(driver, roots, record)
+    _redo_resets_the_check(driver, roots, data_dir, record)
     _castes(driver, roots, record)
     _baseline_handoff(driver, roots, record)
     _generated_ids(driver, roots, data_dir, record)
@@ -567,9 +568,11 @@ def _redo(driver: _Driver, roots: Path, record: Record) -> None:
     driver.register("redo-checker", project, "vendor-b")
     driver.pull("redo-finder")
     driver.report("redo-finder", "redo-find", "completed", evidence={"answer": "wrong"})
-    driver.pull("redo-checker")
     redos: List[Any] = []
     for attempt in range(4):
+        # Contract 2.9.0 (#963): a redo releases the checker's claim on its
+        # verify card, so it takes the card again before each one.
+        driver.pull("redo-checker")
         case = (
             "default"
             if attempt == 0
@@ -596,6 +599,66 @@ def _redo(driver: _Driver, roots: Path, record: Record) -> None:
                 evidence={"answer": f"try {attempt + 2}"},
             )
     record.facts["redos"] = redos
+
+
+def _redo_resets_the_check(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """Contract 2.9.0 (#963): sending work back also resets the card that checks it.
+
+    X is a find, Y the verify that checks it, Z waits on Y. The checker holding
+    Y sends X back: X and Y return to the board and Z cannot be claimed. Once X
+    is redone and Y passes on its second attempt, Z can be claimed.
+    """
+    project = str(
+        driver.seed(
+            "recheck",
+            roots,
+            [
+                {"id": "rc-x", "name": "Find", "task_type": "find"},
+                {
+                    "id": "rc-y",
+                    "name": "Verify",
+                    "task_type": "verify",
+                    "depends_on": ["rc-x"],
+                },
+                {"id": "rc-z", "name": "Publish", "depends_on": ["rc-y"]},
+            ],
+        )["project_id"]
+    )
+    driver.register("rc-finder", project, "vendor-a")
+    driver.register("rc-checker", project, "vendor-b")
+    driver.register("rc-publisher", project, "vendor-c")
+    driver.pull("rc-finder")
+    driver.report("rc-finder", "rc-x", "completed", evidence={"answer": "wrong"})
+    driver.pull("rc-checker")
+    record.facts["recheck_redo"] = driver.call(
+        "request_task_redo",
+        {"agent_id": "rc-checker", "task_id": "rc-x", "reason": "the date is wrong"},
+    )
+    statuses = {r["id"]: r["status"] for r in _board_rows(data_dir, project)}
+    record.facts["recheck_after_redo"] = {k: statuses.get(k) for k in ("rc-x", "rc-y")}
+    # The harm #963 closes: the checker giving a verdict on the old work,
+    # which would release Z while X is being redone.
+    record.facts["recheck_stale_verdict"] = driver.report(
+        "rc-checker",
+        "rc-y",
+        "completed",
+        evidence={"verdict": "rejected", "checks": ["date"]},
+    )
+    # The finder takes X back first: X itself is open to any agent.
+    record.facts["recheck_finder_retakes"] = driver.pull("rc-finder")
+    record.facts["recheck_publisher_while_redone"] = driver.pull("rc-publisher")
+    driver.report("rc-finder", "rc-x", "completed", evidence={"answer": "right"})
+    offer = driver.pull("rc-checker")
+    record.facts["recheck_checker_second_offer"] = offer
+    driver.report(
+        "rc-checker",
+        "rc-y",
+        "completed",
+        evidence={"verdict": "passed", "checks": ["date"]},
+    )
+    record.facts["recheck_publisher_after_pass"] = driver.pull("rc-publisher")
 
 
 def _decline(driver: _Driver, roots: Path) -> None:

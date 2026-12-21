@@ -61,6 +61,7 @@ from src.marcus_mcp.coordinator.task_type_registration import (
     injected_checks_for_task_type,
     project_has_commit_based_recovery,
     task_type_registration,
+    verified_task_type,
 )
 from src.marcus_mcp.tools.context import give_opinion
 from src.marcus_mcp.utils import safe_serialize_task, serialize_for_mcp
@@ -4545,6 +4546,20 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                     await state.assignment_persistence.record_task_baseline(
                         optimal_task.id, agent_id, assignment.baseline_commit
                     )
+                # Issue #963: a fresh claim is not the voided one.
+                _clear_voided = getattr(
+                    state.assignment_persistence, "clear_voided_claim", None
+                )
+                if _clear_voided is not None:
+                    try:
+                        await _clear_voided(optimal_task.id, agent_id)
+                    except Exception as _clear_err:  # noqa: BLE001 - logged
+                        logger.warning(
+                            "Could not clear a voided claim on %s for %s: %s",
+                            optimal_task.id,
+                            agent_id,
+                            _clear_err,
+                        )
 
                 # ADR-0012 D11 fencing token. 0 means "no epoch" and never
                 # compares equal to a real claim, so a deployment without a
@@ -7696,6 +7711,73 @@ def _live_lease_held_by_other(state: Any, task_id: str, agent_id: str) -> bool:
     return bool(getattr(lease, "agent_id", None) != agent_id)
 
 
+async def _voided_claim_refusal(
+    state: Any, task_id: str, agent_id: str
+) -> Optional[Dict[str, Any]]:
+    """Refuse a completion from a claim voided by a re-check (issue #963).
+
+    When the work a verify card checks is sent back for redo, the verify
+    card goes back to the board and its last holder's claim is voided. That
+    agent may not complete it again until it claims it again: its verdict
+    was on the work being replaced. An agent that holds the card now has a
+    fresh claim and is not refused.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task_id : str
+        The card being reported complete.
+    agent_id : str
+        The reporting agent.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        The refusal, or None when the report may go on.
+    """
+    held = (getattr(state, "agent_tasks", None) or {}).get(agent_id)
+    if getattr(held, "task_id", None) == task_id:
+        return None
+    lease_manager = getattr(state, "lease_manager", None)
+    try:
+        lease = (getattr(lease_manager, "active_leases", None) or {}).get(task_id)
+    except Exception:  # noqa: BLE001 - the ownership guard below decides then
+        lease = None
+    if lease is not None and getattr(lease, "agent_id", None) == agent_id:
+        return None
+    claim_is_voided = getattr(
+        getattr(state, "assignment_persistence", None), "claim_is_voided", None
+    )
+    if claim_is_voided is None:
+        return None
+    try:
+        voided = await claim_is_voided(task_id, agent_id)
+    except Exception as e:  # noqa: BLE001 - an unreadable store refuses nothing
+        logger.warning("Voided-claim lookup for %s/%s failed: %s", task_id, agent_id, e)
+        return None
+    if voided is not True:
+        return None
+    logger.warning(
+        "Refusing completion of %s from %s: the work it checks was sent back "
+        "for redo, which voided this claim (#963).",
+        task_id,
+        agent_id,
+    )
+    return {
+        "success": False,
+        "status": "sent_back_for_recheck",
+        "error": "claim_voided",
+        "task_id": task_id,
+        "message": (
+            f"Cannot complete task {task_id}: the work it checks was sent back "
+            "for redo, so your verdict was on work that is being replaced. The "
+            "card is back on the board; request your next task, and check the "
+            "work again once it is redone."
+        ),
+    }
+
+
 async def report_task_progress(
     agent_id: str,
     task_id: str,
@@ -8029,6 +8111,11 @@ async def _record_progress(
         # write DONE to kanban and trigger branch merges that cannot
         # be undone cleanly, so they get the stricter check here.
         if status == "completed":
+            # Issue #963: a claim voided by a re-check gives no verdict.
+            _voided = await _voided_claim_refusal(state, task_id, agent_id)
+            if _voided is not None:
+                return _voided
+
             # ADR-0012 D11: the epoch is recorded, and then enforced.
             #
             # Recording stays: it is how the collision rate is measured
@@ -9630,6 +9717,137 @@ def _build_escalation_error_response(
     }
 
 
+async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
+    """Release one agent's claim on one card, and nothing else it holds.
+
+    The same steps ``request_task_decline`` and ``unassign_task`` take,
+    limited to records that name this card (issue #900's rule): the
+    in-memory assignment, the agent's current cards, the persisted row,
+    the lease and the card's file locks.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    agent_id : str
+        The agent whose claim is released.
+    task_id : str
+        The card it held.
+    """
+    agent_tasks = getattr(state, "agent_tasks", None)
+    referenced = False
+    if isinstance(agent_tasks, dict):
+        held = agent_tasks.get(agent_id)
+        if getattr(held, "task_id", None) == task_id:
+            del agent_tasks[agent_id]
+            referenced = True
+    agent = (getattr(state, "agent_status", None) or {}).get(agent_id)
+    if agent is not None:
+        current = list(agent.current_tasks or [])
+        kept = [t for t in current if getattr(t, "id", None) != task_id]
+        referenced = referenced or len(kept) != len(current)
+        agent.current_tasks = kept
+    persistence = getattr(state, "assignment_persistence", None)
+    if persistence is not None:
+        persisted_task_id = None
+        try:
+            persisted = await persistence.get_assignment(agent_id)
+            if isinstance(persisted, dict):
+                persisted_task_id = persisted.get("task_id")
+        except Exception as e:  # noqa: BLE001 - absence is the answer
+            logger.debug("Persisted assignment lookup for %s failed: %s", agent_id, e)
+        if referenced or persisted_task_id == task_id:
+            await persistence.remove_assignment(agent_id)
+    being_assigned = getattr(state, "tasks_being_assigned", None)
+    if isinstance(being_assigned, set):
+        being_assigned.discard(task_id)
+    lease_manager = getattr(state, "lease_manager", None)
+    if lease_manager and task_id in (lease_manager.active_leases or {}):
+        await lease_manager.release_lease(task_id, reason="sent_back_for_recheck")
+    await _release_task_file_locks(state, task_id, "redo of the card it checks")
+
+
+async def _reset_verifiers_of(
+    task: Task, requested_by: str, reason: str, state: Any
+) -> List[str]:
+    """Send every card that verifies ``task`` back to the board (issue #963).
+
+    A card checks ``task`` when it depends on it and the project's
+    declaration says its type verifies ``task``'s type
+    (``verifies_task_type``). Its verdict was given on work that is being
+    redone, so it goes back to TODO and unassigned, whatever its status,
+    and whoever held it has the claim released. Left alone, any close of
+    it would release the cards downstream on top of rejected work, since
+    a dependency gate reads status, not verdict.
+
+    Parameters
+    ----------
+    task : Task
+        The card being sent back.
+    requested_by : str
+        The agent that asked for the redo, for the comment.
+    reason : str
+        The redo's reason, for the comment.
+    state : Any
+        Marcus server state.
+
+    Returns
+    -------
+    List[str]
+        The ids of the cards reset, in board order.
+    """
+    reset: List[str] = []
+    for card in getattr(state, "project_tasks", None) or []:
+        if task.id not in (card.dependencies or []) or card.status == TaskStatus.TODO:
+            continue
+        checks = verified_task_type(
+            card.task_type, state, getattr(card, "project_id", None)
+        )
+        if checks is None or checks != task.task_type:
+            continue
+        # Only a card someone holds now has a claim to release; a closed
+        # card's assignee is history and may hold another card by now.
+        holder = card.assigned_to
+        if holder and card.status == TaskStatus.IN_PROGRESS:
+            await _release_claim_on(state, holder, card.id)
+        # Either way that agent's verdict is void: it may not complete the
+        # card again until it claims it again, or the late-completion rule
+        # (issue #667) would take its report, since nobody else holds it.
+        record_voided = getattr(
+            getattr(state, "assignment_persistence", None), "record_voided_claim", None
+        )
+        if holder and record_voided is not None:
+            try:
+                await record_voided(card.id, holder)
+            except Exception as e:  # noqa: BLE001 - logged, not fatal
+                logger.warning(
+                    "request_task_redo: could not void %s's claim on %s: %s",
+                    holder,
+                    card.id,
+                    e,
+                )
+        card.status = TaskStatus.TODO
+        card.assigned_to = None
+        card.updated_at = datetime.now(timezone.utc)
+        try:
+            await state.kanban_client.update_task(
+                card.id, {"status": TaskStatus.TODO, "assigned_to": None}
+            )
+        except Exception as e:  # noqa: BLE001 - the model update stands
+            logger.warning("request_task_redo: could not reset %s: %s", card.id, e)
+        try:
+            await state.kanban_client.add_comment(
+                card.id,
+                f"🔁 Back on the board: {task.id}, the card this one checks, "
+                f"was sent back for redo by {requested_by}. Its verdict was on "
+                f"the work being replaced.\n\nReason: {reason}",
+            )
+        except Exception as e:  # noqa: BLE001 - a comment is not load-bearing
+            logger.warning("request_task_redo: comment failed for %s: %s", card.id, e)
+        reset.append(card.id)
+    return reset
+
+
 async def request_task_redo(
     agent_id: str,
     task_id: str,
@@ -9907,6 +10125,10 @@ async def request_task_redo(
     # 3. Fresh validation/smoke attempt budget for the incoming agent.
     clear_validation_retry(task_id)
 
+    # 4. Issue #963: the cards that check this one go back too, and the
+    # caller's claim on its own check is released with them.
+    verifiers_reset = await _reset_verifiers_of(task, agent_id, reason, state)
+
     log_agent_event(
         "task_redo_requested",
         {
@@ -9916,6 +10138,7 @@ async def request_task_redo(
             "redo_count": redo_count,
             "reason": reason,
             "defect_type": defect_type,
+            "verifiers_reset": verifiers_reset,
         },
     )
 
@@ -9923,6 +10146,7 @@ async def request_task_redo(
         "success": True,
         "task_id": task_id,
         "redo_count": redo_count,
+        "verifiers_reset": verifiers_reset,
         "recovery_info": recovery_info.to_dict(),
         "message": (
             f"Task {task_id} is back on the board (redo "

@@ -396,3 +396,32 @@ class TestLeaseRoundTrip:
         assert rehydrated.merge_conflict_extensions == 1
         assert not rehydrated.is_expired
         assert abs((rehydrated.lease_expires - expires_at).total_seconds()) < 1
+
+
+class TestVoidedClaims:
+    """Issue #963: a voided claim survives a restart and can be cleared."""
+
+    @pytest.mark.asyncio
+    async def test_a_voided_claim_is_remembered_across_a_reload(
+        self, tmp_path: Path
+    ) -> None:
+        """A fresh store reading the same folder still knows the claim was voided."""
+        first = AssignmentPersistence(storage_dir=tmp_path)
+        await first.record_voided_claim("check-1", "checker")
+
+        reloaded = AssignmentPersistence(storage_dir=tmp_path)
+
+        assert (
+            await reloaded.claim_is_voided("check-1", "checker"),
+            await reloaded.claim_is_voided("check-1", "someone-else"),
+        ) == (True, False)
+
+    @pytest.mark.asyncio
+    async def test_claiming_the_card_again_clears_it(self, tmp_path: Path) -> None:
+        """Once the agent takes the card again, its new claim is not voided."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        await store.record_voided_claim("check-1", "checker")
+
+        await store.clear_voided_claim("check-1", "checker")
+
+        assert await store.claim_is_voided("check-1", "checker") is False

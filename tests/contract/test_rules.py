@@ -265,6 +265,44 @@ class TestRedoBudget:
         assert record.facts["redos"][3]["error"] == "max_redo_count_exceeded"
 
 
+class TestRedoResetsTheCheck:
+    """Sections 3 and 6, 2.9.0: sending work back resets the card that checks it."""
+
+    def test_the_redone_card_and_its_check_are_back_on_the_board(
+        self, record: Record
+    ) -> None:
+        """X and Y are both to do; the reply names Y."""
+        assert (
+            record.facts["recheck_after_redo"],
+            record.facts["recheck_redo"]["verifiers_reset"],
+        ) == ({"rc-x": "todo", "rc-y": "todo"}, ["rc-y"])
+
+    def test_the_checker_cannot_close_its_check_on_the_old_work(
+        self, record: Record
+    ) -> None:
+        """Its claim was released, so a close is refused, and Y stays to do."""
+        assert record.facts["recheck_stale_verdict"]["success"] is False
+
+    def test_the_card_waiting_on_the_check_cannot_be_claimed(
+        self, record: Record
+    ) -> None:
+        """With X taken back to be redone, Z waits: Y is no longer done."""
+        assert (
+            record.facts["recheck_finder_retakes"]["task"]["id"],
+            _no_task(record.facts["recheck_publisher_while_redone"]),
+        ) == ("rc-x", True)
+
+    def test_the_checker_takes_its_card_again(self, record: Record) -> None:
+        """The redo released the checker's claim; it is offered Y again."""
+        assert record.facts["recheck_checker_second_offer"]["task"]["id"] == "rc-y"
+
+    def test_once_the_check_passes_the_waiting_card_is_offered(
+        self, record: Record
+    ) -> None:
+        """Z is claimable after Y passes on its second attempt."""
+        assert record.facts["recheck_publisher_after_pass"]["task"]["id"] == "rc-z"
+
+
 class TestSubjects:
     """Section 3: subjects are normalised the same way everywhere."""
 
