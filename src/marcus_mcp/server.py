@@ -1575,6 +1575,17 @@ class MarcusServer:
                             f"{restored} task(s) across refresh"
                         )
 
+                # Issue #963 (Codex P2 on PR #1145): a verifier a redo sent
+                # back stays TODO even if its board write was lost.
+                try:
+                    from src.marcus_mcp.tools import task as _task_tools
+
+                    await _task_tools.reapply_pending_verifier_resets(self)
+                except Exception as reset_err:  # noqa: BLE001 - never break refresh
+                    logger.warning(
+                        f"Re-applying pending verifier resets failed: {reset_err}"
+                    )
+
             # Migrate subtasks from SubtaskManager to unified project_tasks storage
             # ONLY run migration once to avoid duplicate subtasks
             if (

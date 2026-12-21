@@ -443,3 +443,28 @@ class TestVoidedClaims:
         store = AssignmentPersistence(storage_dir=tmp_path)
 
         assert not await store.completion_refused_after_void("check-1", "anyone")
+
+    @pytest.mark.asyncio
+    async def test_a_void_nobody_has_claimed_since_is_a_pending_reset(
+        self, tmp_path: Path
+    ) -> None:
+        """Codex P2 on #1145: the refresh re-applies these if the board lost them."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        await store.void_claims_on("check-1")
+        await store.void_claims_on("check-2")
+        await store.note_claim_since_void("check-2", "fresh")
+
+        assert await store.pending_verifier_resets() == {"check-1"}
+
+    @pytest.mark.asyncio
+    async def test_a_close_by_a_holder_ends_the_void(self, tmp_path: Path) -> None:
+        """Once the card is done on a fresh claim, nothing is pending or refused."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        await store.void_claims_on("check-1")
+
+        await store.close_void_on("check-1")
+
+        assert (
+            await store.pending_verifier_resets(),
+            await store.completion_refused_after_void("check-1", "anyone"),
+        ) == (set(), False)

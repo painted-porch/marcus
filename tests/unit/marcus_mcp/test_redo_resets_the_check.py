@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
-from src.core.models import Priority, Task, TaskStatus
+from src.core.models import Priority, Task, TaskAssignment, TaskStatus
 from src.marcus_mcp.tools import task as task_module
 from src.marcus_mcp.tools.task import (
     _voided_claim_refusal,
@@ -360,7 +360,20 @@ def _closing_state() -> Mock:
     state.kanban_client.update_task = AsyncMock()
     state.kanban_client.update_task_progress = AsyncMock()
     state.kanban_client._load_workspace_state = Mock(return_value=None)
-    state.agent_tasks = {"checker": Mock(task_id="y")}
+    state.agent_tasks = {
+        "checker": TaskAssignment(
+            task_id="y",
+            task_name="Card y",
+            description="",
+            instructions="check it",
+            estimated_hours=1.0,
+            priority=Priority.MEDIUM,
+            dependencies=[],
+            assigned_to="checker",
+            assigned_at=datetime(2026, 12, 21, tzinfo=timezone.utc),
+            due_date=None,
+        )
+    }
     state.project_tasks = []
     state.lease_manager = None
     state.agent_status = {}
@@ -414,3 +427,107 @@ async def test_a_close_waiting_on_a_reset_is_refused_once_the_reset_lands() -> N
         if (c.args[1] or {}).get("status") == TaskStatus.DONE
     ]
     assert (reply.get("error"), done_writes) == ("claim_voided", [])
+
+
+@pytest.mark.asyncio
+async def test_a_reset_verifier_gets_a_fresh_retry_budget() -> None:
+    """Codex P2 on #1145: the next verifier is not charged the last one's rejections."""
+    _, state = _board()
+    task_module._smoke_behavior_evidence_attempts["y"] = 2
+    task_module._smoke_missing_verification_attempts["y"] = 2
+
+    await _redo(state)
+
+    assert (
+        "y" in task_module._smoke_behavior_evidence_attempts,
+        "y" in task_module._smoke_missing_verification_attempts,
+    ) == (False, False)
+
+
+@pytest.mark.asyncio
+async def test_a_close_by_the_holder_ends_the_void() -> None:
+    """A committed DONE on a fresh claim closes the card's void record."""
+    state = _closing_state()
+    state.assignment_persistence.close_void_on = AsyncMock()
+
+    await report_task_progress(
+        agent_id="checker",
+        task_id="y",
+        status="completed",
+        progress=100,
+        message="passed",
+        state=state,
+    )
+
+    state.assignment_persistence.close_void_on.assert_awaited_with("y")
+
+
+def _refresh_state(pending: set) -> Mock:
+    """State whose board reloaded Y as done although a redo sent it back."""
+    cards = {
+        "y": _card("y", "check", TaskStatus.DONE, "checker", ["x"]),
+        "y2": _card("y2", "check", TaskStatus.DONE, "checker-2", ["x"]),
+        "w": _card("w", "check", TaskStatus.IN_PROGRESS, "fresh", ["x"]),
+    }
+    state = Mock()
+    state.project_tasks = list(cards.values())
+    state.assignment_persistence = Mock()
+    state.assignment_persistence.pending_verifier_resets = AsyncMock(
+        return_value=pending
+    )
+    state.kanban_client = Mock()
+    state.kanban_client.update_task = AsyncMock()
+    return state
+
+
+@pytest.mark.asyncio
+async def test_a_reset_the_board_lost_is_applied_again() -> None:
+    """Codex P2 on #1145: a failed TODO write must not let a refresh reopen the gate."""
+    state = _refresh_state({"y"})
+
+    again = await task_module.reapply_pending_verifier_resets(state)
+
+    y = state.project_tasks[0]
+    assert (again, y.status, y.assigned_to) == (["y"], TaskStatus.TODO, None)
+
+
+@pytest.mark.asyncio
+async def test_a_reapplied_reset_is_written_to_the_board_again() -> None:
+    """The refresh retries the board write that failed."""
+    state = _refresh_state({"y"})
+
+    await task_module.reapply_pending_verifier_resets(state)
+
+    state.kanban_client.update_task.assert_awaited_once_with(
+        "y", {"status": TaskStatus.TODO, "assigned_to": None}
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_card_held_now_is_never_put_back_by_a_refresh() -> None:
+    """Only DONE or BLOCKED cards are reset again; a card in progress is left."""
+    state = _refresh_state({"w"})
+
+    again = await task_module.reapply_pending_verifier_resets(state)
+
+    assert (again, state.project_tasks[2].status) == ([], TaskStatus.IN_PROGRESS)
+
+
+@pytest.mark.asyncio
+async def test_the_board_refresh_reapplies_pending_resets() -> None:
+    """``refresh_project_state`` calls the re-apply after loading the board."""
+    from src.marcus_mcp.server import MarcusServer
+
+    server = Mock()
+    server.kanban_client = Mock()
+    server.kanban_client.get_all_tasks = AsyncMock(return_value=[])
+    server.project_tasks = []
+    server._subtasks_migrated = False
+    server.subtask_manager = None
+    with patch(
+        "src.marcus_mcp.tools.task.reapply_pending_verifier_resets",
+        new=AsyncMock(return_value=[]),
+    ) as reapply:
+        await MarcusServer.refresh_project_state(server)
+
+    reapply.assert_awaited_once_with(server)
