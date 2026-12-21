@@ -937,3 +937,68 @@ async def test_every_status_write_on_a_verifier_waits_for_a_redo(
         pass
 
     assert waited is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_retry_pause")
+async def test_a_board_that_keeps_the_old_status_refuses_the_redo() -> None:
+    """Codex P2 on #1145: a provider may accept a write and keep the status.
+
+    Linear's update_task ignores TODO. The card it returns still says in
+    progress, so the reset is not on the board, and the redo is refused.
+    """
+    cards, state = _board()
+
+    async def update_task(card_id: str, data: dict) -> Task:
+        kept = _card(card_id, cards[card_id].task_type, cards[card_id].status)
+        return kept
+
+    state.kanban_client.update_task = AsyncMock(side_effect=update_task)
+
+    reply = await _redo(state)
+
+    assert (reply.get("error"), "checker" in state.agent_tasks) == (
+        "board_write_failed",
+        True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_verifier_close_waiting_on_a_redo_writes_nothing() -> None:
+    """Codex P2 on #1145: a close takes the lock before validation can write.
+
+    A close's validation may mark the card blocked; on a verifier it waits
+    for the redo, then finds its claim voided and writes nothing.
+    """
+    state = _closing_state()
+    state.project_tasks = [
+        _card("y", "check", TaskStatus.IN_PROGRESS, "checker", ["x"])
+    ]
+    state.project_registry = declaring_registry(DECLARATION, PROJECT)
+    lock = task_module._close_lock("y")
+    await lock.acquire()
+    close = asyncio.create_task(
+        report_task_progress(
+            agent_id="checker",
+            task_id="y",
+            status="completed",
+            progress=100,
+            message="rejected",
+            state=state,
+        )
+    )
+    for _ in range(50):
+        await asyncio.sleep(0)
+    waited = not close.done()
+    state.agent_tasks.clear()
+    state.assignment_persistence.completion_refused_after_void = AsyncMock(
+        return_value=True
+    )
+    lock.release()
+    reply = await close
+
+    assert (
+        waited,
+        reply.get("error"),
+        state.kanban_client.update_task.await_count,
+    ) == (True, "claim_voided", 0)

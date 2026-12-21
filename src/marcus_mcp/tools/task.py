@@ -8156,14 +8156,15 @@ async def _record_progress(
     _held_close_lock: Optional[asyncio.Lock] = None
 
     try:
-        # Issue #963 (Codex P2 on PR #1145): any other report on a verifier
-        # also writes its status, so it holds the card's close lock for the
-        # whole call, like a close, and every ownership check below runs
-        # under it. A redo resetting the card therefore lands wholly before
-        # (the report then finds the claim released and writes nothing) or
-        # wholly after. A completed report takes the lock later, once its
-        # validation is done; a card that checks nothing takes none.
-        if status != "completed" and _is_verifier_card(state, task_id):
+        # Issue #963 (Codex P2s on PR #1145): every report on a verifier
+        # writes its status, a close's validation included (it may mark the
+        # card blocked), so it holds the card's close lock for the whole
+        # call, and every ownership check below runs under it. A redo
+        # resetting the card therefore lands wholly before (the report then
+        # finds the claim released or voided and writes nothing) or wholly
+        # after. A verifier's validation is its evidence check, with no model
+        # call. Other cards take the lock only once a close is validated.
+        if _is_verifier_card(state, task_id):
             _report_lock = _close_lock(task_id)
             await _report_lock.acquire()
             _held_close_lock = _report_lock
@@ -8831,9 +8832,10 @@ async def _record_progress(
             # follows it then land wholly before or wholly after a reset.
             # Named as held only once acquired, so the finally never
             # releases a hold that belongs to someone else.
-            _card_close_lock = _close_lock(task_id)
-            await _card_close_lock.acquire()
-            _held_close_lock = _card_close_lock
+            if _held_close_lock is None:
+                _card_close_lock = _close_lock(task_id)
+                await _card_close_lock.acquire()
+                _held_close_lock = _card_close_lock
             _voided = await _voided_claim_refusal(state, task_id, agent_id)
             if _voided is not None:
                 return _voided
@@ -9933,15 +9935,27 @@ async def _write_verifier_reset(
         When every attempt is refused.
     """
     last_error: Optional[Exception] = None
+    wanted = data.get("status")
     for delay in _VERIFIER_RESET_WRITE_DELAYS:
         if delay:
             await asyncio.sleep(delay)
         try:
-            await state.kanban_client.update_task(card_id, data)
-            return
+            stored = await state.kanban_client.update_task(card_id, data)
         except Exception as e:  # noqa: BLE001 - retried, then raised as Kanban
             last_error = e
             logger.warning("request_task_redo: board refused %s: %s", card_id, e)
+            continue
+        # A provider may accept the write and keep the old status: Linear's
+        # update_task does not move a card to TODO (Codex P2 on PR #1145).
+        # Every provider returns the card as it stored it, so that is what
+        # decides; a retry would not change how the provider maps a status.
+        if isinstance(stored, Task) and wanted is not None and stored.status != wanted:
+            last_error = RuntimeError(
+                f"the board kept {card_id} as {stored.status}, not {wanted}"
+            )
+            logger.warning("request_task_redo: %s", last_error)
+            break
+        return
     raise KanbanIntegrationError(
         board_name="project_board",
         operation="reset_verifier",

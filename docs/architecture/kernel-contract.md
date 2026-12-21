@@ -278,7 +278,7 @@ Anyone else's `report_task_progress` completing it is refused with `status: "sen
 A completion of such a card that is in progress when the redo arrives either finishes first and is then sent back, or is refused; it never lands after the reset.
 The same holds for every other call that changes such a card's status: a progress report, `report_blocker`, `request_task_decline` and `unassign_task`.
 None of these cards can be claimed until the target itself is back on the board, so no fresh claimant can check the work being replaced.
-When the target has such cards, their reset and the target's own change are written to the board all or nothing: if the board refuses one, the redo is refused with `error: "board_write_failed"` and `retryable: true` before anything changes, so the caller still holds its card and may ask again.
+When the target has such cards, their reset and the target's own change are written to the board all or nothing: if the board refuses one, or stores a different status than the one written, the redo is refused with `error: "board_write_failed"` and `retryable: true` before anything changes, so the caller still holds its card and may ask again.
 The agent that next claims it starts with a fresh allowance of evidence rejections.
 `defect_type` is `"implementation_gap"`, `"model_gap"` or `"requirement_gap"`.
 A card can be sent back at most three times; the fourth request is refused with `error: "max_redo_count_exceeded"`.
