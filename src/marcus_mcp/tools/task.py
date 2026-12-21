@@ -9853,6 +9853,9 @@ async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
         kept = [t for t in current if getattr(t, "id", None) != task_id]
         referenced = referenced or len(kept) != len(current)
         agent.current_tasks = kept
+    # Each part goes ahead even if an earlier one fails (Codex P2 on PR
+    # #1145): the lease above all, since a lease holder may still close the
+    # card, so a failed assignment-file write must not leave it in place.
     persistence = getattr(state, "assignment_persistence", None)
     if persistence is not None:
         persisted_task_id = None
@@ -9863,14 +9866,35 @@ async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
         except Exception as e:  # noqa: BLE001 - absence is the answer
             logger.debug("Persisted assignment lookup for %s failed: %s", agent_id, e)
         if referenced or persisted_task_id == task_id:
-            await persistence.remove_assignment(agent_id)
+            try:
+                await persistence.remove_assignment(agent_id)
+            except Exception as e:  # noqa: BLE001 - logged loudly, the rest goes on
+                logger.error(
+                    "request_task_redo: could not remove %s's persisted "
+                    "assignment to %s: %s",
+                    agent_id,
+                    task_id,
+                    e,
+                )
     being_assigned = getattr(state, "tasks_being_assigned", None)
     if isinstance(being_assigned, set):
         being_assigned.discard(task_id)
     lease_manager = getattr(state, "lease_manager", None)
     if lease_manager and task_id in (lease_manager.active_leases or {}):
-        await lease_manager.release_lease(task_id, reason="sent_back_for_recheck")
-    await _release_task_file_locks(state, task_id, "redo of the card it checks")
+        try:
+            await lease_manager.release_lease(task_id, reason="sent_back_for_recheck")
+        except Exception as e:  # noqa: BLE001 - logged loudly, the rest goes on
+            logger.error(
+                "request_task_redo: could not release the lease on %s: %s",
+                task_id,
+                e,
+            )
+    try:
+        await _release_task_file_locks(state, task_id, "redo of the card it checks")
+    except Exception as e:  # noqa: BLE001 - logged, not load-bearing
+        logger.warning(
+            "request_task_redo: file locks on %s not released: %s", task_id, e
+        )
 
 
 #: Pauses before each attempt to write a verifier's reset to the board. A
@@ -10225,22 +10249,40 @@ async def _reset_verifiers_of(
     before = {card.id: current[card.id] for card in to_reset}
 
     # 1. The board, all or nothing: every verifier, then the redone card.
-    written: List[Task] = []
+    # Every attempted write is rolled back, not only those that returned: a
+    # provider may change the board and then raise or be cancelled before it
+    # returns, as Planka moves a card before reading it back (Codex P2 on PR
+    # #1145). Writing back the old values is harmless where nothing changed.
+    redone_before = {
+        "status": TaskStatus.DONE,
+        "assigned_to": task.assigned_to,
+        "priority": task.priority,
+    }
+    attempted: List[Task] = []
+    redone_attempted = False
     try:
         for card in to_reset:
+            attempted.append(card)
             await _write_verifier_reset(
                 state,
                 card.id,
                 {"status": TaskStatus.TODO, "assigned_to": None},
                 requested_by,
             )
-            written.append(card)
         if redone_fields is not None:
+            redone_attempted = True
             await _write_verifier_reset(state, task.id, redone_fields, requested_by)
     except BaseException:
         # A refusal, and also a cancellation (Codex P2 on PR #1145): either
-        # way the writes already made are undone before the locks are let go.
-        for done in reversed(written):
+        # way the attempted writes are undone before the locks are let go.
+        if redone_attempted:
+            try:
+                await state.kanban_client.update_task(task.id, redone_before)
+            except Exception as e:  # noqa: BLE001 - logged loudly
+                logger.error(
+                    "request_task_redo: could not roll back %s: %s", task.id, e
+                )
+        for done in reversed(attempted):
             status, assignee = before[done.id]
             try:
                 await state.kanban_client.update_task(

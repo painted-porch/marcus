@@ -1042,3 +1042,67 @@ async def test_a_redo_cancelled_after_the_board_writes_still_releases_the_claim(
         state.lease_manager.release_lease.await_args.args[0],
         task_module._close_lock("y").locked(),
     ) == (True, False, True, "y", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_retry_pause")
+async def test_a_write_that_landed_and_then_raised_is_rolled_back_too() -> None:
+    """Codex P2 on #1145: a provider may change the board, then fail to return.
+
+    Planka moves the card before reading it back. Y2's write lands and then
+    raises; Y2 is rolled back as well as Y.
+    """
+    _, state = _board()
+    written: List[tuple] = []
+
+    async def update_task(card_id: str, data: dict) -> None:
+        written.append((card_id, dict(data)))
+        if card_id == "y2" and data.get("status") == TaskStatus.TODO:
+            raise ConnectionError("moved, then the read-back failed")
+
+    state.kanban_client.update_task = AsyncMock(side_effect=update_task)
+
+    reply = await _redo(state)
+
+    last = {card_id: data for card_id, data in written}
+    assert (reply.get("error"), last["y2"], last["y"]["status"]) == (
+        "board_write_failed",
+        {"status": TaskStatus.DONE, "assigned_to": "checker-2"},
+        TaskStatus.IN_PROGRESS,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_retry_pause")
+async def test_a_refused_write_of_the_redone_card_is_rolled_back_itself() -> None:
+    """The redone card's own attempted write is restored too."""
+    cards, state = _board()
+    written: List[tuple] = []
+
+    async def update_task(card_id: str, data: dict) -> None:
+        written.append((card_id, dict(data)))
+        if card_id == "x" and data.get("status") == TaskStatus.TODO:
+            raise ConnectionError("moved, then failed")
+
+    state.kanban_client.update_task = AsyncMock(side_effect=update_task)
+
+    await _redo(state)
+
+    last = {card_id: data for card_id, data in written}
+    assert last["x"]["status"] == TaskStatus.DONE
+
+
+@pytest.mark.asyncio
+async def test_a_failing_assignment_store_does_not_stop_the_claim_release() -> None:
+    """Codex P2 on #1145: each part of releasing a claim goes ahead alone."""
+    _, state = _board()
+    state.assignment_persistence.remove_assignment = AsyncMock(
+        side_effect=OSError("disk full")
+    )
+
+    reply = await _redo(state)
+
+    assert (
+        reply["success"],
+        state.lease_manager.release_lease.await_args.args[0],
+    ) == (True, "y")
