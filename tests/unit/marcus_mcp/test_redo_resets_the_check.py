@@ -1002,3 +1002,43 @@ async def test_a_verifier_close_waiting_on_a_redo_writes_nothing() -> None:
         reply.get("error"),
         state.kanban_client.update_task.await_count,
     ) == (True, "claim_voided", 0)
+
+
+@pytest.mark.asyncio
+async def test_a_redo_cancelled_after_the_board_writes_still_releases_the_claim() -> (
+    None
+):
+    """Codex P2 on #1145: once the board holds the reset, the bookkeeping finishes.
+
+    The redo is cancelled while it releases the checker's claim. The claim is
+    still released and Y still voided before the locks are let go, and the
+    cancellation then goes through.
+    """
+    _, state = _board()
+    gate = asyncio.Event()
+
+    async def slow_remove(agent_id: str) -> None:
+        await gate.wait()
+
+    state.assignment_persistence.remove_assignment = AsyncMock(side_effect=slow_remove)
+    redo = asyncio.create_task(_redo(state))
+    for _ in range(100):
+        await asyncio.sleep(0)
+    redo.cancel()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    locked_while_finishing = task_module._close_lock("y").locked()
+    gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await redo
+
+    voided = [
+        c.args[0] for c in state.assignment_persistence.void_claims_on.await_args_list
+    ]
+    assert (
+        locked_while_finishing,
+        "checker" in state.agent_tasks,
+        "y" in voided,
+        state.lease_manager.release_lease.await_args.args[0],
+        task_module._close_lock("y").locked(),
+    ) == (True, False, True, "y", False)
