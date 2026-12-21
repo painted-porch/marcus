@@ -474,3 +474,78 @@ async def test_a_batch_whose_check_fails_to_be_created_is_refused() -> None:
         await creator.create_tasks_on_board(
             vc.add_verification_cards(_board()[1:3], _config()), skip_validation=True
         )
+
+
+class TestCodexThirdPass:
+    """Codex P2s on #1147: a check gates integration strictly; a lost remap fails."""
+
+    def test_only_checks_carry_the_check_flag(self) -> None:
+        """The claim gate tells a check from a builder's card by this flag."""
+        from src.core.task_claimability import VERIFICATION_CHECK_KEY
+
+        cards = vc.add_verification_cards(_board(), _config())
+
+        flagged = sorted(
+            c.id
+            for c in cards
+            if (c.source_context or {}).get(VERIFICATION_CHECK_KEY) is True
+        )
+        assert flagged == ["a-verify", "b-verify", "i-verify-product"]
+
+    def test_a_declined_check_keeps_the_integration_card_waiting(self) -> None:
+        """Best effort lets settled work through, but never an unpassed check."""
+        from src.core.task_claimability import deps_allow_claim
+
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+        for card in cards.values():
+            card.status = TaskStatus.DONE
+        cards["b-verify"].status = TaskStatus.DECLINED
+        # Enough finished work that best effort alone would let it through.
+        extra = [f"w{n}" for n in range(5)]
+        for card_id in extra:
+            cards[card_id] = _card(card_id, f"Work {card_id}")
+            cards[card_id].status = TaskStatus.DONE
+        integration = cards["i"]
+
+        claimable, _ = deps_allow_claim(
+            integration, integration.dependencies + extra, cards
+        )
+
+        assert claimable is False
+
+    def test_a_declined_ordinary_card_still_lets_integration_through(self) -> None:
+        """The best-effort rule for ordinary upstream work is unchanged."""
+        from src.core.task_claimability import deps_allow_claim
+
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+        for card in cards.values():
+            card.status = TaskStatus.DONE
+        extra = [f"w{n}" for n in range(5)]
+        for card_id in extra:
+            cards[card_id] = _card(card_id, f"Work {card_id}")
+            cards[card_id].status = TaskStatus.DONE
+        cards["w0"].status = TaskStatus.DECLINED
+        integration = cards["i"]
+
+        claimable, _ = deps_allow_claim(
+            integration, integration.dependencies + extra, cards
+        )
+
+        assert claimable is True
+
+    @pytest.mark.asyncio
+    async def test_a_remap_the_board_refuses_fails_the_write(self) -> None:
+        """A check left naming a card that does not exist would strand the board."""
+        from src.core.error_framework import KanbanIntegrationError
+
+        originals = vc.add_verification_cards(_board()[1:2], _config())
+        created = []
+        for n, card in enumerate(originals):
+            made = _card(f"uuid-{n}", card.name)
+            made.inputs = dict(card.inputs or {})
+            created.append(made)
+        kanban = Mock()
+        kanban.update_task = AsyncMock(side_effect=ConnectionError("board down"))
+
+        with pytest.raises(KanbanIntegrationError):
+            await vc.remap_card_inputs(kanban, originals, created, pause=0.0)

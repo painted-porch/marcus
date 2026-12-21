@@ -28,13 +28,15 @@ card waiting forever; software runs turn it on when they launch a verifier
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.models import Task
-from src.core.task_claimability import is_integration_task
+from src.core.task_claimability import VERIFICATION_CHECK_KEY, is_integration_task
 
 logger = logging.getLogger(__name__)
 
@@ -266,7 +268,7 @@ def _check_card(
     check.labels = ["verification"]
     check.assigned_to = None
     check.acceptance_criteria = []
-    check.source_context = None
+    check.source_context = {VERIFICATION_CHECK_KEY: True}
     _mark(check)
     return check
 
@@ -372,7 +374,11 @@ def option_on(options: Optional[Mapping[str, Any]]) -> bool:
 
 
 async def remap_card_inputs(
-    kanban_client: Any, originals: Sequence[Task], created: Sequence[Task]
+    kanban_client: Any,
+    originals: Sequence[Task],
+    created: Sequence[Task],
+    attempts: int = 3,
+    pause: float = 1.0,
 ) -> None:
     """
     Point each check's ``implement_card`` or ``integration_card`` at a board id.
@@ -389,6 +395,18 @@ async def remap_card_inputs(
         The cards as written, with the decomposer's ids.
     created : Sequence[Task]
         The cards as the board returned them.
+    attempts : int
+        Tries for each write before giving up.
+    pause : float
+        Seconds between tries.
+
+    Raises
+    ------
+    KanbanIntegrationError
+        When a check's input cannot be written: a check naming a card that
+        does not exist would leave its verifier nothing to inspect, so the
+        write fails rather than report a board that is ready (Codex P2 on
+        PR #1147).
     """
     by_name = {task.name: task for task in originals}
     board_id: Dict[str, str] = {}
@@ -406,13 +424,32 @@ async def remap_card_inputs(
                 changed = True
         if not changed:
             continue
-        try:
-            await kanban_client.update_task(card.id, {"inputs": inputs})
-            card.inputs = inputs
-        except Exception as error:  # noqa: BLE001 - logged loudly, card stays
-            logger.error(
-                "Could not point check %s at its card's board id: %s", card.id, error
-            )
+        last_error: Optional[Exception] = None
+        for attempt in range(attempts):
+            if attempt and pause:
+                await asyncio.sleep(pause)
+            try:
+                await kanban_client.update_task(card.id, {"inputs": inputs})
+                card.inputs = inputs
+                last_error = None
+                break
+            except Exception as error:  # noqa: BLE001 - retried, then raised
+                last_error = error
+                logger.warning(
+                    "Could not point check %s at its card's board id: %s",
+                    card.id,
+                    error,
+                )
+        if last_error is not None:
+            raise KanbanIntegrationError(
+                board_name=getattr(kanban_client, "board_id", "unknown"),
+                operation="verification_input_remap",
+                context=ErrorContext(
+                    operation="remap_card_inputs",
+                    task_id=str(card.id),
+                    custom_context={"inputs": inputs},
+                ),
+            ) from last_error
 
 
 __all__ = [

@@ -414,6 +414,7 @@ When it is on, the decomposer declares the types `implement`, `verify`, `integra
 The cards the option types are never split into subtasks, since each is closed once, by the agent that claimed it, with its evidence, and the two verify types are declared with `requires_source_tree: false`, since a verifier commits nothing.
 A malformed `verification_cards`, or one sent with `options.tasks`, is refused with `error_code: "verification_cards_invalid"`.
 With the option on, the board write is all or nothing, as a seeded board's is: if the board refuses one card, the call fails rather than leave a card that waited on a lost check claimable.
+A check counts as settled only when it is done: a best-effort integration card, which otherwise starts once its dependencies are settled and 80% are done, still waits on every check, so a blocked or declined check keeps it waiting.
 The whole call is validated before anything is written; a refusal names every problem.
 
 ##### `create_tasks`
