@@ -9953,10 +9953,22 @@ async def _hold_verifier_for_claim(
         return True, None
     lock = _close_lock(task.id)
     await lock.acquire()
-    cards = list(getattr(state, "project_tasks", None) or [])
-    slug_to_id = build_slug_to_id(cards)
-    resolved = [slug_to_id.get(dep, dep) for dep in (task.dependencies or [])]
-    allowed, _ = _deps_allow_claim(task, resolved, {c.id: c for c in cards})
+    try:
+        cards = list(getattr(state, "project_tasks", None) or [])
+        slug_to_id = build_slug_to_id(cards)
+        resolved = [slug_to_id.get(dep, dep) for dep in (task.dependencies or [])]
+        # The board, not memory: a refresh during a redo can swap in card
+        # objects read before the redo wrote, while the redo writes the board
+        # under this lock (Codex P2 on PR #1145).
+        by_id = {c.id: c for c in cards}
+        for dep in resolved:
+            on_board = await _board_card(state, dep)
+            if on_board is not None:
+                by_id[dep] = on_board
+        allowed, _ = _deps_allow_claim(task, resolved, by_id)
+    except BaseException:
+        lock.release()
+        raise
     if not allowed:
         lock.release()
         logger.info(
@@ -9994,7 +10006,11 @@ def _verifier_ids_of(task: Task, state: Any) -> List[str]:
 
 
 async def _reset_verifiers_of(
-    task: Task, requested_by: str, reason: str, state: Any
+    task: Task,
+    requested_by: str,
+    reason: str,
+    state: Any,
+    redone_fields: Optional[Dict[str, Any]] = None,
 ) -> List[str]:
     """Send every card that verifies ``task`` back to the board (issue #963).
 
@@ -10026,12 +10042,20 @@ async def _reset_verifiers_of(
         The redo's reason, for the comment.
     state : Any
         Marcus server state.
+    redone_fields : Optional[Dict[str, Any]]
+        The board fields for ``task`` itself. When given and ``task`` has
+        verifiers, they are written last in the same all-or-nothing step,
+        after every verifier, and a refusal rolls the verifiers back too
+        (Codex P2 on PR #1145): a claim of a verifier rechecks the board,
+        so the board must never show a verifier reset while ``task`` still
+        reads done.
 
     Returns
     -------
     List[str]
         The ids of the cards sent back, in id order. A verifier already TODO
-        is voided but not listed.
+        is voided but not listed; an empty list means ``task`` has no
+        verifiers and ``redone_fields`` were not written.
 
     Raises
     ------
@@ -10052,32 +10076,34 @@ async def _reset_verifiers_of(
     # write these fields would already say TODO and unassigned.
     before = {card.id: (card.status, card.assigned_to) for card in to_reset}
 
-    # 1. The board, all or nothing.
+    # 1. The board, all or nothing: every verifier, then the redone card.
     written: List[Task] = []
-    for card in to_reset:
-        try:
+    try:
+        for card in to_reset:
             await _write_verifier_reset(
                 state,
                 card.id,
                 {"status": TaskStatus.TODO, "assigned_to": None},
                 requested_by,
             )
-        except KanbanIntegrationError:
-            for done in reversed(written):
-                status, assignee = before[done.id]
-                try:
-                    await state.kanban_client.update_task(
-                        done.id, {"status": status, "assigned_to": assignee}
-                    )
-                    done.status, done.assigned_to = status, assignee
-                except Exception as e:  # noqa: BLE001 - logged loudly
-                    logger.error(
-                        "request_task_redo: could not roll back %s: %s",
-                        done.id,
-                        e,
-                    )
-            raise
-        written.append(card)
+            written.append(card)
+        if redone_fields is not None:
+            await _write_verifier_reset(state, task.id, redone_fields, requested_by)
+    except KanbanIntegrationError:
+        for done in reversed(written):
+            status, assignee = before[done.id]
+            try:
+                await state.kanban_client.update_task(
+                    done.id, {"status": status, "assigned_to": assignee}
+                )
+                done.status, done.assigned_to = status, assignee
+            except Exception as e:  # noqa: BLE001 - logged loudly
+                logger.error(
+                    "request_task_redo: could not roll back %s: %s",
+                    done.id,
+                    e,
+                )
+        raise
 
     # 2. The record and memory, once the board holds every reset.
     for card in cards:
@@ -10377,15 +10403,28 @@ async def request_task_redo(
     # this card still reads DONE: a claim waits, then rechecks its gate and
     # finds this card sent back. Locks are taken in id order.
     held_locks = AsyncExitStack()
-    for verifier_id in _verifier_ids_of(task, state):
-        await held_locks.enter_async_context(_close_lock(verifier_id))
     try:
+        # Inside the cleanup scope, so a request cancelled while waiting for
+        # a later lock releases the ones it already took (Codex P2 on PR
+        # #1145).
+        verifier_ids = _verifier_ids_of(task, state)
+        for verifier_id in verifier_ids:
+            await held_locks.enter_async_context(_close_lock(verifier_id))
+        redone_fields: Dict[str, Any] = {
+            "status": TaskStatus.TODO,
+            "assigned_to": None,
+            # In-memory only would be lost: request_next_task refreshes
+            # project state from the board (Tier-1 live finding).
+            "priority": Priority.URGENT,
+        }
         # 0. Issue #963: the cards that check this one go back first, and the
         # caller's claim on its own check is released with them. All or nothing
         # on the board: a refusal refuses the redo before this card changes, so
         # the caller, still holding its check, can simply ask again.
         try:
-            verifiers_reset = await _reset_verifiers_of(task, agent_id, reason, state)
+            verifiers_reset = await _reset_verifiers_of(
+                task, agent_id, reason, state, redone_fields
+            )
         except KanbanIntegrationError as board_err:
             logger.warning(
                 "request_task_redo: verifier reset refused for %s: %s",
@@ -10412,24 +10451,16 @@ async def request_task_redo(
         task.priority = Priority.URGENT
         task.updated_at = now
 
-        # 2. Board dual-write + audit comment, best-effort: the model update
-        # above is what request_next_task assigns from; a kanban miss must not
-        # fail the redo.
-        try:
-            await state.kanban_client.update_task(
-                task_id,
-                {
-                    "status": TaskStatus.TODO,
-                    "assigned_to": None,
-                    # In-memory only would be lost: request_next_task refreshes
-                    # project state from the board (Tier-1 live finding).
-                    "priority": Priority.URGENT,
-                },
-            )
-        except Exception as e:
-            logger.warning(
-                "request_task_redo: kanban update failed for %s: %s", task_id, e
-            )
+        # 2. Board dual-write + audit comment. With verifiers, step 0 already
+        # wrote this card, all or nothing with them. Without, the write stays
+        # best effort, as before #963.
+        if not verifier_ids:
+            try:
+                await state.kanban_client.update_task(task_id, redone_fields)
+            except Exception as e:
+                logger.warning(
+                    "request_task_redo: kanban update failed for %s: %s", task_id, e
+                )
         try:
             await state.kanban_client.add_comment(
                 task_id,

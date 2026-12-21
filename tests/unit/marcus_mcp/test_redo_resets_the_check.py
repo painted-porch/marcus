@@ -649,3 +649,92 @@ async def test_a_card_another_agent_is_being_assigned_keeps_its_mark() -> None:
     await _redo(state)
 
     assert state.tasks_being_assigned == {"doc"}
+
+
+@pytest.mark.asyncio
+async def test_a_claims_recheck_reads_the_board_not_a_stale_object() -> None:
+    """Codex P2 on #1145: a refresh may swap in an object that still says done.
+
+    In memory X reads done; the board, which the redo wrote under the lock,
+    says TODO. The board decides.
+    """
+    state, y = _claim_state(TaskStatus.DONE)
+    on_board = {"x": _card("x", "build", TaskStatus.TODO, None)}
+    state.kanban_client.get_task_by_id = AsyncMock(
+        side_effect=lambda card_id: on_board.get(card_id)
+    )
+
+    allowed, lock = await task_module._hold_verifier_for_claim(state, y)
+
+    assert (allowed, lock, task_module._close_lock("y").locked()) == (
+        False,
+        None,
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_claim_whose_board_read_fails_lets_go_of_the_lock() -> None:
+    """Codex P2 on #1145: nothing after the acquire may strand the lock."""
+    state, y = _claim_state(TaskStatus.DONE)
+    state.kanban_client.get_task_by_id = AsyncMock(side_effect=ConnectionError("x"))
+
+    with pytest.raises(ConnectionError):
+        await task_module._hold_verifier_for_claim(state, y)
+
+    assert task_module._close_lock("y").locked() is False
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_redo_lets_go_of_the_locks_it_took() -> None:
+    """Codex P2 on #1145: cancelled while waiting for Y2, it releases Y."""
+    _, state = _board()
+    y2 = task_module._close_lock("y2")
+    await y2.acquire()
+    redo = asyncio.create_task(_redo(state))
+    for _ in range(50):
+        await asyncio.sleep(0)
+    held_while_waiting = task_module._close_lock("y").locked()
+    redo.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await redo
+    y2.release()
+
+    assert (held_while_waiting, task_module._close_lock("y").locked()) == (
+        True,
+        False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_retry_pause")
+async def test_a_refused_write_of_the_redone_card_rolls_back_its_verifiers() -> None:
+    """Codex P2 on #1145: X's own board write is part of the same transaction.
+
+    The board refuses X after Y and Y2 were written: both go back to what
+    they were and the redo is refused, so no claim can find X done while its
+    verifiers are reset.
+    """
+    _, state = _board()
+    written = _failing_board(state, {"x"})
+
+    reply = await _redo(state)
+
+    last = {card_id: data for card_id, data in written}
+    assert (reply.get("error"), last["y"]["status"], last["y2"]["status"]) == (
+        "board_write_failed",
+        TaskStatus.IN_PROGRESS,
+        TaskStatus.DONE,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_retry_pause")
+async def test_with_no_verifier_type_a_refused_write_of_the_card_is_as_before() -> None:
+    """A project that declares no verifier keeps today's best-effort write."""
+    _, state = _board(declared=False)
+    _failing_board(state, {"x"})
+
+    reply = await _redo(state)
+
+    assert reply["success"] is True
