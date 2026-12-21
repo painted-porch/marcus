@@ -404,3 +404,46 @@ class TestTheDecomposerPath:
             creator.create_tasks_on_board.await_args.args[0] is board,
             creator.kanban_client.update_task.await_count,
         ) == (True, 0)
+
+
+class TestCodexP1s:
+    """Codex P1s on #1147: checks are never split up, and verifiers commit nothing."""
+
+    def test_the_verify_types_need_no_source_tree(self) -> None:
+        """A verifier reads the builder's commit; its own close needs no commits."""
+        declared = vc.registrations(_config())
+
+        assert (
+            declared["verify"]["requires_source_tree"],
+            declared["verify-product"]["requires_source_tree"],
+        ) == (False, False)
+
+    def test_every_card_under_the_contract_is_marked(self) -> None:
+        """Builders' cards and checks are marked; design and documentation are not."""
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+
+        marked = sorted(
+            c.id for c in cards.values() if vc.under_verification_contract(c)
+        )
+        assert marked == ["a", "a-verify", "b", "b-verify", "i", "i-verify-product"]
+
+    @pytest.mark.asyncio
+    async def test_a_card_under_the_contract_is_never_decomposed(self) -> None:
+        """Splitting it would close it through subtasks, with no evidence or verdict."""
+        from unittest.mock import patch
+
+        cards = vc.add_verification_cards(_board()[1:2], _config())
+        plain = _card("p", "Build the docs site")
+        kanban = Mock()
+        kanban.board_id = "b"
+        creator = _Creator(kanban_client=kanban)
+        creator.ai_engine = Mock()
+        decompose = AsyncMock(return_value={"success": False})
+        with (
+            patch("src.marcus_mcp.coordinator.should_decompose", return_value=True),
+            patch("src.marcus_mcp.coordinator.decompose_task", decompose),
+        ):
+            await creator._decompose_and_add_subtasks(cards + [plain], cards + [plain])
+
+        queued = [c.args[0].name for c in decompose.await_args_list]
+        assert queued == ["Build the docs site"]

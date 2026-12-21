@@ -656,6 +656,7 @@ class NaturalLanguageTaskCreator(ABC):
 
         import asyncio
 
+        from src.integrations.verification_cards import under_verification_contract
         from src.marcus_mcp.coordinator import decompose_task, should_decompose
 
         # Create mapping of task names to original tasks (for estimated_hours)
@@ -674,6 +675,15 @@ class NaturalLanguageTaskCreator(ABC):
             # A seeded task is exactly what the caller asked for: never split it.
             if getattr(original_task, "source_type", None) == "seeded":
                 logger.info(f"Seeded task '{original_task.name}' is not decomposed")
+                continue
+            if under_verification_contract(original_task):
+                # Issue #966 (Codex P1 on #1147): a builder's card or a check
+                # is closed once, by its claimant, with evidence; subtasks
+                # would close it with neither evidence nor verdict.
+                logger.info(
+                    f"Card '{original_task.name}' is under the verification "
+                    "contract and is not decomposed"
+                )
                 continue
             # Check if task should be decomposed
             # Pass complexity for prototype mode check

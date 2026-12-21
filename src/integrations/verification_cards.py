@@ -68,6 +68,12 @@ COMMANDS_KEY = "verification_commands"
 
 _OPTION_KEYS = ("commands", "product_commands", "builder_roles")
 
+#: The ``source_context`` key that marks a card under the verification
+#: contract: closed once, by the agent that claimed it, with evidence. Such a
+#: card is never decomposed into subtasks, whose completion would close it
+#: with neither evidence nor verdict (Codex P1 on #1147).
+CONTRACT_KEY = "verification_contract"
+
 
 @dataclass(frozen=True)
 class VerificationConfig:
@@ -177,17 +183,45 @@ def registrations(config: VerificationConfig) -> Dict[str, Dict[str, Any]]:
     return {
         IMPLEMENT: {"evidence_schema": schema(IMPLEMENT_EVIDENCE), **builders},
         INTEGRATION: {"evidence_schema": schema(INTEGRATION_EVIDENCE), **builders},
+        # A verifier reads the builder's commit and commits nothing itself,
+        # so its close skips the commit and merge gates (Codex P1 on #1147).
         VERIFY: {
             "evidence_schema": schema(VERIFY_EVIDENCE),
             "verifies_task_type": IMPLEMENT,
             "offered_to_roles": [VERIFIER_ROLE],
+            "requires_source_tree": False,
         },
         VERIFY_PRODUCT: {
             "evidence_schema": schema(VERIFY_PRODUCT_EVIDENCE),
             "verifies_task_type": INTEGRATION,
             "offered_to_roles": [VERIFIER_ROLE],
+            "requires_source_tree": False,
         },
     }
+
+
+def _mark(card: Task) -> None:
+    """Mark a card as under the verification contract."""
+    card.source_context = {**dict(card.source_context or {}), CONTRACT_KEY: True}
+
+
+def under_verification_contract(task: Any) -> bool:
+    """
+    Say whether a card is under the verification contract.
+
+    Parameters
+    ----------
+    task : Any
+        A card, as the decomposer holds it.
+
+    Returns
+    -------
+    bool
+        True for builders' cards and checks the option typed; such a card is
+        closed once, by its claimant, with evidence, and never decomposed.
+    """
+    context = getattr(task, "source_context", None)
+    return isinstance(context, dict) and context.get(CONTRACT_KEY) is True
 
 
 def _is_design(task: Task) -> bool:
@@ -233,6 +267,7 @@ def _check_card(
     check.assigned_to = None
     check.acceptance_criteria = []
     check.source_context = None
+    _mark(check)
     return check
 
 
@@ -285,6 +320,7 @@ def add_verification_cards(
                 IMPLEMENT_EVIDENCE
             )
             check = _check_card(card, VERIFY, IMPLEMENT_CARD_KEY, config.commands)
+        _mark(card)
         checks.append(check)
         check_of[card.id] = check.id
     for card in cards:
@@ -385,6 +421,7 @@ __all__ = [
     "add_verification_cards",
     "apply_option",
     "option_on",
+    "under_verification_contract",
     "parse_option",
     "registrations",
     "remap_card_inputs",
