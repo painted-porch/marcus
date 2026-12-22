@@ -618,3 +618,89 @@ class TestCodexThirdPass:
 
         with pytest.raises(KanbanIntegrationError):
             await vc.remap_card_inputs(kanban, originals, created, pause=0.0)
+
+
+def _seeded(
+    card_id: str, name: str, task_type: Optional[str] = None, **kw: Any
+) -> Task:
+    """A seeded card: ``task_type`` given by the caller, or the default."""
+    card = _card(card_id, name, **kw)
+    card.source_type = "seeded"
+    card.source_context = {"seeded": True}
+    if task_type is not None:
+        card.task_type = task_type
+        card.source_context[vc.SEEDED_TYPE_GIVEN_KEY] = True
+    return card
+
+
+class TestSeededBoards:
+    """Contract 2.12.0 (#1150): the option works on a seeded board too."""
+
+    def test_a_seeded_card_with_no_type_gets_a_check_as_the_decomposers_do(
+        self,
+    ) -> None:
+        """A builder's card, typed implement, with a verify card after it."""
+        cards = _by_id(vc.add_verification_cards([_seeded("a", "Build it")], _config()))
+
+        assert (cards["a"].task_type, cards["a-verify"].dependencies) == (
+            "implement",
+            ["a"],
+        )
+
+    def test_a_seeded_integration_card_keeps_its_type_and_gets_a_product_check(
+        self,
+    ) -> None:
+        """The caller named it integration; the check is a verify-product card."""
+        cards = _by_id(
+            vc.add_verification_cards(
+                [_seeded("i", "Join it", task_type="integration")], _config()
+            )
+        )
+
+        assert (
+            cards["i"].task_type,
+            cards["i-verify-product"].inputs[vc.INTEGRATION_CARD_KEY],
+        ) == ("integration", "i")
+
+    def test_a_seeded_card_of_the_callers_own_type_is_left_alone(self) -> None:
+        """A type the option does not know gets no check and is not marked."""
+        cards = _by_id(
+            vc.add_verification_cards(
+                [_seeded("s", "Ship it", task_type="ship")], _config()
+            )
+        )
+
+        assert (
+            sorted(cards),
+            cards["s"].task_type,
+            vc.under_verification_contract(cards["s"]),
+        ) == (["s"], "ship", False)
+
+    def test_a_seeded_card_named_implement_with_a_documentation_label_stays_implement(
+        self,
+    ) -> None:
+        """A type the caller gave wins over the labels."""
+        cards = _by_id(
+            vc.add_verification_cards(
+                [_seeded("d", "Docs", task_type="implement", labels=["documentation"])],
+                _config(),
+            )
+        )
+
+        assert (cards["d"].task_type, "d-verify" in cards) == ("implement", True)
+
+    def test_a_seeded_documentation_card_gets_its_evidence_and_no_check(
+        self,
+    ) -> None:
+        """The README card named by the caller is a documentation card."""
+        cards = _by_id(
+            vc.add_verification_cards(
+                [_seeded("r", "README", task_type="documentation")], _config()
+            )
+        )
+
+        assert (
+            sorted(cards),
+            "`files_changed`" in (cards["r"].description or ""),
+            vc.under_verification_contract(cards["r"]),
+        ) == (["r"], True, True)

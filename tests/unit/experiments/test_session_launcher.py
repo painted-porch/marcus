@@ -1086,15 +1086,19 @@ class TestCreateProjectOptionsWithVerification:
                 verification_cards={"commands": ["pytest -q"]},
             )
 
-    def test_a_seeded_board_with_verification_is_refused(self, tmp_path: Path) -> None:
-        """A seeded board declares its own cards; the kernel refuses the option with it."""
-        with pytest.raises(ValueError, match="--seed"):
-            build_create_project_options(
-                {"tasks": [{"name": "a"}]},
-                tmp_path,
-                tmp_path / "i.json",
-                verification_cards={"commands": ["pytest -q"]},
-            )
+    def test_a_seeded_board_takes_the_option_too(self, tmp_path: Path) -> None:
+        """From kernel contract 2.12.0 (#1150) a seeded board gets its checks."""
+        options = build_create_project_options(
+            {"tasks": [{"name": "a"}]},
+            tmp_path,
+            tmp_path / "i.json",
+            verification_cards={"commands": ["pytest -q"]},
+        )
+
+        assert (options["tasks"], options["verification_cards"]) == (
+            [{"name": "a"}],
+            {"commands": ["pytest -q"]},
+        )
 
 
 VERIFICATION = {"commands": ["pytest -q"], "python": "/venvs/sw/bin/python"}
@@ -1295,13 +1299,21 @@ class TestVerificationRefusedBeforeAnythingIsMade:
             0,
         )
 
-    def test_a_seeded_board_with_the_block_stops_the_run(self, tmp_path: Path) -> None:
-        """The kernel would refuse the option on a seeded board; the launcher says so first."""
+    def test_a_seeded_board_with_the_block_creates_the_project(
+        self, tmp_path: Path
+    ) -> None:
+        """--seed with a verification block is a free run of verification (#1150)."""
         launcher, host, mcp = self._launcher(
             tmp_path, project_options={"provider": "sqlite", "tasks": [{"name": "a"}]}
         )
+        host.count_live_panes = Mock(return_value=0)  # the sessions go home
+        with patch("runners.session_launcher.check_commands", return_value=[]):
+            self._run(launcher)
 
-        assert (self._run(launcher), mcp.call_tool.call_count) == (False, 0)
+        create = next(
+            c for c in mcp.call_tool.call_args_list if c.args[0] == "create_project"
+        )
+        assert "verification_cards" in create.args[1]["options"]
 
 
 class TestTheChecksAreCheckedFirst:

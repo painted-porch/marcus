@@ -370,6 +370,10 @@ def build_seeded_tasks(
     for spec in specs:
         name = spec["name"].strip()
         source_context: Dict[str, Any] = {"seeded": True}
+        if "task_type" in spec:
+            # The verification_cards option keeps a type the caller gave
+            # and types the rest itself (#1150).
+            source_context["task_type_given"] = True
         if spec.get("id"):
             source_context["caller_id"] = True
         tasks.append(

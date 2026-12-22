@@ -65,6 +65,9 @@ INTEGRATION_EVIDENCE: Tuple[str, ...] = IMPLEMENT_EVIDENCE + ("composition",)
 #: What a design or documentation card's close carries (#967): every card the
 #: option types is declared, and a declared type closes with evidence.
 OTHER_EVIDENCE: Tuple[str, ...] = ("files_changed", "branch", "commit")
+#: Set by ``build_seeded_tasks`` on a seeded card whose spec names its
+#: ``task_type``: the option keeps that type rather than typing it (#1150).
+SEEDED_TYPE_GIVEN_KEY = "task_type_given"
 #: What a verify card's close carries (the verifier's verdict).
 VERIFY_EVIDENCE: Tuple[str, ...] = ("verdict", "checks")
 #: What a verify-product card's close carries (the smoke verdict).
@@ -302,6 +305,40 @@ def _check_card(
     return check
 
 
+def _kind_of(card: Task) -> Optional[str]:
+    """
+    Return the type the option gives a card, or None to leave it alone.
+
+    A seeded card whose spec named its type keeps it (#1150): ``implement``
+    and ``integration`` get their checks, ``design`` and ``documentation``
+    their evidence, and any other type is the caller's own and is left
+    alone. Every other card is typed from its labels and name, as the
+    decomposer's always were.
+
+    Parameters
+    ----------
+    card : Task
+        A card before the board write.
+
+    Returns
+    -------
+    Optional[str]
+        One of the four builder-side types, or None.
+    """
+    if (card.source_context or {}).get(SEEDED_TYPE_GIVEN_KEY):
+        given = card.task_type
+        return (
+            given if given in (IMPLEMENT, INTEGRATION, DESIGN, DOCUMENTATION) else None
+        )
+    if _is_design(card):
+        return DESIGN
+    if _is_documentation(card):
+        return DOCUMENTATION
+    if is_integration_task(card):
+        return INTEGRATION
+    return IMPLEMENT
+
+
 def add_verification_cards(
     tasks: Sequence[Task], config: VerificationConfig
 ) -> List[Task]:
@@ -331,13 +368,15 @@ def add_verification_cards(
     checks: List[Task] = []
     check_of: Dict[str, str] = {}
     for card in cards:
-        if _is_design(card) or _is_documentation(card):
-            card.task_type = DESIGN if _is_design(card) else DOCUMENTATION
+        kind = _kind_of(card)
+        if kind is None:
+            continue
+        card.task_type = kind
+        if kind in (DESIGN, DOCUMENTATION):
             card.description = (card.description or "") + _other_evidence_sentence()
             _mark(card)
             continue
-        if is_integration_task(card):
-            card.task_type = INTEGRATION
+        if kind == INTEGRATION:
             card.description = (card.description or "") + _evidence_sentence(
                 INTEGRATION_EVIDENCE
             )
@@ -345,7 +384,6 @@ def add_verification_cards(
                 card, VERIFY_PRODUCT, INTEGRATION_CARD_KEY, config.product_commands
             )
         else:
-            card.task_type = IMPLEMENT
             card.description = (card.description or "") + _evidence_sentence(
                 IMPLEMENT_EVIDENCE
             )
