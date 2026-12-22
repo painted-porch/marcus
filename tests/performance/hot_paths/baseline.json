@@ -1,5 +1,5 @@
 {
-  "kernel_commit": "fc6418ef2d1f7d0907039cc42af33806dba1712f",
+  "kernel_commit": "10159407f65054a6a601545e73ea8049c306ff18",
   "seconds_measured_on": "GitHub Actions, Linux x86_64",
   "time_margin": 2.0,
   "time_floor_seconds": 0.02,
@@ -15,7 +15,7 @@
         "pairwise_inference_runs": 0,
         "inference_pair_checks": 0,
         "conversation_log_scans": 0,
-        "thread_handoffs": 60
+        "thread_handoffs": 51
       },
       "median_seconds": 0.71
     },
@@ -30,7 +30,7 @@
         "pairwise_inference_runs": 0,
         "inference_pair_checks": 0,
         "conversation_log_scans": 0,
-        "thread_handoffs": 51
+        "thread_handoffs": 39
       },
       "median_seconds": 0.089
     },
@@ -60,7 +60,7 @@
         "pairwise_inference_runs": 0,
         "inference_pair_checks": 0,
         "conversation_log_scans": 0,
-        "thread_handoffs": 100
+        "thread_handoffs": 85
       },
       "median_seconds": 0.1443
     },
@@ -75,7 +75,7 @@
         "pairwise_inference_runs": 0,
         "inference_pair_checks": 0,
         "conversation_log_scans": 0,
-        "thread_handoffs": 85
+        "thread_handoffs": 65
       },
       "median_seconds": 0.3234
     },
