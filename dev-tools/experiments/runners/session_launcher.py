@@ -1038,7 +1038,11 @@ class SessionLauncher:
             repo=Path(self.config.implementation_dir),
             log_file=Path(self.config.experiment_dir) / "logs" / VERIFIER_LOG_NAME,
         )
-        script_file = Path(self.config.prompts_dir) / "verifier.sh"
+        # Its own folder: sessions write prompts/<agent id>.sh, so a builder
+        # with the id "verifier" would overwrite a script kept there (Codex P2
+        # on #1148).
+        script_file = Path(self.config.experiment_dir) / "verifier" / "verifier.sh"
+        script_file.parent.mkdir(parents=True, exist_ok=True)
         script_file.write_text(script)
         script_file.chmod(0o755)
         pane_id = self.host.start_window(script_file, "Verifier")

@@ -1158,13 +1158,49 @@ class TestLauncherStartsTheVerifier:
         launcher, host, _, _ = self._run(tmp_path)
 
         titles = [c.args[1] for c in host.start_window.call_args_list]
-        script = (launcher.config.prompts_dir / "verifier.sh").read_text()
+        script = (
+            launcher.config.experiment_dir / "verifier" / "verifier.sh"
+        ).read_text()
         assert (
             titles.count("Verifier"),
             len(titles),
             "--project-id p1" in script,
             "/venvs/sw/bin/python -m marcus_software.verifier" in script,
         ) == (1, 3, True, True)
+
+    def test_a_builder_named_verifier_does_not_overwrite_the_verifiers_script(
+        self, tmp_path: Path
+    ) -> None:
+        """Sessions write prompts/<id>.sh; the verifier's script lives elsewhere (Codex P2)."""
+        config = _config(tmp_path)
+        config.agents[0]["id"] = "verifier"
+        config.verification = VERIFICATION
+        host = _host(tmp_path)
+        host.count_live_panes = Mock(return_value=0)
+        mcp = _mcp({"success": True, "project_id": "p1", "tasks_created": 3})
+        launcher = SessionLauncher(
+            config,
+            TEMPLATE.parent,
+            sessions=2,
+            host=host,
+            mcp_factory=lambda timeout: mcp,
+            sleep=lambda s: None,
+        )
+        with (
+            patch("runners.session_launcher.shutil.which", return_value="/x"),
+            patch("runners.session_launcher.check_mcp_health", return_value=True),
+            patch(
+                "runners.session_launcher.subprocess.run",
+                return_value=Mock(returncode=0, stdout=""),
+            ),
+        ):
+            launcher.run()
+
+        scripts = {c.args[1]: c.args[0] for c in host.start_window.call_args_list}
+        assert (
+            scripts["Verifier"] != config.prompts_dir / "verifier.sh",
+            "marcus_software.verifier" in scripts["Verifier"].read_text(),
+        ) == (True, True)
 
     def test_the_launcher_waits_for_the_verifier_too(self, tmp_path: Path) -> None:
         """The verifier's pane is among the panes waited on."""
