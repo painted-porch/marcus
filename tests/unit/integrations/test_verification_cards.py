@@ -163,6 +163,50 @@ class TestTheDeclaration:
             named["integration"]["offered_to_roles"],
         ) == (False, ["backend"], ["backend"])
 
+    def test_design_and_documentation_are_declared_with_their_evidence(
+        self,
+    ) -> None:
+        """Every card the option types is declared and closed with evidence (#967).
+
+        A declared type must close with evidence (contract section 5), and a
+        verifier must never be offered a builder's card: in the launcher's
+        zero-spend live check it took a documentation card, left it, and
+        stopped. So both types say what their close carries.
+        """
+        declared = vc.registrations(_config())
+
+        assert (
+            declared["design"]["evidence_schema"]["required"],
+            declared["documentation"]["evidence_schema"]["required"],
+        ) == (
+            ["files_changed", "branch", "commit"],
+            ["files_changed", "branch", "commit"],
+        )
+
+    def test_named_builder_roles_also_hold_design_and_documentation_cards(
+        self,
+    ) -> None:
+        """The verifier takes any card it is offered and cannot hand one back."""
+        config = vc.parse_option({"commands": ["pytest"], "builder_roles": ["backend"]})
+        assert config is not None
+        declared = vc.registrations(config)
+
+        assert (
+            declared["design"]["offered_to_roles"],
+            declared["documentation"]["offered_to_roles"],
+        ) == (["backend"], ["backend"])
+
+    def test_without_builder_roles_design_and_documentation_go_to_anyone(
+        self,
+    ) -> None:
+        """As builders' cards do, until a run names its roles."""
+        declared = vc.registrations(_config())
+
+        assert (
+            "offered_to_roles" in declared["design"],
+            "offered_to_roles" in declared["documentation"],
+        ) == (False, False)
+
     def test_an_implement_close_must_carry_what_the_verifier_reads(self) -> None:
         """The verifier reads ``commit`` and ``branch`` from the handoff."""
         required = vc.registrations(_config())["implement"]["evidence_schema"][
@@ -419,13 +463,38 @@ class TestCodexP1s:
         ) == (False, False)
 
     def test_every_card_under_the_contract_is_marked(self) -> None:
-        """Builders' cards and checks are marked; design and documentation are not."""
+        """Every card the option types is marked, design and documentation too (#967).
+
+        Each is closed once, by its claimant, with evidence, so none may be
+        split into subtasks that would close it with none.
+        """
         cards = _by_id(vc.add_verification_cards(_board(), _config()))
 
         marked = sorted(
             c.id for c in cards.values() if vc.under_verification_contract(c)
         )
-        assert marked == ["a", "a-verify", "b", "b-verify", "i", "i-verify-product"]
+        assert marked == [
+            "a",
+            "a-verify",
+            "b",
+            "b-verify",
+            "design_parser",
+            "i",
+            "i-verify-product",
+            "r",
+        ]
+
+    def test_design_and_documentation_cards_say_what_their_close_carries(
+        self,
+    ) -> None:
+        """Their builders read the fields on the card, and no verifier is promised."""
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+
+        texts = [cards["design_parser"].description, cards["r"].description]
+        assert all(
+            "`files_changed`" in t and "`commit`" in t and "verifier" not in t
+            for t in texts
+        )
 
     @pytest.mark.asyncio
     async def test_a_card_under_the_contract_is_never_decomposed(self) -> None:

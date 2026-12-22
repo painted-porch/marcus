@@ -36,6 +36,7 @@ if _RUNNERS_PARENT not in sys.path:
     sys.path.insert(0, _RUNNERS_PARENT)
 
 from runners.harness import HARNESSES, Harness, get_harness  # noqa: E402
+from runners.verification import parse_verification  # noqa: E402
 
 DEFAULT_MARCUS_MCP_URL = "http://localhost:4298/mcp"
 
@@ -234,6 +235,10 @@ class ExperimentConfig:
         Which agent CLI runs each session.
     agent_model : Optional[str]
         Model for the agent CLI, or None for the CLI's own default.
+    verification : Optional[dict]
+        The parsed ``verification`` block (#967): the commands every check
+        card runs and the interpreter that runs the verifier; None when the
+        config has no block, which leaves verification off.
     """
 
     def __init__(self, config_path: Path):
@@ -246,6 +251,7 @@ class ExperimentConfig:
         self.project_options = self.config.get("project_options", {})
         self.agents = list(self.config.get("agents") or [])
         self.timeouts = self.config.get("timeouts", {})
+        self.verification = parse_verification(self.config.get("verification"))
 
         raw_sessions = self.config.get("sessions")
         if raw_sessions is None:

@@ -10,7 +10,11 @@ verdict. This module is the decomposer's half of that, behind the
 
 - it declares the four software card types (``implement``, ``verify``,
   ``integration``, ``verify-product``) with their evidence and
-  ``verifies_task_type``, as the scoping document's declaration table does;
+  ``verifies_task_type``, as the scoping document's declaration table does,
+  and ``design`` and ``documentation`` with theirs (#967), so every card it
+  types is declared, closed once with evidence, and never split into
+  subtasks, and with ``builder_roles`` named none of a builder's cards is
+  offered to a verifier;
 - it writes a ``verify`` card after every ``implement`` card and a
   ``verify-product`` card after every ``integration`` card, each carrying the
   commands to run (written here, at setup, never chosen by the builder: the
@@ -58,6 +62,9 @@ DOCUMENTATION = "documentation"
 IMPLEMENT_EVIDENCE: Tuple[str, ...] = ("files_changed", "tests_run", "branch", "commit")
 #: An integration card carries the same, plus the composition it assembled.
 INTEGRATION_EVIDENCE: Tuple[str, ...] = IMPLEMENT_EVIDENCE + ("composition",)
+#: What a design or documentation card's close carries (#967): every card the
+#: option types is declared, and a declared type closes with evidence.
+OTHER_EVIDENCE: Tuple[str, ...] = ("files_changed", "branch", "commit")
 #: What a verify card's close carries (the verifier's verdict).
 VERIFY_EVIDENCE: Tuple[str, ...] = ("verdict", "checks")
 #: What a verify-product card's close carries (the smoke verdict).
@@ -163,7 +170,12 @@ def parse_option(value: Any) -> Optional[VerificationConfig]:
 
 def registrations(config: VerificationConfig) -> Dict[str, Dict[str, Any]]:
     """
-    Return the four software card types, as the kernel's declaration.
+    Return the software card types, as the kernel's declaration.
+
+    ``design`` and ``documentation`` are declared too, with the evidence
+    their close carries, and with ``builder_roles`` named every builder type
+    is offered to those roles alone, so the verifier is never handed a
+    builder's card (#967).
 
     Parameters
     ----------
@@ -182,7 +194,14 @@ def registrations(config: VerificationConfig) -> Dict[str, Dict[str, Any]]:
     builders: Dict[str, Any] = (
         {"offered_to_roles": list(config.builder_roles)} if config.builder_roles else {}
     )
+    # Issue #967: design and documentation cards are builders' work too. A
+    # verifier is offered any card no declaration keeps from it, and no
+    # kernel tool lets it hand one back, so these two types are declared,
+    # for the builder roles when named. A declared type closes with
+    # evidence (contract section 5), so each says what its close carries.
     return {
+        DESIGN: {"evidence_schema": schema(OTHER_EVIDENCE), **builders},
+        DOCUMENTATION: {"evidence_schema": schema(OTHER_EVIDENCE), **builders},
         IMPLEMENT: {"evidence_schema": schema(IMPLEMENT_EVIDENCE), **builders},
         INTEGRATION: {"evidence_schema": schema(INTEGRATION_EVIDENCE), **builders},
         # A verifier reads the builder's commit and commits nothing itself,
@@ -250,6 +269,16 @@ def _evidence_sentence(required: Sequence[str]) -> str:
     )
 
 
+def _other_evidence_sentence() -> str:
+    """Return the sentence telling a design or documentation card what to report."""
+    fields = ", ".join(f"`{name}`" for name in OTHER_EVIDENCE)
+    return (
+        "\n\nWhen you close this card, report evidence with these fields: "
+        f"{fields}. `files_changed` lists the files you wrote or changed, "
+        "`branch` your branch and `commit` the commit that holds them."
+    )
+
+
 def _check_card(
     builder: Task, check_type: str, key: str, commands: Sequence[str]
 ) -> Task:
@@ -302,11 +331,10 @@ def add_verification_cards(
     checks: List[Task] = []
     check_of: Dict[str, str] = {}
     for card in cards:
-        if _is_design(card):
-            card.task_type = DESIGN
-            continue
-        if _is_documentation(card):
-            card.task_type = DOCUMENTATION
+        if _is_design(card) or _is_documentation(card):
+            card.task_type = DESIGN if _is_design(card) else DOCUMENTATION
+            card.description = (card.description or "") + _other_evidence_sentence()
+            _mark(card)
             continue
         if is_integration_task(card):
             card.task_type = INTEGRATION

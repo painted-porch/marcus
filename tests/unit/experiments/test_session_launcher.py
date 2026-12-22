@@ -1061,3 +1061,206 @@ class TestLauncherWiresCost:
         assert kwargs.get("result_file") is None
         script = (launcher.config.prompts_dir / "agent_unicorn_1.sh").read_text()
         assert "session_cost" not in script
+
+
+class TestCreateProjectOptionsWithVerification:
+    """The kernel's verification_cards option, from the run's verification block."""
+
+    def test_the_option_is_sent_when_given(self, tmp_path: Path) -> None:
+        """The launcher passes the option it built through unchanged."""
+        option = {"commands": ["pytest -q"], "builder_roles": ["full-stack"]}
+
+        options = build_create_project_options(
+            {}, tmp_path, tmp_path / "i.json", verification_cards=option
+        )
+
+        assert options["verification_cards"] == option
+
+    def test_the_option_twice_is_refused(self, tmp_path: Path) -> None:
+        """project_options naming it too would leave two sources of the commands."""
+        with pytest.raises(ValueError, match="verification_cards"):
+            build_create_project_options(
+                {"verification_cards": {"commands": ["x"]}},
+                tmp_path,
+                tmp_path / "i.json",
+                verification_cards={"commands": ["pytest -q"]},
+            )
+
+    def test_a_seeded_board_with_verification_is_refused(self, tmp_path: Path) -> None:
+        """A seeded board declares its own cards; the kernel refuses the option with it."""
+        with pytest.raises(ValueError, match="--seed"):
+            build_create_project_options(
+                {"tasks": [{"name": "a"}]},
+                tmp_path,
+                tmp_path / "i.json",
+                verification_cards={"commands": ["pytest -q"]},
+            )
+
+
+VERIFICATION = {"commands": ["pytest -q"], "python": "/venvs/sw/bin/python"}
+
+
+class TestLauncherStartsTheVerifier:
+    """With a verification block: the option on, and one verifier beside the sessions (#967)."""
+
+    def _run(
+        self,
+        tmp_path: Path,
+        verification: Any = VERIFICATION,
+        live: Any = None,
+        import_rc: int = 0,
+    ) -> tuple[SessionLauncher, Mock, Mock, bool]:
+        config = _config(tmp_path)
+        config.verification = verification
+        host = _host(tmp_path)
+        host.count_live_panes = Mock(side_effect=live) if live else Mock(return_value=0)
+        mcp = _mcp({"success": True, "project_id": "p1", "tasks_created": 3})
+        launcher = SessionLauncher(
+            config,
+            TEMPLATE.parent,
+            sessions=2,
+            host=host,
+            mcp_factory=lambda timeout: mcp,
+            sleep=lambda s: None,
+        )
+
+        def _run_cmd(argv: Any, **kwargs: Any) -> Mock:
+            if argv and argv[0] == "/venvs/sw/bin/python":
+                return Mock(returncode=import_rc, stdout="", stderr="no module")
+            return Mock(returncode=0, stdout="")
+
+        with (
+            patch("runners.session_launcher.shutil.which", return_value="/x"),
+            patch("runners.session_launcher.check_mcp_health", return_value=True),
+            patch("runners.session_launcher.subprocess.run", side_effect=_run_cmd),
+        ):
+            ok = launcher.run()
+        return launcher, host, mcp, ok
+
+    def test_create_project_turns_the_option_on_with_the_sessions_roles(
+        self, tmp_path: Path
+    ) -> None:
+        """Commands from the config; builder cards offered to the sessions' role."""
+        _, _, mcp, _ = self._run(tmp_path)
+
+        create = next(
+            c for c in mcp.call_tool.call_args_list if c.args[0] == "create_project"
+        )
+        assert create.args[1]["options"]["verification_cards"] == {
+            "commands": ["pytest -q"],
+            "builder_roles": ["full-stack"],
+        }
+
+    def test_one_verifier_window_runs_against_the_new_project(
+        self, tmp_path: Path
+    ) -> None:
+        """The verifier's script names the project create_project returned."""
+        launcher, host, _, _ = self._run(tmp_path)
+
+        titles = [c.args[1] for c in host.start_window.call_args_list]
+        script = (launcher.config.prompts_dir / "verifier.sh").read_text()
+        assert (
+            titles.count("Verifier"),
+            len(titles),
+            "--project-id p1" in script,
+            "/venvs/sw/bin/python -m marcus_software.verifier" in script,
+        ) == (1, 3, True, True)
+
+    def test_the_launcher_waits_for_the_verifier_too(self, tmp_path: Path) -> None:
+        """The verifier's pane is among the panes waited on."""
+        _, host, _, _ = self._run(tmp_path)
+
+        waited = host.count_live_panes.call_args_list[0].args[0]
+        assert len(waited) == 3
+
+    def test_a_verifier_that_stops_early_is_reported_once(self, tmp_path: Path) -> None:
+        """Builders still working while the verifier is gone: say so, once."""
+        # Per poll: every pane, then the verifier's alone.
+        launcher, _, _, _ = self._run(tmp_path, live=[3, 1, 2, 0, 2, 0, 0])
+
+        log = launcher.runner_log.read_text()
+        assert log.count("[Verifier] the verifier has stopped") == 1
+
+    def test_no_marcus_software_stops_the_run_before_anything_is_made(
+        self, tmp_path: Path
+    ) -> None:
+        """An interpreter without marcus-software fails preflight; no project is made."""
+        _, host, mcp, ok = self._run(tmp_path, import_rc=1)
+
+        assert (ok, mcp.call_tool.call_count, host.create_tmux_session.call_count) == (
+            False,
+            0,
+            0,
+        )
+
+    def test_without_the_block_no_verifier_starts(self, tmp_path: Path) -> None:
+        """A run with no verification block is unchanged."""
+        _, host, mcp, _ = self._run(tmp_path, verification=None)
+
+        create = next(
+            c for c in mcp.call_tool.call_args_list if c.args[0] == "create_project"
+        )
+        assert (
+            "verification_cards" in create.args[1]["options"],
+            host.start_window.call_count,
+        ) == (False, 2)
+
+
+class TestVerificationRefusedBeforeAnythingIsMade:
+    """A verification block this run cannot use stops it before git, the board or tmux."""
+
+    def _launcher(
+        self, tmp_path: Path, **config_changes: Any
+    ) -> tuple[Any, Mock, Mock]:
+        config = _config(tmp_path)
+        config.verification = VERIFICATION
+        for key, value in config_changes.items():
+            setattr(config, key, value)
+        host = _host(tmp_path)
+        mcp = _mcp({"success": True, "project_id": "p1"})
+        launcher = SessionLauncher(
+            config,
+            TEMPLATE.parent,
+            sessions=2,
+            host=host,
+            mcp_factory=lambda timeout: mcp,
+            sleep=lambda s: None,
+        )
+        return launcher, host, mcp
+
+    def _run(self, launcher: SessionLauncher) -> bool:
+        with (
+            patch("runners.session_launcher.shutil.which", return_value="/x"),
+            patch("runners.session_launcher.check_mcp_health", return_value=True),
+            patch(
+                "runners.session_launcher.subprocess.run",
+                return_value=Mock(returncode=0, stdout=""),
+            ),
+        ):
+            return launcher.run()
+
+    def test_a_builder_with_the_verifier_role_stops_the_run(
+        self, tmp_path: Path
+    ) -> None:
+        """No project is created and no window starts."""
+        agents = _agents(2)
+        agents[1]["role"] = "verifier"
+        launcher, host, mcp = self._launcher(tmp_path, agents=agents)
+
+        assert (
+            self._run(launcher),
+            mcp.call_tool.call_count,
+            host.start_window.call_count,
+        ) == (
+            False,
+            0,
+            0,
+        )
+
+    def test_a_seeded_board_with_the_block_stops_the_run(self, tmp_path: Path) -> None:
+        """The kernel would refuse the option on a seeded board; the launcher says so first."""
+        launcher, host, mcp = self._launcher(
+            tmp_path, project_options={"provider": "sqlite", "tasks": [{"name": "a"}]}
+        )
+
+        assert (self._run(launcher), mcp.call_tool.call_count) == (False, 0)

@@ -44,6 +44,13 @@ from typing import Any, Callable, Dict, List, Optional
 
 from runners.harness import HARNESSES
 from runners.marcus_client import MarcusMCPClient
+from runners.verification import (
+    VERIFIER_LOG_NAME,
+    VERIFIER_MODULE,
+    build_verifier_script,
+    builder_roles,
+    verification_cards_option,
+)
 from runners.worker_host import WorkerHost, check_mcp_health
 
 SESSION_DONE_MARKER = ".marcus_session_done"
@@ -129,7 +136,10 @@ def plan_sessions(
 
 
 def build_create_project_options(
-    project_options: Dict[str, Any], implementation_dir: Path, project_info_file: Path
+    project_options: Dict[str, Any],
+    implementation_dir: Path,
+    project_info_file: Path,
+    verification_cards: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Return the ``create_project`` options for a session run.
 
@@ -147,13 +157,36 @@ def build_create_project_options(
         The experiment's implementation directory.
     project_info_file : Path
         Where ``project_info.json`` must land.
+    verification_cards : Optional[Dict[str, Any]]
+        The kernel's ``verification_cards`` option, built from the run's
+        ``verification`` block (#967); None leaves verification off.
 
     Returns
     -------
     Dict[str, Any]
         The options dict to send.
+
+    Raises
+    ------
+    ValueError
+        When ``project_options`` names ``verification_cards`` as well, which
+        would leave two sources of the check commands.
     """
     options = dict(project_options or {})
+    if verification_cards is not None:
+        if "verification_cards" in options:
+            raise ValueError(
+                "config.yaml sets verification_cards under project_options and a "
+                "verification block; keep only the verification block"
+            )
+        if "tasks" in options:
+            # The kernel refuses the option on a seeded board, which declares
+            # its own cards and types (verification_cards_invalid, #966).
+            raise ValueError(
+                "a seeded board (--seed) cannot also use the verification block; "
+                "seed the check cards yourself or drop one of the two"
+            )
+        options["verification_cards"] = dict(verification_cards)
     options.setdefault("provider", "sqlite")
     options.setdefault("path", RUN_PATH_LABEL)
     options["project_root"] = str(implementation_dir)
@@ -614,6 +647,13 @@ class SessionLauncher:
     contract_path : Optional[Path]
         The worker contract written into the instruction files; defaults to
         ``prompts/Agent_prompt.md`` in the Marcus checkout.
+
+    Notes
+    -----
+    When ``config.verification`` holds a parsed ``verification`` block
+    (:func:`runners.verification.parse_verification`), the run turns the
+    kernel's ``verification_cards`` option on and starts one verifier from
+    marcus-software beside the sessions (#967).
     """
 
     def __init__(
@@ -648,6 +688,10 @@ class SessionLauncher:
             lambda timeout: MarcusMCPClient(self.host.marcus_mcp_url, timeout=timeout)
         )
         self.project_info: Dict[str, Any] = {}
+        self.verification: Optional[Dict[str, Any]] = getattr(
+            config, "verification", None
+        )
+        self.planned: List[Dict[str, Any]] = []
         self.runner_log = Path(self.config.experiment_dir) / "logs" / RUNNER_LOG_NAME
 
     def say(self, message: str) -> None:
@@ -683,6 +727,29 @@ class SessionLauncher:
         if not check_mcp_health(self.host.marcus_mcp_url):
             print(f"Error: Marcus MCP is not reachable at {self.host.marcus_mcp_url}")
             return False
+        if self.verification is not None:
+            python = self.verification["python"]
+            try:
+                found = subprocess.run(
+                    [python, "-c", f"import {VERIFIER_MODULE}"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=60,
+                )
+                ok = found.returncode == 0
+                lines = [] if ok else str(found.stderr or "").strip().splitlines()
+                why = lines[-1] if lines else f"exit {found.returncode}"
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                ok, why = False, str(exc)
+            if not ok:
+                print(
+                    f"Error: the verification block needs marcus-software, and "
+                    f"{python} cannot import {VERIFIER_MODULE} ({why}). Set "
+                    "verification.python in config.yaml to an interpreter that "
+                    "has it installed."
+                )
+                return False
         return True
 
     def init_git(self) -> None:
@@ -817,6 +884,34 @@ class SessionLauncher:
 
     # -------------------------------------------------------------- project
 
+    def create_project_options(self) -> Dict[str, Any]:
+        """Return the ``create_project`` options, with verification when configured.
+
+        Returns
+        -------
+        Dict[str, Any]
+            The options :func:`build_create_project_options` builds, with the
+            kernel's ``verification_cards`` option when the config has a
+            ``verification`` block; builder cards are offered to the planned
+            sessions' roles.
+
+        Raises
+        ------
+        ValueError
+            When the verification block cannot be used with this run.
+        """
+        option = (
+            verification_cards_option(self.verification, builder_roles(self.planned))
+            if self.verification is not None
+            else None
+        )
+        return build_create_project_options(
+            self.config.project_options,
+            self.config.implementation_dir,
+            self.config.project_info_file,
+            verification_cards=option,
+        )
+
     def create_project(self) -> bool:
         """Create the project over MCP and make sure ``project_info.json`` exists.
 
@@ -836,11 +931,7 @@ class SessionLauncher:
             print("Error: could not open an MCP session with Marcus")
             return False
         description = Path(self.config.project_spec_file).read_text()
-        options = build_create_project_options(
-            self.config.project_options,
-            self.config.implementation_dir,
-            self.config.project_info_file,
-        )
+        options = self.create_project_options()
         print(
             f"[Project] create_project '{self.config.project_name}' "
             "(this takes a minute)..."
@@ -930,6 +1021,33 @@ class SessionLauncher:
         self.say(f"Session {agent['id']} started in pane {pane_id}")
         return pane_id
 
+    def launch_verifier(self) -> str:
+        """Start the verifier in its own window, against the new project.
+
+        Returns
+        -------
+        str
+            The tmux pane id running the verifier.
+        """
+        if self.verification is None:
+            raise RuntimeError("launch_verifier needs a verification block")
+        script = build_verifier_script(
+            python=self.verification["python"],
+            marcus_mcp_url=self.host.marcus_mcp_url,
+            project_id=str(self.project_info.get("project_id", "")),
+            repo=Path(self.config.implementation_dir),
+            log_file=Path(self.config.experiment_dir) / "logs" / VERIFIER_LOG_NAME,
+        )
+        script_file = Path(self.config.prompts_dir) / "verifier.sh"
+        script_file.write_text(script)
+        script_file.chmod(0o755)
+        pane_id = self.host.start_window(script_file, "Verifier")
+        self.say(
+            f"Verifier started in pane {pane_id}; its log is "
+            f"logs/{VERIFIER_LOG_NAME}"
+        )
+        return pane_id
+
     def board_summary(self) -> Dict[str, Any]:
         """Return the board's status counts from ``get_project_status``, best effort."""
         try:
@@ -967,13 +1085,36 @@ class SessionLauncher:
         ):
             self.say(line)
 
-    def wait_for_sessions(self, pane_ids: List[str]) -> None:
-        """Block until every session pane has exited, reporting now and then."""
+    def wait_for_sessions(
+        self, pane_ids: List[str], verifier_pane: Optional[str] = None
+    ) -> None:
+        """Block until every pane has exited, reporting now and then.
+
+        Parameters
+        ----------
+        pane_ids : List[str]
+            The sessions' panes.
+        verifier_pane : Optional[str]
+            The verifier's pane, when the run has one. It is waited on like a
+            session, and is never restarted; if it exits while sessions are
+            still working, the launcher says so once, because every check it
+            has not closed holds the cards after it.
+        """
+        panes = pane_ids + ([verifier_pane] if verifier_pane else [])
+        warned = False
         while True:
-            alive = self.host.count_live_panes(pane_ids)
+            alive = self.host.count_live_panes(panes)
             if alive == 0:
                 return
-            self.say(f"[Sessions] {alive} of {len(pane_ids)} still working")
+            if verifier_pane and not warned:
+                if self.host.count_live_panes([verifier_pane]) == 0:
+                    warned = True
+                    self.say(
+                        "[Verifier] the verifier has stopped while sessions are "
+                        f"still working; see logs/{VERIFIER_LOG_NAME}. Check cards "
+                        "it has not closed will hold the cards after them."
+                    )
+            self.say(f"[Sessions] {alive} of {len(panes)} still working")
             self.sleep(self.poll_seconds)
 
     def teardown(self) -> None:
@@ -1005,6 +1146,15 @@ class SessionLauncher:
         print(f"Sessions: {self.sessions}  Harness: {self.host.harness}")
         if not self.preflight():
             return False
+        self.planned = plan_sessions(self.config.agents, self.sessions)
+        try:
+            # The options are checked before anything is made: a builder
+            # holding the verifier's role, or a seeded board with the
+            # verification block, stops the run here (#967).
+            self.create_project_options()
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            return False
         self.init_git()
         self.write_instruction_files()
         if Path(self.config.project_info_file).exists():
@@ -1016,10 +1166,10 @@ class SessionLauncher:
         self.host.create_tmux_session()
         if self.host.harness_impl.needs_pretrust_directory:
             self.host.pretrust_directory(Path(self.config.implementation_dir))
-        pane_ids = [
-            self.launch_session(agent)
-            for agent in plan_sessions(self.config.agents, self.sessions)
-        ]
+        verifier_pane = (
+            self.launch_verifier() if self.verification is not None else None
+        )
+        pane_ids = [self.launch_session(agent) for agent in self.planned]
         self.say(
             f"[Sessions] {len(pane_ids)} started; attach with: "
             f"tmux attach -t {self.host.tmux_session}"
@@ -1027,7 +1177,7 @@ class SessionLauncher:
         self.say(f"[Sessions] follow this log with: tail -f {self.runner_log}")
         if not self.wait:
             return True
-        self.wait_for_sessions(pane_ids)
+        self.wait_for_sessions(pane_ids, verifier_pane)
         self.final_report()
         self.say("[Sessions] all sessions have gone home")
         self.teardown()
