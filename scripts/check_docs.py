@@ -72,6 +72,8 @@ def main() -> int:
             "-b",
             "html",
             "-q",
+            # A cached page prints no warning, so a second run would pass.
+            "--fresh-env",
             str(SOURCE),
             str(args.out),
         ],

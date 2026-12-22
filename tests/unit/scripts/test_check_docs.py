@@ -1,8 +1,11 @@
 """Unit tests for scripts/check_docs.py, the strict-page documentation check."""
 
+from pathlib import Path
+from unittest.mock import Mock
+
 import pytest
 
-from scripts.check_docs import SOURCE, strict_warnings
+from scripts.check_docs import SOURCE, main, strict_warnings
 
 pytestmark = pytest.mark.unit
 
@@ -34,3 +37,16 @@ def test_strict_warnings_warning_in_included_contract_is_returned() -> None:
 def test_strict_warnings_line_without_warning_is_ignored() -> None:
     """Ordinary build output is not a finding."""
     assert strict_warnings(f"{SOURCE}/index.rst: reading") == []
+
+
+def test_main_rerun_same_folder_reads_every_page_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A cached build prints no warning for an unchanged page, hiding it."""
+    run = Mock(return_value=Mock(returncode=0, stderr=""))
+    monkeypatch.setattr("scripts.check_docs.subprocess.run", run)
+    monkeypatch.setattr("sys.argv", ["check_docs.py", "--out", str(tmp_path)])
+
+    assert main() == 0
+
+    assert "--fresh-env" in run.call_args.args[0]
