@@ -1302,12 +1302,19 @@ async def _apply_self_check_gate(
     if verified_task_type(task.task_type, state, project_id) is None:
         return None
     # Who did the work is the board's to say: the server's own copy can be
-    # from before that work was finished.
+    # from before that work was finished. The card is read for the check's
+    # own project, not through ``_board_card``, which hides every project but
+    # the one the board is bound to. A read that fails is raised, as it is
+    # for the card being closed: not knowing the author permits nothing.
+    kanban_client = getattr(state, "kanban_client", None)
     known = {t.id: t for t in getattr(state, "project_tasks", None) or []}
     checked: List[Task] = []
     for upstream_id in task.dependencies or []:
-        card = await _board_card(state, upstream_id, tolerate_failure=True)
-        card = card if card is not None else known.get(upstream_id)
+        card: Optional[Task] = None
+        if kanban_client is not None:
+            card = await kanban_client.get_task_by_id(upstream_id)
+        if card is None or getattr(card, "project_id", None) != project_id:
+            card = known.get(upstream_id)
         if card is not None:
             checked.append(card)
     caller = getattr(state, "agent_status", {}).get(agent_id)

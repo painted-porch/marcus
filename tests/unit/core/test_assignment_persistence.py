@@ -540,3 +540,50 @@ class TestRememberedClaims:
         store = AssignmentPersistence(storage_dir=tmp_path)
 
         assert not await store.has_claimed("card-1", "worker")
+
+    @pytest.mark.asyncio
+    async def test_a_void_recorded_before_this_store_still_counts(
+        self, tmp_path: Path
+    ) -> None:
+        """Codex P2 on #1157: ``voided_claims.json`` is where #963 kept voids.
+
+        The assignment row is one that outlived the redo; without the old
+        file it would read as a claim that still counts.
+        """
+        (tmp_path / "voided_claims.json").write_text(
+            json.dumps(
+                {"check-1": {"voided_at": "2026-12-21", "claimed_since": ["fresh"]}}
+            )
+        )
+        (tmp_path / "assignments.json").write_text(
+            json.dumps({"checker": {"task_id": "check-1", "task_data": {}}})
+        )
+
+        store = AssignmentPersistence(storage_dir=tmp_path)
+
+        assert (
+            await store.has_claimed("check-1", "checker"),
+            await store.has_claimed("check-1", "fresh"),
+            await store.completion_refused_after_void("check-1", "checker"),
+        ) == (False, True, True)
+
+    @pytest.mark.asyncio
+    async def test_a_failed_write_leaves_the_earlier_record(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The file is replaced whole or not at all, with nothing left behind."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        await store.record_claim("card-1", "worker")
+        before = (tmp_path / "task_claims.json").read_text()
+
+        def _fail(self: Path, target: Path) -> Path:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(Path, "replace", _fail)
+        with pytest.raises(OSError):
+            await store.record_claim("card-2", "worker")
+
+        assert (
+            (tmp_path / "task_claims.json").read_text(),
+            list(tmp_path.glob("*.tmp")),
+        ) == (before, [])

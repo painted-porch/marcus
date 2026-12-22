@@ -83,7 +83,7 @@ def _state(cards: List[Task], vendors: Dict[str, str], cached: List[Task]) -> Mo
     """
     state = Mock()
     state.initialize_kanban = AsyncMock()
-    state.kanban_client = Mock(project_id=PROJECT_ID)
+    state.kanban_client = Mock(project_id=PROJECT_ID, registry_project_id=None)
     state.kanban_client.get_all_tasks = AsyncMock(return_value=cards)
     cards_by_id(state.kanban_client)
     state.kanban_client.update_task = AsyncMock()
@@ -167,6 +167,29 @@ class TestSelfCheckGate:
         reply = await task_module._apply_self_check_gate(cards[1], "author", state)
 
         assert reply is not None
+
+    @pytest.mark.asyncio
+    async def test_the_author_is_found_while_another_project_is_bound(
+        self, cards: List[Task]
+    ) -> None:
+        """Codex P2 on #1157: the check's own project decides, not the bound one."""
+        state = _state(cards, {"author": ""}, cached=[])
+        state.kanban_client.project_id = "another-project"
+
+        reply = await task_module._apply_self_check_gate(cards[1], "author", state)
+
+        assert reply is not None
+
+    @pytest.mark.asyncio
+    async def test_a_board_that_cannot_be_read_is_not_taken_as_permission(
+        self, cards: List[Task]
+    ) -> None:
+        """Not knowing who did the work is no reason to accept the check."""
+        state = _state(cards, {"author": ""}, cached=[])
+        state.kanban_client.get_task_by_id = AsyncMock(side_effect=OSError("down"))
+
+        with pytest.raises(OSError):
+            await task_module._apply_self_check_gate(cards[1], "author", state)
 
     @pytest.mark.asyncio
     async def test_a_card_that_checks_nothing_is_not_gated(

@@ -456,6 +456,21 @@ class AssignmentPersistence:
                 "An agent whose lease lapsed cannot complete its card until it "
                 "claims the card again (#1156)."
             )
+        # Issue #963 first kept voids in ``voided_claims.json``, with the same
+        # two facts under other names. Read before the assignment rows, so a
+        # row that outlived a void is not taken for a claim (Codex P2 on
+        # PR #1157).
+        try:
+            voided = self._read_json_object(self.storage_dir / "voided_claims.json")
+        except (json.JSONDecodeError, OSError) as e:
+            voided = {}
+            logger.error(f"Failed to read the older voided_claims.json: {e}.")
+        for task_id, entry in voided.items():
+            if isinstance(entry, dict):
+                self._task_claims_cache[str(task_id)] = {
+                    "claimed_by": [str(w) for w in (entry.get("claimed_since") or [])],
+                    "voided_at": str(entry.get("voided_at") or "before #1156"),
+                }
         for task_id, entry in loaded.items():
             if isinstance(entry, dict):
                 self._task_claims_cache[str(task_id)] = {
@@ -486,14 +501,31 @@ class AssignmentPersistence:
         return loaded if isinstance(loaded, dict) else {}
 
     async def _write_task_claims(self) -> None:
-        """Persist the claims. Caller holds the lock.
+        """Persist the claims. Caller holds the lock."""
+        await self._replace_file(self.task_claims_file, self._task_claims_cache)
 
-        Temp file and atomic rename, like the other task-keyed stores.
+    @staticmethod
+    async def _replace_file(path: Path, data: Dict[str, Any]) -> None:
+        """Write ``data`` to ``path`` as JSON, whole or not at all.
+
+        A temp file is written and renamed over ``path``, so an interrupted
+        write leaves the old file. Both steps are one job on a worker
+        thread: giving a card out writes several of these files, and opening,
+        writing and closing each as separate jobs tripled the trips a claim
+        makes off the event loop (#1030 counts them).
         """
-        tmp_path = self.task_claims_file.with_suffix(".json.tmp")
-        async with aiofiles.open(tmp_path, "w") as f:
-            await f.write(json.dumps(self._task_claims_cache, indent=2))
-        tmp_path.replace(self.task_claims_file)
+        content = json.dumps(data, indent=2)
+        temp_file = path.with_suffix(path.suffix + ".tmp")
+
+        def _write() -> None:
+            try:
+                temp_file.write_text(content)
+                temp_file.replace(path)
+            except Exception:
+                temp_file.unlink(missing_ok=True)
+                raise
+
+        await asyncio.to_thread(_write)
 
     async def record_task_baseline(
         self, task_id: str, worker_id: str, baseline_commit: str
@@ -994,19 +1026,10 @@ class AssignmentPersistence:
 
     async def _write_assignments(self) -> None:
         """Write assignments to disk atomically."""
-        temp_file = self.assignments_file.with_suffix(".tmp")
-
         try:
-            async with aiofiles.open(temp_file, "w") as f:
-                await f.write(json.dumps(self._assignments_cache, indent=2))
-
-            # Atomic rename
-            temp_file.replace(self.assignments_file)
-
+            await self._replace_file(self.assignments_file, self._assignments_cache)
         except Exception as e:
             logger.error(f"Error writing assignments: {e}")
-            if temp_file.exists():
-                temp_file.unlink()
             raise
 
     async def is_task_assigned(self, task_id: str) -> bool:

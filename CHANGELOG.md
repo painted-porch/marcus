@@ -85,6 +85,8 @@ It implements **kernel contract 2.12.1** (`docs/architecture/kernel-contract.md`
   The self-check rule is applied again when a card is finished, by the same function that applies it to the offer.
   A card finished late now names the agent that finished it.
   Before, it named nobody, so Marcus forgot whose work it was and could offer the author its own check.
+  Voids recorded by an earlier development version in `voided_claims.json` are read and kept.
+  Giving a card out and finishing one each make fewer trips off the event loop than before, because each assignment file is now written in one job instead of three.
   A search of 2,791 past boards found no run in which an agent had checked its own work against the rule.
 
 ## [0.4.3] - 2026-12-20
