@@ -69,6 +69,7 @@ from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
 from src.marcus_mcp.coordinator.drain import compute_board_drain
+from src.marcus_mcp.coordinator.eligibility import self_check_refusal
 from src.marcus_mcp.coordinator.task_type_registration import (
     injected_checks_for_task_type,
     project_has_commit_based_recovery,
@@ -1268,6 +1269,68 @@ def _apply_approval_gate(
         "message": (
             f"Completion rejected: approve task {task.id} requires a human "
             f"principal; caller {agent_id} is {principal!r}."
+        ),
+    }
+
+
+async def _apply_self_check_gate(
+    task: Task, agent_id: str, state: Any
+) -> Optional[Dict[str, Any]]:
+    """Refuse a verify-card completion from the agent whose work it checks.
+
+    ADR-0013 K12 is applied when a card is offered, which an agent that
+    names the card's id does not go through (issue #1156). This is the
+    same test at the close, as :func:`_apply_approval_gate` is for the
+    human-only rule.
+
+    Parameters
+    ----------
+    task : Task
+        The card being completed.
+    agent_id : str
+        The caller reporting completion.
+    state : Any
+        Marcus server state.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        None when the completion may proceed; otherwise the rejection
+        dict to return to the caller.
+    """
+    project_id = getattr(task, "project_id", None)
+    if verified_task_type(task.task_type, state, project_id) is None:
+        return None
+    # Who did the work is the board's to say: the server's own copy can be
+    # from before that work was finished.
+    known = {t.id: t for t in getattr(state, "project_tasks", None) or []}
+    checked: List[Task] = []
+    for upstream_id in task.dependencies or []:
+        card = await _board_card(state, upstream_id, tolerate_failure=True)
+        card = card if card is not None else known.get(upstream_id)
+        if card is not None:
+            checked.append(card)
+    caller = getattr(state, "agent_status", {}).get(agent_id)
+    vendor = caller.vendor if isinstance(caller, WorkerStatus) else ""
+    reason = self_check_refusal(agent_id, vendor, task, state, cards=checked)
+    if reason is None:
+        return None
+    logger.warning(
+        "[K12] Self-check gate: refused completion of %s by %s (%s).",
+        task.id,
+        agent_id,
+        reason,
+    )
+    return {
+        "success": False,
+        "status": "self_check_refused",
+        "error": "self_check",
+        "agent_id": agent_id,
+        "task_id": task.id,
+        "message": (
+            f"Completion rejected: {task.id} checks work that must be checked "
+            f"by someone else ({reason}). The card stays on the board for "
+            "another agent; request your next task."
         ),
     }
 
@@ -4607,22 +4670,6 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                     await state.assignment_persistence.record_task_baseline(
                         optimal_task.id, agent_id, assignment.baseline_commit
                     )
-                # Issue #963: a claim made after a redo voided the card's
-                # earlier claims is a fresh one, and may close the card.
-                _note_claim = getattr(
-                    state.assignment_persistence, "note_claim_since_void", None
-                )
-                if _note_claim is not None:
-                    try:
-                        await _note_claim(optimal_task.id, agent_id)
-                    except Exception as _clear_err:  # noqa: BLE001 - logged
-                        logger.warning(
-                            "Could not note a fresh claim on %s for %s: %s",
-                            optimal_task.id,
-                            agent_id,
-                            _clear_err,
-                        )
-
                 # ADR-0012 D11 fencing token. 0 means "no epoch" and never
                 # compares equal to a real claim, so a deployment without a
                 # lease manager simply never fences.
@@ -7777,6 +7824,54 @@ def _live_lease_held_by_other(state: Any, task_id: str, agent_id: str) -> bool:
     return bool(getattr(lease, "agent_id", None) != agent_id)
 
 
+async def _was_given_card(state: Any, task_id: str, agent_id: str) -> bool:
+    """Say whether ``agent_id`` was ever given ``task_id`` (issue #1156).
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task_id : str
+        The card.
+    agent_id : str
+        The agent reporting it complete, which does not hold it now.
+
+    Returns
+    -------
+    bool
+        True only when the claim record says so. A record that cannot be
+        read gives False: the agent can take the card again, while a wrongly
+        accepted completion opens the cards that wait on it.
+    """
+    try:
+        return (
+            await state.assignment_persistence.has_claimed(task_id, agent_id)
+        ) is True
+    except Exception as e:  # noqa: BLE001 - logged, and refused
+        logger.error("Claim lookup for %s/%s failed: %s", task_id, agent_id, e)
+        return False
+
+
+def _never_claimed_reply(agent_id: str, task_id: str) -> Dict[str, Any]:
+    """Refuse a completion from an agent that was never given the card."""
+    logger.warning(
+        "Refusing completion of %s from %s: it was never given this card (#1156).",
+        task_id,
+        agent_id,
+    )
+    return {
+        "success": False,
+        "status": "never_claimed",
+        "error": "card_never_claimed",
+        "agent_id": agent_id,
+        "task_id": task_id,
+        "message": (
+            f"Cannot complete task {task_id}: you were not given this card. "
+            "Take cards with request_next_task, and report only on those."
+        ),
+    }
+
+
 async def _voided_claim_refusal(
     state: Any, task_id: str, agent_id: str
 ) -> Optional[Dict[str, Any]]:
@@ -8369,6 +8464,14 @@ async def _record_progress(
                             f"Falling through to default rejection."
                         )
 
+                    # Issue #1156: this rule saves the work of an agent that
+                    # held the card. Nothing above asked whether it ever did,
+                    # so any free agent could finish any unheld card by id.
+                    if uncontested and not await _was_given_card(
+                        state, task_id, agent_id
+                    ):
+                        return _never_claimed_reply(agent_id, task_id)
+
                     if uncontested:
                         lease_holder_matches = True
                         logger.info(
@@ -8580,6 +8683,15 @@ async def _record_progress(
             # fields and the #677 ceiling terminalizes a stuck agent.
             # Runs BEFORE the LLM validation and smoke gates: those are
             # the implement type's machinery and never see typed tasks.
+            # SELF-CHECK GATE (issue #1156). Before the evidence gate, so a
+            # refused author cannot spend the card's evidence rejections.
+            if task is not None:
+                self_check_response = await _apply_self_check_gate(
+                    task, agent_id, state
+                )
+                if self_check_response is not None:
+                    return self_check_response
+
             if task is not None:
                 typed_gate_response = await _apply_typed_evidence_gate(
                     task, agent_id, evidence, state
@@ -8849,6 +8961,11 @@ async def _record_progress(
         if status == "completed":
             update_data["status"] = TaskStatus.DONE
             update_data["completed_at"] = datetime.now(timezone.utc).isoformat()
+            # A lapsed lease clears the assignee, so a late completion closed
+            # a card that named nobody. The self-check rule finds the author
+            # of a piece of work here, so the closer is put back (#1156).
+            if getattr(task, "assigned_to", None) != agent_id:
+                update_data["assigned_to"] = agent_id
             # The repair budget is the loop guard for give-ups, so recovery
             # must not reset it — but a genuine completion ends the cycle:
             # if this task is ever reopened (e.g. request_task_redo), it

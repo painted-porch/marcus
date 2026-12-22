@@ -270,6 +270,43 @@ class TestFencing:
         assert record.facts["fence_current"]["success"] is True
 
 
+class TestWhoMayFinish:
+    """Section 6, 2.12.1: only an agent that was given a card may finish it."""
+
+    def test_an_agent_never_given_the_card_is_refused(self, record: Record) -> None:
+        """Naming an unheld card by its id does not finish it."""
+        assert record.facts["finish_never_given"]["status"] == "never_claimed"
+
+    def test_an_author_cannot_finish_the_check_of_its_own_work(
+        self, record: Record
+    ) -> None:
+        """The offer refused it the check; the close refuses it too."""
+        assert record.facts["finish_own_check"]["success"] is False
+
+    def test_an_agent_whose_claim_ended_may_still_finish(self, record: Record) -> None:
+        """Work and check are both accepted late from the agents given them."""
+        assert (
+            record.facts["finish_late_work"]["success"],
+            record.facts["finish_late_check"]["success"],
+        ) == (True, True)
+
+    def test_an_author_that_finished_late_is_not_offered_the_check(
+        self, record: Record
+    ) -> None:
+        """The board still knows whose work it was; the checker is offered it."""
+        assert (
+            _no_task(record.facts["finish_late_author_pulls"]),
+            record.facts["finish_checker_pulls"]["task"]["id"],
+        ) == (True, "fin-verify")
+
+    def test_the_board_names_who_closed_each_card(self, record: Record) -> None:
+        """A late completion puts the closer's name back on the card."""
+        assert record.facts["finish_closers"] == {
+            "fin-find": ("done", "fin-author"),
+            "fin-verify": ("done", "fin-checker"),
+        }
+
+
 class TestRedoBudget:
     """Section 3: a card can be sent back at most three times."""
 

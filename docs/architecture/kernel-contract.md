@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.12.0**
+**Contract version: 2.12.1**
 
 ## What this is, briefly
 
@@ -36,6 +36,7 @@ Version 2.9.0 (issue #963) makes sending work back also reset the cards that che
 Version 2.10.0 (issue #966) adds the `create_project` option `verification_cards`, off by default, with which the software-building decomposer declares its four card types and writes a verify card after every builder's card (section 3).
 Version 2.11.0 (issue #967) makes that option also declare its `design` and `documentation` cards, with the evidence their close carries and, when it names `builder_roles`, for those roles alone, so a verifier is never offered a builder's card (section 3).
 Version 2.12.0 (issue #1150) lets that option apply to a seeded board too, where before it was refused there (section 3).
+Version 2.12.1 (issue #1156) makes the kernel keep two rules when a card is finished as well as when it is offered: only an agent that was given a card may finish it, and nobody finishes the check of its own work (section 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -96,6 +97,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.12.1 | #1156 | PATCH. The kernel now keeps two rules of section 6 when a card is reported complete. A completion from an agent that does not hold the card is accepted only when that agent was given the card earlier; before, any agent with no card of its own could finish any card nobody held, by its id, even before the cards it depends on were done. Such a report is refused with `status: "never_claimed"`. A card whose type verifies another type is also refused to the author of the work it checks, and to an agent of the author's vendor, with `status: "self_check_refused"`: the rule was applied only to the offer. A card finished after its claim ended now names the agent that finished it; before, it named nobody, so the kernel could not tell whose work it was and offered its author the check. An agent whose claim lapsed may still finish its card, after a kernel restart too. No tool, argument or reply field changes. |
 | 2.12.0 | #1150 | MINOR. `create_project` no longer refuses `options.verification_cards` with `options.tasks`: a seeded board gets the same check cards, edges and declaration as a board the decomposer writes. A seeded card whose spec names its `task_type` keeps it; an `implement` or `integration` card gets its check and a `design` or `documentation` card its evidence, and a card of any other type is left alone; a card that names no type is typed from its labels and name, as the decomposer's cards are. So verification can be run end to end on a seeded board with no model call. A malformed option is still refused. |
 | 2.11.0 | #967 | MINOR. With `options.verification_cards` on, the decomposer also declares the types `design` and `documentation`, which it already gave its design and documentation cards: each must close with evidence carrying `files_changed`, `branch` and `commit`, which the card's description now names, each is never split into subtasks, and with `builder_roles` named each is offered to those roles alone. A verifier takes any card it is offered and no contract tool lets it hand one back, so in a zero-spend live check of the software launcher the verifier took a documentation card, left it, and stopped, and the cards after it waited for the claim to lapse; declaring only the roles was not enough, because a declared type must close with evidence (section 5). This is stricter for those two cards, but the option was in no release before this version, so no released caller changes. With the option off, nothing changes. |
 | 2.10.0 | #966 | MINOR. `create_project` takes `options.verification_cards`, off by default: the software-building decomposer then declares the four software card types and writes a verify card after every builder's card (section 3, `create_project`). A malformed option, or the option with `options.tasks`, is refused with `error_code: "verification_cards_invalid"`. With the option off, nothing changes. |
@@ -241,6 +243,7 @@ An eligibility refusal is indistinguishable from an empty board, by design (sect
 **Rules.**
 `status` is `"in_progress"`, `"completed"` or `"blocked"`.
 A `completed` report on a card of a declared type must carry `evidence` with every field the type requires (section 5); otherwise it is refused and the card stays with the agent.
+A `completed` report is accepted from the agent that holds the card, or, while nobody else holds it, from an agent that was given it earlier and holds no other card; section 6 says who is refused.
 `subject` turns the report into a counted opinion marker on that subject as well, with `observation` (or `message`) as its text and `why` as its reason; a refused report records no marker.
 `cost` is specified in section 7.
 `start_command`, `readiness_probe` and `verifications` are software-building checks that leave with Track C (steps 6.3 and 6.4); a non-software extension never sends them.
@@ -692,6 +695,14 @@ Names are compared after trimming surrounding spaces and ignoring case, and must
 The declaration read is the card's own project's, so two projects may give the same type different rules.
 A card no registered agent may take waits on the board; the drain verdict counts it as claimable, so the project is not reported finished while it waits.
 
+**Who may finish a card.**
+A card is finished by an agent that was given it.
+An agent whose claim ended before it reported, because its lease lapsed or the card was released, may still finish the card while nobody else holds it and it holds no other card; the kernel remembers who was given each card, across a restart too.
+An agent that was never given the card is refused with `status: "never_claimed"`.
+Sending work back voids the earlier claims on the cards that check it (section 3, `request_task_redo`).
+The self-check rule above is applied again here: the author of the work, or an agent of its vendor, is refused with `status: "self_check_refused"`, and the card stays on the board for somebody else.
+The finished card names the agent that finished it.
+
 **Dependencies.**
 A card is offered only when every card it depends on is done.
 A declined or blocked dependency keeps it unclaimable, except for a best-effort integration card.
@@ -705,7 +716,7 @@ The kernel asks the board for the card again at the moment it hands it out, so t
 **Leases and fencing.**
 A claim is a lease that expires when the holder goes silent; the card is then offered again with a higher `lease_epoch`.
 A completion carrying an epoch older than the card's current one is refused as stale (ADR-0012 D11).
-A report carrying no epoch cannot be fenced this way and falls back to the check that the reporter holds the card, so always send the epoch you were given.
+A report carrying no epoch cannot be fenced this way and falls back to the rule on who may finish a card, so always send the epoch you were given.
 
 **Every write is stamped from the registration.**
 The project of every decision, opinion, artifact, cost row and conversation line comes from the writing agent's `register_agent`, never from the server's active project (ADR-0013 K6).
