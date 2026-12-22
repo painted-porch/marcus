@@ -31,12 +31,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sqlite3
 import subprocess  # nosec B404 - the rehearsal's own git, launcher and server
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parents[3]
@@ -111,14 +112,18 @@ def _judge(
     experiment: Path, data: Path, server_log: Path, seconds: float
 ) -> List[Dict[str, Any]]:
     """Score the run from its board, the verifier's log and the builders' counts."""
-    from marcus_toolkit import server as kernel_server
-
     checks: List[Dict[str, Any]] = []
 
     def check(name: str, got: Any, want: Any) -> None:
         checks.append({"check": name, "ok": got == want, "got": got, "want": want})
 
-    info = json.loads((experiment / "project_info.json").read_text())
+    info_file = experiment / "project_info.json"
+    if not info_file.exists():
+        check("0. the launcher made the project (see launcher.out)", False, True)
+        return checks
+    from marcus_toolkit import server as kernel_server
+
+    info = json.loads(info_file.read_text())
     with sqlite3.connect(f"file:{data / 'kanban.db'}?mode=ro", uri=True) as conn:
         rows = conn.execute(
             "SELECT id, name, task_type, status, assigned_to, inputs FROM tasks"
@@ -194,14 +199,48 @@ def _judge(
     return checks
 
 
-def main() -> int:
-    """Run the rehearsal and print its result."""
+def _absolute(program: str) -> str:
+    """Return a program's path made absolute, or a bare name left for ``PATH``.
+
+    A link is not followed: a virtual environment's ``python`` is a link, and
+    its target has none of the environment's packages.
+    """
+    return os.path.abspath(program) if os.sep in program else program
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    """
+    Read the command line, with every path made absolute.
+
+    The launcher runs from its own folder and the check command from a
+    checkout, so a relative path would name another place there (Codex P2 on
+    #1155).
+
+    Parameters
+    ----------
+    argv : Optional[Sequence[str]]
+        The arguments; ``sys.argv`` by default.
+
+    Returns
+    -------
+    argparse.Namespace
+        ``out``, ``verifier_python``, ``check_python``, ``checks_always_pass``.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--verifier-python", required=True)
     parser.add_argument("--check-python", required=True)
     parser.add_argument("--checks-always-pass", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    args.out = Path(os.path.abspath(args.out))
+    args.verifier_python = _absolute(args.verifier_python)
+    args.check_python = _absolute(args.check_python)
+    return args
+
+
+def main() -> int:
+    """Run the rehearsal and print its result."""
+    args = parse_args()
     from marcus_toolkit import server as kernel_server
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -212,7 +251,7 @@ def main() -> int:
     command = (
         "true"
         if args.checks_always_pass
-        else f"{args.check_python} -m pytest -q -p no:cacheprovider"
+        else f"{shlex.quote(args.check_python)} -m pytest -q -p no:cacheprovider"
     )
     experiment = _experiment(out, project, args.verifier_python, command)
     data = out / "data"
