@@ -28,11 +28,12 @@ from __future__ import annotations
 
 import os
 import shlex
+import signal
 import subprocess  # nosec B404 - the run's own check commands and git
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 #: The role the verifier registers with; the kernel offers check cards only
 #: to it (``offered_to_roles``, contract 2.7.0).
@@ -291,11 +292,72 @@ def commands_to_check(verification: Dict[str, Any]) -> List[str]:
     return seen
 
 
+def run_check_command(
+    command: str, cwd: Path, env: Dict[str, str], timeout: float
+) -> Tuple[Optional[int], str]:
+    """
+    Run one check command through the shell and stop everything it started.
+
+    The command runs in a process group of its own, and the whole group is
+    stopped when the shell exits or the time runs out, so a test runner or a
+    server it started never outlives the check (Codex P2 on #1152). Output
+    goes to a file, not a pipe, so a child that keeps the pipe open cannot
+    keep the launcher waiting.
+
+    Parameters
+    ----------
+    command : str
+        The shell command.
+    cwd : Path
+        Where it runs.
+    env : Dict[str, str]
+        Its environment.
+    timeout : float
+        Seconds it may take.
+
+    Returns
+    -------
+    Tuple[Optional[int], str]
+        The shell's exit code, or None when it timed out, and its output.
+    """
+    with tempfile.TemporaryFile(mode="w+") as output:
+        process = subprocess.Popen(  # nosec B602 - the run's own setup-written command
+            command,
+            shell=True,
+            cwd=cwd,
+            env=env,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+        code: Optional[int]
+        try:
+            code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(process.pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    break
+            process.wait()
+        output.seek(0)
+        text = output.read()
+    if code is None:
+        text = (text + f"\ntimed out after {timeout:g} s").strip()
+    return code, text
+
+
 def check_commands(
     repo: Path,
     commands: Sequence[str],
     *,
-    run: Callable[..., Any] = subprocess.run,
+    git: Callable[..., Any] = subprocess.run,
+    run_one: Callable[
+        [str, Path, Dict[str, str], float], Tuple[Optional[int], str]
+    ] = run_check_command,
     timeout: float = CHECK_TIMEOUT_SECONDS,
 ) -> List[Dict[str, Any]]:
     """
@@ -316,8 +378,10 @@ def check_commands(
         The implementation repository, with the scaffold committed on main.
     commands : Sequence[str]
         The commands to check (:func:`commands_to_check`).
-    run : Callable[..., Any]
-        ``subprocess.run``, or a stand-in for tests.
+    git : Callable[..., Any]
+        ``subprocess.run`` for the git calls, or a stand-in for tests.
+    run_one : Callable
+        :func:`run_check_command`, or a stand-in for tests.
     timeout : float
         Seconds each command may take.
 
@@ -331,47 +395,28 @@ def check_commands(
     env = {k: v for k, v in os.environ.items() if k not in PROVIDER_KEYS}
     where = Path(tempfile.mkdtemp(prefix="marcus-check-"))
     checkout = where / "main"
-    git = ["git", "-C", str(repo)]
+    base = ["git", "-C", str(repo)]
     failures: List[Dict[str, Any]] = []
     try:
-        run(
-            [*git, "worktree", "add", "--detach", str(checkout), "main"],
+        git(
+            [*base, "worktree", "add", "--detach", str(checkout), "main"],
             capture_output=True,
             text=True,
             check=True,
         )
         for command in commands:
-            try:
-                done = run(  # nosec B602 B604 - the run's own setup-written command
-                    command,
-                    shell=True,
-                    cwd=checkout,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                )
-            except subprocess.TimeoutExpired:
+            code, output = run_one(command, checkout, env, timeout)
+            if code != 0:
                 failures.append(
                     {
                         "command": command,
-                        "exit_code": None,
-                        "output_tail": f"timed out after {timeout:g} s",
-                    }
-                )
-                continue
-            if done.returncode != 0:
-                output = ((done.stdout or "") + (done.stderr or "")).strip()
-                failures.append(
-                    {
-                        "command": command,
-                        "exit_code": done.returncode,
-                        "output_tail": output[-OUTPUT_TAIL:],
+                        "exit_code": code,
+                        "output_tail": output.strip()[-OUTPUT_TAIL:],
                     }
                 )
     finally:
-        run(
-            [*git, "worktree", "remove", "--force", str(checkout)],
+        git(
+            [*base, "worktree", "remove", "--force", str(checkout)],
             capture_output=True,
             text=True,
             check=False,

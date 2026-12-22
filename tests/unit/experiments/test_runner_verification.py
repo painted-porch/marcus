@@ -186,15 +186,15 @@ class FakeRun:
         self.results = results
         self.calls: List[Any] = []
 
-    def __call__(self, argv: Any, **kwargs: Any) -> Any:
+    def git(self, argv: Any, **kwargs: Any) -> Any:
         self.calls.append((argv, kwargs))
-        if isinstance(argv, list):  # git
-            return subprocess.CompletedProcess(argv, 0, "", "")
-        result = self.results[argv]
-        if isinstance(result, BaseException):
-            raise result
-        code, out = result
-        return subprocess.CompletedProcess(argv, code, out, "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def run_one(
+        self, command: str, cwd: Path, env: Dict[str, str], timeout: float
+    ) -> Any:
+        self.calls.append((command, {"cwd": cwd, "env": env, "timeout": timeout}))
+        return self.results[command]
 
 
 class TestCheckCommands:
@@ -204,7 +204,10 @@ class TestCheckCommands:
         """Every command exits 0: nothing to report."""
         run = FakeRun({"pytest -q": (0, "3 passed")})
 
-        assert check_commands(tmp_path, ["pytest -q"], run=run) == []
+        assert (
+            check_commands(tmp_path, ["pytest -q"], git=run.git, run_one=run.run_one)
+            == []
+        )
 
     def test_a_failing_command_is_named_with_its_exit_and_output(
         self, tmp_path: Path
@@ -212,7 +215,9 @@ class TestCheckCommands:
         """pytest's "no tests ran" (exit 5) fails: a check that finds no tests proves nothing."""
         run = FakeRun({"pytest -q": (5, "no tests ran in 0.12s\n")})
 
-        assert check_commands(tmp_path, ["pytest -q"], run=run) == [
+        assert check_commands(
+            tmp_path, ["pytest -q"], git=run.git, run_one=run.run_one
+        ) == [
             {
                 "command": "pytest -q",
                 "exit_code": 5,
@@ -224,9 +229,11 @@ class TestCheckCommands:
         self, tmp_path: Path
     ) -> None:
         """A timeout is a failure, not a pass."""
-        run = FakeRun({"sleep 9": subprocess.TimeoutExpired("sleep 9", 1)})
+        run = FakeRun({"sleep 9": (None, "timed out after 1 s")})
 
-        failures = check_commands(tmp_path, ["sleep 9"], run=run, timeout=1)
+        failures = check_commands(
+            tmp_path, ["sleep 9"], git=run.git, run_one=run.run_one, timeout=1
+        )
 
         assert (failures[0]["exit_code"], "1 s" in failures[0]["output_tail"]) == (
             None,
@@ -239,7 +246,7 @@ class TestCheckCommands:
         """The verifier checks a commit in a fresh checkout; so does this, at main."""
         run = FakeRun({"pytest -q": (0, "")})
 
-        check_commands(tmp_path, ["pytest -q"], run=run)
+        check_commands(tmp_path, ["pytest -q"], git=run.git, run_one=run.run_one)
 
         git = [c[0] for c in run.calls if isinstance(c[0], list)]
         command_cwd = next(k["cwd"] for a, k in run.calls if a == "pytest -q")
@@ -254,7 +261,7 @@ class TestCheckCommands:
         """A check command never holds a model key."""
         run = FakeRun({"pytest -q": (0, "")})
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k", "CLAUDE_API_KEY": "k"}):
-            check_commands(tmp_path, ["pytest -q"], run=run)
+            check_commands(tmp_path, ["pytest -q"], git=run.git, run_one=run.run_one)
 
         env = next(k["env"] for a, k in run.calls if a == "pytest -q")
         assert ("ANTHROPIC_API_KEY" in env, "CLAUDE_API_KEY" in env) == (False, False)

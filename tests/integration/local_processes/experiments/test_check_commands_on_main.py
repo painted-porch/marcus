@@ -9,6 +9,7 @@ on every card and was counted as a pass for two hours.
 
 import subprocess  # nosec B404 - the test's own git fixture
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -90,3 +91,27 @@ def test_the_checkout_is_removed_and_main_is_untouched(tmp_path: Path) -> None:
         check=True,
     ).stdout.splitlines()
     assert (len(worktrees), (repo / "made-by-the-check").exists()) == (1, False)
+
+
+def test_a_timed_out_command_leaves_no_process_behind(tmp_path: Path) -> None:
+    """The whole process tree is stopped on a timeout, not only the shell (Codex P2)."""
+    repo = _repo(tmp_path, {})
+    marker = tmp_path / "written-after-the-timeout"
+    command = f"(sleep 2; touch {marker}) & sleep 30"
+
+    failures = check_commands(repo, [command], timeout=1)
+    time.sleep(3)
+
+    assert (_codes(failures), marker.exists()) == ([None], False)
+
+
+def test_a_child_left_running_by_a_passing_command_is_stopped(tmp_path: Path) -> None:
+    """A command that exits 0 but leaves a server running does not leave it behind."""
+    repo = _repo(tmp_path, {})
+    marker = tmp_path / "written-by-a-leftover-child"
+    command = f"(sleep 2; touch {marker}) & exit 0"
+
+    failures = check_commands(repo, [command])
+    time.sleep(3)
+
+    assert (failures, marker.exists()) == ([], False)
