@@ -36,7 +36,7 @@ import asyncio
 import copy
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.models import Task
@@ -282,12 +282,32 @@ def _other_evidence_sentence() -> str:
     )
 
 
+def _unused_id(wanted: str, taken: Set[str]) -> str:
+    """Return ``wanted``, or ``wanted-2``, ``wanted-3`` ..., whichever no card has.
+
+    A seeded board's ids are the caller's, so a builder ``x`` and a card the
+    caller named ``x-verify`` can both exist; a check must never take a
+    card's id, or the id-keyed edge and input remaps would point one card's
+    check at another (Codex P2 on #1153).
+    """
+    candidate, n = wanted, 1
+    while candidate in taken:
+        n += 1
+        candidate = f"{wanted}-{n}"
+    taken.add(candidate)
+    return candidate
+
+
 def _check_card(
-    builder: Task, check_type: str, key: str, commands: Sequence[str]
+    builder: Task,
+    check_type: str,
+    key: str,
+    commands: Sequence[str],
+    taken: Set[str],
 ) -> Task:
     """Return the card that checks ``builder``, depending on it alone."""
     check = copy.copy(builder)
-    check.id = f"{builder.id}-{check_type}"
+    check.id = _unused_id(f"{builder.id}-{check_type}", taken)
     check.name = f"Verify: {builder.name}"
     check.description = (
         f"Check the work of '{builder.name}': run the verification commands at "
@@ -367,6 +387,7 @@ def add_verification_cards(
         card.inputs = dict(card.inputs or {})
     checks: List[Task] = []
     check_of: Dict[str, str] = {}
+    taken = {card.id for card in cards}
     for card in cards:
         kind = _kind_of(card)
         if kind is None:
@@ -381,13 +402,19 @@ def add_verification_cards(
                 INTEGRATION_EVIDENCE
             )
             check = _check_card(
-                card, VERIFY_PRODUCT, INTEGRATION_CARD_KEY, config.product_commands
+                card,
+                VERIFY_PRODUCT,
+                INTEGRATION_CARD_KEY,
+                config.product_commands,
+                taken,
             )
         else:
             card.description = (card.description or "") + _evidence_sentence(
                 IMPLEMENT_EVIDENCE
             )
-            check = _check_card(card, VERIFY, IMPLEMENT_CARD_KEY, config.commands)
+            check = _check_card(
+                card, VERIFY, IMPLEMENT_CARD_KEY, config.commands, taken
+            )
         _mark(card)
         checks.append(check)
         check_of[card.id] = check.id

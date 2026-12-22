@@ -704,3 +704,20 @@ class TestSeededBoards:
             "`files_changed`" in (cards["r"].description or ""),
             vc.under_verification_contract(cards["r"]),
         ) == (["r"], True, True)
+
+    def test_a_check_never_takes_the_id_of_a_seeded_card(self) -> None:
+        """Seeded ``x`` and ``x-verify``: each check gets an id of its own (Codex P2)."""
+        cards = vc.add_verification_cards(
+            [_seeded("x", "Build x"), _seeded("x-verify", "Build the verifier")],
+            _config(),
+        )
+
+        ids = [c.id for c in cards]
+        checks = {
+            c.inputs[vc.IMPLEMENT_CARD_KEY]: c for c in cards if c.task_type == "verify"
+        }
+        assert (
+            len(ids) == len(set(ids)),
+            checks["x"].dependencies,
+            checks["x-verify"].dependencies,
+        ) == (True, ["x"], ["x-verify"])
