@@ -1,0 +1,17 @@
+# The board for the verification rehearsal (#1151). With the run's
+# verification block on, the kernel adds a verify card after "parser" and
+# "counter" and a verify-product card after "app"; "readme" waits on all of it.
+tasks:
+  - id: parser
+    name: Build the parser
+  - id: counter
+    name: Build the counter
+    depends_on: [parser]
+  - id: app
+    name: Integrate the app
+    task_type: integration
+    depends_on: [parser, counter]
+  - id: readme
+    name: Write the README
+    task_type: documentation
+    depends_on: [app]

@@ -495,6 +495,7 @@ MARCUS_MCP_URL="{marcus_mcp_url}"
 {register_snippet}
 {cost_setup}
 chore=0
+waited=0
 while true; do
     chore=$((chore + 1))
     echo ""
@@ -507,12 +508,19 @@ while true; do
         clean_tree
         pull_main
         echo "[session {sid}] starting a new card on {branch}"
+    elif [ $waited -eq 1 ]; then
+        # The last chore found no card, so none is held and the next one must
+        # start on what has landed since (#1151). Uncommitted files are left
+        # alone, in case a worker asked to wait while still holding a card.
+        pull_main
+        echo "[session {sid}] no card held; looking again on {branch}"
     else
         # The chore ended while still holding its task (Marcus asked for
         # fixes, or the chore died). Resume on the tree as it stands: pulling
         # main under a half-finished card is the agent's call, not ours.
         echo "[session {sid}] resuming the held task on {branch}"
     fi
+    waited=0
 {cost_before}    # The harness runs as a background job we wait on: a kill of this
     # session is handled at once (bash defers traps while a foreground
     # command runs), and with job control on the job is its own process
@@ -541,6 +549,7 @@ while true; do
         [ "$wait_s" -gt {MAX_RETRY_WAIT_SECONDS} ] && wait_s={MAX_RETRY_WAIT_SECONDS}
         echo "[session {sid}] no task; waiting ${{wait_s}}s before the next chore"
         pause "$wait_s"
+        waited=1
         continue
     fi
     pause {chore_gap_seconds}

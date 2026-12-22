@@ -1,0 +1,330 @@
+r"""The free verification rehearsal: a scripted run in which a check must fail.
+
+Issue #1151 (modularization step 34.3). The only end-to-end check of
+verification used to be a two-hour paid run, and the one we made
+(2026-12-22) passed every check without testing anything. This runs the real
+launcher (``runners/run_experiment.py --seed``) against a real kernel with the
+model off, with two sessions played by the scripted builder
+(``runners/scripted_builder.py``, harness ``scripted``) and the real verifier
+from painted-porch/marcus-software. The counter card's first attempt is
+broken on purpose (``scripted_plan.json``): its check must fail, the card
+must come back, and its second attempt must pass. It costs nothing and takes
+a few minutes.
+
+It needs ``tmux``, a kernel interpreter with ``marcus_toolkit`` and ``yaml``
+(the rehearsal environment), an interpreter with marcus-software installed for
+the verifier, and an interpreter with ``pytest`` for the check command.
+
+Usage::
+
+    python dev-tools/experiments/rehearsals/verification/run.py \\
+        --out <folder> --verifier-python <marcus-software python> \\
+        --check-python <python with pytest> [--checks-always-pass]
+
+``--checks-always-pass`` replaces the check command with ``true``: the run
+must then FAIL its own check that the broken counter was caught, which shows
+the judge can tell a check that tests nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import sqlite3
+import subprocess  # nosec B404 - the rehearsal's own git, launcher and server
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+HERE = Path(__file__).resolve().parent
+CHECKOUT = HERE.parents[3]
+RUNNERS = CHECKOUT / "dev-tools" / "experiments" / "runners"
+PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY")
+BROKEN_CARD = "counter"
+BUILT = ("parser", "counter", "app")
+RUN_TIMEOUT_SECONDS = 900
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(  # nosec B603 B607
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+def _experiment(
+    out: Path, project: str, verifier_python: str, check_command: str
+) -> Path:
+    """Write the experiment folder and the project's starting repository."""
+    import yaml
+
+    experiment = out / "experiment"
+    experiment.mkdir(parents=True)
+    (experiment / "project_spec.md").write_text(
+        "A command-line tool that counts comma-separated parts.\n"
+    )
+    agents = [
+        {
+            "id": f"scripted_{i}",
+            "name": f"Scripted {i}",
+            "role": "full-stack",
+            "skills": ["python"],
+        }
+        for i in (1, 2)
+    ]
+    (experiment / "config.yaml").write_text(
+        yaml.dump(
+            {
+                "project_name": project,
+                "project_spec_file": "project_spec.md",
+                "sessions": 2,
+                "harness": "scripted",
+                "project_options": {"provider": "sqlite", "mode": "new_project"},
+                "agents": agents,
+                "verification": {
+                    "commands": [check_command],
+                    "python": verifier_python,
+                },
+            }
+        )
+    )
+    (experiment / "scripted_plan.json").write_text(
+        (HERE / "scripted_plan.json").read_text()
+    )
+    # The project starts with one passing test, so the launcher's check of
+    # the check commands on main (#1149) passes before any builder starts.
+    repo = experiment / "implementation"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.name", "rehearsal")
+    _git(repo, "config", "user.email", "rehearsal@example.invalid")
+    (repo / "test_starts.py").write_text(
+        "def test_the_project_starts():\n    assert True\n"
+    )
+    _git(repo, "add", "test_starts.py")
+    _git(repo, "commit", "-q", "-m", "start")
+    return experiment
+
+
+def _judge(
+    experiment: Path, data: Path, server_log: Path, seconds: float
+) -> List[Dict[str, Any]]:
+    """Score the run from its board, the verifier's log and the builders' counts."""
+    checks: List[Dict[str, Any]] = []
+
+    def check(name: str, got: Any, want: Any) -> None:
+        checks.append({"check": name, "ok": got == want, "got": got, "want": want})
+
+    info_file = experiment / "project_info.json"
+    if not info_file.exists():
+        check("0. the launcher made the project (see launcher.out)", False, True)
+        return checks
+    from marcus_toolkit import server as kernel_server
+
+    info = json.loads(info_file.read_text())
+    with sqlite3.connect(f"file:{data / 'kanban.db'}?mode=ro", uri=True) as conn:
+        rows = conn.execute(
+            "SELECT id, name, task_type, status, assigned_to, inputs FROM tasks"
+            " WHERE project_id = ?",
+            (info["project_id"],),
+        ).fetchall()
+    cards = {
+        r[0]: {
+            "name": r[1],
+            "type": r[2],
+            "status": r[3],
+            "holder": r[4],
+            "inputs": json.loads(r[5] or "{}"),
+        }
+        for r in rows
+    }
+    # A check card names its card by its own type's key: the handoff is
+    # cumulative, so a verify-product card carries an upstream implement_card.
+    key_of = {"verify": "implement_card", "verify-product": "integration_card"}
+    checks_of = {
+        c["inputs"].get(key_of[c["type"]]): cid
+        for cid, c in cards.items()
+        if c["type"] in key_of
+    }
+    log = experiment / "logs" / "verifier.log"
+    outcomes = [
+        json.loads(x)
+        for x in (log.read_text().splitlines() if log.exists() else [])
+        if x.startswith("{")
+    ]
+    counts = (
+        json.loads((experiment / "scripted_state.json").read_text())
+        if (experiment / "scripted_state.json").exists()
+        else {}
+    )
+    check(
+        "1. every card is done", sorted({c["status"] for c in cards.values()}), ["done"]
+    )
+    check(
+        "2. a check after each builder's card, of the right type",
+        {k: cards.get(checks_of.get(k, ""), {}).get("type") for k in BUILT},
+        {"parser": "verify", "counter": "verify", "app": "verify-product"},
+    )
+    counter_check = checks_of.get(BROKEN_CARD)
+    check(
+        "3. the counter's check rejected the broken work, then passed the fixed work",
+        [o.get("status") for o in outcomes if o.get("card") == counter_check],
+        ["rejected", "passed"],
+    )
+    check(
+        "4. the counter was built twice; every other card once",
+        {k: counts.get(k) for k in ("parser", "counter", "app", "readme")},
+        {"parser": 1, "counter": 2, "app": 1, "readme": 1},
+    )
+    check(
+        "5. every check card was closed by the verifier and no builder",
+        sorted({str(cards[c]["holder"]).split("-")[0] for c in checks_of.values()}),
+        ["verifier"],
+    )
+    check(
+        "6. the verifier went home when the board drained",
+        (outcomes[-1].get("status") if outcomes else None),
+        "drained",
+    )
+    check(
+        "7. requests to a model vendor in the server log",
+        kernel_server.model_calls_in_log(server_log),
+        0,
+    )
+    check(
+        "8. the run finished in under 15 minutes", seconds < RUN_TIMEOUT_SECONDS, True
+    )
+    return checks
+
+
+def _absolute(program: str) -> str:
+    """Return a program's path made absolute, or a bare name left for ``PATH``.
+
+    A link is not followed: a virtual environment's ``python`` is a link, and
+    its target has none of the environment's packages.
+    """
+    return os.path.abspath(program) if os.sep in program else program
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    """
+    Read the command line, with every path made absolute.
+
+    The launcher runs from its own folder and the check command from a
+    checkout, so a relative path would name another place there (Codex P2 on
+    #1155).
+
+    Parameters
+    ----------
+    argv : Optional[Sequence[str]]
+        The arguments; ``sys.argv`` by default.
+
+    Returns
+    -------
+    argparse.Namespace
+        ``out``, ``verifier_python``, ``check_python``, ``checks_always_pass``.
+    """
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--verifier-python", required=True)
+    parser.add_argument("--check-python", required=True)
+    parser.add_argument("--checks-always-pass", action="store_true")
+    args = parser.parse_args(argv)
+    args.out = Path(os.path.abspath(args.out))
+    args.verifier_python = _absolute(args.verifier_python)
+    args.check_python = _absolute(args.check_python)
+    return args
+
+
+def main() -> int:
+    """Run the rehearsal and print its result."""
+    args = parse_args()
+    from marcus_toolkit import server as kernel_server
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out = args.out / f"run.{stamp}"
+    # The launcher names its tmux session after the project, so two
+    # rehearsals at once must not share a name.
+    project = f"verification-rehearsal-{stamp}"
+    command = (
+        "true"
+        if args.checks_always_pass
+        else f"{shlex.quote(args.check_python)} -m pytest -q -p no:cacheprovider"
+    )
+    experiment = _experiment(out, project, args.verifier_python, command)
+    data = out / "data"
+    config = out / "config_marcus.json"
+    port = kernel_server.free_port()
+    kernel_server.write_config(
+        config, port=port, project_name=project, sqlite_db_path=data / "kanban.db"
+    )
+    server = kernel_server.ServerUnderTest(
+        CHECKOUT, data, config, port, out / "server.log", python=sys.executable
+    )
+    server.start(wait_seconds=120)
+    started = time.monotonic()
+    try:
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in PROVIDER_KEYS and k != "PYTHONPATH"
+        }
+        env["MARCUS_URL"] = server.url.rstrip("/")
+        with open(out / "launcher.out", "w") as launcher_out:
+            launcher = subprocess.Popen(  # nosec B603
+                [
+                    sys.executable,
+                    str(RUNNERS / "run_experiment.py"),
+                    str(experiment),
+                    "--seed",
+                    str(HERE / "seeds.yaml"),
+                ],
+                cwd=RUNNERS,
+                env=env,
+                stdout=launcher_out,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                launcher_exit = launcher.wait(timeout=RUN_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                # A stuck run is a failed run: stop it and judge what it left.
+                launcher.kill()
+                launcher.wait()
+                launcher_exit = None
+    finally:
+        seconds = time.monotonic() - started
+        subprocess.run(  # nosec B603 B607 - this run's own tmux session, if left
+            ["tmux", "kill-session", "-t", f"marcus_{project}"],
+            capture_output=True,
+            check=False,
+        )
+        server.stop()
+    checks = _judge(experiment, data, out / "server.log", seconds)
+    for c in checks:
+        print(
+            ("PASS" if c["ok"] else "FAIL"),
+            c["check"],
+            "| got",
+            c["got"],
+            "| want",
+            c["want"],
+        )
+    passed = sum(c["ok"] for c in checks)
+    result = {
+        "launcher_exit": launcher_exit,
+        "seconds": round(seconds),
+        "checks": checks,
+        "checks_always_pass": args.checks_always_pass,
+    }
+    (out / "result.json").write_text(json.dumps(result, indent=1, default=str))
+    print(
+        f"RESULT: {passed} of {len(checks)} checks passed in {seconds:.0f} s"
+        f" | launcher exit {launcher_exit} | {out}"
+    )
+    return 0 if passed == len(checks) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

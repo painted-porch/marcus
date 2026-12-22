@@ -59,6 +59,10 @@ It implements **kernel contract 2.12.0** (`docs/architecture/kernel-contract.md`
   `create_project` no longer refuses `options.verification_cards` with `options.tasks`: the seeded cards get their checks exactly as the decomposer's do (`add_verification_cards` in `src/integrations/verification_cards.py`).
   A seeded card whose spec names its `task_type` keeps it: `implement` and `integration` cards get a `verify` or `verify-product` card, `design` and `documentation` cards their evidence, and any other type is the caller's and is left alone; a card that names no type is typed from its labels, as the decomposer's are.
   So `run_experiment.py --seed` with a `verification` block is a run of verification with no model call and no spend, where before the only end-to-end run was a paid decomposer run.
+- **A free end-to-end verification run in which a check must fail** (#1151, step 34.3 of the modularization program).
+  A new harness, `scripted`, plays each builder chore from a plan with no model (`dev-tools/experiments/runners/scripted_builder.py`), so the real launcher can work a seeded board for nothing.
+  `dev-tools/experiments/rehearsals/verification/run.py` uses it with the real verifier: one card's first attempt is broken on purpose, and the run passes only if its check rejects it, the card comes back, and the second attempt passes.
+  With `--checks-always-pass` the same run must fail.
 
 ### Changed
 
@@ -66,6 +70,13 @@ It implements **kernel contract 2.12.0** (`docs/architecture/kernel-contract.md`
   The option left the decomposer's `design` and `documentation` cards undeclared, so they were open to every role, and a verifier takes any card it is offered and cannot hand one back: in the launcher's zero-spend live check it took a documentation card, left it, and stopped, so the cards after it waited for the claim to lapse.
   Both types are now declared (`src/integrations/verification_cards.py`): each close carries `files_changed`, `branch` and `commit`, which the card's description names; neither is split into subtasks; and with `builder_roles` named both are offered to those roles alone.
   The option was in no release before this, so no released caller changes.
+
+### Fixed
+
+- **A session that waited for a card starts its next card on current code** (#1151).
+  After a chore that found no card, the session script said "resuming the held task" and did not pull `main`, so the next card began on whatever `main` was when the session last closed one.
+  A card sent back and retaken that way conflicted with its own earlier version on `main` and stayed blocked; the verification rehearsal's first run stopped there.
+  The script now pulls `main` after a wait, leaving uncommitted files alone.
 
 ## [0.4.3] - 2026-12-20
 

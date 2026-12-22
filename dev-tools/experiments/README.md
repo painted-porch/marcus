@@ -106,6 +106,18 @@ python runners/run_experiment.py <experiment_dir> --seed templates/seed_tasks.ex
 
 **Seeded boards (fast live checks).** `--seed tasks.yaml` hands `create_project` an explicit task list instead of a spec to decompose: no LLM decomposition, no added integration or README tasks, no subtask splitting. One to three tasks make a launcher run take minutes, which is how fixes to the coordination machinery (drain, teardown, recovery, merge) get live-checked. Each task has a `name` and optionally `description`, `labels`, `depends_on` (other seeded task names), `completion_criteria`, `estimated_hours`, and `priority`. Labels drive Marcus's gates (`implement` runs the validator and the TDD standard). Marcus validates the list and refuses a malformed one before any state is touched. Seeded runs do not exercise decomposition, contract generation, or the scaffold; keep real runs for those.
 
+**The verification rehearsal (free, a few minutes).** Run it after any change to the launcher, the verifier or verification cards.
+It is the real launcher on a seeded board, with the real verifier and a real kernel whose model is off.
+The builder sessions are played by the `scripted` harness, which writes the files a plan gives for each card and calls no model.
+One card's first attempt is broken on purpose, so its check must reject it, send it back, and pass the second attempt.
+
+```bash
+python rehearsals/verification/run.py --out <folder> \
+  --verifier-python <python with marcus-software> --check-python <python with pytest>
+```
+
+Add `--checks-always-pass` to replace the check with one that cannot fail: the rehearsal must then fail, which shows it can tell a check that tests nothing.
+
 **What it does**:
 - Creates the experiment directory structure from the templates
 - Hands the run to the session launcher (`session_launcher.py`), which creates the project over MCP, starts N persistent worker sessions, waits for them to go home, and tears down
