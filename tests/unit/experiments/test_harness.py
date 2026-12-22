@@ -29,7 +29,7 @@ class TestRegistry:
 
     def test_registry_lists_all_supported_harnesses(self) -> None:
         """Every supported harness is registered."""
-        assert set(harness.HARNESSES) == {"claude", "codex", "gemini"}
+        assert set(harness.HARNESSES) == {"claude", "codex", "gemini", "scripted"}
 
     def test_get_harness_returns_singleton(self) -> None:
         """Repeated lookups for the same name return the same object."""

@@ -1,0 +1,53 @@
+{
+ "cards": {
+  "Build the parser": [
+   {
+    "files": {
+     "parser.py": "def parse(text):\n    return [part for part in text.split(',') if part]\n",
+     "test_parser.py": "from parser import parse\n\n\ndef test_parse_splits_on_commas():\n    assert parse('a,b') == ['a', 'b']\n"
+    },
+    "tests_run": [
+     "test_parser.py"
+    ]
+   }
+  ],
+  "Build the counter": [
+   {
+    "files": {
+     "counter.py": "from parser import parse\n\n\ndef count(text):\n    return 0  # broken on purpose: the check must catch this\n",
+     "test_counter.py": "from counter import count\n\n\ndef test_count_counts_the_parts():\n    assert count('a,b,c') == 3\n"
+    },
+    "tests_run": [
+     "test_counter.py"
+    ]
+   },
+   {
+    "files": {
+     "counter.py": "from parser import parse\n\n\ndef count(text):\n    return len(parse(text))\n",
+     "test_counter.py": "from counter import count\n\n\ndef test_count_counts_the_parts():\n    assert count('a,b,c') == 3\n"
+    },
+    "tests_run": [
+     "test_counter.py"
+    ]
+   }
+  ],
+  "Integrate the app": [
+   {
+    "files": {
+     "app.py": "import sys\n\nfrom counter import count\n\n\ndef main(argv):\n    print(count(argv[0]))\n    return 0\n\n\nif __name__ == '__main__':\n    sys.exit(main(sys.argv[1:]))\n",
+     "test_app.py": "from app import main\n\n\ndef test_main_prints_the_count(capsys):\n    assert main(['a,b']) == 0\n    assert capsys.readouterr().out.strip() == '2'\n"
+    },
+    "tests_run": [
+     "test_app.py"
+    ]
+   }
+  ],
+  "Write the README": [
+   {
+    "files": {
+     "README.md": "# Counter\n\n`python app.py a,b,c` prints 3.\n"
+    }
+   }
+  ]
+ }
+}

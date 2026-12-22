@@ -666,6 +666,49 @@ if [ "$n" = "1" ]; then echo 2 > {RETRY_MARKER}; else touch .marcus_session_done
         assert "waiting 2s before the next chore" in result.stdout
         assert not (workspace / RETRY_MARKER).exists() or not workspace.exists()
 
+    def test_a_chore_after_a_wait_starts_on_what_landed_meanwhile(
+        self, tmp_path: Path
+    ) -> None:
+        """A session that waited for a card pulls main before its next chore (#1151).
+
+        A waiting chore holds no card, but the script said "resuming the held
+        task" and skipped the pull, so the next card began on a stale tree. In
+        the verification rehearsal a card redone that way could never land.
+        Uncommitted files are kept, since a worker might still hold a card.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        count = tmp_path / "count"
+        count.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {count}); n=$((n+1)); echo $n > {count}
+if [ "$n" = "1" ]; then
+    echo draft > uncommitted.txt
+    echo landed > {repo}/landed.txt
+    git -C {repo} add landed.txt
+    git -C {repo} -c user.name=t -c user.email=t@x commit -q -m "another session's card"
+    echo 1 > {RETRY_MARKER}
+else
+    ls > {tmp_path}/seen
+    touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, _ = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        seen = (tmp_path / "seen").read_text().split()
+        assert (
+            "landed.txt" in seen,
+            "uncommitted.txt" in seen,
+            "resuming the held task" in result.stdout,
+        ) == (True, True, False)
+
     def test_a_kill_during_the_retry_wait_is_handled_at_once(
         self, tmp_path: Path
     ) -> None:
