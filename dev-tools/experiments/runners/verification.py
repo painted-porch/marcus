@@ -34,7 +34,8 @@ from typing import Any, Dict, Iterable, List, Optional
 #: The role the verifier registers with; the kernel offers check cards only
 #: to it (``offered_to_roles``, contract 2.7.0).
 VERIFIER_ROLE = "verifier"
-#: The verifier's agent id on the board.
+#: The start of the verifier's agent id; the project id follows, because
+#: agent ids are global on one server and two runs must not share one.
 VERIFIER_AGENT_ID = "verifier"
 #: The verifier's log, under the experiment's ``logs`` folder.
 VERIFIER_LOG_NAME = "verifier.log"
@@ -110,6 +111,25 @@ def parse_verification(raw: Any) -> Optional[Dict[str, Any]]:
     return parsed
 
 
+def verifier_agent_id(project_id: str) -> str:
+    """
+    Return the verifier's agent id for one project.
+
+    Parameters
+    ----------
+    project_id : str
+        The project ``create_project`` made.
+
+    Returns
+    -------
+    str
+        ``verifier-<project id>``. Agent identities are server-global
+        (``register_agent`` overwrites an id's project), so a fixed id would
+        let a second run's verifier take over the first's (Codex P2 on #1148).
+    """
+    return f"{VERIFIER_AGENT_ID}-{project_id}"
+
+
 def builder_roles(sessions: Iterable[Dict[str, Any]]) -> List[str]:
     """
     Return the roles builder cards are offered to: the sessions' own.
@@ -122,15 +142,23 @@ def builder_roles(sessions: Iterable[Dict[str, Any]]) -> List[str]:
     Returns
     -------
     List[str]
-        Each role once, sorted.
+        Each role once, trimmed and lowercased, sorted. The kernel compares
+        roles that way (``_role_and_skill_refusal`` in
+        ``src/marcus_mcp/coordinator/eligibility.py``), so the check here
+        does too (Codex P2 on #1148).
 
     Raises
     ------
     ValueError
-        When a builder session would register as the verifier's role, which
-        would offer it the checks of its own work.
+        When a builder session's role is blank, or is the verifier's role in
+        any case or spacing, which would offer it the checks of its own work
+        and offer builder cards to the verifier.
     """
-    roles = sorted({str(s["role"]) for s in sessions})
+    roles = sorted({str(s["role"]).strip().lower() for s in sessions})
+    if "" in roles:
+        raise ValueError(
+            "a builder session has a blank role; give it one in config.yaml"
+        )
     if VERIFIER_ROLE in roles:
         raise ValueError(
             f"a builder session has the role {VERIFIER_ROLE!r}, which only the "
@@ -172,7 +200,7 @@ def build_verifier_script(
     project_id: str,
     repo: Path,
     log_file: Path,
-    agent_id: str = VERIFIER_AGENT_ID,
+    agent_id: Optional[str] = None,
 ) -> str:
     """
     Return the bash script the verifier's tmux window runs.
@@ -192,14 +220,16 @@ def build_verifier_script(
         The implementation repository, where builders' commits are.
     log_file : Path
         Where the verifier's output is kept.
-    agent_id : str
-        The verifier's agent id.
+    agent_id : Optional[str]
+        The verifier's agent id; :func:`verifier_agent_id` of the project
+        when None.
 
     Returns
     -------
     str
         The script text.
     """
+    agent_id = agent_id or verifier_agent_id(project_id)
     command = " ".join(
         shlex.quote(part)
         for part in (

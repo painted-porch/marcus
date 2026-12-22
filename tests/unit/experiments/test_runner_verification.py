@@ -20,6 +20,7 @@ from runners.verification import (
     builder_roles,
     parse_verification,
     verification_cards_option,
+    verifier_agent_id,
 )
 
 pytestmark = pytest.mark.unit
@@ -90,10 +91,23 @@ class TestBuilderRoles:
             "full-stack",
         ]
 
-    def test_a_builder_session_may_not_take_the_verifier_role(self) -> None:
-        """A builder registered as ``verifier`` would be offered its own checks."""
+    @pytest.mark.parametrize("role", ["verifier", "Verifier", " verifier "])
+    def test_a_builder_session_may_not_take_the_verifier_role(self, role: str) -> None:
+        """The kernel compares roles trimmed and ignoring case, so the check does too."""
         with pytest.raises(ValueError, match="verifier"):
-            builder_roles(_sessions("full-stack", "verifier"))
+            builder_roles(_sessions("full-stack", role))
+
+    def test_roles_are_trimmed_and_counted_once_ignoring_case(self) -> None:
+        """``Full-Stack`` and `` full-stack`` are one role to the kernel."""
+        assert builder_roles(_sessions("full-stack", " Full-Stack ", "backend")) == [
+            "backend",
+            "full-stack",
+        ]
+
+    def test_a_blank_role_is_refused(self) -> None:
+        """A blank role would be refused by the kernel's declaration check."""
+        with pytest.raises(ValueError, match="role"):
+            builder_roles(_sessions("full-stack", "  "))
 
 
 class TestVerificationCardsOption:
@@ -136,8 +150,12 @@ class TestVerifierScript:
         assert (
             "/venvs/sw/bin/python -m marcus_software.verifier"
             " --url http://127.0.0.1:4298/mcp --project-id p-123"
-            f" --repo {tmp_path / 'implementation'} --agent-id {VERIFIER_AGENT_ID}"
+            f" --repo {tmp_path / 'implementation'} --agent-id {VERIFIER_AGENT_ID}-p-123"
         ) in script
+
+    def test_each_project_gets_a_verifier_id_of_its_own(self) -> None:
+        """Agent ids are global on one server; two runs must not share a verifier."""
+        assert verifier_agent_id("p-1") != verifier_agent_id("p-2")
 
     def test_it_keeps_a_log_and_says_how_it_ended(self, tmp_path: Path) -> None:
         """The verifier's lines go to logs/verifier.log; its exit status is printed."""
