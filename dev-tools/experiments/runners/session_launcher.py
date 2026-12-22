@@ -49,6 +49,8 @@ from runners.verification import (
     VERIFIER_MODULE,
     build_verifier_script,
     builder_roles,
+    check_commands,
+    commands_to_check,
     verification_cards_option,
 )
 from runners.worker_host import WorkerHost, check_mcp_health
@@ -1021,6 +1023,45 @@ class SessionLauncher:
         self.say(f"Session {agent['id']} started in pane {pane_id}")
         return pane_id
 
+    def check_the_checks(self) -> bool:
+        """Run the check commands once on ``main`` before any builder starts (#1149).
+
+        A command that fails on the starting project (not installed, no
+        tests found, the wrong language) would decide every check for the
+        wrong reason, so the run stops here, before a session or the
+        verifier is started and before builders spend anything. The project
+        and its board are left as they are.
+
+        Returns
+        -------
+        bool
+            True when there is no verification block or every command exits 0.
+        """
+        if self.verification is None:
+            return True
+        commands = commands_to_check(self.verification)
+        self.say(f"[Verification] checking {len(commands)} check command(s) on main")
+        failures = check_commands(Path(self.config.implementation_dir), commands)
+        if not failures:
+            self.say("[Verification] every check command passed on main")
+            return True
+        for failure in failures:
+            code = failure["exit_code"]
+            self.say(
+                f"[Verification] {failure['command']!r} "
+                f"{'timed out' if code is None else f'failed with exit {code}'} "
+                "on main:"
+            )
+            for line in str(failure["output_tail"]).splitlines()[-15:]:
+                self.say(f"    {line}")
+        self.say(
+            "[Verification] stopping before any builder starts: a check command "
+            "must pass on the starting project, or every check would be decided "
+            "for the wrong reason. Fix the commands in config.yaml (a command "
+            "that finds no tests must fail, not pass) and start a new run."
+        )
+        return False
+
     def launch_verifier(self) -> str:
         """Start the verifier in its own window, against the new project.
 
@@ -1167,6 +1208,8 @@ class SessionLauncher:
             return False
         self.wait_for_scaffold()
         self.commit_scaffold()
+        if not self.check_the_checks():
+            return False
         self.host.create_tmux_session()
         if self.host.harness_impl.needs_pretrust_directory:
             self.host.pretrust_directory(Path(self.config.implementation_dir))

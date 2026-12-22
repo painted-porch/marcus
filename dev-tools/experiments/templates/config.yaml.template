@@ -71,6 +71,13 @@ project_options:
 #   ``python -m marcus_software.verifier``); the launcher's own when left
 #   out. The launcher refuses to start if it cannot import the verifier.
 #
+# Before any builder starts, the launcher runs every command once on main
+# (#1149) and stops the run if one fails: a check that cannot pass on the
+# starting project would decide every check for the wrong reason. Never make
+# a command treat "no tests found" as a pass (pytest exits 5, and that is a
+# failure): a check that cannot fail proves nothing. Match the commands to
+# the stack the project is built in.
+#
 # Builder sessions may not use the role "verifier"; it is the verifier's.
 # verification:
 #   commands:

@@ -26,10 +26,14 @@ process, in whichever interpreter has marcus-software installed.
 
 from __future__ import annotations
 
+import os
 import shlex
+import signal
+import subprocess  # nosec B404 - the run's own check commands and git
 import sys
+import tempfile
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 #: The role the verifier registers with; the kernel offers check cards only
 #: to it (``offered_to_roles``, contract 2.7.0).
@@ -46,6 +50,10 @@ KNOWN_KEYS = ("commands", "product_commands", "python")
 #: Provider keys the verifier's environment never holds: it makes no model
 #: calls, so a key there could only be spent by mistake.
 PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY")
+#: Seconds each check command may take when the launcher checks it on main.
+CHECK_TIMEOUT_SECONDS = 600
+#: Characters of a failing command's output the launcher shows.
+OUTPUT_TAIL = 1500
 
 
 def _commands(raw: Any, key: str) -> List[str]:
@@ -259,3 +267,164 @@ echo "[verifier] project {project_id}, repository {repo}" | tee -a {log}
 rc=$?
 echo "[verifier] verifier ended rc=$rc" | tee -a {log}
 """
+
+
+def commands_to_check(verification: Dict[str, Any]) -> List[str]:
+    """
+    Return every command a check card will run, once each, in order.
+
+    Parameters
+    ----------
+    verification : Dict[str, Any]
+        The parsed ``verification`` block.
+
+    Returns
+    -------
+    List[str]
+        ``commands``, then any ``product_commands`` not already listed.
+    """
+    seen: List[str] = []
+    for command in list(verification["commands"]) + list(
+        verification.get("product_commands") or []
+    ):
+        if command not in seen:
+            seen.append(command)
+    return seen
+
+
+def run_check_command(
+    command: str, cwd: Path, env: Dict[str, str], timeout: float
+) -> Tuple[Optional[int], str]:
+    """
+    Run one check command through the shell and stop everything it started.
+
+    The command runs in a process group of its own, and the whole group is
+    stopped when the shell exits or the time runs out, so a test runner or a
+    server it started never outlives the check (Codex P2 on #1152). Output
+    goes to a file, not a pipe, so a child that keeps the pipe open cannot
+    keep the launcher waiting, and is decoded with replacement, so output
+    that is not valid text cannot crash it.
+
+    Parameters
+    ----------
+    command : str
+        The shell command.
+    cwd : Path
+        Where it runs.
+    env : Dict[str, str]
+        Its environment.
+    timeout : float
+        Seconds it may take.
+
+    Returns
+    -------
+    Tuple[Optional[int], str]
+        The shell's exit code, or None when it timed out, and its output.
+    """
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(  # nosec B602 - the run's own setup-written command
+            command,
+            shell=True,
+            cwd=cwd,
+            env=env,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        code: Optional[int]
+        try:
+            code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(process.pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    break
+            process.wait()
+        output.seek(0)
+        # Bytes, decoded with replacement: a command may print anything, and
+        # its output must never crash the launcher (Codex P2 on #1152).
+        text = output.read().decode("utf-8", errors="replace")
+    if code is None:
+        text = (text + f"\ntimed out after {timeout:g} s").strip()
+    return code, text
+
+
+def check_commands(
+    repo: Path,
+    commands: Sequence[str],
+    *,
+    git: Callable[..., Any] = subprocess.run,
+    run_one: Callable[
+        [str, Path, Dict[str, str], float], Tuple[Optional[int], str]
+    ] = run_check_command,
+    timeout: float = CHECK_TIMEOUT_SECONDS,
+) -> List[Dict[str, Any]]:
+    """
+    Run each check command once on ``main``, before any builder starts (#1149).
+
+    The verifier will run these commands at every builder's commit; a
+    command that cannot pass on the starting project (it is not installed,
+    finds no tests, or tests another language) would pass or fail every
+    check for the wrong reason. In the paid step 34 run a pytest command on
+    a Node project found no tests on every card, was counted as a pass, and
+    the run spent two hours checking nothing. Each command runs through the
+    shell in a fresh detached checkout of ``main``, as the verifier runs it
+    at a commit, with no provider key in its environment.
+
+    Parameters
+    ----------
+    repo : Path
+        The implementation repository, with the scaffold committed on main.
+    commands : Sequence[str]
+        The commands to check (:func:`commands_to_check`).
+    git : Callable[..., Any]
+        ``subprocess.run`` for the git calls, or a stand-in for tests.
+    run_one : Callable
+        :func:`run_check_command`, or a stand-in for tests.
+    timeout : float
+        Seconds each command may take.
+
+    Returns
+    -------
+    List[Dict[str, Any]]
+        One ``{"command", "exit_code", "output_tail"}`` per command that did
+        not exit 0 (``exit_code`` None when it timed out); empty when all
+        passed. Any non-zero exit fails, including pytest's "no tests ran".
+    """
+    env = {k: v for k, v in os.environ.items() if k not in PROVIDER_KEYS}
+    where = Path(tempfile.mkdtemp(prefix="marcus-check-"))
+    checkout = where / "main"
+    base = ["git", "-C", str(repo)]
+    failures: List[Dict[str, Any]] = []
+    try:
+        git(
+            [*base, "worktree", "add", "--detach", str(checkout), "main"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        for command in commands:
+            code, output = run_one(command, checkout, env, timeout)
+            if code != 0:
+                failures.append(
+                    {
+                        "command": command,
+                        "exit_code": code,
+                        "output_tail": output.strip()[-OUTPUT_TAIL:],
+                    }
+                )
+    finally:
+        git(
+            [*base, "worktree", "remove", "--force", str(checkout)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        try:
+            where.rmdir()
+        except OSError:
+            pass
+    return failures
