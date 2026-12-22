@@ -27,6 +27,9 @@ the real ``AssignmentPersistence`` (no mocks) through persist-then-rehydrate
 and asserts the lease state actually survives.
 """
 
+import asyncio
+import json
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock
@@ -419,7 +422,7 @@ class TestVoidedClaims:
         store = AssignmentPersistence(storage_dir=tmp_path)
         await store.void_claims_on("check-1")
 
-        await store.note_claim_since_void("check-1", "fresh")
+        await store.record_claim("check-1", "fresh")
 
         assert (
             await store.completion_refused_after_void("check-1", "fresh"),
@@ -431,7 +434,7 @@ class TestVoidedClaims:
         """A claim before the latest redo is a claim on replaced work."""
         store = AssignmentPersistence(storage_dir=tmp_path)
         await store.void_claims_on("check-1")
-        await store.note_claim_since_void("check-1", "fresh")
+        await store.record_claim("check-1", "fresh")
 
         await store.void_claims_on("check-1")
 
@@ -443,3 +446,184 @@ class TestVoidedClaims:
         store = AssignmentPersistence(storage_dir=tmp_path)
 
         assert not await store.completion_refused_after_void("check-1", "anyone")
+
+    @pytest.mark.asyncio
+    async def test_a_card_claimed_and_never_voided_is_not_voided(
+        self, tmp_path: Path
+    ) -> None:
+        """Another agent's claim is not a redo: that refusal has its own words."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        await store.record_claim("card-1", "worker")
+
+        assert not await store.completion_refused_after_void("card-1", "anyone")
+
+
+class TestRememberedClaims:
+    """Issue #1156: which agents were given a card, kept past the claim itself."""
+
+    @pytest.mark.asyncio
+    async def test_saving_an_assignment_records_the_claim(self, tmp_path: Path) -> None:
+        """Giving a card to an agent is what puts the agent on the record."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+
+        await store.save_assignment("worker", "card-1", {})
+
+        assert (
+            await store.has_claimed("card-1", "worker"),
+            await store.has_claimed("card-1", "stranger"),
+            await store.has_claimed("card-2", "worker"),
+        ) == (True, False, False)
+
+    @pytest.mark.asyncio
+    async def test_a_claim_outlives_its_release_and_a_restart(
+        self, tmp_path: Path
+    ) -> None:
+        """A lapsed lease removes the assignment row; the claim stays known."""
+        first = AssignmentPersistence(storage_dir=tmp_path)
+        await first.save_assignment("worker", "card-1", {})
+        await first.remove_assignment("worker")
+
+        reloaded = AssignmentPersistence(storage_dir=tmp_path)
+
+        assert await reloaded.has_claimed("card-1", "worker")
+
+    @pytest.mark.asyncio
+    async def test_a_second_agents_claim_keeps_the_first(self, tmp_path: Path) -> None:
+        """A recovered card has two agents on its record."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        await store.save_assignment("first", "card-1", {})
+        await store.save_assignment("second", "card-1", {})
+
+        assert await store.has_claimed("card-1", "first")
+
+    @pytest.mark.asyncio
+    async def test_a_void_forgets_who_had_claimed_the_card(
+        self, tmp_path: Path
+    ) -> None:
+        """After a redo (#963) an earlier claim is no claim."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        await store.save_assignment("checker", "check-1", {})
+
+        await store.void_claims_on("check-1")
+
+        assert not await store.has_claimed("check-1", "checker")
+
+    @pytest.mark.asyncio
+    async def test_work_under_way_at_an_upgrade_counts_as_claimed(
+        self, tmp_path: Path
+    ) -> None:
+        """A data folder from before this record has only assignment rows."""
+        (tmp_path / "assignments.json").write_text(
+            json.dumps({"worker": {"task_id": "card-1", "task_data": {}}})
+        )
+
+        store = AssignmentPersistence(storage_dir=tmp_path)
+
+        assert await store.has_claimed("card-1", "worker")
+
+    @pytest.mark.asyncio
+    async def test_a_row_left_from_before_a_void_is_not_a_claim(
+        self, tmp_path: Path
+    ) -> None:
+        """An assignment row that outlived a void does not undo it on restart."""
+        first = AssignmentPersistence(storage_dir=tmp_path)
+        await first.save_assignment("checker", "check-1", {})
+        await first.void_claims_on("check-1")
+
+        reloaded = AssignmentPersistence(storage_dir=tmp_path)
+
+        assert not await reloaded.has_claimed("check-1", "checker")
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_record_knows_no_claims(self, tmp_path: Path) -> None:
+        """A damaged file refuses a late report rather than accepting anyone's."""
+        (tmp_path / "task_claims.json").write_text("{not json")
+
+        store = AssignmentPersistence(storage_dir=tmp_path)
+
+        assert not await store.has_claimed("card-1", "worker")
+
+    @pytest.mark.asyncio
+    async def test_a_void_recorded_before_this_store_still_counts(
+        self, tmp_path: Path
+    ) -> None:
+        """Codex P2 on #1157: ``voided_claims.json`` is where #963 kept voids.
+
+        The assignment row is one that outlived the redo; without the old
+        file it would read as a claim that still counts.
+        """
+        (tmp_path / "voided_claims.json").write_text(
+            json.dumps(
+                {"check-1": {"voided_at": "2026-12-21", "claimed_since": ["fresh"]}}
+            )
+        )
+        (tmp_path / "assignments.json").write_text(
+            json.dumps({"checker": {"task_id": "check-1", "task_data": {}}})
+        )
+
+        store = AssignmentPersistence(storage_dir=tmp_path)
+
+        assert (
+            await store.has_claimed("check-1", "checker"),
+            await store.has_claimed("check-1", "fresh"),
+            await store.completion_refused_after_void("check-1", "checker"),
+        ) == (False, True, True)
+
+    @pytest.mark.asyncio
+    async def test_a_failed_write_leaves_the_earlier_record(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The file is replaced whole or not at all, with nothing left behind."""
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        await store.record_claim("card-1", "worker")
+        before = (tmp_path / "task_claims.json").read_text()
+
+        def _fail(self: Path, target: Path) -> Path:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(Path, "replace", _fail)
+        with pytest.raises(OSError):
+            await store.record_claim("card-2", "worker")
+
+        assert (
+            (tmp_path / "task_claims.json").read_text(),
+            list(tmp_path.glob("*.tmp")),
+        ) == (before, [])
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_write_cannot_land_after_a_later_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Codex P2 on #1157: a thread goes on writing after its caller is gone.
+
+        The claim's write is held up, its caller is cancelled, and a redo
+        voids the card. The void must be what the file ends up saying.
+        """
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        started, go_on = threading.Event(), threading.Event()
+        real_write = Path.write_text
+
+        def _held_up(self: Path, content: str) -> int:
+            if not started.is_set():
+                started.set()
+                go_on.wait(5)
+            return real_write(self, content)
+
+        monkeypatch.setattr(Path, "write_text", _held_up)
+        claim = asyncio.create_task(store.record_claim("check-1", "checker"))
+        await asyncio.to_thread(started.wait, 5)
+        claim.cancel()
+        void = asyncio.create_task(store.void_claims_on("check-1"))
+        await asyncio.sleep(0.05)  # time for the void to go first, if it can
+        go_on.set()
+        await asyncio.gather(claim, void, return_exceptions=True)
+        await asyncio.sleep(0.05)  # time for an abandoned writer to finish
+
+        reloaded = AssignmentPersistence(storage_dir=tmp_path)
+        assert (
+            claim.cancelled(),
+            await reloaded.has_claimed("check-1", "checker"),
+        ) == (
+            True,
+            False,
+        )

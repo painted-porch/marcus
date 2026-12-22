@@ -216,6 +216,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _decline(driver, roots)
     _blocker(driver, roots)
     _fence(driver, roots, record)
+    _who_may_finish(driver, roots, data_dir, record)
     _undeclared(driver, roots, record)
     _redo_resets_the_check(driver, roots, data_dir, record)
     _castes(driver, roots, record)
@@ -758,6 +759,56 @@ def _fence(driver: _Driver, roots: Path, record: Record) -> None:
         evidence={"answer": "current"},
         lease_epoch=second.get("lease_epoch"),
     )
+
+
+def _who_may_finish(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """Only an agent that was given a card may finish it (2.12.1, #1156).
+
+    The operator tool ``unassign_task`` stands in for a lapsed lease: the
+    agent no longer holds the card and its name is off the board.
+    """
+    project = str(
+        driver.seed(
+            "finish",
+            roots,
+            [
+                {"id": "fin-find", "name": "Find", "task_type": "find"},
+                {
+                    "id": "fin-verify",
+                    "name": "Verify",
+                    "task_type": "verify",
+                    "depends_on": ["fin-find"],
+                },
+            ],
+        )["project_id"]
+    )
+    driver.register("fin-author", project, "")
+    driver.register("fin-checker", project, "")
+    verdict = {"verdict": "supported", "checks": []}
+    record.facts["finish_never_given"] = driver.report(
+        "fin-checker", "fin-find", "completed", evidence={"answer": "a guess"}
+    )
+    driver.pull("fin-author")
+    driver.call("unassign_task", {"task_id": "fin-find", "agent_id": "fin-author"})
+    record.facts["finish_late_work"] = driver.report(
+        "fin-author", "fin-find", "completed", evidence={"answer": "found"}
+    )
+    record.facts["finish_late_author_pulls"] = driver.pull("fin-author")
+    record.facts["finish_own_check"] = driver.report(
+        "fin-author", "fin-verify", "completed", evidence=verdict
+    )
+    record.facts["finish_checker_pulls"] = driver.pull("fin-checker")
+    driver.call("unassign_task", {"task_id": "fin-verify", "agent_id": "fin-checker"})
+    record.facts["finish_late_check"] = driver.report(
+        "fin-checker", "fin-verify", "completed", evidence=verdict
+    )
+    record.facts["finish_closers"] = {
+        row["id"]: (row["status"], row["assigned_to"])
+        for row in _board_rows(data_dir, project)
+        if row["id"].startswith("fin-")
+    }
 
 
 def _undeclared(driver: _Driver, roots: Path, record: Record) -> None:

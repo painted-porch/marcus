@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-It implements **kernel contract 2.12.0** (`docs/architecture/kernel-contract.md`).
+It implements **kernel contract 2.12.1** (`docs/architecture/kernel-contract.md`).
 
 ### Added
 
@@ -36,7 +36,7 @@ It implements **kernel contract 2.12.0** (`docs/architecture/kernel-contract.md`
   Whoever holds one has that claim released, and every earlier claim on each is void: only an agent that holds the card, or has claimed it since, may complete it (anyone else is refused with `status: "sent_back_for_recheck"`), which closes the late-completion route (#667) by which a verdict on the replaced work was still accepted, from the agent that held the card, closed it, reported it blocked or let its lease lapse.
   A completion already in progress when the redo arrives lands wholly before the reset, and is then sent back, or is refused.
   The reset and the redone card's own change are all or nothing on the board: if the board refuses one, the redo is refused as retryable (`error: "board_write_failed"`) before anything changes. A claim of a verifier waits for a redo in progress and then rechecks the board. The next verifier of a reset card starts with a fresh allowance of evidence rejections.
-  The voided claims are kept in a new store, `voided_claims.json`, beside the other task-keyed stores, so they survive a restart.
+  The voided claims are kept in a new store, `task_claims.json`, beside the other task-keyed stores, so they survive a restart.
   A project that declares no verifier type is unchanged, so software building's integration agent keeps its card after a redo.
   **For an extension's verifier:** after sending work back, take the card again through `request_next_task` once the work is redone, rather than closing it.
 - **The software decomposer can write a verify card after every builder's card** (#966, step 33 of the modularization program, kernel contract 2.10.0, MINOR).
@@ -90,6 +90,17 @@ It implements **kernel contract 2.12.0** (`docs/architecture/kernel-contract.md`
   After a chore that found no card, the session script said "resuming the held task" and did not pull `main`, so the next card began on whatever `main` was when the session last closed one.
   A card sent back and retaken that way conflicted with its own earlier version on `main` and stayed blocked; the verification rehearsal's first run stopped there.
   The script now pulls `main` after a wait, leaving uncommitted files alone.
+
+- **Nobody finishes the check of its own work, or a card it was never given** (#1156, kernel contract 2.12.1, PATCH).
+  Marcus never offered an agent the card that checks its own work, but it accepted the same agent reporting that card finished by its id, so work could be recorded as checked when nobody else had looked.
+  The rule that saves the work of an agent whose claim lapsed (#667) never asked whether the agent had held the card, so any agent with no card of its own could finish any card nobody held, even before the cards it depends on were done.
+  Marcus now remembers which agents were given each card, in `task_claims.json`, and accepts a late completion only from one of them; the record outlives the lease and a restart, so a slow checker still finishes its check.
+  The self-check rule is applied again when a card is finished, by the same function that applies it to the offer.
+  A card finished late now names the agent that finished it.
+  Before, it named nobody, so Marcus forgot whose work it was and could offer the author its own check.
+  Voids recorded by an earlier development version in `voided_claims.json` are read and kept.
+  Giving a card out and finishing one each make fewer trips off the event loop than before, because each assignment file is now written in one job instead of three.
+  A search of 2,791 past boards found no run in which an agent had checked its own work against the rule.
 
 ## [0.4.3] - 2026-12-20
 

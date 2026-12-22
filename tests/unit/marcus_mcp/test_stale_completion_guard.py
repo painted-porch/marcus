@@ -78,6 +78,12 @@ def _make_state_with_assignment(agent_id: str, task_id: str | None) -> Mock:
     state.agent_status = {}
     state.assignment_persistence = Mock()
     state.assignment_persistence.remove_assignment = AsyncMock()
+    state.assignment_persistence.completion_refused_after_void = AsyncMock(
+        return_value=False
+    )
+    # The agent was given the card earlier; the tests of issue #1156 say
+    # otherwise where that is the point.
+    state.assignment_persistence.has_claimed = AsyncMock(return_value=True)
     state.memory = None
     state.provider = "sqlite"
     state.code_analyzer = None
@@ -613,6 +619,65 @@ class TestTransactionalLateCompletionAccept:
         assert result["success"] is False
         assert result["status"] == "stale_completion"
         state.kanban_client.update_task.assert_not_called()
+
+
+def _uncontested_state() -> Mock:
+    """Return a state where nobody holds ``task-1156`` and the agent is free."""
+    state = _make_state_with_assignment("agent-001", task_id=None)
+    state.lease_manager = Mock()
+    state.lease_manager.extend_for_validation = AsyncMock(return_value=None)
+    state.lease_manager.active_leases = {}
+    state.tasks_being_assigned = set()
+    return state
+
+
+class TestOnlyAnAgentGivenTheCardMayFinishIt:
+    """Issue #1156: the late-completion rule saves the work of an agent that
+    held the card. It is not a way to finish a card one was never given.
+    """
+
+    async def _finish(self, state: Mock) -> dict:
+        """Report the unheld card finished as the free agent."""
+        return await report_task_progress(
+            agent_id="agent-001",
+            task_id="task-1156",
+            status="completed",
+            progress=100,
+            message="finished",
+            state=state,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_card_never_given_is_refused_and_not_written(self) -> None:
+        """A free agent naming an unheld card by id changes nothing."""
+        state = _uncontested_state()
+        state.assignment_persistence.has_claimed = AsyncMock(return_value=False)
+
+        result = await self._finish(state)
+
+        assert (result["success"], result["status"]) == (False, "never_claimed")
+        state.kanban_client.update_task.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_claim_record_refuses(self) -> None:
+        """When Marcus cannot tell, it does not guess in the agent's favour."""
+        state = _uncontested_state()
+        state.assignment_persistence.has_claimed = AsyncMock(side_effect=OSError("x"))
+
+        result = await self._finish(state)
+
+        assert result["success"] is False
+        state.kanban_client.update_task.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_late_finish_records_who_closed_the_card(self) -> None:
+        """Recovery cleared the assignee; the close puts the closer back."""
+        state = _uncontested_state()
+
+        await self._finish(state)
+
+        written = state.kanban_client.update_task.await_args.args[1]
+        assert written["assigned_to"] == "agent-001"
 
 
 class TestAlreadyDoneCompletionGuard:

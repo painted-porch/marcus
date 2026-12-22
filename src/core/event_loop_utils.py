@@ -8,6 +8,7 @@ transport where each request might have its own event loop.
 
 import asyncio
 import threading
+from typing import Any
 from weakref import WeakKeyDictionary
 
 
@@ -92,3 +93,34 @@ def create_event_loop_safe_lock() -> asyncio.Lock:
         A new lock bound to the current event loop
     """
     return asyncio.Lock()
+
+
+async def finish_even_if_cancelled(work: Any) -> Any:
+    """Run ``work`` to its end, then pass on any cancellation that arrived.
+
+    Parameters
+    ----------
+    work : Any
+        The coroutine that must not stop halfway.
+
+    Returns
+    -------
+    Any
+        What ``work`` returned.
+
+    Raises
+    ------
+    asyncio.CancelledError
+        After ``work`` has finished, when the caller was cancelled meanwhile.
+    """
+    running = asyncio.ensure_future(work)
+    cancelled = False
+    while not running.done():
+        try:
+            await asyncio.shield(running)
+        except asyncio.CancelledError:
+            cancelled = True
+    result = running.result()
+    if cancelled:
+        raise asyncio.CancelledError()
+    return result
