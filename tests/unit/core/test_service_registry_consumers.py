@@ -42,14 +42,14 @@ class TestTheDocumentationMatchesTheCode:
             Path(__file__).parents[3]
             / "docs"
             / "source"
-            / "systems"
-            / "architecture"
-            / "15-service-registry.md"
+            / "work-on-marcus"
+            / "kernel"
+            / "server.md"
         )
 
         text = doc.read_text()
 
-        assert "Cato calls `MarcusServiceRegistry.discover_services()`" not in text
+        assert "Nothing reads these files today" in text
 
     def test_nothing_in_the_repository_reads_the_registry(self) -> None:
         """Pins that every potential consumer is out of tree.

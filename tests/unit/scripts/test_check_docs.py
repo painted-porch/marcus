@@ -18,7 +18,7 @@ def test_strict_warnings_warning_on_strict_page_is_returned() -> None:
 
 def test_strict_warnings_warning_on_older_page_is_ignored() -> None:
     """Pages not yet held to zero do not fail the check."""
-    assert strict_warnings(f"{SOURCE}/systems/README.md:4: WARNING: x") == []
+    assert strict_warnings(f"{SOURCE}/api/auto/src.core.rst:4: WARNING: x") == []
 
 
 @pytest.mark.parametrize(
@@ -34,7 +34,7 @@ def test_strict_warnings_warning_on_older_page_is_ignored() -> None:
 )
 def test_strict_warnings_broken_link_on_older_page_is_returned(kind: str) -> None:
     """A dead link or menu entry fails the check wherever it is."""
-    line = f"{SOURCE}/systems/README.md:4: WARNING: target not found [{kind}]"
+    line = f"{SOURCE}/api/auto/src.core.rst:4: WARNING: target not found [{kind}]"
     assert strict_warnings(line) == [line]
 
 

@@ -18,7 +18,7 @@ assignees: ''
 
 **Where is the documentation issue?**
 
-- File/Page: [e.g., `docs/source/guides/getting-started.md`, README.md]
+- File/Page: [e.g., `docs/source/getting-started/quickstart.md`, README.md]
 - URL: [if applicable, link to the docs page]
 - Section: [e.g., "Installation", "API Reference - register_agent"]
 

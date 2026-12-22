@@ -338,7 +338,7 @@ resources unprotected.
 
 **3. It contradicts a mechanism Marcus already ships.**
 
-`docs/source/systems/coordination/34-agent-recovery-system.md` documents that
+`docs/source/systems/coordination/34-agent-recovery-system.md` (removed 2026-12-22, see git history) documented that
 *"the agent's next `report_task_progress` recreates the lease"* — an
 intentional compensation for false-positive lease recovery.
 
