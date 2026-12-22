@@ -224,6 +224,12 @@ agents:
 
 timeouts:
   project_creation: 900
+
+# ONLY when the user passed --verify (see "Verification rule"); otherwise omit.
+verification:
+  commands: [<each --verify value>]
+  product_commands: [<each --verify-product value>]  # omit when none given
+  python: "<--verifier-python value>"                # omit when not given
 ```
 
 **Complexity heuristic:**
@@ -249,6 +255,16 @@ stack pinned, Marcus's decomposition picks the language independently in
 each pipeline step — test53 produced Python contracts and a TypeScript
 scaffold for one project (issue #604). `tech_stack` becomes a hard
 constraint binding every pipeline step.
+
+**Verification rule:** Write the `verification` block only when the user
+passes `--verify "<command>"` (repeatable; each value is one command).
+`--verify-product "<command>"` (repeatable) fills `product_commands`, and
+`--verifier-python <path>` fills `python`, the interpreter with
+marcus-software installed. With the block, the decomposer writes a check
+card after every builder's card and the launcher starts one verifier agent
+beside the sessions (issue #967). Never invent the commands: they are the
+task contract, and a command the user did not give could pass broken work.
+Never use the role `verifier` for an agent block.
 
 **Agent blocks:** Write one agent block per session (so `sessions: 3` gets
 three blocks), using IDs `agent_unicorn_1`, `agent_unicorn_2`, and so on. The

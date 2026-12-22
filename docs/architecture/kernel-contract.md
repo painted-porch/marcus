@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.10.0**
+**Contract version: 2.11.0**
 
 ## What this is, briefly
 
@@ -34,6 +34,7 @@ Version 2.7.0 (issue #1115) lets a card type declare which registered roles may 
 Version 2.8.0 (issue #962) adds one key to the handoff: the commit a closing card's claim started from, `baseline_commit.<card id>`, when the kernel recorded one (section 6).
 Version 2.9.0 (issue #963) makes sending work back also reset the cards that check it, and names them in the reply as `verifiers_reset` (sections 3 and 6).
 Version 2.10.0 (issue #966) adds the `create_project` option `verification_cards`, off by default, with which the software-building decomposer declares its four card types and writes a verify card after every builder's card (section 3).
+Version 2.11.0 (issue #967) makes that option also declare its `design` and `documentation` cards, with the evidence their close carries and, when it names `builder_roles`, for those roles alone, so a verifier is never offered a builder's card (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -94,6 +95,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.11.0 | #967 | MINOR. With `options.verification_cards` on, the decomposer also declares the types `design` and `documentation`, which it already gave its design and documentation cards: each must close with evidence carrying `files_changed`, `branch` and `commit`, which the card's description now names, each is never split into subtasks, and with `builder_roles` named each is offered to those roles alone. A verifier takes any card it is offered and no contract tool lets it hand one back, so in a zero-spend live check of the software launcher the verifier took a documentation card, left it, and stopped, and the cards after it waited for the claim to lapse; declaring only the roles was not enough, because a declared type must close with evidence (section 5). This is stricter for those two cards, but the option was in no release before this version, so no released caller changes. With the option off, nothing changes. |
 | 2.10.0 | #966 | MINOR. `create_project` takes `options.verification_cards`, off by default: the software-building decomposer then declares the four software card types and writes a verify card after every builder's card (section 3, `create_project`). A malformed option, or the option with `options.tasks`, is refused with `error_code: "verification_cards_invalid"`. With the option off, nothing changes. |
 | 2.9.0 | #963 | MINOR. `request_task_redo` also sends back every card that depends on the redone card and whose declared type verifies its type (section 5, `verifies_task_type`), whatever their status, and releases the claim of whoever held one. The reply names them in a new field, `verifiers_reset`. Every earlier claim on each such card is void: only an agent that holds it, or has claimed it since, may complete it, and anyone else's completion is refused with `status: "sent_back_for_recheck"`. A completion in progress when the redo arrives lands wholly before the reset or is refused. A project that declares no verifier type is unchanged. A verifier that sends work back no longer holds its own card afterwards, so it takes the card again, through `request_next_task`, once the work is redone. |
 | 2.8.0 | #962 | MINOR. The handoff (section 6) also writes the closing card's baseline commit, the commit its claim started from, into each dependent's `inputs` under `baseline_commit.<closing card id>`. It is written only when the kernel recorded a baseline at claim time, which it does for a card whose project folder is a git repository and whose type does not declare `requires_source_tree: false`. Evidence fields beginning `baseline_commit.` are dropped. Nothing else in the handoff changes. |
@@ -410,7 +412,7 @@ With `options.tasks` the kernel creates exactly those cards and makes no model c
 Every project gets one extra finished card named `About: <project name>`, so `tasks_created` is the number of seed specs plus one.
 The other options (`complexity`, `deployment`, `team_size`, `tech_stack`, `deadline`) steer the software-building decomposer and leave with Track C.
 So does `verification_cards` (#966), off by default: an object with `commands`, a list of shell commands, and optionally `product_commands` and `builder_roles`.
-When it is on, the decomposer declares the types `implement`, `verify`, `integration` and `verify-product` on the project (merged into `task_type_registrations`, a type the caller declares itself winning), writes a `verify` card after every `implement` card and a `verify-product` card after every `integration` card, each carrying the commands as `verification_commands` and the card it checks as `implement_card` or `integration_card`, and makes every card that depended on a builder's card also depend on its check.
+When it is on, the decomposer declares the types `implement`, `verify`, `integration` and `verify-product` on the project (merged into `task_type_registrations`, a type the caller declares itself winning), and, from 2.11.0, `design` and `documentation`, whose close carries `files_changed`, `branch` and `commit`; with `builder_roles` named, every type but the two verify types is offered to those roles alone, writes a `verify` card after every `implement` card and a `verify-product` card after every `integration` card, each carrying the commands as `verification_commands` and the card it checks as `implement_card` or `integration_card`, and makes every card that depended on a builder's card also depend on its check.
 The cards the option types are never split into subtasks, since each is closed once, by the agent that claimed it, with its evidence, and the two verify types are declared with `requires_source_tree: false`, since a verifier commits nothing.
 A malformed `verification_cards`, or one sent with `options.tasks`, is refused with `error_code: "verification_cards_invalid"`.
 With the option on, the board write is all or nothing, as a seeded board's is: if the board refuses one card, the call fails rather than leave a card that waited on a lost check claimable.

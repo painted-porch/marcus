@@ -55,6 +55,30 @@ project_options:
   # "feature_based" if that is also unset.
   decomposer: "feature_based"
 
+# Optional: verification as cards (issue #967). With this block, the
+# decomposer writes a check card after every builder's card, and the
+# launcher starts one verifier agent from marcus-software beside the
+# sessions to take them: it runs these commands at the builder's commit and
+# passes the work or sends it back. Nothing downstream of a builder's card
+# starts until its check passes. The commands are part of the task contract
+# and never the builders' choice, so write ones that test the product.
+# Without the block, verification stays off and the run is as before.
+#
+# - commands: run by every "verify" card, at the builder's commit.
+# - product_commands: run by every "verify-product" card, after the
+#   integration card; ``commands`` when left out.
+# - python: an interpreter with marcus-software installed (it runs
+#   ``python -m marcus_software.verifier``); the launcher's own when left
+#   out. The launcher refuses to start if it cannot import the verifier.
+#
+# Builder sessions may not use the role "verifier"; it is the verifier's.
+# verification:
+#   commands:
+#     - "python -m pytest -q"
+#   product_commands:
+#     - "python -m pytest -q"
+#   python: "/path/to/marcus-software/.venv/bin/python"
+
 # Session identities
 # The first ``sessions`` entries are used as written; when ``sessions`` is
 # larger than this list, generated identities fill the rest.

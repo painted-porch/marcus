@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-It implements **kernel contract 2.10.0** (`docs/architecture/kernel-contract.md`).
+It implements **kernel contract 2.11.0** (`docs/architecture/kernel-contract.md`).
 
 ### Added
 
@@ -45,6 +45,19 @@ It implements **kernel contract 2.10.0** (`docs/architecture/kernel-contract.md`
   The project then declares `implement`, `verify`, `integration` and `verify-product` (`src/integrations/verification_cards.py`), each verify card carries `verification_commands` and the card it checks, every card that depended on a builder's card also depends on its check, and each builder's card says what evidence its close must carry.
   It is off by default because a board of verify cards with no verifier running would wait forever; software runs turn it on when they launch a verifier (#967).
   With the option off, nothing changes.
+- **Software runs can launch a verifier and turn verification cards on** (#967, step 34 of the modularization program).
+  A run's `config.yaml` may carry a `verification` block: `commands` (what every verify card runs), optionally `product_commands` (what every verify-product card runs) and `python` (an interpreter with painted-porch/marcus-software installed).
+  The launcher (`dev-tools/experiments/runners/session_launcher.py`, `runners/verification.py`) then sends `create_project` the `verification_cards` option with `builder_roles` set to the sessions' roles, and starts one verifier (`python -m marcus_software.verifier`) in its own window beside the sessions, logging to `logs/verifier.log`; it is waited on like a session, never restarted, and the launcher says once if it stops while sessions are still working.
+  Preflight refuses an interpreter that cannot import the verifier, and the run refuses a builder session with the role `verifier` or a `--seed` board with the block, before anything is made.
+  The commands come from the run's config, as Larry decided on 2026-12-22; without the block nothing changes.
+  The `/marcus` skill writes the block from `--verify`, `--verify-product` and `--verifier-python`.
+
+### Changed
+
+- **Under `verification_cards`, design and documentation cards are declared and closed with evidence** (#967, kernel contract 2.11.0, MINOR).
+  The option left the decomposer's `design` and `documentation` cards undeclared, so they were open to every role, and a verifier takes any card it is offered and cannot hand one back: in the launcher's zero-spend live check it took a documentation card, left it, and stopped, so the cards after it waited for the claim to lapse.
+  Both types are now declared (`src/integrations/verification_cards.py`): each close carries `files_changed`, `branch` and `commit`, which the card's description names; neither is split into subtasks; and with `builder_roles` named both are offered to those roles alone.
+  The option was in no release before this, so no released caller changes.
 
 ## [0.4.3] - 2026-12-20
 
