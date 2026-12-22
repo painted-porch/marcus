@@ -1,0 +1,92 @@
+"""
+Integration tests for the launcher's check of its check commands (#1149, step 34.1).
+
+Real git and real shell commands: the launcher runs each check command once
+in a fresh checkout of ``main`` before any builder starts. The paid step 34
+run (2026-12-22) shows why: a pytest command on a Node project found no tests
+on every card and was counted as a pass for two hours.
+"""
+
+import subprocess  # nosec B404 - the test's own git fixture
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+from runners.verification import check_commands
+
+pytestmark = [pytest.mark.integration, pytest.mark.internal]
+
+PYTEST = f"{sys.executable} -m pytest -q -p no:cacheprovider"
+
+
+def _repo(tmp_path: Path, files: Dict[str, str]) -> Path:
+    """A repository whose main holds ``files``."""
+    repo = tmp_path / "implementation"
+    repo.mkdir()
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["config", "user.name", "t"],
+        ["config", "user.email", "t@example.invalid"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *args], check=True)  # nosec
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)  # nosec
+    subprocess.run(  # nosec
+        ["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "scaffold"],
+        check=True,
+    )
+    return repo
+
+
+def _codes(failures: List[Dict[str, Any]]) -> List[Any]:
+    return [f["exit_code"] for f in failures]
+
+
+def test_a_python_project_with_a_passing_test_passes(tmp_path: Path) -> None:
+    """The command runs at main and its test passes: nothing to report."""
+    repo = _repo(tmp_path, {"test_ok.py": "def test_ok():\n    assert True\n"})
+
+    assert check_commands(repo, [PYTEST]) == []
+
+
+def test_pytest_on_a_node_project_fails_with_no_tests(tmp_path: Path) -> None:
+    """The step 34 run's mistake: pytest finds no tests (exit 5), which fails."""
+    repo = _repo(
+        tmp_path,
+        {
+            "package.json": '{"name": "todo", "scripts": {"test": "node --test"}}\n',
+            "src/main.js": "export {}\n",
+        },
+    )
+
+    failures = check_commands(repo, [PYTEST])
+
+    assert (_codes(failures), "no tests ran" in failures[0]["output_tail"]) == (
+        [5],
+        True,
+    )
+
+
+def test_a_command_that_is_not_installed_fails(tmp_path: Path) -> None:
+    """Exit 127, named with its output."""
+    repo = _repo(tmp_path, {})
+
+    assert _codes(check_commands(repo, ["no-such-command-1149 --run"])) == [127]
+
+
+def test_the_checkout_is_removed_and_main_is_untouched(tmp_path: Path) -> None:
+    """Nothing is left behind: no worktree, no file in the repository."""
+    repo = _repo(tmp_path, {"test_ok.py": "def test_ok():\n    assert True\n"})
+
+    check_commands(repo, [PYTEST, "touch made-by-the-check"])
+
+    worktrees = subprocess.run(  # nosec
+        ["git", "-C", str(repo), "worktree", "list"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert (len(worktrees), (repo / "made-by-the-check").exists()) == (1, False)

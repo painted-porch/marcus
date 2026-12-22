@@ -51,6 +51,10 @@ It implements **kernel contract 2.11.0** (`docs/architecture/kernel-contract.md`
   Preflight refuses an interpreter that cannot import the verifier, and the run refuses a builder session with the role `verifier` or a `--seed` board with the block, before anything is made.
   The commands come from the run's config, as Larry decided on 2026-12-22; without the block nothing changes.
   The `/marcus` skill writes the block from `--verify`, `--verify-product` and `--verifier-python`.
+- **The launcher runs the check commands once before any builder starts** (#1149, step 34.1 of the modularization program).
+  After the scaffold is committed, every command in the `verification` block runs once in a fresh checkout of `main` (`check_commands` in `dev-tools/experiments/runners/verification.py`), with no provider key in its environment.
+  If one fails, including a test runner that finds no tests, the run stops before the verifier or any session starts, naming the command, its exit code and the end of its output.
+  The paid step 34 run ran pytest on a Node project, counted "no tests collected" as a pass, and spent 2 h 20 m checking nothing; this stops such a run within minutes of `create_project`.
 
 ### Changed
 

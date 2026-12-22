@@ -264,6 +264,10 @@ marcus-software installed. With the block, the decomposer writes a check
 card after every builder's card and the launcher starts one verifier agent
 beside the sessions (issue #967). Never invent the commands: they are the
 task contract, and a command the user did not give could pass broken work.
+Never wrap a command so that "no tests found" passes. Before any builder
+starts, the launcher runs every command once on `main` and stops the run if
+one fails (#1149), so tell the user when that happens and show the command's
+output.
 Never use the role `verifier` for an agent block.
 
 **Agent blocks:** Write one agent block per session (so `sessions: 3` gets

@@ -1133,6 +1133,7 @@ class TestLauncherStartsTheVerifier:
             patch("runners.session_launcher.shutil.which", return_value="/x"),
             patch("runners.session_launcher.check_mcp_health", return_value=True),
             patch("runners.session_launcher.subprocess.run", side_effect=_run_cmd),
+            patch("runners.session_launcher.check_commands", return_value=[]),
         ):
             ok = launcher.run()
         return launcher, host, mcp, ok
@@ -1193,6 +1194,7 @@ class TestLauncherStartsTheVerifier:
                 "runners.session_launcher.subprocess.run",
                 return_value=Mock(returncode=0, stdout=""),
             ),
+            patch("runners.session_launcher.check_commands", return_value=[]),
         ):
             launcher.run()
 
@@ -1300,3 +1302,104 @@ class TestVerificationRefusedBeforeAnythingIsMade:
         )
 
         assert (self._run(launcher), mcp.call_tool.call_count) == (False, 0)
+
+
+class TestTheChecksAreCheckedFirst:
+    """Step 34.1 (#1149): the check commands run on main before any builder starts."""
+
+    def _run(
+        self, tmp_path: Path, failures: Any
+    ) -> tuple[SessionLauncher, Mock, Mock, bool]:
+        config = _config(tmp_path)
+        config.verification = dict(VERIFICATION, product_commands=["make smoke"])
+        host = _host(tmp_path)
+        host.count_live_panes = Mock(return_value=0)
+        mcp = _mcp({"success": True, "project_id": "p1", "tasks_created": 3})
+        launcher = SessionLauncher(
+            config,
+            TEMPLATE.parent,
+            sessions=2,
+            host=host,
+            mcp_factory=lambda timeout: mcp,
+            sleep=lambda s: None,
+        )
+        checked = Mock(return_value=failures)
+        with (
+            patch("runners.session_launcher.shutil.which", return_value="/x"),
+            patch("runners.session_launcher.check_mcp_health", return_value=True),
+            patch(
+                "runners.session_launcher.subprocess.run",
+                return_value=Mock(returncode=0, stdout=""),
+            ),
+            patch("runners.session_launcher.check_commands", checked),
+        ):
+            ok = launcher.run()
+        host.checked = checked
+        return launcher, host, mcp, ok
+
+    def test_every_check_command_is_run_on_main_after_the_scaffold(
+        self, tmp_path: Path
+    ) -> None:
+        """Both lists, once each, in the implementation repository."""
+        launcher, host, _, _ = self._run(tmp_path, [])
+
+        args = host.checked.call_args.args
+        assert (args[0], list(args[1])) == (
+            launcher.config.implementation_dir,
+            ["pytest -q", "make smoke"],
+        )
+
+    def test_a_failing_check_command_stops_the_run_before_any_window(
+        self, tmp_path: Path
+    ) -> None:
+        """No verifier, no session, no tmux session: nothing has been spent on builders."""
+        failure = {
+            "command": "pytest -q",
+            "exit_code": 5,
+            "output_tail": "no tests ran",
+        }
+        launcher, host, _, ok = self._run(tmp_path, [failure])
+
+        log = launcher.runner_log.read_text()
+        assert (
+            ok,
+            host.create_tmux_session.call_count,
+            host.start_window.call_count,
+            "pytest -q" in log and "exit 5" in log and "no tests ran" in log,
+        ) == (False, 0, 0, True)
+
+    def test_passing_check_commands_let_the_run_go_on(self, tmp_path: Path) -> None:
+        """The verifier and both sessions start."""
+        _, host, _, ok = self._run(tmp_path, [])
+
+        assert (ok, host.start_window.call_count) == (True, 3)
+
+    def test_without_a_verification_block_nothing_is_checked(
+        self, tmp_path: Path
+    ) -> None:
+        """A run with no block is unchanged."""
+        config = _config(tmp_path)
+        host = _host(tmp_path)
+        host.count_live_panes = Mock(return_value=0)
+        mcp = _mcp({"success": True, "project_id": "p1", "tasks_created": 3})
+        launcher = SessionLauncher(
+            config,
+            TEMPLATE.parent,
+            sessions=2,
+            host=host,
+            mcp_factory=lambda timeout: mcp,
+            sleep=lambda s: None,
+        )
+        checked = Mock(return_value=[])
+        with (
+            patch("runners.session_launcher.shutil.which", return_value="/x"),
+            patch("runners.session_launcher.check_mcp_health", return_value=True),
+            patch(
+                "runners.session_launcher.subprocess.run",
+                return_value=Mock(returncode=0, stdout=""),
+            ),
+            patch("runners.session_launcher.check_commands", checked),
+        ):
+            launcher.run()
+
+        assert checked.call_count == 0

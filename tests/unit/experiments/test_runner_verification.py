@@ -9,15 +9,20 @@ commands come from was decided by Larry on 2026-12-22 (option 1: the run's
 config carries them).
 """
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
+from unittest.mock import patch
 
 import pytest
 from runners.verification import (
     VERIFIER_AGENT_ID,
     build_verifier_script,
     builder_roles,
+    check_commands,
+    commands_to_check,
     parse_verification,
     verification_cards_option,
     verifier_agent_id,
@@ -172,3 +177,101 @@ class TestVerifierScript:
         script = self._script(tmp_path)
 
         assert "unset ANTHROPIC_API_KEY CLAUDE_API_KEY OPENAI_API_KEY" in script
+
+
+class FakeRun:
+    """Answers git with success and each check command with a fixed result."""
+
+    def __init__(self, results: Dict[str, Any]) -> None:
+        self.results = results
+        self.calls: List[Any] = []
+
+    def __call__(self, argv: Any, **kwargs: Any) -> Any:
+        self.calls.append((argv, kwargs))
+        if isinstance(argv, list):  # git
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        result = self.results[argv]
+        if isinstance(result, BaseException):
+            raise result
+        code, out = result
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+
+class TestCheckCommands:
+    """Step 34.1 (#1149): the check commands are run once on main before builders start."""
+
+    def test_passing_commands_report_no_failure(self, tmp_path: Path) -> None:
+        """Every command exits 0: nothing to report."""
+        run = FakeRun({"pytest -q": (0, "3 passed")})
+
+        assert check_commands(tmp_path, ["pytest -q"], run=run) == []
+
+    def test_a_failing_command_is_named_with_its_exit_and_output(
+        self, tmp_path: Path
+    ) -> None:
+        """pytest's "no tests ran" (exit 5) fails: a check that finds no tests proves nothing."""
+        run = FakeRun({"pytest -q": (5, "no tests ran in 0.12s\n")})
+
+        assert check_commands(tmp_path, ["pytest -q"], run=run) == [
+            {
+                "command": "pytest -q",
+                "exit_code": 5,
+                "output_tail": "no tests ran in 0.12s",
+            }
+        ]
+
+    def test_a_command_that_hangs_fails_with_the_time_it_was_given(
+        self, tmp_path: Path
+    ) -> None:
+        """A timeout is a failure, not a pass."""
+        run = FakeRun({"sleep 9": subprocess.TimeoutExpired("sleep 9", 1)})
+
+        failures = check_commands(tmp_path, ["sleep 9"], run=run, timeout=1)
+
+        assert (failures[0]["exit_code"], "1 s" in failures[0]["output_tail"]) == (
+            None,
+            True,
+        )
+
+    def test_commands_run_in_a_checkout_of_main_and_it_is_removed(
+        self, tmp_path: Path
+    ) -> None:
+        """The verifier checks a commit in a fresh checkout; so does this, at main."""
+        run = FakeRun({"pytest -q": (0, "")})
+
+        check_commands(tmp_path, ["pytest -q"], run=run)
+
+        git = [c[0] for c in run.calls if isinstance(c[0], list)]
+        command_cwd = next(k["cwd"] for a, k in run.calls if a == "pytest -q")
+        assert (
+            git[0][-1],
+            git[0][3:6],
+            git[-1][3:5],
+            str(command_cwd) == git[0][-2],
+        ) == ("main", ["worktree", "add", "--detach"], ["worktree", "remove"], True)
+
+    def test_no_provider_key_reaches_a_command(self, tmp_path: Path) -> None:
+        """A check command never holds a model key."""
+        run = FakeRun({"pytest -q": (0, "")})
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k", "CLAUDE_API_KEY": "k"}):
+            check_commands(tmp_path, ["pytest -q"], run=run)
+
+        env = next(k["env"] for a, k in run.calls if a == "pytest -q")
+        assert ("ANTHROPIC_API_KEY" in env, "CLAUDE_API_KEY" in env) == (False, False)
+
+
+class TestCommandsToCheck:
+    """Every command a check card will run, once each."""
+
+    def test_product_commands_are_checked_too_without_repeats(self) -> None:
+        """A command in both lists is run once."""
+        verification = {
+            "commands": ["pytest -q", "ruff check ."],
+            "product_commands": ["pytest -q", "python -m app --help"],
+        }
+
+        assert commands_to_check(verification) == [
+            "pytest -q",
+            "ruff check .",
+            "python -m app --help",
+        ]
