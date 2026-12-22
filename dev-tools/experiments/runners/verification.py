@@ -302,7 +302,8 @@ def run_check_command(
     stopped when the shell exits or the time runs out, so a test runner or a
     server it started never outlives the check (Codex P2 on #1152). Output
     goes to a file, not a pipe, so a child that keeps the pipe open cannot
-    keep the launcher waiting.
+    keep the launcher waiting, and is decoded with replacement, so output
+    that is not valid text cannot crash it.
 
     Parameters
     ----------
@@ -320,7 +321,7 @@ def run_check_command(
     Tuple[Optional[int], str]
         The shell's exit code, or None when it timed out, and its output.
     """
-    with tempfile.TemporaryFile(mode="w+") as output:
+    with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(  # nosec B602 - the run's own setup-written command
             command,
             shell=True,
@@ -328,7 +329,6 @@ def run_check_command(
             env=env,
             stdout=output,
             stderr=subprocess.STDOUT,
-            text=True,
             start_new_session=True,
         )
         code: Optional[int]
@@ -344,7 +344,9 @@ def run_check_command(
                     break
             process.wait()
         output.seek(0)
-        text = output.read()
+        # Bytes, decoded with replacement: a command may print anything, and
+        # its output must never crash the launcher (Codex P2 on #1152).
+        text = output.read().decode("utf-8", errors="replace")
     if code is None:
         text = (text + f"\ntimed out after {timeout:g} s").strip()
     return code, text

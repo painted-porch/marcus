@@ -115,3 +115,19 @@ def test_a_child_left_running_by_a_passing_command_is_stopped(tmp_path: Path) ->
     time.sleep(3)
 
     assert (failures, marker.exists()) == ([], False)
+
+
+def test_output_that_is_not_valid_text_does_not_crash_the_check(
+    tmp_path: Path,
+) -> None:
+    """Invalid bytes are decoded with replacement, passing or failing (Codex P2)."""
+    repo = _repo(tmp_path, {})
+
+    passing = check_commands(repo, ["printf '\\377'; exit 0"])
+    failing = check_commands(repo, ["printf 'bad \\377'; exit 3"])
+
+    assert (passing, _codes(failing), "bad" in failing[0]["output_tail"]) == (
+        [],
+        [3],
+        True,
+    )
