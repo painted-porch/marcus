@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.abspath("../.."))
 
 # -- Project information -----------------------------------------------------
-project = "Marcus AI"
+project = "Marcus"
 copyright = f"{datetime.now(timezone.utc).year}, Marcus AI Contributors"
 author = "Marcus AI Team"
 release = "0.4.3"  # Update from your package version
@@ -89,7 +89,6 @@ myst_heading_anchors = 3
 
 # Suppress common warnings
 suppress_warnings = [
-    "myst.xref_missing",  # Suppress missing cross-reference warnings
     "misc.highlighting_failure",  # Suppress Pygments highlighting warnings
 ]
 
@@ -107,7 +106,7 @@ html_static_path = ["_static"]
 html_theme_options = {
     # Header
     "logo": {
-        "text": "Marcus AI",
+        "text": "Marcus",
     },
     # Navigation
     "navbar_start": ["navbar-logo"],
@@ -148,7 +147,7 @@ html_context = {
     "github_user": "painted-porch",
     "github_repo": "marcus",
     "github_version": "main",
-    "doc_path": "docs_sphinx/source",
+    "doc_path": "docs/source",
 }
 
 html_sidebars = {"**": ["sidebar-nav-bs", "sidebar-ethical-ads"]}

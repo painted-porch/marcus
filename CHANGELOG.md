@@ -60,6 +60,13 @@ It implements **kernel contract 2.12.0** (`docs/architecture/kernel-contract.md`
   A seeded card whose spec names its `task_type` keeps it: `implement` and `integration` cards get a `verify` or `verify-product` card, `design` and `documentation` cards their evidence, and any other type is the caller's and is left alone; a card that names no type is typed from its labels, as the decomposer's are.
   So `run_experiment.py --seed` with a `verification` block is a run of verification with no model call and no spend, where before the only end-to-end run was a paid decomposer run.
 
+- **The documentation site has a section for people building extensions.**
+  docs.marcus-ai.dev described Marcus only as a way to build software, and no published page named the kernel contract or `marcus-toolkit`.
+  The home page now has two doors, "Build on Marcus" and "Work on Marcus".
+  The first holds a free first board, the rules, a complete small extension, four design patterns, the toolkit by job, a gallery, and the kernel and extension contracts, published from `docs/architecture/`.
+  The tutorials' code lives in `docs/source/build-on-marcus/examples/`, and a new CI job runs it against the commit and fails on any warning in these pages (`scripts/check_docs.py`).
+  `docs/architecture/building-an-extension.md` no longer says that custom card types are not enforced; they have been since contract 2.2.0.
+
 ### Changed
 
 - **Under `verification_cards`, design and documentation cards are declared and closed with evidence** (#967, kernel contract 2.11.0, MINOR).

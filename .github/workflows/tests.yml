@@ -153,6 +153,45 @@ jobs:
           echo "## Kernel Contract Results" >> $GITHUB_STEP_SUMMARY
           echo "A real server with the model off, held to docs/architecture/kernel-contract.md (#940)." >> $GITHUB_STEP_SUMMARY
 
+  docs:
+    name: Documentation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      # The tutorials tell a reader to install the newest toolkit, so the
+      # examples run against the newest one here too.
+      - name: Install what the tutorials install
+        run: |
+          python -m venv "$RUNNER_TEMP/docs-env"
+          "$RUNNER_TEMP/docs-env/bin/pip" install -q -r requirements.txt marcus-toolkit pytest
+          command -v lsof || (sudo apt-get update -q && sudo apt-get install -y -q lsof)
+
+      - name: Run the tutorials' code
+        working-directory: docs/source/build-on-marcus/examples
+        run: |
+          PY="$RUNNER_TEMP/docs-env/bin/python"
+          "$PY" first_board.py --checkout "$GITHUB_WORKSPACE" | tee "$RUNNER_TEMP/first-board.txt"
+          grep -qx "ada: retry" "$RUNNER_TEMP/first-board.txt"
+          grep -qx "ben: Check the total -> {'verdict': 'pass'}" "$RUNNER_TEMP/first-board.txt"
+          grep -qx "ben: drained" "$RUNNER_TEMP/first-board.txt"
+          "$PY" -m word_count.rehearsal --checkout "$GITHUB_WORKSPACE"
+          "$PY" -m pytest -q -c /dev/null word_count/test_one_door.py
+        timeout-minutes: 10
+
+      - name: Build the site
+        run: |
+          python -m venv "$RUNNER_TEMP/sphinx-env"
+          "$RUNNER_TEMP/sphinx-env/bin/pip" install -q -r docs/requirements.txt
+          "$RUNNER_TEMP/sphinx-env/bin/python" scripts/check_docs.py --out "$RUNNER_TEMP/site"
+        timeout-minutes: 15
+
   # Extension rehearsals (#1071): a kernel change is run against real
   # extensions before it merges, not only at release. A rehearsal is an
   # extension's full run against a kernel server started from this commit,

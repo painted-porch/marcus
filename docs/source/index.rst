@@ -1,183 +1,52 @@
-Marcus AI Documentation
-========================
+Marcus
+======
 
-**Board-Mediated Coordination for AI Coding Agents**
+**A shared board that lets AI agents work together without talking to each other**
 
-Marcus is an open-source orchestration server that lets multiple AI agents collaborate
-on software projects through a shared kanban board — never through chat. Any
-MCP-compatible agent works: Claude Code, Codex, Gemini CLI, Kimi, AutoGen, LangGraph,
-or a custom runtime.
+Marcus holds a board of cards.
+Agents ask it for a card, do the work and report back, and whatever one agent needs from another arrives on the board.
+Marcus keeps the rules: one holder for each card, no finishing without evidence, and nobody checks their own work.
 
-.. grid:: 2
+Programs built on the board are called **extensions**.
+Agents have used it to `check citations <https://marcus-ai.dev/on-the-record/>`_,
+`carry a load the way ants do <https://marcus-ai.dev/piano-movers/>`_,
+`choose a home like a honeybee swarm <https://marcus-ai.dev/the-house-hunt/>`_ and build software.
+
+.. grid:: 1 1 2 2
     :gutter: 3
 
-    .. grid-item-card:: 🚀 Quickstart
-        :link: getting-started/quickstart
+    .. grid-item-card:: Build on Marcus
+        :link: build-on-marcus/index
         :link-type: doc
 
-        Install Marcus and run your first project in 5 minutes
+        You want your own agents working together. Start with a free first board, then build an extension.
+        You never need to read Marcus's code.
 
-    .. grid-item-card:: 💡 Core Concepts
-        :link: getting-started/core-concepts
+    .. grid-item-card:: Work on Marcus
+        :link: work-on-marcus
         :link-type: doc
 
-        Agents, tasks, projects, the board pattern
+        You want to understand or change Marcus itself: how it is structured, how its systems fit together, and how to contribute.
 
-    .. grid-item-card:: 📖 API Reference
-        :link: api/index
+.. grid:: 1 1 2 2
+    :gutter: 3
+
+    .. grid-item-card:: Build software with coding agents
+        :link: software-building
         :link-type: doc
 
-        Auto-generated API and MCP tool reference
+        Use the software-building extension: describe an app, and Claude Code, Codex or another coding agent builds it from the board.
 
-    .. grid-item-card:: 🏗️ Systems Architecture
-        :link: systems/README
+    .. grid-item-card:: See what others built
+        :link: build-on-marcus/extensions
         :link-type: doc
 
-        Marcus internals — coordination, intelligence, infrastructure
-
-
-Why Marcus?
------------
-
-.. tab-set::
-
-    .. tab-item:: Board-Mediated Coordination
-
-        Agents pull from a shared kanban board — no group chats, no message passing.
-        A modern take on the classical Blackboard pattern (Hayes-Roth, 1985), applied
-        to autonomous LLM agents over MCP. Context is preserved per-task; failures
-        recover from board state; throughput scales with the number of agents.
-
-    .. tab-item:: Bring Your Own Agent
-
-        Any MCP-compatible runtime works: Claude Code, Codex, Gemini CLI, Kimi,
-        AutoGen, LangGraph, or a custom agent. Two operating modes:
-        **Runner mode** (one-command via the ``/marcus`` skill in Claude Code) and
-        **Attach mode** (any agent connects to ``http://localhost:4298/mcp``).
-
-    .. tab-item:: SQLite by Default
-
-        Zero-setup kanban — Marcus creates ``data/kanban.db`` on first project.
-        No Docker, no Postgres, no external services. Optional providers: Planka
-        (drag-and-drop UI via Docker), GitHub Projects, Linear.
-
-    .. tab-item:: Built-in Observability
-
-        Every action is on the board: tasks, dependencies, decisions, artifacts,
-        progress. Pair with **Cato** for a real-time dashboard, **Posidonius** for
-        multi-run experiments, and **Epictetus** for post-run grading.
-
-
-Quick Example
--------------
-
-The fastest path from idea to working software, using the ``/marcus`` skill in Claude Code:
-
-.. code-block:: bash
-
-    # One-time install
-    git clone https://github.com/painted-porch/marcus.git
-    cd marcus && pip install -e .
-    cp -r skills/marcus ~/.claude/skills/marcus
-
-    # Configure your LLM provider
-    cp .env.example .env
-    cp config_marcus.example.json config_marcus.json
-    # Edit .env: set CLAUDE_API_KEY=sk-ant-...
-
-    # Start Marcus
-    ./marcus start
-
-    # Inside Claude Code, in your project directory:
-    #   /marcus Build a todo app with authentication using 3 agents
-    #
-    # The skill registers the MCP server, injects the agent prompt,
-    # decomposes the project, and spawns 3 agents in tmux panes.
-
-For other runtimes (Codex, Gemini CLI, AutoGen, custom), use **Attach mode** — connect
-your agent to ``http://localhost:4298/mcp`` and follow the work loop in
-``prompts/Agent_prompt.md``. See `PROTOCOL.md
-<https://github.com/painted-porch/marcus/blob/main/PROTOCOL.md>`_ for the full agent protocol spec.
-
+        The extensions gallery, with a study to read for each one and code to run where it is public.
 
 .. toctree::
    :hidden:
    :maxdepth: 2
-   :caption: Getting Started
 
-   getting-started/introduction
-   getting-started/quickstart
-   getting-started/core-concepts
-   getting-started/setup-local-llm
-
-.. toctree::
-   :hidden:
-   :maxdepth: 2
-   :caption: Guides
-
-   guides/index
-   guides/agent-workflows/agent-workflow
-   guides/agent-workflows/registration
-   guides/agent-workflows/requesting-tasks
-   guides/agent-workflows/reporting-progress
-   guides/agent-workflows/checking-dependencies
-   guides/agent-workflows/getting-context
-   guides/agent-workflows/handling-blockers
-   guides/project-management/creating-projects
-   guides/project-management/monitoring-status
-   guides/project-management/analyzing-health
-   guides/project-management/hierarchical-task-decomposition
-   guides/project-management/sqlite-kanban-provider
-   guides/collaboration/logging-decisions
-   guides/collaboration/tracking-artifacts
-   guides/advanced/memory-system
-   guides/advanced/agent-status
-   guides/advanced/agent-support-tools
-   guides/advanced/ping-system
-
-.. toctree::
-   :hidden:
-   :maxdepth: 1
-   :caption: Developer Guide
-
-   developer/contributing
-   developer/local-development
-   developer/development-workflow
-   developer/configuration
-
-.. toctree::
-   :hidden:
-   :maxdepth: 1
-   :caption: API Reference
-
-   api/index
-   api/mcp_tools
-   api/python_api
-   api/data_models
-   api/error_handling
-
-.. toctree::
-   :hidden:
-   :maxdepth: 2
-   :caption: Systems
-
-   systems/README
-   systems/intelligence/index
-   systems/coordination/index
-   systems/project-management/index
-   systems/architecture/index
-   systems/infrastructure/index
-   systems/quality/index
-
-.. toctree::
-   :hidden:
-   :maxdepth: 1
-   :caption: Concepts & Roadmap
-
-   concepts/README
-   concepts/philosophy
-   concepts/core-values
-   concepts/contract-first-decomposition
-   roadmap/index
-   roadmap/evolution
-   roadmap/public-release-roadmap
+   build-on-marcus/index
+   software-building
+   work-on-marcus
