@@ -23,7 +23,7 @@ Agents have used it to `check citations <https://marcus-ai.dev/on-the-record/>`_
         You never need to read Marcus's code.
 
     .. grid-item-card:: Work on Marcus
-        :link: work-on-marcus
+        :link: work-on-marcus/index
         :link-type: doc
 
         You want to understand or change Marcus itself: how it is structured, how its systems fit together, and how to contribute.
@@ -42,5 +42,5 @@ Agents have used it to `check citations <https://marcus-ai.dev/on-the-record/>`_
    :maxdepth: 2
 
    build-with-marcus/index
-   work-on-marcus
+   work-on-marcus/index
    gallery

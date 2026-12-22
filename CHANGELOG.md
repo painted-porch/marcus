@@ -72,6 +72,11 @@ It implements **kernel contract 2.12.0** (`docs/architecture/kernel-contract.md`
   Every broken internal link and menu entry on the older pages is repaired, and file names such as `server.py` no longer turn into links to unrelated websites.
   `docs/architecture/building-an-extension.md` no longer says that custom card types are not enforced; they have been since contract 2.2.0.
 
+- **The documentation site explains how Marcus itself is built.**
+  "Work on Marcus" held only a list of older pages.
+  It now opens with four new ones: a map of the repository, the life of one card traced through the functions that handle it, why the rules exist, and how to change Marcus without breaking the programs that depend on it.
+  A unit test fails when one of these pages names a file, or the walk-through a function, that no longer exists (`tests/unit/scripts/test_docs_name_real_code.py`).
+
 ### Changed
 
 - **Under `verification_cards`, design and documentation cards are declared and closed with evidence** (#967, kernel contract 2.11.0, MINOR).

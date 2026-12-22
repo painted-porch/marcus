@@ -24,7 +24,7 @@ STRICT = (
     "index.rst",
     "gallery.md",
     "software-building.md",
-    "work-on-marcus.md",
+    "work-on-marcus/",
     "build-with-marcus/",
 )
 #: Warning types that mean a dead link, which fail the check on any page.

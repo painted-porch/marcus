@@ -97,6 +97,8 @@ suppress_warnings = [
 
 # Mermaid configuration
 mermaid_version = "latest"
+# Fit the box to the diagram; the default is always 500px tall.
+mermaid_height = "auto"
 
 # Templates
 templates_path = ["_templates"]
