@@ -4,8 +4,9 @@ Unit tests: ``create_project`` checks ``options.verification_cards`` (issue #966
 The option is off by default. When it is on, the decomposer writes a verify
 card after every builder's card, so the project must declare the four
 software card types; they are merged into ``options.task_type_registrations``
-before the project record is written. A malformed option, or the option on a
-seeded board, is refused before any state is touched.
+before the project record is written. A malformed option is refused before
+any state is touched; the option on a seeded board was refused too before
+contract 2.12.0 (#1150).
 """
 
 from pathlib import Path
@@ -83,10 +84,10 @@ class TestAtTheDoor:
         ) == ("verification_cards_invalid", True, False)
 
     @pytest.mark.asyncio
-    async def test_the_option_on_a_seeded_board_is_refused(
+    async def test_the_option_on_a_seeded_board_reaches_the_pipeline(
         self, tmp_path: Path
     ) -> None:
-        """A seeded board declares its own types and cards."""
+        """From contract 2.12.0 (#1150) a seeded board gets its checks too."""
         result, state = await _call(
             {
                 "verification_cards": ON,
@@ -96,10 +97,7 @@ class TestAtTheDoor:
             tmp_path,
         )
 
-        assert (result.get("error_code"), _reached_pipeline(state)) == (
-            "verification_cards_invalid",
-            False,
-        )
+        assert (result.get("error_code"), _reached_pipeline(state)) == (None, True)
 
     @pytest.mark.asyncio
     async def test_a_valid_option_reaches_the_pipeline(self, tmp_path: Path) -> None:

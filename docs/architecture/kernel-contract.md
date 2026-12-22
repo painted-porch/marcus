@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.11.0**
+**Contract version: 2.12.0**
 
 ## What this is, briefly
 
@@ -35,6 +35,7 @@ Version 2.8.0 (issue #962) adds one key to the handoff: the commit a closing car
 Version 2.9.0 (issue #963) makes sending work back also reset the cards that check it, and names them in the reply as `verifiers_reset` (sections 3 and 6).
 Version 2.10.0 (issue #966) adds the `create_project` option `verification_cards`, off by default, with which the software-building decomposer declares its four card types and writes a verify card after every builder's card (section 3).
 Version 2.11.0 (issue #967) makes that option also declare its `design` and `documentation` cards, with the evidence their close carries and, when it names `builder_roles`, for those roles alone, so a verifier is never offered a builder's card (section 3).
+Version 2.12.0 (issue #1150) lets that option apply to a seeded board too, where before it was refused there (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -95,6 +96,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.12.0 | #1150 | MINOR. `create_project` no longer refuses `options.verification_cards` with `options.tasks`: a seeded board gets the same check cards, edges and declaration as a board the decomposer writes. A seeded card whose spec names its `task_type` keeps it; an `implement` or `integration` card gets its check and a `design` or `documentation` card its evidence, and a card of any other type is left alone; a card that names no type is typed from its labels and name, as the decomposer's cards are. So verification can be run end to end on a seeded board with no model call. A malformed option is still refused. |
 | 2.11.0 | #967 | MINOR. With `options.verification_cards` on, the decomposer also declares the types `design` and `documentation`, which it already gave its design and documentation cards: each must close with evidence carrying `files_changed`, `branch` and `commit`, which the card's description now names, each is never split into subtasks, and with `builder_roles` named each is offered to those roles alone. A verifier takes any card it is offered and no contract tool lets it hand one back, so in a zero-spend live check of the software launcher the verifier took a documentation card, left it, and stopped, and the cards after it waited for the claim to lapse; declaring only the roles was not enough, because a declared type must close with evidence (section 5). This is stricter for those two cards, but the option was in no release before this version, so no released caller changes. With the option off, nothing changes. |
 | 2.10.0 | #966 | MINOR. `create_project` takes `options.verification_cards`, off by default: the software-building decomposer then declares the four software card types and writes a verify card after every builder's card (section 3, `create_project`). A malformed option, or the option with `options.tasks`, is refused with `error_code: "verification_cards_invalid"`. With the option off, nothing changes. |
 | 2.9.0 | #963 | MINOR. `request_task_redo` also sends back every card that depends on the redone card and whose declared type verifies its type (section 5, `verifies_task_type`), whatever their status, and releases the claim of whoever held one. The reply names them in a new field, `verifiers_reset`. Every earlier claim on each such card is void: only an agent that holds it, or has claimed it since, may complete it, and anyone else's completion is refused with `status: "sent_back_for_recheck"`. A completion in progress when the redo arrives lands wholly before the reset or is refused. A project that declares no verifier type is unchanged. A verifier that sends work back no longer holds its own card afterwards, so it takes the card again, through `request_next_task`, once the work is redone. |
@@ -414,7 +416,8 @@ The other options (`complexity`, `deployment`, `team_size`, `tech_stack`, `deadl
 So does `verification_cards` (#966), off by default: an object with `commands`, a list of shell commands, and optionally `product_commands` and `builder_roles`.
 When it is on, the decomposer declares the types `implement`, `verify`, `integration` and `verify-product` on the project (merged into `task_type_registrations`, a type the caller declares itself winning), and, from 2.11.0, `design` and `documentation`, whose close carries `files_changed`, `branch` and `commit`; with `builder_roles` named, every type but the two verify types is offered to those roles alone, writes a `verify` card after every `implement` card and a `verify-product` card after every `integration` card, each carrying the commands as `verification_commands` and the card it checks as `implement_card` or `integration_card`, and makes every card that depended on a builder's card also depend on its check.
 The cards the option types are never split into subtasks, since each is closed once, by the agent that claimed it, with its evidence, and the two verify types are declared with `requires_source_tree: false`, since a verifier commits nothing.
-A malformed `verification_cards`, or one sent with `options.tasks`, is refused with `error_code: "verification_cards_invalid"`.
+From 2.12.0 the option applies to a seeded board (`options.tasks`) too: a seeded card whose spec names its `task_type` keeps it (an `implement` or `integration` card gets its check, a `design` or `documentation` card its evidence, any other type is left alone), and a card that names no type is typed as the decomposer's are.
+A malformed `verification_cards` is refused with `error_code: "verification_cards_invalid"`.
 With the option on, the board write is all or nothing, as a seeded board's is: if the board refuses one card, the call fails rather than leave a card that waited on a lost check claimable.
 A check counts as settled only when it is done: a best-effort integration card, which otherwise starts once its dependencies are settled and 80% are done, still waits on every check, so a blocked or declined check keeps it waiting.
 The whole call is validated before anything is written; a refusal names every problem.

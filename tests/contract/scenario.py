@@ -241,8 +241,9 @@ def _refusals_before_anything_is_written(
         ],
     )
     # Contract 2.10.0 (#966): the decomposer's verification_cards option is
-    # checked at the door too; with options.tasks it is refused, and so is a
-    # malformed one, before any project exists.
+    # checked at the door too; a malformed one is refused before any project
+    # exists. From 2.12.0 (#1150) it applies to a seeded board: the seeded
+    # card gets a verify card after it.
     for fact, option in (
         ("verification_cards_seeded", {"commands": ["pytest -q"]}),
         ("verification_cards_malformed", True),
@@ -251,7 +252,7 @@ def _refusals_before_anything_is_written(
             "create_project",
             {
                 "project_name": f"contract-{fact.replace('_', '-')}",
-                "description": "Contract suite, verification cards refused.",
+                "description": "Contract suite, verification cards at the door.",
                 "options": {
                     "mode": "new_project",
                     "provider": "sqlite",

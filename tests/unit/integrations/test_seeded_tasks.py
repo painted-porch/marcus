@@ -64,6 +64,18 @@ class TestBuildSeededTasks:
         assert task.source_type == SEEDED_SOURCE_TYPE
         assert task.project_name == "demo"
 
+    def test_a_named_task_type_is_recorded_as_given(self) -> None:
+        """The verification option keeps a type the caller gave (#1150)."""
+        named, unnamed = build_seeded_tasks(
+            [{"name": "Join it", "task_type": "integration"}, {"name": "Build it"}],
+            "demo",
+        )
+
+        assert (
+            named.source_context.get("task_type_given"),
+            "task_type_given" in unnamed.source_context,
+        ) == (True, False)
+
     def test_dependencies_resolve_by_name_to_synthetic_ids(self) -> None:
         """depends_on names map to the synthetic ids the board remaps later."""
         tasks = build_seeded_tasks(

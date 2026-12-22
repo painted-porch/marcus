@@ -790,9 +790,10 @@ def _apply_verification_cards_option(
     ``implement`` card (``src/integrations/verification_cards.py``), so the
     project must declare the four software types; they are merged into
     ``options.task_type_registrations``, a type the caller declared itself
-    winning, before the project record is written. A seeded board
-    (``options.tasks``) declares its own types and cards, so the option is
-    refused there rather than ignored.
+    winning, before the project record is written. From contract 2.12.0
+    (#1150) it applies to a seeded board (``options.tasks``) too: a seeded
+    card that names its type keeps it, and the rest are typed as the
+    decomposer's are.
 
     Parameters
     ----------
@@ -831,14 +832,6 @@ def _apply_verification_cards_option(
         return refuse(str(exc)), options
     if config is None:
         return None, options
-    if options.get("tasks"):
-        return (
-            refuse(
-                "applies to boards the decomposer writes; a seeded board "
-                "(options.tasks) declares its own types and cards"
-            ),
-            options,
-        )
     declared = {
         **verification_cards.registrations(config),
         **dict(options.get("task_type_registrations") or {}),

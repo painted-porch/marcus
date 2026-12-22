@@ -36,7 +36,7 @@ import asyncio
 import copy
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.models import Task
@@ -65,6 +65,9 @@ INTEGRATION_EVIDENCE: Tuple[str, ...] = IMPLEMENT_EVIDENCE + ("composition",)
 #: What a design or documentation card's close carries (#967): every card the
 #: option types is declared, and a declared type closes with evidence.
 OTHER_EVIDENCE: Tuple[str, ...] = ("files_changed", "branch", "commit")
+#: Set by ``build_seeded_tasks`` on a seeded card whose spec names its
+#: ``task_type``: the option keeps that type rather than typing it (#1150).
+SEEDED_TYPE_GIVEN_KEY = "task_type_given"
 #: What a verify card's close carries (the verifier's verdict).
 VERIFY_EVIDENCE: Tuple[str, ...] = ("verdict", "checks")
 #: What a verify-product card's close carries (the smoke verdict).
@@ -279,13 +282,48 @@ def _other_evidence_sentence() -> str:
     )
 
 
+def _unused_id(wanted: str, taken: Set[str]) -> str:
+    """Return ``wanted``, or ``wanted-2``, ``wanted-3`` ..., whichever no card has.
+
+    A seeded board's ids are the caller's, so a builder ``x`` and a card the
+    caller named ``x-verify`` can both exist; a check must never take a
+    card's id, or the id-keyed edge and input remaps would point one card's
+    check at another (Codex P2 on #1153).
+    """
+    candidate, n = wanted, 1
+    while candidate in taken:
+        n += 1
+        candidate = f"{wanted}-{n}"
+    taken.add(candidate)
+    return candidate
+
+
+def _unused_name(wanted: str, taken: Set[str]) -> str:
+    """Return ``wanted``, or ``wanted (2)``, ``wanted (3)`` ..., whichever no card has.
+
+    The board write and the input remap match cards by name, so a check
+    named like another card would shadow it (Codex P2 on #1153).
+    """
+    candidate, n = wanted, 1
+    while candidate in taken:
+        n += 1
+        candidate = f"{wanted} ({n})"
+    taken.add(candidate)
+    return candidate
+
+
 def _check_card(
-    builder: Task, check_type: str, key: str, commands: Sequence[str]
+    builder: Task,
+    check_type: str,
+    key: str,
+    commands: Sequence[str],
+    taken: Set[str],
+    names: Set[str],
 ) -> Task:
     """Return the card that checks ``builder``, depending on it alone."""
     check = copy.copy(builder)
-    check.id = f"{builder.id}-{check_type}"
-    check.name = f"Verify: {builder.name}"
+    check.id = _unused_id(f"{builder.id}-{check_type}", taken)
+    check.name = _unused_name(f"Verify: {builder.name}", names)
     check.description = (
         f"Check the work of '{builder.name}': run the verification commands at "
         "the builder's commit and report the verdict. Never taken by the "
@@ -300,6 +338,40 @@ def _check_card(
     check.source_context = {VERIFICATION_CHECK_KEY: True}
     _mark(check)
     return check
+
+
+def _kind_of(card: Task) -> Optional[str]:
+    """
+    Return the type the option gives a card, or None to leave it alone.
+
+    A seeded card whose spec named its type keeps it (#1150): ``implement``
+    and ``integration`` get their checks, ``design`` and ``documentation``
+    their evidence, and any other type is the caller's own and is left
+    alone. Every other card is typed from its labels and name, as the
+    decomposer's always were.
+
+    Parameters
+    ----------
+    card : Task
+        A card before the board write.
+
+    Returns
+    -------
+    Optional[str]
+        One of the four builder-side types, or None.
+    """
+    if (card.source_context or {}).get(SEEDED_TYPE_GIVEN_KEY):
+        given = card.task_type
+        return (
+            given if given in (IMPLEMENT, INTEGRATION, DESIGN, DOCUMENTATION) else None
+        )
+    if _is_design(card):
+        return DESIGN
+    if _is_documentation(card):
+        return DOCUMENTATION
+    if is_integration_task(card):
+        return INTEGRATION
+    return IMPLEMENT
 
 
 def add_verification_cards(
@@ -330,26 +402,36 @@ def add_verification_cards(
         card.inputs = dict(card.inputs or {})
     checks: List[Task] = []
     check_of: Dict[str, str] = {}
+    taken = {card.id for card in cards}
+    names = {card.name for card in cards}
     for card in cards:
-        if _is_design(card) or _is_documentation(card):
-            card.task_type = DESIGN if _is_design(card) else DOCUMENTATION
+        kind = _kind_of(card)
+        if kind is None:
+            continue
+        card.task_type = kind
+        if kind in (DESIGN, DOCUMENTATION):
             card.description = (card.description or "") + _other_evidence_sentence()
             _mark(card)
             continue
-        if is_integration_task(card):
-            card.task_type = INTEGRATION
+        if kind == INTEGRATION:
             card.description = (card.description or "") + _evidence_sentence(
                 INTEGRATION_EVIDENCE
             )
             check = _check_card(
-                card, VERIFY_PRODUCT, INTEGRATION_CARD_KEY, config.product_commands
+                card,
+                VERIFY_PRODUCT,
+                INTEGRATION_CARD_KEY,
+                config.product_commands,
+                taken,
+                names,
             )
         else:
-            card.task_type = IMPLEMENT
             card.description = (card.description or "") + _evidence_sentence(
                 IMPLEMENT_EVIDENCE
             )
-            check = _check_card(card, VERIFY, IMPLEMENT_CARD_KEY, config.commands)
+            check = _check_card(
+                card, VERIFY, IMPLEMENT_CARD_KEY, config.commands, taken, names
+            )
         _mark(card)
         checks.append(check)
         check_of[card.id] = check.id

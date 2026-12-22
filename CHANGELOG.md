@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-It implements **kernel contract 2.11.0** (`docs/architecture/kernel-contract.md`).
+It implements **kernel contract 2.12.0** (`docs/architecture/kernel-contract.md`).
 
 ### Added
 
@@ -48,13 +48,17 @@ It implements **kernel contract 2.11.0** (`docs/architecture/kernel-contract.md`
 - **Software runs can launch a verifier and turn verification cards on** (#967, step 34 of the modularization program).
   A run's `config.yaml` may carry a `verification` block: `commands` (what every verify card runs), optionally `product_commands` (what every verify-product card runs) and `python` (an interpreter with painted-porch/marcus-software installed).
   The launcher (`dev-tools/experiments/runners/session_launcher.py`, `runners/verification.py`) then sends `create_project` the `verification_cards` option with `builder_roles` set to the sessions' roles, and starts one verifier (`python -m marcus_software.verifier`) in its own window beside the sessions, logging to `logs/verifier.log`; it is waited on like a session, never restarted, and the launcher says once if it stops while sessions are still working.
-  Preflight refuses an interpreter that cannot import the verifier, and the run refuses a builder session with the role `verifier` or a `--seed` board with the block, before anything is made.
+  Preflight refuses an interpreter that cannot import the verifier, and the run refuses a builder session with the role `verifier` before anything is made.
   The commands come from the run's config, as Larry decided on 2026-12-22; without the block nothing changes.
   The `/marcus` skill writes the block from `--verify`, `--verify-product` and `--verifier-python`.
 - **The launcher runs the check commands once before any builder starts** (#1149, step 34.1 of the modularization program).
   After the scaffold is committed, every command in the `verification` block runs once in a fresh checkout of `main` (`check_commands` in `dev-tools/experiments/runners/verification.py`), with no provider key in its environment.
   If one fails, including a test runner that finds no tests, the run stops before the verifier or any session starts, naming the command, its exit code and the end of its output.
   The paid step 34 run ran pytest on a Node project, counted "no tests collected" as a pass, and spent 2 h 20 m checking nothing; this stops such a run within minutes of `create_project`.
+- **Verification cards on a seeded board** (#1150, step 34.2 of the modularization program, kernel contract 2.12.0, MINOR).
+  `create_project` no longer refuses `options.verification_cards` with `options.tasks`: the seeded cards get their checks exactly as the decomposer's do (`add_verification_cards` in `src/integrations/verification_cards.py`).
+  A seeded card whose spec names its `task_type` keeps it: `implement` and `integration` cards get a `verify` or `verify-product` card, `design` and `documentation` cards their evidence, and any other type is the caller's and is left alone; a card that names no type is typed from its labels, as the decomposer's are.
+  So `run_experiment.py --seed` with a `verification` block is a run of verification with no model call and no spend, where before the only end-to-end run was a paid decomposer run.
 
 ### Changed
 

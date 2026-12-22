@@ -77,16 +77,13 @@ class TestTaskTypeDeclaration:
 
 
 class TestVerificationCardsOption:
-    """Section 3, ``create_project`` (2.10.0): the option is checked at the door."""
+    """Section 3, ``create_project`` (2.10.0, 2.12.0): the option at the door."""
 
-    def test_the_option_on_a_seeded_board_is_refused(self, record: Record) -> None:
-        """A seeded board declares its own types and cards."""
+    def test_the_option_on_a_seeded_board_adds_a_check(self, record: Record) -> None:
+        """2.12.0 (#1150): the seeded card, its verify card and the About card."""
         reply = record.facts["verification_cards_seeded"]
 
-        assert (reply.get("success"), reply.get("error_code")) == (
-            False,
-            "verification_cards_invalid",
-        )
+        assert (reply.get("success"), reply.get("tasks_created")) == (True, 3)
 
     def test_a_malformed_option_is_refused(self, record: Record) -> None:
         """``true`` alone names no commands for the verify cards to run."""

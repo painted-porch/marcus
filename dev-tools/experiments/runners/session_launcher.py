@@ -181,13 +181,6 @@ def build_create_project_options(
                 "config.yaml sets verification_cards under project_options and a "
                 "verification block; keep only the verification block"
             )
-        if "tasks" in options:
-            # The kernel refuses the option on a seeded board, which declares
-            # its own cards and types (verification_cards_invalid, #966).
-            raise ValueError(
-                "a seeded board (--seed) cannot also use the verification block; "
-                "seed the check cards yourself or drop one of the two"
-            )
         options["verification_cards"] = dict(verification_cards)
     options.setdefault("provider", "sqlite")
     options.setdefault("path", RUN_PATH_LABEL)
@@ -1194,8 +1187,7 @@ class SessionLauncher:
         self.planned = plan_sessions(self.config.agents, self.sessions)
         try:
             # The options are checked before anything is made: a builder
-            # holding the verifier's role, or a seeded board with the
-            # verification block, stops the run here (#967).
+            # holding the verifier's role stops the run here (#967).
             self.create_project_options()
         except ValueError as exc:
             print(f"Error: {exc}")
