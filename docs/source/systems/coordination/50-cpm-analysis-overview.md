@@ -4,7 +4,7 @@ This section contains comprehensive analysis of the Critical Path Method (CPM) c
 
 ## Key Documents
 
-### [CPM and Subtask Timing Analysis](cpm-subtask-timing-analysis)
+### [CPM and Subtask Timing Analysis](51-cpm-subtask-timing-analysis.md)
 Comprehensive analysis covering:
 - CPM Calculation Timing and Architecture
 - Subtask Dependency Creation System
@@ -118,5 +118,5 @@ Key test cases:
 
 ## Related Documentation
 
-- [CPM Function Reference](/docs/source/api/cpm-function-reference) - Complete API reference for all CPM and subtask functions
-- [Active Project Selection Reference](/docs/source/systems/project-management/active-project-selection-reference) - How project selection integrates with CPM
+- [CPM Function Reference](../../api/cpm-function-reference.md) - Complete API reference for all CPM and subtask functions
+- [Active Project Selection Reference](../project-management/48-active-project-selection-reference.md) - How project selection integrates with CPM

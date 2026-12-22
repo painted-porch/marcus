@@ -4,7 +4,7 @@ Learn how agents coordinate and communicate effectively through Marcus's board-b
 
 ## Purpose
 
-Understand how Marcus enables transparent, efficient team coordination without direct agent-to-agent communication. All collaboration happens through logged decisions, tracked artifacts, and intelligent communication routing.
+Understand how Marcus enables transparent, efficient team coordination without direct agent-to-agent communication. All collaboration happens through logged decisions and tracked artifacts.
 
 ## Audience
 
@@ -14,21 +14,6 @@ Understand how Marcus enables transparent, efficient team coordination without d
 - Project managers ensuring team alignment
 
 ## Collaboration Guides
-
-### **[Communication Hub](communication-hub.md)**
-Marcus's intelligent system for coordinating team communication across multiple channels with context-aware messaging and optimal routing.
-
-**What you'll learn**:
-- Multi-channel communication engine (Slack, Email, Kanban, Dashboard)
-- Intelligent message routing based on recipient preferences and urgency
-- Communication pattern learning and optimization
-- Response time analytics and optimal timing prediction
-- Proactive coordination analysis
-- Context-aware messaging with actionable intelligence
-
-**Key workflows**: Task Assignment Notification, Blocker Coordination, Progress Cascade Coordination
-
-**Systems involved**: Multi-channel engine, Message routing, Channel integrations, Communication intelligence
 
 ### **[Logging Decisions](logging-decisions.md)**
 Document architectural and technical decisions with AI-powered impact analysis, knowledge integration, and comprehensive audit trails.
@@ -110,17 +95,6 @@ Agent creates important document →
 
 **When to use**: API specs, design docs, technical specifications, reusable code
 
-### **Communication Hub Pattern**
-```
-Event occurs (task assignment, blocker, completion) →
-  Communication Hub notifies relevant parties →
-    Message routed to appropriate channels →
-      Recipients get context-aware notification →
-        Team stays coordinated automatically
-```
-
-**When to use**: Automatic—Marcus handles communication routing
-
 ## Best Practices
 
 **For Decision Logging**:
@@ -146,16 +120,15 @@ Event occurs (task assignment, blocker, completion) →
 Collaboration tools integrate seamlessly with agent workflows:
 
 1. **During Task Execution** → Log decisions as made, track artifacts as created
-2. **At Progress Reports** → Communication Hub notifies dependent agents
+2. **At Progress Reports** → Dependent agents see the update on the board
 3. **On Blocker Reports** → Team automatically informed and suggestions provided
 4. **At Completion** → Artifacts and decisions available for future work
 
 ## Next Steps
 
-- **Need team coordination?** → [Communication Hub](communication-hub.md)
 - **Making important decisions?** → [Logging Decisions](logging-decisions.md)
 - **Creating shareable artifacts?** → [Tracking Artifacts](tracking-artifacts.md)
-- **Understanding agent workflows?** → [Agent Workflows](../agent-workflows/)
+- **Understanding agent workflows?** → [Agent Workflows](../agent-workflows/README.md)
 
 ---
 

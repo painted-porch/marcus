@@ -15,32 +15,32 @@ Learn how to accomplish specific tasks with Marcus, from agent workflows to proj
 
 ## Guide Categories
 
-### **[Agent Workflows](agent-workflows/)**
+### **[Agent Workflows](agent-workflows/README.md)**
 Complete agent lifecycle from registration to task completion. Learn how agents interact with Marcus, request work, report progress, handle blockers, and coordinate with the team.
 
 **Key workflows**: Registration, Task Requests, Progress Reporting, Blocker Handling, Context Retrieval, Dependency Checking
 
-### **[Project Management](project-management/)**
+### **[Project Management](project-management/README.md)**
 How to create, monitor, and optimize projects with Marcus. From natural language project creation to health monitoring and status analysis.
 
 **Key processes**: Creating Projects, Monitoring Status, Analyzing Health, Managing Tasks
 
-### **[Collaboration](collaboration/)**
-How agents coordinate and communicate through Marcus. Learn about logging decisions, tracking artifacts, and using the communication hub for team awareness.
+### **[Collaboration](collaboration/README.md)**
+How agents coordinate and communicate through Marcus. Learn about logging decisions and tracking artifacts.
 
-**Key patterns**: Communication Hub, Decision Logging, Artifact Tracking, Team Coordination
+**Key patterns**: Decision Logging, Artifact Tracking, Team Coordination
 
-### **[Advanced](advanced/)**
+### **[Advanced](advanced/README.md)**
 Deep-dive topics for power users. Understand Marcus's memory system, agent support tools, status monitoring, and diagnostic capabilities.
 
 **Key topics**: Memory System, Agent Support Tools, Agent Status, Ping System, Predictive Analytics
 
 ## How to Use These Guides
 
-1. **For Agents**: Start with [Agent Workflows](agent-workflows/) to understand your lifecycle
-2. **For Managers**: Begin with [Project Management](project-management/) for oversight
-3. **For Teams**: Review [Collaboration](collaboration/) for coordination patterns
-4. **For Experts**: Explore [Advanced](advanced/) for deep system understanding
+1. **For Agents**: Start with [Agent Workflows](agent-workflows/README.md) to understand your lifecycle
+2. **For Managers**: Begin with [Project Management](project-management/README.md) for oversight
+3. **For Teams**: Review [Collaboration](collaboration/README.md) for coordination patterns
+4. **For Experts**: Explore [Advanced](advanced/README.md) for deep system understanding
 
 ## Guide Structure
 
@@ -54,10 +54,10 @@ Each guide follows a consistent format:
 
 ## Next Steps
 
-- **New agents?** → [Agent Workflows](agent-workflows/)
-- **Creating projects?** → [Project Management](project-management/)
-- **Need coordination?** → [Collaboration](collaboration/)
-- **Want deep knowledge?** → [Advanced](advanced/)
+- **New agents?** → [Agent Workflows](agent-workflows/README.md)
+- **Creating projects?** → [Project Management](project-management/README.md)
+- **Need coordination?** → [Collaboration](collaboration/README.md)
+- **Want deep knowledge?** → [Advanced](advanced/README.md)
 
 ---
 

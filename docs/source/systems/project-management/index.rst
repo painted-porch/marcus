@@ -10,11 +10,10 @@ Systems for project creation, monitoring, and health analysis.
    16-project-management
    34-create-project-tool
    38-natural-language-project-creation
-   active-project-overview
-   active-project-timing-analysis
-   active-project-selection-reference
-   task-graph-auto-fix
-   gridlock-detection
+   47-active-project-overview
+   49-active-project-timing-analysis
+   48-active-project-selection-reference
+   55-task-graph-auto-fix
+   52-gridlock-detection
    24-analysis-tools
-   53-workflow-management
    54-hierarchical-task-decomposition

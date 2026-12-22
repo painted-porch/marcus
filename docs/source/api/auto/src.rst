@@ -13,8 +13,6 @@ Subpackages
    :maxdepth: 4
 
    src.ai
-   src.api
-   src.communication
    src.config
    src.core
    src.cost_tracking

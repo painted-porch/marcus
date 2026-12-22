@@ -32,4 +32,3 @@ Submodules
    src.core.project_registry
    src.core.resilience
    src.core.service_registry
-   src.core.task_recovery

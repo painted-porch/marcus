@@ -2,18 +2,17 @@
 
 ## Table of Contents
 1. [Overview](#overview)
-2. [Architecture](#architecture)
-3. [Ecosystem Integration](#ecosystem-integration)
-4. [Workflow Integration](#workflow-integration)
-5. [What Makes This System Special](#what-makes-this-system-special)
-6. [Technical Implementation](#technical-implementation)
-7. [Pros and Cons](#pros-and-cons)
-8. [Design Rationale](#design-rationale)
-9. [Future Evolution](#future-evolution)
-10. [Task Complexity Handling](#task-complexity-handling)
-11. [Board-Specific Considerations](#board-specific-considerations)
-12. [Cato Integration](#cato-integration)
-13. [Typical Scenario Integration](#typical-scenario-integration)
+2. [Ecosystem Integration](#ecosystem-integration)
+3. [Workflow Integration](#workflow-integration)
+4. [What Makes This System Special](#what-makes-this-system-special)
+5. [Technical Implementation](#technical-implementation)
+6. [Pros and Cons](#pros-and-cons)
+7. [Design Rationale](#design-rationale)
+8. [Future Evolution](#future-evolution)
+9. [Task Complexity Handling](#task-complexity-handling)
+10. [Board-Specific Considerations](#board-specific-considerations)
+11. [Cato Integration](#cato-integration)
+12. [Typical Scenario Integration](#typical-scenario-integration)
 
 ## Overview
 

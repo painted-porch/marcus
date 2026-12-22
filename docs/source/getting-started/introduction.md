@@ -154,8 +154,8 @@ A Claude Code skill (`skills/marcus/SKILL.md`) that wraps experiment setup into 
 
 - **[Quickstart Guide](quickstart.md)** — install and run Marcus in 5 minutes
 - **[Core Concepts](core-concepts.md)** — agents, tasks, projects, dependencies
-- **[Concepts](../concepts/)** — design principles in depth
-- **[Agent Workflows](../guides/agent-workflows/)** — how agents work the board
+- **[Concepts](../concepts/README.md)** — design principles in depth
+- **[Agent Workflows](../guides/agent-workflows/README.md)** — how agents work the board
 - **[PROTOCOL.md](https://github.com/painted-porch/marcus/blob/main/PROTOCOL.md)** — agent protocol spec for building new runners
 
 ---

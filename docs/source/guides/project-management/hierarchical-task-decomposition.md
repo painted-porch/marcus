@@ -732,7 +732,6 @@ This demonstrates:
 
 - **[Concept: Hierarchical Task Decomposition](../../concepts/hierarchical-task-decomposition.md)** - Understanding the system
 - **[System: Task Decomposition](../../systems/project-management/54-hierarchical-task-decomposition.md)** - Technical architecture
-- **[Integration Guide](../../../task-decomposition-integration.md)** - Developer integration instructions
 
 ---
 

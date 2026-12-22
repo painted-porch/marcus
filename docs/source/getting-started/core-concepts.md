@@ -25,7 +25,7 @@ Marcus orchestrates AI agents to work autonomously on software development proje
 - **Context-aware** - Receive rich context about dependencies and related work
 - **Accountable** - All work is logged and traceable
 
-Learn more: [Agent Workflows](../guides/agent-workflows/)
+Learn more: [Agent Workflows](../guides/agent-workflows/README.md)
 
 ### 2. **Tasks**
 
@@ -142,7 +142,7 @@ Learn more: [Kanban Integration](../systems/project-management/04-kanban-integra
 - **Prevents conflicts** - Aware of other agents' work
 - **Enables autonomy** - Work independently with confidence
 
-Learn more: [Context & Dependencies](../concepts/context-and-dependencies.md)
+Learn more: [Context & Dependencies](../systems/coordination/03-context-dependency-system.md)
 
 ### 6. **Dependencies**
 
@@ -199,7 +199,7 @@ Learn more: [Dependency Validation](../guides/agent-workflows/checking-dependenc
 - **Recommendation enhancement** - Smarter suggestions
 - **Process optimization** - Continuous workflow improvement
 
-Learn more: [Memory & Learning](../concepts/memory-and-learning.md)
+Learn more: [Memory & Learning](../systems/intelligence/01-memory-system.md)
 
 ### 8. **AI Intelligence Engine**
 
@@ -225,7 +225,7 @@ Learn more: [Memory & Learning](../concepts/memory-and-learning.md)
 - **Adaptive optimization** - Learns from experience
 - **Reliable operation** - Functions even without AI
 
-Learn more: [AI Intelligence](../concepts/ai-intelligence.md)
+Learn more: [AI Intelligence](../systems/intelligence/07-ai-intelligence-engine.md)
 
 ### 9. **The Marcus Ecosystem**
 
@@ -315,10 +315,10 @@ Learn more: [Marcus Values](../concepts/core-values.md)
 Now that you understand the core concepts:
 
 1. **[Follow the Quickstart](quickstart.md)** - Set up Marcus
-2. **[Explore Agent Workflows](../guides/agent-workflows/)** - See how agents work
-3. **[Read the Concepts](../concepts/)** - Deeper understanding
-4. **[Check the API](../api/)** - Tool reference documentation
+2. **[Explore Agent Workflows](../guides/agent-workflows/README.md)** - See how agents work
+3. **[Read the Concepts](../concepts/README.md)** - Deeper understanding
+4. **[Check the API](../api/index.rst)** - Tool reference documentation
 
 ---
 
-**Questions?** Check the [complete documentation](../README.md) or [open a discussion](https://github.com/painted-porch/marcus/discussions).
+**Questions?** Check the [complete documentation](../index.rst) or [open a discussion](https://github.com/painted-porch/marcus/discussions).

@@ -13,9 +13,9 @@ Systems managing agent coordination and task assignment.
    34-agent-recovery-system
    35-assignment-lease-system
    36-task-dependency-system
-   37-optimal-agent-scheduling
-   38-smart-retry-strategy
+   45-optimal-agent-scheduling
+   46-smart-retry-strategy
    52-design-autocomplete
    53-contract-first-pipeline
-   cpm-analysis-overview
-   cpm-subtask-timing-analysis
+   50-cpm-analysis-overview
+   51-cpm-subtask-timing-analysis

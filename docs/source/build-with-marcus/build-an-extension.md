@@ -11,7 +11,7 @@ Do [your first board](first-board.md) before this page; it sets up the environme
 The whole extension is in the Marcus repository you cloned:
 
 ```bash
-cd marcus/docs/source/build-on-marcus/examples
+cd marcus/docs/source/build-with-marcus/examples
 python -m word_count.rehearsal --checkout ../../../..
 ```
 

@@ -168,4 +168,4 @@ Any SQLite browser works:
 - No real-time notifications — agents poll for changes via `get_available_tasks()`
 - Attachments stored on local filesystem — not shareable across machines
 
-For team environments or when a visual board is needed, use the [Planka provider](../../../DOCKER_QUICKSTART.md) instead.
+For team environments or when a visual board is needed, use the [Planka provider](https://github.com/painted-porch/marcus/blob/main/DOCKER_QUICKSTART.md) instead.

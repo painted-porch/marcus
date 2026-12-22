@@ -213,7 +213,7 @@ Complete visibility into system operation:
 - **Building advanced agents?** → [Agent Support Tools](agent-support-tools.md)
 - **Optimizing performance?** → [Agent Status](agent-status.md)
 - **Debugging issues?** → [Ping System](ping-system.md)
-- **Need API details?** → [API Reference](../../api/)
+- **Need API details?** → [API Reference](../../api/index.rst)
 
 ---
 

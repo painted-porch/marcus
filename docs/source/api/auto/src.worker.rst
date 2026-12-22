@@ -11,5 +11,3 @@ Submodules
 
 .. toctree::
    :maxdepth: 4
-
-   src.worker.client

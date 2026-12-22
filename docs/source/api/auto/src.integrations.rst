@@ -33,4 +33,3 @@ Submodules
    src.integrations.nlp_base
    src.integrations.nlp_task_utils
    src.integrations.nlp_tools
-   src.integrations.pipeline_tracked_nlp

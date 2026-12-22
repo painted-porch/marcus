@@ -85,6 +85,9 @@ myst_enable_extensions = [
     "substitution",  # Substitutions
     "tasklist",  # Task lists
 ]
+# Only text that starts with http(s):// becomes a link. Otherwise a file
+# name such as server.py turns into a link to a stranger's web domain.
+myst_linkify_fuzzy_links = False
 myst_heading_anchors = 3
 
 # Suppress common warnings
@@ -151,7 +154,12 @@ html_context = {
     "doc_path": "docs/source",
 }
 
-html_sidebars = {"**": ["sidebar-nav-bs", "sidebar-ethical-ads"]}
+# The home page and the gallery have no section of their own to navigate.
+html_sidebars = {
+    "**": ["sidebar-nav-bs", "sidebar-ethical-ads"],
+    "index": [],
+    "gallery": [],
+}
 
 # Custom CSS/JS
 html_css_files = [
@@ -168,3 +176,14 @@ intersphinx_mapping = {
 # -- Copy button configuration -----------------------------------------------
 copybutton_prompt_text = r">>> |\.\.\. |\$ |In \[\d*\]: | {2,5}\.\.\.: | {5,8}: "
 copybutton_prompt_is_regexp = True
+
+
+def _end_at_gallery(app, pagename, templatename, context, doctree):  # type: ignore
+    """Drop the gallery's "Previous" and "Next" links, which lead off topic."""
+    if pagename == "gallery":
+        context["prev"] = context["next"] = None
+
+
+def setup(app):  # type: ignore
+    """Register the page hook with Sphinx."""
+    app.connect("html-page-context", _end_at_gallery)

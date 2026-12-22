@@ -216,7 +216,7 @@ Task {
 ### What Happens:
 1. **Pattern Rules**: Applies logical dependency rules (setup before development)
 2. **AI Analysis**: Uses AI to infer complex dependencies between tasks
-3. **Automatic Issue Correction**: Via the [Task Graph Auto-Fix System](../../systems/project-management/task-graph-auto-fix.md), automatically fixes:
+3. **Automatic Issue Correction**: Via the [Task Graph Auto-Fix System](../../systems/project-management/55-task-graph-auto-fix.md), automatically fixes:
    - Orphaned dependencies (references to non-existent tasks)
    - Circular dependencies (removes back-edges to break cycles)
    - Missing final task dependencies (ensures PROJECT_SUCCESS runs last)

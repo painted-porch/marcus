@@ -16,7 +16,7 @@ Dynamic service discovery and health management. Enables flexible system composi
 ### **[39 - Task Execution Order Fix Architecture](39-task-execution-order-fix-architecture.md)**
 Architecture for ensuring correct task execution ordering based on dependencies.
 
-### **[40 - Enhanced Ping Tool](40-enhanced-ping-tool.md)**
+### **[Ping Tool](../../guides/advanced/ping-system.md)**
 Intelligent connectivity verification with client-specific health information.
 
 ---

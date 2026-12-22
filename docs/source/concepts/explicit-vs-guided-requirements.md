@@ -62,7 +62,7 @@ Standard mode  → 8 tasks (3-5 features + support tasks)
 ## Detection Logic
 
 ### Implementation Location
-[src/ai/advanced/prd/advanced_parser.py:3950-4009](../../src/ai/advanced/prd/advanced_parser.py)
+[src/ai/advanced/prd/advanced_parser.py:3950-4009](https://github.com/painted-porch/marcus/blob/main/src/ai/advanced/prd/advanced_parser.py)
 
 ### Detection Algorithm
 
@@ -108,7 +108,7 @@ def _detect_prompt_specificity(self, prd_content: str) -> str:
 ## Filtering Behavior
 
 ### Implementation Location
-[src/ai/advanced/prd/advanced_parser.py:3862-3930](../../src/ai/advanced/prd/advanced_parser.py)
+[src/ai/advanced/prd/advanced_parser.py:3862-3930](https://github.com/painted-porch/marcus/blob/main/src/ai/advanced/prd/advanced_parser.py)
 
 ### Filtering Algorithm
 
@@ -245,7 +245,7 @@ python dev-tools/examples/create_test_project.py prototype \
 
 ## Related Systems
 
-- **[PRD Analysis](../systems/intelligence/prd-analysis.md):** How requirements are extracted
+- **[Natural Language Project Creation](../systems/project-management/38-natural-language-project-creation.md):** How requirements are extracted
 - **[Task Decomposition](../systems/project-management/54-hierarchical-task-decomposition.md):** How requirements become tasks
 - **[Complexity Modes](../systems/project-management/38-natural-language-project-creation.md):** Definition of prototype/standard/enterprise
 

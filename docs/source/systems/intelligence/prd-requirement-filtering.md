@@ -387,7 +387,6 @@ all_requirements = filtered_requirements + integration_requirements
 ## Related Documentation
 
 - **[Explicit vs Guided Requirements Concept](../../concepts/explicit-vs-guided-requirements.md)**
-- **[PRD Analysis System](./prd-analysis-system.md)**
 - **[Natural Language Project Creation](../project-management/38-natural-language-project-creation.md)**
 - **[Hierarchical Task Decomposition](../project-management/54-hierarchical-task-decomposition.md)**
 

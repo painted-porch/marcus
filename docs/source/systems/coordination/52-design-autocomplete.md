@@ -212,7 +212,7 @@ agents from duplicating scaffolding work in parallel worktrees.
 - [Project Scaffolding](../infrastructure/16-project-scaffolding.md) — Phase A.5, shared project infrastructure
 - [Git Worktree Isolation](../infrastructure/15-git-worktree-isolation.md) — how agents are isolated during experiments
 - GitHub Issues:
-  - [#301](https://github.com/marcus/marcus/issues/301) — Four findings from dashboard-v16, including Finding 2 (context contamination)
-  - [#297](https://github.com/marcus/marcus/issues/297) — Original design autocomplete implementation
-  - [#300](https://github.com/marcus/marcus/issues/300) — Reverted attempt
-  - [#267](https://github.com/marcus/marcus/issues/267) — Topology-aware decomposition
+  - [#301](https://github.com/painted-porch/marcus/issues/301) — Four findings from dashboard-v16, including Finding 2 (context contamination)
+  - [#297](https://github.com/painted-porch/marcus/issues/297) — Original design autocomplete implementation
+  - [#300](https://github.com/painted-porch/marcus/issues/300) — Reverted attempt
+  - [#267](https://github.com/painted-porch/marcus/issues/267) — Topology-aware decomposition

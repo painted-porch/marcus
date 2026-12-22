@@ -6,8 +6,8 @@ It is being rebuilt, and these are the pages to use today.
 | Your question | Where to look |
 | --- | --- |
 | How do I set up and send a change? | [Contributing](developer/contributing.md) and [local development](developer/local-development.md) |
-| What must a change never break? | [The kernel contract](build-on-marcus/kernel-contract.md) |
-| Where is the line between Marcus and an extension? | [The extension contract](build-on-marcus/extension-contract.md) |
+| What must a change never break? | [The kernel contract](build-with-marcus/kernel-contract.md) |
+| Where is the line between Marcus and an extension? | [The extension contract](build-with-marcus/extension-contract.md) |
 | Why is it built this way? | [Philosophy](concepts/philosophy.md), and the [decision records](https://github.com/painted-porch/marcus/tree/main/docs/architecture/adr) on GitHub |
 | How do the systems work together? | [Systems](systems/README.md) |
 

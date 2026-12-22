@@ -300,7 +300,7 @@ Tasks are named based on context:
 ## Error Handling and Auto-Fix
 
 ### Automatic Task Graph Correction
-The system includes automatic task graph validation and fixing via the [Task Graph Auto-Fix System](./task-graph-auto-fix.md). Common issues are silently corrected:
+The system includes automatic task graph validation and fixing via the [Task Graph Auto-Fix System](55-task-graph-auto-fix.md). Common issues are silently corrected:
 
 - **Orphaned dependencies**: References to non-existent tasks are removed
 - **Circular dependencies**: Dependency cycles are broken by removing the back-edge

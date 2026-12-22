@@ -174,7 +174,7 @@ jobs:
           command -v lsof || (sudo apt-get update -q && sudo apt-get install -y -q lsof)
 
       - name: Run the tutorials' code
-        working-directory: docs/source/build-on-marcus/examples
+        working-directory: docs/source/build-with-marcus/examples
         run: |
           set -o pipefail
           PY="$RUNNER_TEMP/docs-env/bin/python"

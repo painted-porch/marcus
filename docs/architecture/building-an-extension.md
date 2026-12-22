@@ -12,7 +12,7 @@ Everything it says is backed by a file path you can read yourself, or a decision
 
 This guide depends on ADR-0013's K2 decision ("how an extension registers").
 K2 was accepted on 2026-11-05.
-For a shorter tutorial with code you can run, start at [Build an extension](https://docs.marcus-ai.dev/en/latest/build-on-marcus/build-an-extension.html).
+For a shorter tutorial with code you can run, start at [Build an extension](https://docs.marcus-ai.dev/en/latest/build-with-marcus/build-an-extension.html).
 
 ## Glossary
 

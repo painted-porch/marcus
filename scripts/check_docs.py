@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-Build the documentation and fail on any warning in the pages held to zero.
+Build the documentation and fail on a broken link or a strict-page warning.
 
-The older pages still carry warnings (missing pages, duplicate autodoc
-entries), so the whole build cannot be strict yet. ``STRICT`` names the pages
-that are; add a page or folder when it is clean, and never remove one.
+A link or menu entry that points nowhere fails the check on every page. Other
+warnings (docstring formatting, pages missing from a menu) still exist on older
+pages, so they fail only on the pages in ``STRICT``. Add a page or folder there
+when it is clean, and never remove one.
 
 Usage::
 
@@ -19,7 +20,15 @@ from typing import List
 
 SOURCE = Path(__file__).resolve().parents[1] / "docs" / "source"
 #: Paths under ``docs/source`` where a warning fails the check.
-STRICT = ("index.rst", "software-building.md", "work-on-marcus.md", "build-on-marcus/")
+STRICT = (
+    "index.rst",
+    "gallery.md",
+    "software-building.md",
+    "work-on-marcus.md",
+    "build-with-marcus/",
+)
+#: Warning types that mean a dead link, which fail the check on any page.
+DEAD_LINKS = ("[myst.xref_missing]", "[toc.not_readable]")
 #: Files outside ``docs/source`` that strict pages include.
 INCLUDED = (
     "docs/architecture/kernel-contract.md",
@@ -29,7 +38,7 @@ INCLUDED = (
 
 def strict_warnings(log: str) -> List[str]:
     """
-    Return the warning lines that belong to strict pages.
+    Return the dead links anywhere and every warning on a strict page.
 
     Parameters
     ----------
@@ -41,7 +50,7 @@ def strict_warnings(log: str) -> List[str]:
     List[str]
         The offending lines, in order.
     """
-    marks = [str(SOURCE / name) for name in STRICT] + list(INCLUDED)
+    marks = [str(SOURCE / name) for name in STRICT] + list(INCLUDED + DEAD_LINKS)
     return [
         line
         for line in log.splitlines()
@@ -51,7 +60,7 @@ def strict_warnings(log: str) -> List[str]:
 
 
 def main() -> int:
-    """Build, report, and return 1 when a strict page has a warning."""
+    """Build, report, and return 1 when anything was found."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -75,7 +84,7 @@ def main() -> int:
         return 1
     found = strict_warnings(build.stderr)
     print("\n".join(found))
-    print(f"{len(found)} warnings in the strict pages")
+    print(f"{len(found)} broken links or strict-page warnings")
     return 1 if found else 0
 
 

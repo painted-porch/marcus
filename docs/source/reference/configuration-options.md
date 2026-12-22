@@ -183,7 +183,7 @@ Features can be configured as boolean (simple) or object (advanced):
 
 ## Hybrid Inference
 
-**Configure AI-assisted dependency inference. See [Hybrid Inference Config](../developer/hybrid-inference.md) for details.**
+**Configure AI-assisted dependency inference. See [Hybrid Inference Config](../api/auto/src.config.hybrid_inference_config.rst) for details.**
 
 | Option | Type | Default | Valid Range | Description |
 |--------|------|---------|-------------|-------------|

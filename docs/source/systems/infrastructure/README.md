@@ -5,7 +5,7 @@ Core infrastructure, storage, and configuration.
 ## Systems
 
 - **[06 - MCP Server](../architecture/06-mcp-server.md)** - MCP protocol server
-- **[08 - Error Framework](../architecture/)** - Comprehensive error handling (moved to architecture)
+- **[08 - Error Framework](08-error-framework.md)** - Comprehensive error handling
 - **[09 - Event-Driven Architecture](../architecture/09-event-driven-architecture.md)** - Event system
 - **[10 - Persistence Layer](10-persistence-layer.md)** - Data storage abstraction
 - **[15 - Service Registry](../architecture/15-service-registry.md)** - Service discovery
