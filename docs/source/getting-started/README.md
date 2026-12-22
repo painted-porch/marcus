@@ -102,12 +102,12 @@ Control what you can (task structure, context, dependencies), accept what you ca
 1. **Read the [Introduction](introduction.md)** to understand Marcus's philosophy
 2. **Follow the [Quickstart Guide](quickstart.md)** to install and configure Marcus
 3. **Review [Core Concepts](core-concepts.md)** to understand how it works
-4. **Explore the [Guides](../guides/)** for detailed workflows
-5. **Check the [API Reference](../api/)** for tool documentation
+4. **Explore the [Guides](../guides/index.rst)** for detailed workflows
+5. **Check the [API Reference](../api/index.rst)** for tool documentation
 
 ## Getting Help
 
-- **Documentation**: Browse the [complete documentation](../README.md)
+- **Documentation**: Browse the [complete documentation](../index.rst)
 - **GitHub Issues**: Report bugs or request features
 - **GitHub Discussions**: Ask questions and share experiences
 - **Examples**: Check out example projects in the repository

@@ -873,7 +873,7 @@ def assess_board_dependency_health(board_tasks: List[Task]) -> Dict[str, Any]:
 
 ### Automatic Task Graph Correction
 
-The dependency system now includes automatic task graph validation and fixing via the [Task Graph Auto-Fix System](../project-management/task-graph-auto-fix.md). Instead of failing with errors, common issues are automatically corrected:
+The dependency system now includes automatic task graph validation and fixing via the [Task Graph Auto-Fix System](../project-management/55-task-graph-auto-fix.md). Instead of failing with errors, common issues are automatically corrected:
 
 - **Orphaned dependencies**: References to non-existent tasks are removed
 - **Circular dependencies**: Dependency cycles are broken by removing the back-edge

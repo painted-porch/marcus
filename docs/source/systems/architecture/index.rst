@@ -10,4 +10,3 @@ Core architectural components including MCP server and event system.
    09-event-driven-architecture
    15-service-registry
    39-task-execution-order-fix-architecture
-   40-enhanced-ping-tool

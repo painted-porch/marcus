@@ -69,7 +69,7 @@ prd_result.tasks = validation_result.final_tasks
 
 ### TaskCompletenessValidator
 
-**Location**: [src/ai/validation/task_completeness_validator.py](../../src/ai/validation/task_completeness_validator.py)
+**Location**: [src/ai/validation/task_completeness_validator.py](https://github.com/painted-porch/marcus/blob/main/src/ai/validation/task_completeness_validator.py)
 
 #### Class Overview
 
@@ -548,7 +548,7 @@ raise BusinessLogicError(
 
 ### Unit Tests
 
-**Location**: [tests/unit/ai/validation/test_task_completeness_validator.py](../../../tests/unit/ai/validation/test_task_completeness_validator.py)
+**Location**: [tests/unit/ai/validation/test_task_completeness_validator.py](https://github.com/painted-porch/marcus/blob/main/tests/unit/ai/validation/test_task_completeness_validator.py)
 
 **Coverage**: 83.5%
 
@@ -568,7 +568,7 @@ pytest tests/unit/ai/validation/ -v
 
 ### Integration Tests
 
-**Location**: [tests/integration/ai/test_task_validation_e2e.py](../../../tests/integration/ai/test_task_validation_e2e.py)
+**Location**: [tests/integration/ai/test_task_validation_e2e.py](https://github.com/painted-porch/marcus/blob/main/tests/integration/ai/test_task_validation_e2e.py)
 
 **Purpose**: Test with real AI provider using MCP server scenario
 
@@ -636,14 +636,14 @@ pytest tests/integration/ai/test_task_validation_e2e.py -v --tb=short
 
 ### Related Systems
 
-- **Task Decomposition** ([src/ai/advanced/prd/advanced_parser.py](../../src/ai/advanced/prd/advanced_parser.py))
-- **Error Framework** ([src/core/error_framework.py](../../src/core/error_framework.py))
-- **AI Providers** ([src/ai/providers/llm_abstraction.py](../../src/ai/providers/llm_abstraction.py))
-- **NLP Tools** ([src/integrations/nlp_tools.py](../../src/integrations/nlp_tools.py))
+- **Task Decomposition** ([src/ai/advanced/prd/advanced_parser.py](https://github.com/painted-porch/marcus/blob/main/src/ai/advanced/prd/advanced_parser.py))
+- **Error Framework** ([src/core/error_framework.py](https://github.com/painted-porch/marcus/blob/main/src/core/error_framework.py))
+- **AI Providers** ([src/ai/providers/llm_abstraction.py](https://github.com/painted-porch/marcus/blob/main/src/ai/providers/llm_abstraction.py))
+- **NLP Tools** ([src/integrations/nlp_tools.py](https://github.com/painted-porch/marcus/blob/main/src/integrations/nlp_tools.py))
 
 ## See Also
 
 - [Quality Assurance System](../quality/README.md)
 - [AI Intelligence System](../intelligence/README.md)
-- [Error Handling Framework](../../core/error-framework.md)
+- [Error Handling Framework](../infrastructure/08-error-framework.md)
 - [Project Management](../project-management/README.md)

@@ -135,7 +135,7 @@ Every project improves Marcus:
 - **Concerned about health?** → [Analyzing Health](analyzing-health.md)
 - **Breaking down large tasks?** → [Hierarchical Task Decomposition](hierarchical-task-decomposition.md)
 - **Using SQLite for zero-infrastructure boards?** → [SQLite Kanban Provider](sqlite-kanban-provider.md)
-- **Need agent coordination?** → [Agent Workflows](../agent-workflows/)
+- **Need agent coordination?** → [Agent Workflows](../agent-workflows/README.md)
 
 ---
 

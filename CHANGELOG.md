@@ -64,6 +64,14 @@ It implements **kernel contract 2.12.0** (`docs/architecture/kernel-contract.md`
   `dev-tools/experiments/rehearsals/verification/run.py` uses it with the real verifier: one card's first attempt is broken on purpose, and the run passes only if its check rejects it, the card comes back, and the second attempt passes.
   With `--checks-always-pass` the same run must fail.
 
+- **The documentation site has a section for people building extensions.**
+  docs.marcus-ai.dev described Marcus only as a way to build software, and no published page named the kernel contract or `marcus-toolkit`.
+  The home page now offers "Build with Marcus", "Work on Marcus" and a gallery.
+  The first holds a free first board, the rules, a complete small extension, four design patterns, the toolkit by job, and the kernel and extension contracts, published from `docs/architecture/`.
+  The tutorials' code lives in `docs/source/build-with-marcus/examples/`, and a new CI job runs it against the commit and fails on any warning in these pages or any broken link on the site (`scripts/check_docs.py`).
+  Every broken internal link and menu entry on the older pages is repaired, and file names such as `server.py` no longer turn into links to unrelated websites.
+  `docs/architecture/building-an-extension.md` no longer says that custom card types are not enforced; they have been since contract 2.2.0.
+
 ### Changed
 
 - **Under `verification_cards`, design and documentation cards are declared and closed with evidence** (#967, kernel contract 2.11.0, MINOR).

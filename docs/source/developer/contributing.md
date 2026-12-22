@@ -12,7 +12,8 @@ This is the Sphinx documentation version of our contributing guide. For the comp
 :gutter: 3
 
 :::{grid-item-card} 🚀 First Time Contributing?
-:link: #first-time-contributors
+:link: first-time-contributors
+:link-type: ref
 Jump to our beginner-friendly guide
 :::
 
@@ -54,6 +55,7 @@ Marcus welcomes contributions beyond just code! Here are the many ways you can h
 - **Translation**: Help make Marcus accessible globally
 - **Ideas**: Suggest features, improvements, use cases
 
+(first-time-contributors)=
 ## First Time Contributors
 
 New to open source? Marcus is a great place to start!

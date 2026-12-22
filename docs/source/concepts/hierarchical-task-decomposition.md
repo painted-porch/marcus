@@ -527,7 +527,6 @@ Total: 5.5-8.5 hours
 
 - **[Guide: Using Hierarchical Task Decomposition](../guides/project-management/hierarchical-task-decomposition.md)** - Practical usage
 - **[System: Task Decomposition System](../systems/project-management/54-hierarchical-task-decomposition.md)** - Technical details
-- **[Integration Guide](../../task-decomposition-integration.md)** - Developer integration
 
 ---
 

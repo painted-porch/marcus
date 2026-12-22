@@ -41,7 +41,6 @@ How agents coordinate and communicate.
 .. toctree::
    :maxdepth: 1
 
-   collaboration/communication-hub
    collaboration/logging-decisions
    collaboration/tracking-artifacts
 

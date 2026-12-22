@@ -1,6 +1,6 @@
 # Configuration Management System
 
-> **Note**: This document describes the legacy `config_loader` system. For new development, please use the **centralized type-safe configuration system** documented in [`docs/CONFIGURATION.md`](../../CONFIGURATION.md). The new system uses `src/config/marcus_config.py` and provides better type safety, IDE autocomplete, and validation.
+> **Note**: This document describes the legacy `config_loader` system. For new development, please use the **centralized type-safe configuration system** documented in [`docs/CONFIGURATION.md`](https://github.com/painted-porch/marcus/blob/main/docs/CONFIGURATION.md). The new system uses `src/config/marcus_config.py` and provides better type safety, IDE autocomplete, and validation.
 
 ## Overview
 

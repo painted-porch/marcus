@@ -19,7 +19,6 @@ Submodules
    src.marcus_mcp.tools.board_health
    src.marcus_mcp.tools.context
    src.marcus_mcp.tools.nlp
-   src.marcus_mcp.tools.pipeline
    src.marcus_mcp.tools.project
    src.marcus_mcp.tools.project_management
    src.marcus_mcp.tools.system

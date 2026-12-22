@@ -9,7 +9,6 @@ Project creation, tracking, analysis, and workflow orchestration.
 - **[24 - Analysis Tools](24-analysis-tools.md)** - Project analytics
 - **[34 - Create Project Tool](34-create-project-tool.md)** - Project creation tool
 - **[38 - Natural Language Project Creation](38-natural-language-project-creation.md)** - NLP-based project setup
-- **[53 - Workflow Management](53-workflow-management.md)** - Multi-agent workflow orchestration
 - **[54 - Hierarchical Task Decomposition](54-hierarchical-task-decomposition.md)** - AI-powered task breakdown and subtask management
 
 [Back to Systems](../README.md)

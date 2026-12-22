@@ -4,7 +4,7 @@ This section contains comprehensive documentation about active project selection
 
 ## Key Documents
 
-### [Active Project Selection Reference](active-project-selection-reference)
+### [Active Project Selection Reference](48-active-project-selection-reference.md)
 Complete technical reference for when and how active projects are chosen in Marcus, including:
 - System startup flow
 - Project creation flow with auto-select
@@ -14,7 +14,7 @@ Complete technical reference for when and how active projects are chosen in Marc
 - Edge cases and failure modes
 - Complete state machine
 
-### [Active Project Timing Analysis](active-project-timing-analysis)
+### [Active Project Timing Analysis](49-active-project-timing-analysis.md)
 Analysis of active project selection bug and its fix, including:
 - Current flow with fixes applied
 - Problem hypothesis and investigation

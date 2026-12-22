@@ -47,9 +47,9 @@ For detailed concept explanations, see the [Getting Started - Core Concepts](../
 ## Next Steps
 
 - **New to Marcus?** Start with [Philosophy](philosophy.md)
-- **Want practical guidance?** Check the [Guides](../guides/)
-- **Need technical details?** Explore [Systems](../systems/)
-- **Building with Marcus?** See the [API Reference](../api/)
+- **Want practical guidance?** Check the [Guides](../guides/index.rst)
+- **Need technical details?** Explore [Systems](../systems/README.md)
+- **Building with Marcus?** See the [API Reference](../api/index.rst)
 
 ---
 

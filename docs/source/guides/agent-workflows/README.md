@@ -83,7 +83,7 @@ All agents follow this continuous loop:
 - **New to Marcus?** Start with [Agent Workflow Overview](agent-workflow.md)
 - **Building an agent?** Read all guides in order
 - **Debugging?** Find the relevant workflow guide
-- **Need API details?** See [API Reference](../../api/)
+- **Need API details?** See [API Reference](../../api/index.rst)
 
 ---
 
