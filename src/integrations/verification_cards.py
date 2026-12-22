@@ -298,17 +298,32 @@ def _unused_id(wanted: str, taken: Set[str]) -> str:
     return candidate
 
 
+def _unused_name(wanted: str, taken: Set[str]) -> str:
+    """Return ``wanted``, or ``wanted (2)``, ``wanted (3)`` ..., whichever no card has.
+
+    The board write and the input remap match cards by name, so a check
+    named like another card would shadow it (Codex P2 on #1153).
+    """
+    candidate, n = wanted, 1
+    while candidate in taken:
+        n += 1
+        candidate = f"{wanted} ({n})"
+    taken.add(candidate)
+    return candidate
+
+
 def _check_card(
     builder: Task,
     check_type: str,
     key: str,
     commands: Sequence[str],
     taken: Set[str],
+    names: Set[str],
 ) -> Task:
     """Return the card that checks ``builder``, depending on it alone."""
     check = copy.copy(builder)
     check.id = _unused_id(f"{builder.id}-{check_type}", taken)
-    check.name = f"Verify: {builder.name}"
+    check.name = _unused_name(f"Verify: {builder.name}", names)
     check.description = (
         f"Check the work of '{builder.name}': run the verification commands at "
         "the builder's commit and report the verdict. Never taken by the "
@@ -388,6 +403,7 @@ def add_verification_cards(
     checks: List[Task] = []
     check_of: Dict[str, str] = {}
     taken = {card.id for card in cards}
+    names = {card.name for card in cards}
     for card in cards:
         kind = _kind_of(card)
         if kind is None:
@@ -407,13 +423,14 @@ def add_verification_cards(
                 INTEGRATION_CARD_KEY,
                 config.product_commands,
                 taken,
+                names,
             )
         else:
             card.description = (card.description or "") + _evidence_sentence(
                 IMPLEMENT_EVIDENCE
             )
             check = _check_card(
-                card, VERIFY, IMPLEMENT_CARD_KEY, config.commands, taken
+                card, VERIFY, IMPLEMENT_CARD_KEY, config.commands, taken, names
             )
         _mark(card)
         checks.append(check)

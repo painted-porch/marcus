@@ -721,3 +721,25 @@ class TestSeededBoards:
             checks["x"].dependencies,
             checks["x-verify"].dependencies,
         ) == (True, ["x"], ["x-verify"])
+
+    def test_a_check_never_takes_the_name_of_a_seeded_card(self) -> None:
+        """``Build parser`` and ``Verify: Build parser``: names stay unique (Codex P2).
+
+        The board write and the input remap match cards by name, so a
+        generated check named like a seeded card would shadow it.
+        """
+        cards = vc.add_verification_cards(
+            [_seeded("a", "Build parser"), _seeded("b", "Verify: Build parser")],
+            _config(),
+        )
+
+        names = [c.name for c in cards]
+        checks = {
+            c.inputs[vc.IMPLEMENT_CARD_KEY]: c.name
+            for c in cards
+            if c.task_type == "verify"
+        }
+        assert (len(names) == len(set(names)), checks["b"]) == (
+            True,
+            "Verify: Verify: Build parser",
+        )
