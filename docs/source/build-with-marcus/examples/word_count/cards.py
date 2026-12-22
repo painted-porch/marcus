@@ -23,6 +23,7 @@ def build_cards(texts: dict[str, str]) -> list[dict[str, Any]]:
                 "name": f"Count the words in {key}",
                 "task_type": "count",
                 "inputs": {"text": text},
+                "labels": [f"case:{key}"],
             }
         )
         cards.append(
@@ -31,6 +32,7 @@ def build_cards(texts: dict[str, str]) -> list[dict[str, Any]]:
                 "name": f"Recount the words in {key}",
                 "task_type": "recount",
                 "inputs": {"text": text},
+                "labels": [f"case:{key}"],
                 "depends_on": [f"{key}-count"],
             }
         )

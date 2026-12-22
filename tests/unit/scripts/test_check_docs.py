@@ -21,7 +21,17 @@ def test_strict_warnings_warning_on_older_page_is_ignored() -> None:
     assert strict_warnings(f"{SOURCE}/systems/README.md:4: WARNING: x") == []
 
 
-@pytest.mark.parametrize("kind", ["myst.xref_missing", "toc.not_readable"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "myst.xref_missing",
+        "toc.not_readable",
+        "ref.doc",
+        "ref.ref",
+        "download.not_readable",
+        "image.not_readable",
+    ],
+)
 def test_strict_warnings_broken_link_on_older_page_is_returned(kind: str) -> None:
     """A dead link or menu entry fails the check wherever it is."""
     line = f"{SOURCE}/systems/README.md:4: WARNING: target not found [{kind}]"

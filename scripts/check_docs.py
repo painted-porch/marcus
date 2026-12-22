@@ -28,7 +28,14 @@ STRICT = (
     "build-with-marcus/",
 )
 #: Warning types that mean a dead link, which fail the check on any page.
-DEAD_LINKS = ("[myst.xref_missing]", "[toc.not_readable]")
+DEAD_LINKS = (
+    "[myst.xref_missing]",
+    "[toc.not_readable]",
+    "[ref.doc]",
+    "[ref.ref]",
+    "[download.not_readable]",
+    "[image.not_readable]",
+)
 #: Files outside ``docs/source`` that strict pages include.
 INCLUDED = (
     "docs/architecture/kernel-contract.md",

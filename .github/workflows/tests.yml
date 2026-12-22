@@ -183,7 +183,7 @@ jobs:
           grep -qx "ben: Check the total -> {'verdict': 'pass'}" "$RUNNER_TEMP/first-board.txt"
           grep -qx "ben: drained" "$RUNNER_TEMP/first-board.txt"
           "$PY" -m word_count.rehearsal --checkout "$GITHUB_WORKSPACE"
-          "$PY" -m pytest -q -c /dev/null word_count/test_one_door.py
+          "$PY" -m pytest -q -c /dev/null word_count
         timeout-minutes: 10
 
       - name: Build the site

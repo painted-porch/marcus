@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from marcus_toolkit import measure, server
 from word_count.cards import CARD_TYPES, build_cards
@@ -22,7 +23,17 @@ TEXTS = {
     "ants": "Ants carry what no single ant could",
     "bees": "A swarm picks one home without a leader",
 }
+#: Counted by hand. They stay here, where no worker can read them.
+ANSWERS = {"termites": 8, "ants": 7, "bees": 8}
 WORKERS = ["cora", "cal", "chen"]
+
+
+def recount_is_right(case: dict[str, Any], answer: int) -> bool:
+    """Return whether the case's recount passed and found the known answer."""
+    found = [
+        card["evidence"] for card in case["tasks"] if card["task_type"] == "recount"
+    ]
+    return [(e["verdict"], e["recounted"]) for e in found] == [("pass", answer)]
 
 
 def main() -> int:
@@ -69,11 +80,20 @@ def main() -> int:
         ]
         exits = [worker.wait(timeout=120) for worker in workers]
         done = measure.board_from_db(board, project.project_id)["completed"]
+        # The record of a case is every card labelled with it, and its evidence.
+        right = [
+            recount_is_right(client.call("export_case", {"case_id": key}), answer)
+            for key, answer in ANSWERS.items()
+        ]
         # Marcus adds one finished "About" card to every project it creates.
         passed = (
-            exits == [0, 0, 0] and done == len(cards) + 1 and marcus.model_calls() == 0
+            exits == [0, 0, 0]
+            and done == len(cards) + 1
+            and all(right)
+            and marcus.model_calls() == 0
         )
         print(f"cards done: {done - 1} of {len(cards)}")
+        print(f"counts right: {sum(right)} of {len(right)}")
         print("verdict:", "PASS" if passed else "FAIL")
         return 0 if passed else 1
     finally:
