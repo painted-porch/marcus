@@ -30,6 +30,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
 
 from src.core.ai_powered_task_assignment import find_optimal_task_for_agent_ai_powered
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
+from src.core.event_loop_utils import finish_even_if_cancelled
 from src.core.kanban_project_scope import bound_project_id
 
 # Issue #629: claimability rules live in src/core/task_claimability.py so
@@ -10426,7 +10427,7 @@ async def _reset_verifiers_of(
     # to its end even if the request is cancelled now (Codex P2 on PR
     # #1145): the board already says TODO, so an old holder whose claim was
     # not yet voided and released could still close the card.
-    await _finish_even_if_cancelled(
+    await finish_even_if_cancelled(
         _commit_verifier_resets(
             cards, to_reset, before, holders, task, requested_by, reason, state
         )
@@ -10498,37 +10499,6 @@ async def _commit_verifier_resets(
             )
         except Exception as e:  # noqa: BLE001 - a comment is not load-bearing
             logger.warning("request_task_redo: comment failed for %s: %s", card.id, e)
-
-
-async def _finish_even_if_cancelled(work: Any) -> Any:
-    """Run ``work`` to its end, then pass on any cancellation that arrived.
-
-    Parameters
-    ----------
-    work : Any
-        The coroutine that must not stop halfway.
-
-    Returns
-    -------
-    Any
-        What ``work`` returned.
-
-    Raises
-    ------
-    asyncio.CancelledError
-        After ``work`` has finished, when the caller was cancelled meanwhile.
-    """
-    running = asyncio.ensure_future(work)
-    cancelled = False
-    while not running.done():
-        try:
-            await asyncio.shield(running)
-        except asyncio.CancelledError:
-            cancelled = True
-    result = running.result()
-    if cancelled:
-        raise asyncio.CancelledError()
-    return result
 
 
 async def _void_claims_on(state: Any, card_id: str) -> None:

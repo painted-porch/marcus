@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 
 import aiofiles
 
-from src.core.event_loop_utils import EventLoopLockManager
+from src.core.event_loop_utils import EventLoopLockManager, finish_even_if_cancelled
 from src.core.paths import marcus_state_dir
 
 logger = logging.getLogger(__name__)
@@ -525,7 +525,10 @@ class AssignmentPersistence:
                 temp_file.unlink(missing_ok=True)
                 raise
 
-        await asyncio.to_thread(_write)
+        # The thread cannot be stopped. Let go of the store's lock before it
+        # is done, and it could put this older content over a later write
+        # (Codex P2 on PR #1157).
+        await finish_even_if_cancelled(asyncio.to_thread(_write))
 
     async def record_task_baseline(
         self, task_id: str, worker_id: str, baseline_commit: str

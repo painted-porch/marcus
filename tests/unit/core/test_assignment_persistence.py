@@ -27,7 +27,9 @@ the real ``AssignmentPersistence`` (no mocks) through persist-then-rehydrate
 and asserts the lease state actually survives.
 """
 
+import asyncio
 import json
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock
@@ -587,3 +589,41 @@ class TestRememberedClaims:
             (tmp_path / "task_claims.json").read_text(),
             list(tmp_path.glob("*.tmp")),
         ) == (before, [])
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_write_cannot_land_after_a_later_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Codex P2 on #1157: a thread goes on writing after its caller is gone.
+
+        The claim's write is held up, its caller is cancelled, and a redo
+        voids the card. The void must be what the file ends up saying.
+        """
+        store = AssignmentPersistence(storage_dir=tmp_path)
+        started, go_on = threading.Event(), threading.Event()
+        real_write = Path.write_text
+
+        def _held_up(self: Path, content: str) -> int:
+            if not started.is_set():
+                started.set()
+                go_on.wait(5)
+            return real_write(self, content)
+
+        monkeypatch.setattr(Path, "write_text", _held_up)
+        claim = asyncio.create_task(store.record_claim("check-1", "checker"))
+        await asyncio.to_thread(started.wait, 5)
+        claim.cancel()
+        void = asyncio.create_task(store.void_claims_on("check-1"))
+        await asyncio.sleep(0.05)  # time for the void to go first, if it can
+        go_on.set()
+        await asyncio.gather(claim, void, return_exceptions=True)
+        await asyncio.sleep(0.05)  # time for an abandoned writer to finish
+
+        reloaded = AssignmentPersistence(storage_dir=tmp_path)
+        assert (
+            claim.cancelled(),
+            await reloaded.has_claimed("check-1", "checker"),
+        ) == (
+            True,
+            False,
+        )
