@@ -57,7 +57,7 @@ Marcus needs both — the planner decomposes the project, workers write the code
 Marcus uses a `develop` branch workflow. `main` is protected for releases.
 
 ```bash
-git remote add upstream https://github.com/lwgray/marcus.git
+git remote add upstream https://github.com/painted-porch/marcus.git
 git checkout develop
 git pull upstream develop
 git checkout -b fix/<issue-number>     # or feat/<short-name>
