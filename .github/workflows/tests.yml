@@ -176,6 +176,7 @@ jobs:
       - name: Run the tutorials' code
         working-directory: docs/source/build-on-marcus/examples
         run: |
+          set -o pipefail
           PY="$RUNNER_TEMP/docs-env/bin/python"
           "$PY" first_board.py --checkout "$GITHUB_WORKSPACE" | tee "$RUNNER_TEMP/first-board.txt"
           grep -qx "ada: retry" "$RUNNER_TEMP/first-board.txt"

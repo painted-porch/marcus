@@ -97,7 +97,8 @@ mermaid_version = "latest"
 
 # Templates
 templates_path = ["_templates"]
-exclude_patterns = []
+# Running the tutorials' test leaves pytest's cache, README included, here.
+exclude_patterns = ["**/.pytest_cache"]
 
 # -- Options for HTML output -------------------------------------------------
 html_theme = "pydata_sphinx_theme"
