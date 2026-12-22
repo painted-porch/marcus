@@ -8410,6 +8410,12 @@ async def _record_progress(
                 # path proceeds as if the original lease was still
                 # valid.
                 if not lease_holder_matches:
+                    # Issue #1156: this rule saves the work of an agent that
+                    # held the card. The signals below never asked whether it
+                    # did, so any free agent could finish any unheld card by
+                    # id. Read first: the signals must be the last thing
+                    # looked at, with nothing awaited after them.
+                    was_given_card = await _was_given_card(state, task_id, agent_id)
                     uncontested = False
                     try:
                         no_active_lease = True
@@ -8464,12 +8470,7 @@ async def _record_progress(
                             f"Falling through to default rejection."
                         )
 
-                    # Issue #1156: this rule saves the work of an agent that
-                    # held the card. Nothing above asked whether it ever did,
-                    # so any free agent could finish any unheld card by id.
-                    if uncontested and not await _was_given_card(
-                        state, task_id, agent_id
-                    ):
+                    if uncontested and not was_given_card:
                         return _never_claimed_reply(agent_id, task_id)
 
                     if uncontested:
@@ -8677,12 +8678,6 @@ async def _record_progress(
             _completion_in_flight.add(task_id)
             _completion_inflight_acquired = True
 
-            # TYPED-EVIDENCE GATE (issue #737, step 4). A card of a
-            # declared task type cannot close without the evidence its
-            # schema requires; the rejection names the missing
-            # fields and the #677 ceiling terminalizes a stuck agent.
-            # Runs BEFORE the LLM validation and smoke gates: those are
-            # the implement type's machinery and never see typed tasks.
             # SELF-CHECK GATE (issue #1156). Before the evidence gate, so a
             # refused author cannot spend the card's evidence rejections.
             if task is not None:
@@ -8692,6 +8687,12 @@ async def _record_progress(
                 if self_check_response is not None:
                     return self_check_response
 
+            # TYPED-EVIDENCE GATE (issue #737, step 4). A card of a
+            # declared task type cannot close without the evidence its
+            # schema requires; the rejection names the missing
+            # fields and the #677 ceiling terminalizes a stuck agent.
+            # Runs BEFORE the LLM validation and smoke gates: those are
+            # the implement type's machinery and never see typed tasks.
             if task is not None:
                 typed_gate_response = await _apply_typed_evidence_gate(
                     task, agent_id, evidence, state
