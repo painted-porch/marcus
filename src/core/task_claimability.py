@@ -38,6 +38,10 @@ SETTLED_FOR_BEST_EFFORT = {TaskStatus.DONE, TaskStatus.BLOCKED, TaskStatus.DECLI
 #: work, not a dead lane (Codex P2 on PR #1147).
 VERIFICATION_CHECK_KEY = "verification_check"
 
+#: The type of the card that settles two completions of one task (ADR-0012
+#: D11), on a board whose declaration names it (``verification_cards``).
+RECONCILIATION_TYPE = "reconciliation"
+
 
 def _is_verification_check(task: Optional[Task]) -> bool:
     """Say whether a card is marked as a verification check."""

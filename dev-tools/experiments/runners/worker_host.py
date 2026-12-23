@@ -235,10 +235,11 @@ class ExperimentConfig:
         Which agent CLI runs each session.
     agent_model : Optional[str]
         Model for the agent CLI, or None for the CLI's own default.
-    verification : Optional[dict]
-        The parsed ``verification`` block (#967): the commands every check
-        card runs and the interpreter that runs the verifier; None when the
-        config has no block, which leaves verification off.
+    verification : dict
+        The parsed ``verification`` block (#967): the commands the check
+        cards run and the interpreter that runs the verifier. With no block
+        there are no commands, and the verifier only puts work on ``main``
+        (#969).
     """
 
     def __init__(self, config_path: Path):

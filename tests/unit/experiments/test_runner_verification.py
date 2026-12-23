@@ -41,9 +41,23 @@ def _sessions(*roles: str) -> List[Dict[str, Any]]:
 class TestParseVerification:
     """The ``verification`` block of config.yaml."""
 
-    def test_no_block_means_verification_is_off(self) -> None:
-        """A config without the block runs as before."""
-        assert parse_verification(None) is None
+    @pytest.mark.parametrize("raw", [None, {}, {"commands": []}])
+    def test_no_command_is_a_verifier_that_only_lands_work(self, raw: Any) -> None:
+        """Every run has a verifier, because only it puts work on main (#969)."""
+        assert parse_verification(raw) == {"commands": [], "python": sys.executable}
+
+    def test_the_interpreter_alone_is_enough(self) -> None:
+        """A run may name where marcus-software is and set no check command."""
+        assert parse_verification({"python": "/venvs/sw/bin/python"}) == {
+            "commands": [],
+            "python": "/venvs/sw/bin/python",
+        }
+
+    def test_the_product_check_may_be_told_to_run_nothing(self) -> None:
+        """An empty list is an answer: ``commands`` would be the default."""
+        parsed = parse_verification({"commands": ["pytest -q"], "product_commands": []})
+
+        assert parsed["product_commands"] == []
 
     def test_commands_alone_are_enough(self) -> None:
         """The verifier's interpreter defaults to the launcher's own."""
@@ -70,18 +84,17 @@ class TestParseVerification:
     @pytest.mark.parametrize(
         "raw",
         [
-            {},
-            {"commands": []},
+            {"commands": None},
             {"commands": "pytest -q"},
             {"commands": ["pytest -q", "  "]},
-            {"commands": ["pytest -q"], "product_commands": []},
+            {"commands": ["pytest -q"], "product_commands": None},
             {"commands": ["pytest -q"], "python": ""},
             {"commands": ["pytest -q"], "comands": ["typo"]},
             ["pytest -q"],
         ],
     )
     def test_a_malformed_block_is_refused(self, raw: Any) -> None:
-        """A block that would run nothing, or a misspelt key, stops the run early."""
+        """A list that is not one, a blank command or a misspelt key stops the run."""
         with pytest.raises(ValueError, match="verification"):
             parse_verification(raw)
 
@@ -134,6 +147,14 @@ class TestVerificationCardsOption:
         )
 
         assert option["product_commands"] == ["make smoke"]
+
+    def test_no_command_is_sent_as_an_empty_list(self) -> None:
+        """The kernel refuses a missing list; an empty one says it on purpose."""
+        option = verification_cards_option(
+            {"commands": [], "python": "/x/python"}, ["full-stack"]
+        )
+
+        assert option == {"commands": [], "builder_roles": ["full-stack"]}
 
 
 class TestVerifierScript:

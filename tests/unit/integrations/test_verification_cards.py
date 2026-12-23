@@ -97,9 +97,18 @@ class TestTheOption:
         assert vc.parse_option(value) is None
 
     def test_true_without_commands_is_refused(self) -> None:
-        """A verify card with nothing to run could only be declined."""
+        """Having nothing to run must be said, not guessed."""
         with pytest.raises(ValueError, match="commands"):
             vc.parse_option(True)
+
+    def test_an_empty_command_list_turns_it_on_with_nothing_to_run(self) -> None:
+        """Contract 2.13.0 (#969): the checks still land the work."""
+        config = vc.parse_option({"commands": []})
+
+        assert config is not None and (config.commands, config.product_commands) == (
+            (),
+            (),
+        )
 
     def test_the_commands_must_be_a_list_of_strings(self) -> None:
         """One bare string is refused, so no command is split or guessed."""
@@ -196,6 +205,18 @@ class TestTheDeclaration:
             declared["documentation"]["offered_to_roles"],
         ) == (["backend"], ["backend"])
 
+    def test_a_reconciliation_card_is_declared_for_the_builders(self) -> None:
+        """The kernel opens one mid-run; the verifier must not be offered it (#969)."""
+        config = vc.parse_option({"commands": ["pytest"], "builder_roles": ["backend"]})
+        assert config is not None
+        declared = vc.registrations(config)["reconciliation"]
+
+        assert (
+            declared["evidence_schema"]["required"],
+            declared["offered_to_roles"],
+            declared["requires_source_tree"],
+        ) == (["decision"], ["backend"], False)
+
     def test_without_builder_roles_design_and_documentation_go_to_anyone(
         self,
     ) -> None:
@@ -285,14 +306,37 @@ class TestTheCards:
             <= set(cards["r"].dependencies),
         ) == (True, True, True)
 
-    def test_a_design_card_and_a_readme_get_no_verify_card(self) -> None:
-        """Design is the coordinator's, documentation has no tests to run."""
-        cards = vc.add_verification_cards(_board(), _config())
+    def test_a_readme_gets_a_check_with_nothing_to_run(self) -> None:
+        """Its check is what puts it on main once the kernel stops merging (#969)."""
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
 
-        checked = {
-            c.inputs.get("implement_card") for c in cards if c.task_type == "verify"
-        }
-        assert checked & {"design_parser", "r"} == set()
+        check = cards["r-verify-documentation"]
+        assert (
+            check.task_type,
+            check.dependencies,
+            check.inputs["documentation_card"],
+            check.inputs["verification_commands"],
+        ) == ("verify-documentation", ["r"], "r", [])
+
+    def test_a_design_card_marcus_finishes_itself_gets_no_check(self) -> None:
+        """Marcus writes it at creation: no builder, no branch, nothing to land."""
+        board = _board()
+        assert board[0].assigned_to == "Marcus"
+
+        cards = vc.add_verification_cards(board, _config())
+
+        assert not [c for c in cards if c.task_type == "verify-design"]
+
+    def test_a_design_card_a_builder_does_gets_a_check(self) -> None:
+        """A seeded design card is an agent's work like any other."""
+        design = _card("d", "Design the parser", labels=["design"])
+
+        cards = _by_id(vc.add_verification_cards([design], _config()))
+
+        assert (
+            cards["d-verify-design"].inputs["design_card"],
+            cards["d-verify-design"].inputs["verification_commands"],
+        ) == ("d", [])
 
     def test_verify_card_names_are_unique(self) -> None:
         """The board's id remap after creation matches cards by name."""
@@ -385,8 +429,8 @@ class TestOffChangesNothing:
         assert vc.apply_option(board, {}) is board
 
     def test_apply_with_the_option_on_adds_the_cards(self) -> None:
-        """Two verify cards and one verify-product card are added."""
-        assert len(vc.apply_option(_board(), {"verification_cards": OPTION})) == 8
+        """One check for each of the four cards a builder works on."""
+        assert len(vc.apply_option(_board(), {"verification_cards": OPTION})) == 9
 
 
 def _project_creator() -> Any:
@@ -482,6 +526,7 @@ class TestCodexP1s:
             "i",
             "i-verify-product",
             "r",
+            "r-verify-documentation",
         ]
 
     def test_design_and_documentation_cards_say_what_their_close_carries(
@@ -559,7 +604,12 @@ class TestCodexThirdPass:
             for c in cards
             if (c.source_context or {}).get(VERIFICATION_CHECK_KEY) is True
         )
-        assert flagged == ["a-verify", "b-verify", "i-verify-product"]
+        assert flagged == [
+            "a-verify",
+            "b-verify",
+            "i-verify-product",
+            "r-verify-documentation",
+        ]
 
     def test_a_declined_check_keeps_the_integration_card_waiting(self) -> None:
         """Best effort lets settled work through, but never an unpassed check."""
@@ -689,7 +739,7 @@ class TestSeededBoards:
 
         assert (cards["d"].task_type, "d-verify" in cards) == ("implement", True)
 
-    def test_a_seeded_documentation_card_gets_its_evidence_and_no_check(
+    def test_a_seeded_documentation_card_gets_its_evidence_and_a_check(
         self,
     ) -> None:
         """The README card named by the caller is a documentation card."""
@@ -703,10 +753,10 @@ class TestSeededBoards:
             sorted(cards),
             "`files_changed`" in (cards["r"].description or ""),
             vc.under_verification_contract(cards["r"]),
-        ) == (["r"], True, True)
+        ) == (["r", "r-verify-documentation"], True, True)
 
     def test_a_check_never_takes_the_id_of_a_seeded_card(self) -> None:
-        """Seeded ``x`` and ``x-verify``: each check gets an id of its own (Codex P2)."""
+        """Seeded ``x`` and ``x-verify``: each check gets its own id (Codex P2)."""
         cards = vc.add_verification_cards(
             [_seeded("x", "Build x"), _seeded("x-verify", "Build the verifier")],
             _config(),

@@ -351,8 +351,10 @@ class TestSessionScriptRunsForReal:
 
         Chore 1 commits on the session branch and hands off, and meanwhile
         another session lands work on main. Chore 2 must run on the same
-        branch, still holding chore 1's commit, with main's new work pulled
-        in. Teardown then removes the worktree and keeps the branch.
+        branch, with chore 1's commit still in its history and its files
+        exactly what main holds: chore 1's card has not passed its check yet,
+        so its files are not there (#969). Teardown then removes the worktree
+        and keeps the branch.
         """
         import subprocess as sp
 
@@ -376,6 +378,7 @@ else
   git log --oneline | wc -l | tr -d ' ' > {tmp_path}/depth2
   ls chore1.txt >/dev/null 2>&1 \
       && echo present > {tmp_path}/own || echo gone > {tmp_path}/own
+  git log --format=%s > {tmp_path}/log2
   ls landed.txt >/dev/null 2>&1 \
       && echo pulled > {tmp_path}/landed || echo missing > {tmp_path}/landed
   touch .marcus_session_done
@@ -392,9 +395,10 @@ fi
         branch = "marcus/agent_unicorn_1"
         assert (tmp_path / "branch1").read_text().strip() == branch
         assert (tmp_path / "branch2").read_text().strip() == branch
-        # The session's own earlier commit is still there: one branch, one
-        # session, many chores.
-        assert (tmp_path / "own").read_text().strip() == "present"
+        # The session's own earlier commit is still in the history: one
+        # branch, one session, many chores. Its files are not: main lacks them.
+        assert "chore 1" in (tmp_path / "log2").read_text().splitlines()
+        assert (tmp_path / "own").read_text().strip() == "gone"
         # And the new card starts from what other sessions landed.
         assert (tmp_path / "landed").read_text().strip() == "pulled"
         depth1 = int((tmp_path / "depth1").read_text().strip())
@@ -406,16 +410,18 @@ fi
         assert "worktrees/agent_unicorn_1" not in _git(repo, "worktree", "list")
         assert branch in _git(repo, "branch", "--list")
 
-    def test_a_conflicting_main_leaves_the_tree_clean_for_the_next_chore(
+    def test_a_new_card_starts_without_the_sessions_rejected_work(
         self, tmp_path: Path
     ) -> None:
-        """A pull of main that conflicts is aborted, not left half-merged.
+        """A rejected attempt stays off the next card's tree, and main wins (#969).
 
-        Under ADR-0012 D1 a session branch outlives a card, so main can move
-        under it in a way that conflicts. Marcus's mechanical path never
-        resolves (D2), and neither does the harness: chore 2 must start on a
-        clean tree, with no conflict markers, and the agent resolves the
-        merge itself as its contract says.
+        Chore 1 closes a card whose check rejects it, and another session's
+        fix of the same file reaches main. The first session's branch still
+        holds the broken attempt, so merging main into it conflicts, for
+        every card it takes from then on; and a file only the attempt wrote
+        would be tested with the next card's work. In the verification
+        rehearsal that session stopped working. The next card must start on
+        exactly what main holds, with the attempt kept in the history.
         """
         import subprocess as sp
 
@@ -426,14 +432,74 @@ fi
         stub.write_text(f"""#!/bin/bash
 n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
 if [ "$n" = "1" ]; then
-  echo "session version" > shared.txt && git add -A \
+  echo "broken" > shared.txt && echo "extra" > only_in_attempt.txt \
+      && git add -A && git commit -q -m "attempt 1"
+  cd {repo} && echo "fixed" > shared.txt && git add -A \
+      && git commit -q -m "another session's fix"
+  cd - >/dev/null
+  touch .marcus_chore_done
+else
+  git diff --stat main > {tmp_path}/diff2
+  git status --porcelain -- ':!project_info.json' > {tmp_path}/status2
+  cat shared.txt > {tmp_path}/shared2
+  ls project_info.json > {tmp_path}/scaffold2
+  git log --format=%s > {tmp_path}/log2
+  git merge main --no-edit > {tmp_path}/merge2 2>&1
+  echo $? > {tmp_path}/merge_rc2
+  touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, workspace = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert {
+            "differs from main": (tmp_path / "diff2").read_text().strip(),
+            "uncommitted": (tmp_path / "status2").read_text().strip(),
+            "shared.txt": (tmp_path / "shared2").read_text().strip(),
+            "project info": (tmp_path / "scaffold2").read_text().strip(),
+            "attempt in history": "attempt 1" in (tmp_path / "log2").read_text(),
+            "merging main": (tmp_path / "merge_rc2").read_text().strip(),
+        } == {
+            "differs from main": "",
+            "uncommitted": "",
+            "shared.txt": "fixed",
+            "project info": "project_info.json",
+            "attempt in history": True,
+            "merging main": "0",
+        }
+
+    def test_a_conflicting_pull_after_a_wait_leaves_the_tree_clean(
+        self, tmp_path: Path
+    ) -> None:
+        """A pull of main that conflicts is aborted, not left half-merged.
+
+        After a wait the script cannot be sure no card is held, so it only
+        merges main. The mechanical path never resolves (ADR-0012 D2): the
+        next chore must start on a clean tree with no conflict markers, and
+        the agent merges main itself as its contract says.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+if [ "$n" = "1" ]; then
+  echo "session version" > shared.txt && git add shared.txt \
       && git commit -q -m "chore 1 writes shared"
   cd {repo} && echo "main version" > shared.txt && git add -A \
       && git commit -q -m "another session wrote shared"
   cd - >/dev/null
-  touch .marcus_chore_done
+  echo 1 > {RETRY_MARKER}
 else
-  git status --porcelain > {tmp_path}/status2
+  git status --porcelain -uno > {tmp_path}/status2
   cat shared.txt > {tmp_path}/shared2
   touch .marcus_session_done
 fi
@@ -476,7 +542,7 @@ if [ "$n" = "1" ]; then
 else
   ls leftover.txt >/dev/null 2>&1 \
       && echo present > {tmp_path}/leftover || echo gone > {tmp_path}/leftover
-  git status --porcelain > {tmp_path}/dirty2
+  git status --porcelain -- ':!project_info.json' > {tmp_path}/dirty2
   ls project_info.json >/dev/null 2>&1 \
       && echo present > {tmp_path}/scaffold || echo gone > {tmp_path}/scaffold
   touch .marcus_session_done
@@ -492,7 +558,7 @@ fi
         assert result.returncode == 0, result.stderr
         assert (tmp_path / "leftover").read_text().strip() == "gone"
         assert (tmp_path / "dirty2").read_text().strip() == ""
-        # The committed work is still there; only the uncommitted part went.
+        # The worktree still has the run's project_info.json.
         assert (tmp_path / "scaffold").read_text().strip() == "present"
         assert "discarding uncommitted leftovers" in result.stdout
 

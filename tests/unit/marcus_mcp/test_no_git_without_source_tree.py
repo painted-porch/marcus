@@ -181,49 +181,19 @@ class TestCloseOfACardWithNoSourceTree:
         """There is no branch to look for commits on."""
         card = _card("load")
         state = _state(card, await _registry(NO_TREE))
-        with (
-            patch("src.marcus_mcp.tools.task._verify_agent_has_commits") as check,
-            patch(
-                "src.marcus_mcp.tools.task._merge_agent_branch_to_main",
-                new=AsyncMock(return_value=None),
-            ),
-        ):
+        with (patch("src.marcus_mcp.tools.task._verify_agent_has_commits") as check,):
             check.return_value = False
             result = await _close(card, state)
 
         assert (result.get("success"), check.call_count) == (True, 0)
 
     @pytest.mark.asyncio
-    async def test_merge_is_not_run(self) -> None:
-        """There is no branch to merge."""
-        card = _card("load")
-        state = _state(card, await _registry(NO_TREE))
-        merge = AsyncMock(return_value=None)
-        with (
-            patch(
-                "src.marcus_mcp.tools.task._verify_agent_has_commits", return_value=True
-            ),
-            patch("src.marcus_mcp.tools.task._merge_agent_branch_to_main", new=merge),
-        ):
-            result = await _close(card, state)
-
-        assert (result.get("success"), merge.await_count) == (True, 0)
-
-    @pytest.mark.asyncio
-    async def test_card_that_needs_a_source_tree_still_gets_both(self) -> None:
+    async def test_card_that_needs_a_source_tree_still_gets_the_check(self) -> None:
         """A card whose project declares nothing about its type keeps the gate."""
         card = _card(None)
         state = _state(card, await _registry({}))
-        merge = AsyncMock(return_value=None)
-        with (
-            patch("src.marcus_mcp.tools.task._verify_agent_has_commits") as check,
-            patch("src.marcus_mcp.tools.task._merge_agent_branch_to_main", new=merge),
-        ):
+        with patch("src.marcus_mcp.tools.task._verify_agent_has_commits") as check:
             check.return_value = True
             result = await _close(card, state)
 
-        assert (result.get("success"), check.call_count, merge.await_count) == (
-            True,
-            1,
-            1,
-        )
+        assert (result.get("success"), check.call_count) == (True, 1)

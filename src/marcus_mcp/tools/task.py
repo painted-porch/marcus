@@ -13,6 +13,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -52,6 +53,7 @@ from src.core.models import (
 )
 from src.core.task_claimability import (
     COORDINATOR_ASSIGNEE,
+    RECONCILIATION_TYPE,
     build_slug_to_id,
 )
 from src.core.task_claimability import deps_allow_claim as _deps_allow_claim
@@ -690,7 +692,8 @@ def _capture_baseline_commit(
     The baseline marks where this card's work starts. It scopes two
     things: the ``git diff <baseline>..HEAD`` delta ``WorkAnalyzer``
     validates (issue #696) and, since issue #730, the commit range
-    Marcus merges into ``main`` on completion.
+    that is this card's own work, which the verifier reads through the
+    handoff to put that work, and no other, on ``main`` (issue #969).
 
     The snapshot is taken **in the agent's own worktree** when one
     exists. ``main`` moves whenever another session's card merges, so a
@@ -2522,9 +2525,8 @@ async def _run_product_smoke_gate(
     )
 
     # Resolve project root via the kanban client's workspace state.
-    # This is the same source of truth used by
-    # ``_merge_agent_branch_to_main`` so the smoke gate sees the
-    # same project root that the agent's git operations target.
+    # This is the source of truth the kernel's other git reads use, so
+    # the smoke gate sees the same project root as they do.
     # Helper: PARK the task when the gate itself cannot run. Integration
     # tasks MUST be verifiable, so "cannot run the gate" is never a pass
     # (Codex P2-2), but it is not the agent's failure either: under
@@ -2943,9 +2945,9 @@ def _build_checkpoint_duty_prompt(
         f"dead worker and hands this task to another agent.\n"
         "Only committed work can be handed over. Anything uncommitted dies "
         "with you, and the next agent starts again from nothing.\n"
-        "A checkpoint is an ordinary commit on your branch; when Marcus "
-        "accepts your completion it merges only the commits you made for "
-        "THIS task."
+        "A checkpoint is an ordinary commit on your branch; only the "
+        "commits you made for THIS task are put on main, once they pass "
+        "their check."
     )
 
 
@@ -4223,30 +4225,6 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
         optimal_task = await find_optimal_task_for_agent(agent_id, state)
         _mark("task_selection")
 
-        # Bug #651 follow-up — before declaring "no task ready" and
-        # letting the runner spawn another ephemeral agent that will
-        # rediscover the same state, sweep any BLOCKED-by-merge-conflict
-        # tasks and try to recover them via rebase.  If recovery
-        # unblocks a downstream task, the CURRENT agent can claim it
-        # instead of forcing a fresh spawn-poll cycle.
-        #
-        # Eliminates verify-snake-8's spawn-thrash failure mode where
-        # 49 ephemeral agents spawned chasing an unrecoverable BLOCKED
-        # task before the 20-min stall watchdog fired (~$25-50 wasted
-        # spawn cost from one recoverable conflict).
-        if not optimal_task:
-            recovered_count = await _sweep_blocked_merge_conflicts(state)
-            if recovered_count > 0:
-                logger.info(
-                    "[recovery] sweep recovered %d task(s); refreshing state "
-                    "and re-selecting for agent %s",
-                    recovered_count,
-                    agent_id,
-                )
-                await state.refresh_project_state()
-                optimal_task = await find_optimal_task_for_agent(agent_id, state)
-                _mark("task_selection_after_recovery")
-
         # The search chose from a reading of the board that other agents'
         # calls may have outrun. Nothing is written for a card until the
         # board itself confirms it is still to do (issue #1087).
@@ -5425,421 +5403,6 @@ def _verify_agent_has_commits(
 
     except Exception:
         return None  # git unavailable or unexpected error — skip check
-
-
-def _apply_merge_failure_to_update_data(
-    *,
-    update_data: Dict[str, Any],
-    task: Task,
-    merge_result: Dict[str, Any],
-    agent_id: str,
-) -> Dict[str, Any]:
-    """Translate a merge-conflict result into a BLOCKED kanban state.
-
-    Helper that converts a failure dict from
-    :func:`_merge_agent_branch_to_main` into the kanban-update
-    mutations and structured failure response the caller needs.
-
-    Bug #651: previously a merge conflict left ``update_data["status"]``
-    as :data:`TaskStatus.DONE` (set unconditionally by the
-    ``status == "completed"`` branch at ``report_task_progress`` line
-    3397), and the failure was "deferred" for return after the kanban
-    update.  Under the ephemeral one-agent-per-task lifecycle (PR #600)
-    the agent that would have received the deferred message has already
-    exited, so the kanban records DONE while the filesystem is missing
-    the work.
-
-    This helper closes that divergence: the kanban status flips to
-    BLOCKED, ``completed_at`` is cleared (the task is not actually
-    done), and a ``merge_conflict`` record is stamped on
-    ``source_context`` carrying the info a recovery surface needs to
-    fix the conflict — which branch, which agent, the git stderr, and
-    a timestamp.
-
-    Parameters
-    ----------
-    update_data : Dict[str, Any]
-        The kanban update dict being built inside
-        ``report_task_progress``.  Mutated in place: status flips to
-        BLOCKED, ``completed_at`` is removed, ``source_context`` gains
-        a ``merge_conflict`` entry (existing keys preserved).
-    task : Task
-        The completing task, used to read any pre-existing
-        ``source_context`` so this helper merges into it rather than
-        overwriting.
-    merge_result : Dict[str, Any]
-        The failure dict returned by :func:`_merge_agent_branch_to_main`.
-        Not mutated.  Carries the underlying git error in ``message``.
-    agent_id : str
-        Id of the agent whose branch failed to merge.  Used to derive
-        ``branch=marcus/{agent_id}`` and to surface in the response.
-
-    Returns
-    -------
-    Dict[str, Any]
-        Failure response the caller surfaces to its caller.  Shape:
-        ``{"success": False, "status": "merge_conflict",
-        "task_id": ..., "agent_id": ..., "blocker": ..., "message": ...}``.
-
-    Notes
-    -----
-    Recovery surface (separate work): a CLI command, follow-up
-    "Resolve merge conflict" task, or human-in-the-loop console takes
-    the ``merge_conflict`` source_context entry and re-attempts the
-    merge after the conflict is resolved in the worktree.  This helper
-    does not implement recovery — it makes the BLOCKED state
-    actionable downstream.
-
-    See Also
-    --------
-    _merge_agent_branch_to_main : The merge primitive whose failure
-        result this helper translates.
-    """
-    # Flip status: DONE was set optimistically at line 3397; merge
-    # failure means the task is NOT actually done.
-    update_data["status"] = TaskStatus.BLOCKED
-    # Clear completed_at — leaving it populated alongside BLOCKED
-    # would corrupt downstream telemetry (Cato completion latency).
-    update_data.pop("completed_at", None)
-
-    # Build the merge_conflict record stamped onto source_context.
-    branch = f"marcus/{agent_id}"
-    conflict_record = {
-        "agent_id": agent_id,
-        "branch": branch,
-        "conflict_stderr": str(merge_result.get("message", "")),
-        "blocked_at": datetime.now(timezone.utc).isoformat(),
-    }
-
-    # Merge into existing source_context.  Tasks already carry
-    # in_scope_outcome_ids (#523), responsibility (contract-first),
-    # and other meaningful fields — preserve them.  A task with
-    # source_context=None initializes to a fresh dict.
-    existing_ctx = task.source_context if task.source_context is not None else {}
-    new_ctx = {**existing_ctx, **(update_data.get("source_context") or {})}
-    new_ctx["merge_conflict"] = conflict_record
-    update_data["source_context"] = new_ctx
-
-    blocker_message = (
-        f"Branch {branch} failed to merge to main: "
-        f"{merge_result.get('message', 'merge_conflict')}. "
-        "Task marked BLOCKED — resolve the conflict in the worktree "
-        "(git merge main; resolve; commit) and re-run completion, or "
-        "use `marcus resolve-conflict` (when available)."
-    )
-
-    return {
-        "success": False,
-        "status": "merge_conflict",
-        "task_id": task.id,
-        "agent_id": agent_id,
-        "branch": branch,
-        "blocker": blocker_message,
-        "message": (
-            f"Marcus did not mark task {task.id} done because branch "
-            f"{branch} could not be merged to main.  The work is still "
-            "on the branch; the kanban shows BLOCKED so the conflict is "
-            "visible rather than silently dropped (bug #651)."
-        ),
-    }
-
-
-async def _attempt_merge_recovery(
-    *,
-    task: Task,
-    state: Any,
-) -> Optional[Dict[str, Any]]:
-    """Retry the per-task landing of a BLOCKED-by-merge-conflict task.
-
-    Bug #651 follow-up. PR #653 marked tasks BLOCKED on merge failure,
-    which closed the kanban/filesystem divergence but left them
-    unrecoverable: verify-snake-8 (test71, 2026-05-25) hit one such
-    conflict and the old runner spawned 49 ephemeral agents chasing the
-    unclaimed downstream task before its stall watchdog gave up.
-
-    **What this does, since issue #796.** It asks the landing again, and
-    nothing else. If the branch has moved on since the failure, the
-    task's work lands and the task goes DONE. If the conflict is still
-    unresolved, the landing fails again and the task stays BLOCKED,
-    which is the honest answer.
-
-    The branch moving on is the expected case rather than a lucky one:
-    the blocker message tells the agent to resolve the conflict in its
-    own worktree and report again, and this sweep rescues the task when
-    the agent did the first part and went home without the second.
-
-    **What it no longer does.** It used to rebase the branch onto
-    ``main`` and fast-forward the whole branch in. That merged every
-    commit on the branch, so a task whose completion Marcus had refused
-    reached ``main`` through the rescue, which is issue #730's defect on
-    a path #730 did not touch. It also broke ADR-0012 D2's rule that the
-    mechanical path never resolves, rebases or recovers. The rebase
-    existed to clear stale-base false conflicts, and the footprint
-    landing (#790) already merges three-way against the common ancestor,
-    which is what those conflicts needed.
-
-    A consequence worth stating: **nothing in the agent's worktree is
-    touched any more**. There is no stash, no reset and no rebase, so
-    this sweep cannot destroy an agent's uncommitted work however it
-    runs. The one guard that remains is to skip a worktree with a merge
-    in progress, because its branch tip is still the commit that failed
-    and retrying would only churn.
-
-    Recovery flow:
-
-    1. Read ``source_context.merge_conflict`` from the BLOCKED task.
-    2. Resolve the worktree path
-       (``<project_root>/../worktrees/<agent_id>``, the Marcus
-       convention set by the session launcher), and skip it if a merge
-       is in progress there.
-    3. Recover the task's claim-time baseline and call
-       :func:`_merge_agent_branch_to_main` with it, exactly as the
-       completion path does. Without a baseline, stop: the landing would
-       fall back to merging the whole branch, which is right when an
-       agent is waiting for its work and wrong here, where nobody is.
-    4. On success: transition the task to DONE on the kanban, clear
-       ``merge_conflict`` from ``source_context``, and open any pending
-       reconciliation card (ADR-0012 D11).
-    5. On failure: leave the task BLOCKED; return None.
-
-    Parameters
-    ----------
-    task : Task
-        The BLOCKED task whose source_context carries the
-        ``merge_conflict`` record from
-        :func:`_apply_merge_failure_to_update_data`.
-    state : Any
-        Marcus server state.  ``kanban_client._load_workspace_state()``
-        provides the ``project_root``; ``kanban_client.update_task``
-        applies the BLOCKED→DONE transition on success.
-
-    Returns
-    -------
-    Optional[Dict[str, Any]]
-        ``{"success": True, "task_id": ..., "branch": ...,
-        "method": "task_scoped_landing"}`` when the task recovered.
-        ``None`` on every failure path, which callers treat as "the task
-        stays BLOCKED".
-
-    Notes
-    -----
-    Best effort and never raises: a task that cannot be landed stays
-    BLOCKED, which is where it already was.
-    """
-    import subprocess as _sp
-    from pathlib import Path as _Path
-
-    ctx = task.source_context or {}
-    merge_conflict = ctx.get("merge_conflict")
-    if not isinstance(merge_conflict, dict):
-        return None
-
-    agent_id = merge_conflict.get("agent_id")
-    branch = merge_conflict.get("branch") or (
-        f"marcus/{agent_id}" if agent_id else None
-    )
-    if not agent_id or not branch:
-        return None
-
-    project_root: Optional[str] = None
-    if hasattr(state, "kanban_client") and state.kanban_client:
-        load_state = getattr(state.kanban_client, "_load_workspace_state", None)
-        if callable(load_state):
-            try:
-                ws = load_state()
-                if isinstance(ws, dict):
-                    project_root = ws.get("project_root")
-            except Exception:
-                project_root = None
-    if not project_root:
-        return None
-
-    repo = _Path(project_root)
-    if not repo.is_dir():
-        return None
-
-    worktree = repo.parent / "worktrees" / agent_id
-    if not worktree.is_dir():
-        logger.info(
-            "[recovery] %s: worktree %s missing; cannot auto-recover",
-            task.id,
-            worktree,
-        )
-        return None
-
-    # The blocker message asks the agent to resolve the conflict in this
-    # same worktree (``git merge main``, edit, ``git add``, ``git
-    # commit``). This sweep runs on any other agent's no-task poll, so a
-    # resolution in progress must be left alone: its branch tip is still
-    # the commit that failed, so retrying now would fail again and churn.
-    try:
-        merge_in_progress = _sp.run(
-            ["git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
-            cwd=worktree,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-    except (_sp.SubprocessError, OSError) as exc:
-        logger.warning(
-            "[recovery] %s: could not check for a merge in progress: %s; "
-            "skipping auto-recovery to be safe",
-            task.id,
-            exc,
-        )
-        return None
-    if merge_in_progress.returncode == 0:
-        logger.info(
-            "[recovery] %s: manual merge resolution in progress in %s; "
-            "leaving BLOCKED so the agent's work is preserved",
-            task.id,
-            worktree,
-        )
-        return None
-
-    # Issue #796: retry the same per-task landing the completion path
-    # uses, and nothing else.
-    #
-    # This used to rebase the branch onto ``main`` and fast-forward the
-    # whole branch in. That merged every commit on the branch, so a task
-    # whose completion Marcus had refused reached ``main`` through the
-    # rescue — issue #730's defect on a path #730 did not touch. It also
-    # broke ADR-0012 D2's rule that the mechanical path never resolves,
-    # rebases or recovers, which a rebase is the clearest case of.
-    #
-    # The rebase existed to clear stale-base false conflicts, and the
-    # footprint landing (#790) already merges three-way against the
-    # common ancestor, which is what those conflicts needed. So the
-    # rescue is now: ask the landing again. It succeeds when the branch
-    # has moved on since the failure, which is exactly what the blocker
-    # message told the agent to do and what it may have done before
-    # going home without re-reporting. A genuine unresolved conflict
-    # fails again and the task stays BLOCKED, which is the honest answer.
-    #
-    # Nothing in the agent's worktree is touched, so there is no stash,
-    # no reset and no state for this sweep to destroy.
-    baseline = await _baseline_commit_for_task(state, agent_id, task.id)
-    if not baseline:
-        # The landing falls back to merging the whole branch when it has
-        # no baseline, which is right on the completion path (an agent is
-        # waiting and its work should not be dropped) and wrong here:
-        # nobody is waiting, and widening is the defect this path exists
-        # to stop. Leave it BLOCKED for an operator instead.
-        logger.warning(
-            "[recovery] %s: no baseline recorded for %s, so the landing "
-            "could only be widened to the whole branch; leaving BLOCKED "
-            "(issue #796)",
-            task.id,
-            agent_id,
-        )
-        return None
-
-    logger.info(
-        "[recovery] %s: retrying the per-task landing of %s from baseline %s",
-        task.id,
-        branch,
-        baseline[:8],
-    )
-    landed = await _merge_agent_branch_to_main(
-        agent_id, task.id, state, baseline_commit=baseline
-    )
-    if landed is None:
-        logger.info(
-            "[recovery] %s: nothing to land for %s (no branch or no repo); "
-            "leaving BLOCKED",
-            task.id,
-            branch,
-        )
-        return None
-    if not landed.get("success"):
-        logger.info(
-            "[recovery] %s: %s still does not land (%s); leaving BLOCKED",
-            task.id,
-            branch,
-            landed.get("error"),
-        )
-        return None
-
-    new_ctx = dict(ctx)
-    new_ctx.pop("merge_conflict", None)
-    update_data: Dict[str, Any] = {
-        "status": TaskStatus.DONE,
-        "completed_at": datetime.now(timezone.utc).isoformat(),
-        "source_context": new_ctx,
-    }
-    try:
-        await state.kanban_client.update_task(task.id, update_data)
-    except Exception as exc:
-        logger.warning(
-            "[recovery] %s: kanban update failed after landing: %s",
-            task.id,
-            exc,
-        )
-        return None
-
-    logger.info(
-        "[recovery] %s: recovered; this task's work from %s landed on main",
-        task.id,
-        branch,
-    )
-    # ADR-0012 D11: this path marks the task DONE without going through
-    # ``report_task_progress``, so a displaced session's refusal recorded
-    # while this replacement was conflicted would never get its card
-    # (Codex P2 on PR #794). Both implementations exist now.
-    await maybe_open_reconciliation_card(state, task, task.id)
-    return {
-        "success": True,
-        "task_id": task.id,
-        "branch": branch,
-        "method": "task_scoped_landing",
-    }
-
-
-async def _sweep_blocked_merge_conflicts(state: Any) -> int:
-    """Sweep BLOCKED-by-merge-conflict tasks and attempt recovery on each.
-
-    Called from :func:`request_next_task` before returning
-    ``no_task_ready``.  Iterates :attr:`state.project_tasks`, picks
-    out tasks that are BLOCKED with a ``merge_conflict`` record in
-    ``source_context``, and runs :func:`_attempt_merge_recovery` on
-    each.  Returns the count of successfully recovered tasks so
-    the caller can decide whether to refresh project state and
-    retry task selection.
-
-    Bug #651 follow-up — eliminates verify-snake-8's spawn-thrash
-    failure mode where 49 ephemeral agents spawned chasing an
-    unrecoverable BLOCKED task before the 20-min stall watchdog
-    fired.
-
-    Parameters
-    ----------
-    state : Any
-        Marcus server state.  Needs ``project_tasks`` and
-        ``kanban_client``.
-
-    Returns
-    -------
-    int
-        Number of BLOCKED tasks recovered to DONE.
-    """
-    project_tasks = getattr(state, "project_tasks", None) or []
-    recovered = 0
-    for task in project_tasks:
-        if getattr(task, "status", None) != TaskStatus.BLOCKED:
-            continue
-        ctx = getattr(task, "source_context", None) or {}
-        if not isinstance(ctx, dict) or "merge_conflict" not in ctx:
-            continue
-        try:
-            result = await _attempt_merge_recovery(task=task, state=state)
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 - never let one bad task block the sweep
-            logger.warning("[recovery] sweep: unexpected error on %s: %s", task.id, exc)
-            continue
-        if result and result.get("success"):
-            recovered += 1
-    return recovered
 
 
 def _is_ancestor(repo: Any, candidate: str, descendant: str) -> bool:
@@ -7187,12 +6750,35 @@ async def _board_card(
     return card
 
 
+def _reported_commit(evidence: Any) -> Optional[str]:
+    """Return the commit a completion's evidence names, if it names one.
+
+    The value goes into commands other agents are told to run, and evidence
+    is an agent's own text, so only a commit id counts.
+
+    Parameters
+    ----------
+    evidence : Any
+        The evidence reported with a completion, or None.
+
+    Returns
+    -------
+    Optional[str]
+        The first 12 characters of the commit id, or None.
+    """
+    reported = evidence.get("commit") if isinstance(evidence, dict) else None
+    if isinstance(reported, str) and re.fullmatch(r"[0-9a-f]{7,64}", reported):
+        return reported[:12]
+    return None
+
+
 async def _record_refused_attempt(
     state: Any,
     task_id: str,
     task: Optional[Task],
     agent_id: str,
     lease_epoch: Optional[int],
+    commit: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Stamp a refused completion on the task and return every one so far.
 
@@ -7215,6 +6801,10 @@ async def _record_refused_attempt(
         The session whose completion was refused.
     lease_epoch : Optional[int]
         The epoch it reported under.
+    commit : Optional[str]
+        The commit its evidence named. The branch alone does not identify
+        the attempt for long: the session's next card starts from ``main``
+        on the same branch (#969).
 
     Returns
     -------
@@ -7226,6 +6816,7 @@ async def _record_refused_attempt(
         "branch": f"marcus/{agent_id}",
         "lease_epoch": lease_epoch,
         "refused_at": datetime.now(timezone.utc).isoformat(),
+        **({"commit": commit} if commit else {}),
     }
 
     # Marcus's own store is authoritative. Only the sqlite provider
@@ -7345,8 +6936,14 @@ async def _open_reconciliation_card(
 
     The card states what to compare and what to record, never how to
     decide. It is created at URGENT priority with no dependencies so it is
-    claimable at once: until it is resolved, ``main`` holds one of several
-    implementations and nobody has looked at the others.
+    claimable at once: until it is resolved, one of several implementations
+    stands and nobody has looked at the others.
+
+    On a board with verification cards (its declaration names
+    ``RECONCILIATION_TYPE``) the accepted work reaches ``main`` only when its
+    check passes, so the card waits for that check. Its own commits would
+    never land, because no check follows it, so a decision to change the work
+    is carried out by sending the task back with ``request_task_redo`` (#969).
 
     When a card already exists for this task — a task can be recovered
     more than once, displacing several sessions — it is **updated** to
@@ -7375,28 +6972,58 @@ async def _open_reconciliation_card(
     accepted_agent = getattr(task, "assigned_to", None) or "another session"
     marker = _RECONCILIATION_MARKER.format(task_id=task_id)
     refused_lines = "\n".join(
-        f"- `{a.get('branch')}` (agent {a.get('agent_id')}, "
+        "- "
+        + (f"`{a['commit']}` on " if a.get("commit") else "")
+        + f"`{a.get('branch')}` (agent {a.get('agent_id')}, "
         f"epoch {a.get('lease_epoch')}), refused {a.get('refused_at')}"
         for a in attempts
     )
-    first_branch = (attempts[0].get("branch") if attempts else None) or "the branch"
+    first = attempts[0] if attempts else {}
+    first_attempt = first.get("commit") or first.get("branch") or "the branch"
+    checked = (
+        task is not None
+        and task_type_registration(
+            RECONCILIATION_TYPE, state, getattr(task, "project_id", None)
+        )
+        is not None
+    )
+    accepted_where = (
+        "whose work is on `main`, having passed its check"
+        if checked
+        else "whose work may still be only on its own branch"
+    )
+    carry_out = (
+        "3. If `main` should change, do not change it yourself: send the task "
+        f"back with `request_task_redo` (task id `{task_id}`), and say in the "
+        "reason which attempt's work to take. The redone work is checked "
+        "before it reaches `main`.\n"
+        if checked
+        else "3. Leave `main` holding that result, with the tests passing.\n"
+    )
+    evidence = (
+        "\n5. Close this card with evidence that has one field, `decision`: "
+        "one sentence saying what you kept."
+        if checked
+        else ""
+    )
     description = (
         f"More than one session completed this task. Decide which work "
         f"survives.\n\n"
         f"{marker}\n\n"
         f"**The task:** {task_name} (`{task_id}`)\n"
-        f"**Accepted:** {accepted_agent}, whose work is already on `main`.\n"
+        f"**Accepted:** {accepted_agent}, {accepted_where}.\n"
         f"**Refused, and NOT merged:**\n{refused_lines}\n\n"
         f"**What to do:**\n"
         f"1. Read what is on `main` for this task, then read each refused "
-        f"branch: `git log main..<branch>` and `git diff main..<branch>`.\n"
+        f"attempt by its commit, or by its branch where no commit is named: "
+        f"`git diff main...<commit>` shows what it changed.\n"
         f"2. Decide what the task should end up with: keep what is on "
         f"`main`, take a refused branch's work instead, or combine them.\n"
-        f"3. Leave `main` holding that result, with the tests passing.\n"
+        f"{carry_out}"
         f"4. Call `log_decision` with what you kept, what you dropped, and "
-        f"why. That record is the point of this card.\n\n"
-        f"Nothing has been deleted. Every branch above is intact "
-        f"(start with `{first_branch}`)."
+        f"why. That record is the point of this card.{evidence}\n\n"
+        f"Nothing has been deleted. Every attempt above is still in the "
+        f"repository (start with `{first_attempt}`)."
     )
 
     kanban_client = getattr(state, "kanban_client", None)
@@ -7486,8 +7113,13 @@ async def _open_reconciliation_card(
                     # gate and the validation gate, neither of which it can
                     # satisfy (Codex P2 on PR #794).
                     "labels": [_RECONCILIATION_LABEL],
-                    "dependencies": [],
+                    "dependencies": (
+                        _verifier_ids_of(task, state)
+                        if checked and task is not None
+                        else []
+                    ),
                     "estimated_hours": 1.0,
+                    **({"task_type": RECONCILIATION_TYPE} if checked else {}),
                 }
             )
         except Exception as exc:  # noqa: BLE001 - never fail a report
@@ -7600,11 +7232,12 @@ async def _fence_stale_epoch(
     task_id: str,
     agent_id: str,
     lease_epoch: Optional[int],
+    evidence: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Refuse a completion whose claim has been superseded (ADR-0012 D11).
 
-    The fence sits where the resources are: this runs before the board's
-    DONE write and before the merge into ``main``, and it decides from the
+    The fence sits where the resource is: this runs before the board's
+    DONE write, and it decides from the
     **durable epoch high-water mark** rather than from in-memory ownership.
     Marcus's three in-memory ownership buckets have disagreed before
     (issue #485); the epoch sequence survives release and restart
@@ -7626,6 +7259,8 @@ async def _fence_stale_epoch(
     lease_epoch : Optional[int]
         The epoch that session was issued at claim. ``None`` or 0 means
         the report carried no token.
+    evidence : Optional[Dict[str, Any]]
+        What the report carried; its ``commit`` identifies the attempt.
 
     Returns
     -------
@@ -7662,7 +7297,7 @@ async def _fence_stale_epoch(
         agent_id,
     )
     attempts = await _record_refused_attempt(
-        state, task_id, task, agent_id, lease_epoch
+        state, task_id, task, agent_id, lease_epoch, _reported_commit(evidence)
     )
     # The status in hand was read before the epoch lookup was awaited, so
     # the replacement may have finished in between — and its own
@@ -8310,11 +7945,11 @@ async def _record_progress(
             #
             # Recording stays: it is how the collision rate is measured
             # rather than assumed. The fence then refuses a report whose
-            # claim is provably superseded, before either resource this
-            # function touches — the board's DONE write and the merge into
-            # main. It decides from the durable epoch high-water mark, not
-            # from in-memory ownership, because Marcus's in-memory buckets
-            # have disagreed with each other before (issue #485).
+            # claim is provably superseded, before the resource this function
+            # touches, the board's DONE write. It decides from the durable
+            # epoch high-water mark, not from in-memory ownership, because
+            # Marcus's in-memory buckets have disagreed with each other
+            # before (issue #485).
             #
             # A refused completion is preserved and reconciled on the
             # board, never discarded (D11 part 2).
@@ -8329,6 +7964,7 @@ async def _record_progress(
                 task_id,
                 agent_id,
                 lease_epoch,
+                evidence,
             )
             if _fenced is not None:
                 return _fenced
@@ -8961,12 +8597,6 @@ async def _record_progress(
             if _voided is not None:
                 return _voided
 
-        # Sentinel: holds a failed merge result to be returned AFTER the
-        # kanban update. The task must always be finalized on the board
-        # (DONE) before returning a merge-conflict error so it is never
-        # left IN_PROGRESS with no owner (Codex review P1).
-        _deferred_merge_failure: dict[str, object] | None = None
-
         if status == "completed":
             update_data["status"] = TaskStatus.DONE
             update_data["completed_at"] = datetime.now(timezone.utc).isoformat()
@@ -9056,17 +8686,6 @@ async def _record_progress(
             else:
                 actual_hours = 1.0  # Default if no assignment found
 
-            # Memory recording moved to post-merge for #651 honesty
-            # (Kaia review on PR #653).  Pre-fix, this block recorded
-            # ``success=True`` before the merge had been attempted —
-            # so merge-failed tasks (now marked BLOCKED, not DONE)
-            # would have memory falsely showing success.  The
-            # ``actual_hours`` value is computed above and stays in
-            # scope; the recording itself happens in the merge
-            # outcome branches below (success branch records
-            # success=True; failure branch records success=False
-            # with the merge-conflict blocker text).
-
             # Commit verification gate (dashboard-v88 post-mortem):
             # Reject completions from agents whose worktree branch has
             # zero commits ahead of main. An empty branch means the
@@ -9074,10 +8693,9 @@ async def _record_progress(
             # Only fires when a worktree branch exists (returns None
             # when no branch → agent worked on main → skip check).
             #
-            # Both the gate and the merge below are scoped to this
-            # card's commit range (issue #730), so the baseline is
-            # resolved once here. It survives a Marcus restart because
-            # the claim persists it with the assignment.
+            # The gate is scoped to this card's commit range (issue #730),
+            # so the baseline is resolved here. It survives a Marcus restart
+            # because the claim persists it with the assignment.
             _card_baseline = await _baseline_commit_for_task(state, agent_id, task_id)
             _ws_state = None
             if hasattr(state, "kanban_client") and state.kanban_client:
@@ -9095,8 +8713,8 @@ async def _record_progress(
                     task_id,
                 )
             # A card whose type declares no source tree is closed with
-            # evidence, not commits: there is no branch to check or merge,
-            # so neither starts a git program for it (issue #1084).
+            # evidence, not commits: there is no branch to check, so no git
+            # program is started for it (issue #1084).
             _needs_source_tree = _task_needs_source_tree(task, state)
             if _project_root and not _is_reconciliation and _needs_source_tree:
                 # Off the event loop, so one agent's git does not stop
@@ -9131,16 +8749,9 @@ async def _record_progress(
                         ),
                     }
 
-            # Release coordination state BEFORE the worktree merge.
-            #
-            # Coordination state (lease, assignment) is released here,
-            # before the merge, so a merge conflict never leaves the
-            # lease ticking on a task that has no active work to protect
-            # (snake_game-v1 cascade, Simon decision 011b3fad).
-            #
-            # completed_tasks_count is intentionally NOT incremented
-            # here — it moves to after the merge so a failed merge does
-            # not inflate the counter (Codex review P2).
+            # The card is finished, so its claim is released. The kernel puts
+            # nothing on ``main`` (issue #969): the check that follows the
+            # card does, once the work has passed it.
             if agent_id in state.agent_status:
                 agent = state.agent_status[agent_id]
                 agent.current_tasks = []
@@ -9160,123 +8771,40 @@ async def _record_progress(
                         )
                         logger.info(f"Removed lease for completed task {task_id}")
 
-            # Merge agent's worktree branch to main (GH-250).
-            # Do NOT return early on conflict — the kanban card must
-            # still be finalized before this function exits so the
-            # task is never left orphaned as IN_PROGRESS with no
-            # owner (Codex review P1).
-            #
-            # Bug #651 update (2026-05-24): a conflict no longer
-            # marks the kanban DONE.  The completed-status
-            # update_data is rewritten in place by
-            # ``_apply_merge_failure_to_update_data`` to BLOCKED with
-            # the conflict info stamped on ``source_context``.  The
-            # later ``state.kanban_client.update_task(task_id,
-            # update_data)`` call (line ~3772) therefore records
-            # BLOCKED rather than DONE, closing the
-            # filesystem/kanban divergence.  Deferred-failure
-            # response is still returned to the caller at the end
-            # of the function so the runner sees the merge_conflict
-            # error explicitly.
-            merge_result = (
-                await _merge_agent_branch_to_main(
-                    agent_id, task_id, state, baseline_commit=_card_baseline
-                )
-                if _needs_source_tree
-                else None
-            )
-            if merge_result and not merge_result.get("success"):
-                # Bug #651: don't mark the kanban DONE on merge fail.
-                # Helper flips update_data["status"] from DONE to
-                # BLOCKED, removes ``completed_at``, and stamps
-                # ``source_context.merge_conflict`` so a recovery
-                # surface (CLI command, follow-up agent, human-in-
-                # the-loop) can resolve.  Returned response is
-                # propagated to the caller via
-                # ``_deferred_merge_failure`` at the end of this
-                # function so the runner sees BLOCKED rather than
-                # interpreting silence as success.
-                if task is not None:
-                    _deferred_merge_failure = _apply_merge_failure_to_update_data(
-                        update_data=update_data,
-                        task=task,
-                        merge_result=merge_result,
-                        agent_id=agent_id,
-                    )
-                else:
-                    # Defensive: task lookup at line 3308 should have
-                    # populated ``task`` for any status="completed"
-                    # path.  If it didn't, preserve the legacy
-                    # deferred-failure behavior so the runner still
-                    # sees an error rather than nothing.
-                    _deferred_merge_failure = merge_result
-
-            # completed_tasks_count tracks AGENT WORK OUTPUT, not git
-            # outcomes — increment after the merge attempt regardless
-            # of whether the merge succeeded (Codex P2 from
-            # ``f2286c21``; locked by ``TestCompletionReleasesLeaseEven
-            # OnMergeFailure.test_completed_tasks_count_incremented_
-            # after_merge_not_before``).  PR #653's earlier attempt
-            # to gate this on merge success violated the existing
-            # invariant; restored here.
             await _record_task_completion(state, agent_id)
 
-            # Memory recording, however, DOES reflect merge outcome.
-            # Pre-#651, this recorded ``success=True`` regardless of
-            # merge result, falsely inflating the agent's success
-            # rate in the learned profile (Kaia review concern #2 on
-            # PR #653).  Branched on merge outcome below so the
-            # learned profile gets honest feedback.
             if hasattr(state, "memory") and state.memory:
-                if merge_result and not merge_result.get("success"):
-                    _merge_blocker = (
-                        merge_result.get("message")
-                        or merge_result.get("error")
-                        or "merge_conflict"
+                await state.memory.record_task_completion(
+                    agent_id=agent_id,
+                    task_id=task_id,
+                    success=True,
+                    actual_hours=actual_hours,
+                    blockers=[],
+                )
+
+            if agent_id in state.agent_status:
+                agent = state.agent_status[agent_id]
+
+                # Code analysis for GitHub
+                if state.provider == "github" and state.code_analyzer:
+                    owner = os.getenv("GITHUB_OWNER")
+                    repo = os.getenv("GITHUB_REPO")
+
+                    # Get task details
+                    task = await state.kanban_client.get_task_by_id(task_id)
+
+                    # Analyze completed work
+                    analysis = await state.code_analyzer.analyze_task_completion(
+                        task, agent, owner, repo
                     )
-                    await state.memory.record_task_completion(
-                        agent_id=agent_id,
-                        task_id=task_id,
-                        success=False,
-                        actual_hours=actual_hours,
-                        blockers=[f"merge_conflict: {_merge_blocker}"],
-                    )
-                else:
-                    await state.memory.record_task_completion(
-                        agent_id=agent_id,
-                        task_id=task_id,
-                        success=True,
-                        actual_hours=actual_hours,
-                        blockers=[],
-                    )
 
-            # Code analysis runs ONLY on real merge success — analyzing
-            # work that didn't land in main is meaningless (the code
-            # the analyzer would inspect doesn't exist on main yet).
-            if not (merge_result and not merge_result.get("success")):
-                if agent_id in state.agent_status:
-                    agent = state.agent_status[agent_id]
-
-                    # Code analysis for GitHub
-                    if state.provider == "github" and state.code_analyzer:
-                        owner = os.getenv("GITHUB_OWNER")
-                        repo = os.getenv("GITHUB_REPO")
-
-                        # Get task details
-                        task = await state.kanban_client.get_task_by_id(task_id)
-
-                        # Analyze completed work
-                        analysis = await state.code_analyzer.analyze_task_completion(
-                            task, agent, owner, repo
+                    if analysis and analysis.get("findings"):
+                        # Store findings for future tasks
+                        findings_str = json.dumps(analysis["findings"], indent=2)
+                        await state.kanban_client.add_comment(
+                            task_id,
+                            f"🤖 Code Analysis:\n{findings_str}",
                         )
-
-                        if analysis and analysis.get("findings"):
-                            # Store findings for future tasks
-                            findings_str = json.dumps(analysis["findings"], indent=2)
-                            await state.kanban_client.add_comment(
-                                task_id,
-                                f"🤖 Code Analysis:\n{findings_str}",
-                            )
 
         elif status == "in_progress":
             # ADR-0012 D3: no live lease means this agent's claim was
@@ -9537,32 +9065,12 @@ async def _record_progress(
         _timer.mark("kanban_update")
 
         # Update task progress (including checklist items).
-        #
-        # Bug #651 (Codex P1 on PR #653): when the merge failed,
-        # ``update_data["status"]`` was just rewritten to BLOCKED by
-        # ``_apply_merge_failure_to_update_data``.  But this
-        # ``update_task_progress`` call sends the LOCAL ``status``
-        # variable — which is still ``"completed"`` (the agent's
-        # original report).  Every kanban provider's
-        # ``update_task_progress`` reads ``status`` and re-applies
-        # it (sqlite_kanban:963-970, github_kanban:444-446,
-        # linear_kanban:355-357, planka_kanban:600-601), so without
-        # the override below the second call would clobber the
-        # BLOCKED state and re-introduce the DONE/merge-conflict
-        # divergence this PR is fixing.
-        _effective_status = "blocked" if _deferred_merge_failure is not None else status
-        _effective_message = message
-        if _deferred_merge_failure is not None:
-            _effective_message = (
-                f"Marcus blocked completion: branch merge failed. "
-                f"{_deferred_merge_failure.get('blocker', '')}".strip()
-            )
         await state.kanban_client.update_task_progress(
             task_id,
             {
                 "progress": progress,
-                "status": _effective_status,
-                "message": _effective_message,
+                "status": status,
+                "message": message,
             },
         )
 
@@ -9627,7 +9135,7 @@ async def _record_progress(
         # session has been told to request its next task, so no later
         # report of its own would open the card for it (Codex P2 on PR
         # #794). A no-op for every ordinary completion.
-        if status == "completed" and _deferred_merge_failure is None:
+        if status == "completed":
             _task_for_card = next(
                 (
                     candidate
@@ -9638,23 +9146,12 @@ async def _record_progress(
             )
             await maybe_open_reconciliation_card(state, _task_for_card, task_id)
 
-        # Return deferred merge conflict now that kanban is finalized (P1 fix).
-        # All state updates (kanban DONE, lease cleared, memory recorded) have
-        # completed — safe to surface the merge error to the caller.
-        if _deferred_merge_failure is not None:
-            # PR #653 path — the task was just marked BLOCKED in kanban
-            # because the worktree merge to main failed. Release file
-            # locks so a future task can claim the same file.
-            _release_locks_on_exit = True
-            return _deferred_merge_failure
-
         # If the validation retry ceiling was hit, surface the
         # escalation details on the success response. The task has
         # already been routed through the full completion path
-        # (kanban DONE, memory recorded, lease cleared, branch
-        # merged) so the agent can move on, but the escalation
-        # annotation tells observers the validator's complaints
-        # were overridden.
+        # (kanban DONE, memory recorded, lease cleared) so the agent can
+        # move on, but the escalation annotation tells observers the
+        # validator's complaints were overridden.
         if validation_escalated and escalation_payload is not None:
             # Task is DONE in kanban (escalation routes through the
             # full completion path). Release file locks.
@@ -10623,6 +10120,7 @@ async def request_task_redo(
     # that returns ``None``) degrades to the in-memory status rather than
     # blocking the redo outright — stale-but-functional beats broken.
     board_status: Any = None
+    current_task: Optional[Task] = None
     try:
         current_task = await state.kanban_client.get_task_by_id(task_id)
         board_status = (
@@ -10687,15 +10185,19 @@ async def request_task_redo(
         previous_baseline = await _baseline_commit_for_task(
             state, previous_agent, task_id
         )
+        # The commit the close reported ends the range at this card's work;
+        # the branch's tip has moved on if the builder has. Read from the
+        # board: the cached card can still hold an earlier attempt's evidence
+        # (Codex P2 on #1160).
+        closed_with = ((current_task or task).source_context or {}).get("evidence")
+        end = _reported_commit(closed_with) or previous_branch
         previous_range = (
-            f"{previous_baseline[:12]}..{previous_branch}"
-            if previous_baseline
-            else previous_branch
+            f"{previous_baseline[:12]}..{end}" if previous_baseline else end
         )
 
     # Best-effort worktree resolution via the session launcher's convention
     # ``<project_root>/../worktrees/<agent_id>``. The worktree may already
-    # be cleaned up — the branch (merged work) is the durable handle.
+    # be cleaned up — the branch is the durable handle.
     previous_worktree_path: Optional[str] = None
     if previous_agent:
         try:
@@ -10734,16 +10236,18 @@ async def request_task_redo(
             f"{agent_id} (redo {redo_count}/{MAX_TASK_REDO_COUNT}).\n\n"
             f"**What is wrong (from the requesting agent):**\n{reason}\n\n"
             "**Start from the previous attempt, don't restart:**\n"
-            # The previous attempt completed, so Marcus already landed
-            # its commits on main — the work is in this worktree
-            # already. Issue #730: do NOT tell the claimant to merge
-            # the previous branch. Under ADR-0012 D1 that branch is
-            # scoped to the session and carries its other cards.
-            + "- The previous attempt is already on main; Marcus landed "
-            "it when the task completed. Read it before changing it.\n"
+            # Work that fails its check never reaches main (issue #969), so
+            # whoever takes the card has to bring the attempt in: a session
+            # starts each card on main's files, its own attempt's not among
+            # them. By commit, not by branch: that branch carries the
+            # session's other cards (#730).
+            + "- The previous attempt may not be on main: work that fails "
+            "its check is not put there. Read it before changing it, and if "
+            "your files do not have its changes, bring its commits in first "
+            "(`git cherry-pick` them; do not merge the whole branch, which "
+            "holds other tasks' work).\n"
             + (
-                f"- Previous attempt's commits, for reference: "
-                f"`git log {previous_range}`\n"
+                f"- Previous attempt's commits: `git log {previous_range}`\n"
                 if previous_range
                 else ""
             )

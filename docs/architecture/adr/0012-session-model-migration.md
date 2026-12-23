@@ -54,8 +54,16 @@ Sessions pull `main` before starting each new card.
 "A new card" means the previous chore ended holding no task; a chore that ended still holding its task resumes on the tree as it stands, because pulling `main` under a half-finished card is the agent's decision.
 A pull that conflicts is aborted and left for the agent, which merges `main` itself as its contract says: the mechanical path never resolves (D2).
 This depends on the merge unit being one card (#730); without that, a branch spanning many cards is exactly how refused work reaches `main`.
+- **Amended 2026-12-22 (#969).** The kernel no longer merges; the verifier in marcus-software puts a card's work on `main` once it passes its check.
+Rejected work therefore no longer reaches `main`, and it stayed on the session branch that made it: once another session's fix landed, every later pull of `main` into that branch conflicted, and files only the rejected attempt wrote were tested with the session's next card.
+So a new card now starts on exactly what `main` holds.
+The script records this as a commit whose parents are the branch's tip and `main` and whose files are `main`'s, so nothing is rewritten and the recovery path still finds every earlier commit.
+After a wait, when a card might still be held, it still only merges `main` and leaves a conflict to the agent.
 
 ### D2 — Merge home: hybrid — mechanical when clean, integrator card when not
+
+> **Superseded in part, 2026-12-22 (#968, #969).** The merge left the kernel: the verifier in marcus-software puts a card's work on `main` after its check passes (`marcus_software/landing.py`).
+> The card is still the unit, and nothing mechanical resolves a conflict; a conflict now sends the card back to the board rather than marking it BLOCKED.
 
 The completion gate verifies "merges cleanly onto current main" as **evidence**. A
 deliberately-dumb step (~20 lines) auto-fast-forwards clean merges. **Any conflict

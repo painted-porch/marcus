@@ -1,18 +1,25 @@
 """Verification for session runs: the config block, the kernel option, the verifier.
 
-Issue #967 (modularization step 34). A run's ``config.yaml`` may carry a
-``verification`` block naming the commands every check card runs::
+Issues #967 and #969 (modularization steps 34 and 36). Every run has a
+verifier: an agent from marcus-software (``python -m
+marcus_software.verifier``) that starts beside the builder sessions, checks
+each builder's card and puts the checked work on ``main``. The kernel puts
+nothing there (contract 2.13.0), so a run without a verifier would end with
+an empty ``main``. For the same reason the launcher always turns on the
+kernel's ``verification_cards`` option (contract 2.10.0, #966), which writes
+a check card after every builder's card.
+
+A run's ``config.yaml`` may carry a ``verification`` block naming the
+commands the check cards run::
 
     verification:
       commands: ["python -m pytest -q"]          # every verify card
       product_commands: ["python -m app --help"]  # every verify-product card
       python: /path/to/marcus-software/.venv/bin/python
 
-When it does, the launcher turns on the kernel's ``verification_cards``
-option (contract 2.10.0, #966), so the decomposer writes a check card after
-every builder's card, and starts one verifier agent from marcus-software
-(``python -m marcus_software.verifier``) beside the builder sessions to take
-them. Without the block nothing changes.
+Without commands the verifier still checks that the builder committed
+something, and puts it on ``main``; nothing tests it, and the launcher says
+so at the start of the run.
 
 The commands come from the run's config, not from the builders and not from
 a model: Larry decided this on 2026-12-22 (option 1 of the step 34 decision;
@@ -45,6 +52,8 @@ VERIFIER_AGENT_ID = "verifier"
 VERIFIER_LOG_NAME = "verifier.log"
 #: The module that runs the verifier.
 VERIFIER_MODULE = "marcus_software.verifier"
+#: What pip installs it from; marcus-software has no PyPI release yet.
+MARCUS_SOFTWARE_SOURCE = "git+https://github.com/painted-porch/marcus-software"
 #: Keys the ``verification`` block may carry.
 KNOWN_KEYS = ("commands", "product_commands", "python")
 #: Provider keys the verifier's environment never holds: it makes no model
@@ -57,19 +66,17 @@ OUTPUT_TAIL = 1500
 
 
 def _commands(raw: Any, key: str) -> List[str]:
-    if (
-        not isinstance(raw, list)
-        or not raw
-        or not all(isinstance(c, str) and c.strip() for c in raw)
+    if not isinstance(raw, list) or not all(
+        isinstance(c, str) and c.strip() for c in raw
     ):
         raise ValueError(
-            f"verification.{key} in config.yaml must be a non-empty list of "
-            f"shell commands (got {raw!r})"
+            f"verification.{key} in config.yaml must be a list of shell "
+            f"commands, or [] to run none (got {raw!r})"
         )
     return [c.strip() for c in raw]
 
 
-def parse_verification(raw: Any) -> Optional[Dict[str, Any]]:
+def parse_verification(raw: Any) -> Dict[str, Any]:
     """
     Read the ``verification`` block of ``config.yaml``.
 
@@ -80,31 +87,30 @@ def parse_verification(raw: Any) -> Optional[Dict[str, Any]]:
 
     Returns
     -------
-    Optional[Dict[str, Any]]
-        None when verification is off; otherwise ``commands``, maybe
+    Dict[str, Any]
+        ``commands`` (empty when the config names none), maybe
         ``product_commands``, and ``python``, the interpreter that runs the
         verifier (the launcher's own when the block names none).
 
     Raises
     ------
     ValueError
-        When the block is not a mapping, names an unknown key, or would run
-        no command.
+        When the block is not a mapping, names an unknown key, or a command
+        list is not a list of commands.
     """
     if raw is None:
-        return None
+        raw = {}
     if not isinstance(raw, dict):
-        raise ValueError(
-            "verification in config.yaml must be a mapping with a commands list "
-            f"(got {raw!r})"
-        )
+        raise ValueError(f"verification in config.yaml must be a mapping (got {raw!r})")
     unknown = sorted(set(raw) - set(KNOWN_KEYS))
     if unknown:
         raise ValueError(
             f"verification in config.yaml has unknown key(s) {unknown}; "
             f"expected only {list(KNOWN_KEYS)}"
         )
-    parsed: Dict[str, Any] = {"commands": _commands(raw.get("commands"), "commands")}
+    parsed: Dict[str, Any] = {
+        "commands": _commands(raw.get("commands", []), "commands")
+    }
     if "product_commands" in raw:
         parsed["product_commands"] = _commands(
             raw["product_commands"], "product_commands"
@@ -290,6 +296,35 @@ def commands_to_check(verification: Dict[str, Any]) -> List[str]:
         if command not in seen:
             seen.append(command)
     return seen
+
+
+def untested_work(verification: Dict[str, Any]) -> List[str]:
+    """
+    Say, in plain words, what no check command tests in this run.
+
+    Parameters
+    ----------
+    verification : Dict[str, Any]
+        The parsed ``verification`` block.
+
+    Returns
+    -------
+    List[str]
+        One sentence per gap; empty when builders' cards and the whole
+        product both have a command.
+    """
+    commands = verification["commands"]
+    gaps: List[str] = []
+    if not commands:
+        gaps.append(
+            "no check command is set for the builders' cards: the verifier "
+            "puts their work on main without testing it"
+        )
+    if not verification.get("product_commands", commands):
+        gaps.append(
+            "no product command is set: nothing tests the whole product at the end"
+        )
+    return gaps
 
 
 def run_check_command(

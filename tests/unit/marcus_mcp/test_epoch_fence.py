@@ -7,8 +7,8 @@ still alive; Marcus hands its task to someone else, and the first session
 later reports 100%. Two live completions, one task.
 
 The fence decides who wins from the **lease epoch**, a counter stamped at
-each claim and kept durably per task. It runs before the two resources a
-completion touches — the board's DONE write and the merge into ``main`` —
+each claim and kept durably per task. It runs before the resource a completion
+touches, the board's DONE write (the kernel merges nothing, #969),
 rather than relying on in-memory ownership, which has disagreed with
 itself before (issue #485).
 
@@ -26,6 +26,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.core.models import Priority, Task, TaskStatus
+from src.core.persistence import MemoryPersistence, Persistence
+from src.core.project_registry import ProjectConfig, ProjectRegistry
+from src.integrations import verification_cards
 from src.marcus_mcp.tools.task import (
     _fence_stale_epoch,
     _find_reconciliation_card,
@@ -223,6 +226,84 @@ class TestReconciliationCard:
         assert "keep what is on `main`" in body
         assert "take a refused branch's work instead" in body
         assert "combine them" in body
+
+    @pytest.mark.asyncio
+    async def test_a_refused_attempt_is_named_by_its_commit(self) -> None:
+        """Its branch moves on to the session's next card (Codex P2 on #1160)."""
+        state = _state(highest_epoch=2)
+
+        await _fence_stale_epoch(
+            state, _task(), "contested", "session_1", 1, {"commit": "a" * 40}
+        )
+
+        body = state.created_card_data["description"]
+        assert f"`{'a' * 12}` on `marcus/session_1`" in body
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("evidence", [None, {}, {"commit": "main; rm -rf ."}])
+    async def test_a_refused_attempt_with_no_usable_commit_is_named_by_its_branch(
+        self, evidence: Any
+    ) -> None:
+        """Evidence is an agent's text: only a commit id is put in a command."""
+        state = _state(highest_epoch=2)
+
+        await _fence_stale_epoch(state, _task(), "contested", "session_1", 1, evidence)
+
+        body = state.created_card_data["description"]
+        assert ("`marcus/session_1`" in body, "rm -rf" in body) == (True, False)
+
+    async def _card_on_a_checked_board(self) -> Dict[str, Any]:
+        """Open the card on a board where a check puts work on main (#969)."""
+        now = datetime.now(timezone.utc)
+        registry = ProjectRegistry(Persistence(MemoryPersistence()))
+        config = verification_cards.parse_option({"commands": ["pytest -q"]})
+        assert config is not None
+        await registry.add_project(
+            ProjectConfig(
+                id="p1",
+                name="software",
+                provider="sqlite",
+                provider_config={},
+                created_at=now,
+                last_used=now,
+                task_type_registrations=verification_cards.registrations(config),
+            )
+        )
+        contested = _task()
+        check = _task(task_id="check-1", name="Verify", status=TaskStatus.TODO)
+        check.dependencies = [contested.id]
+        contested.task_type, check.task_type = "implement", "verify"
+        contested.project_id = check.project_id = "p1"
+        state = _state(highest_epoch=2, project_tasks=[contested, check])
+        state.project_registry = registry
+
+        await _fence_stale_epoch(state, contested, "contested", "session_1", 1)
+
+        return dict(state.created_card_data)
+
+    @pytest.mark.asyncio
+    async def test_on_a_checked_board_the_card_waits_for_the_check(self) -> None:
+        """Until the check passes, main does not hold the accepted work (Codex P2)."""
+        card = await self._card_on_a_checked_board()
+
+        assert (card["dependencies"], card["task_type"]) == (
+            ["check-1"],
+            "reconciliation",
+        )
+
+    @pytest.mark.asyncio
+    async def test_on_a_checked_board_other_work_goes_back_through_a_check(
+        self,
+    ) -> None:
+        """Nothing lands this card's own commits, so a change is a redo."""
+        body = (await self._card_on_a_checked_board())["description"]
+
+        assert (
+            "request_task_redo" in body,
+            "`decision`" in body,
+            "Leave `main` holding" in body,
+            "keep what is on `main`" in body,
+        ) == (True, True, False, True)
 
     @pytest.mark.asyncio
     async def test_the_new_card_is_claimable_at_once(self) -> None:

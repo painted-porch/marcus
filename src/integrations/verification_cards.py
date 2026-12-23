@@ -15,9 +15,10 @@ verdict. This module is the decomposer's half of that, behind the
   types is declared, closed once with evidence, and never split into
   subtasks, and with ``builder_roles`` named none of a builder's cards is
   offered to a verifier;
-- it writes a ``verify`` card after every ``implement`` card and a
-  ``verify-product`` card after every ``integration`` card, each carrying the
-  commands to run (written here, at setup, never chosen by the builder: the
+- it writes a check card after every card a builder works on
+  (:data:`CHECK_OF`), because the check is also what puts the work on
+  ``main`` (the verifier lands it; the kernel stopped in #969), each carrying
+  the commands to run (written here, at setup, never chosen by the builder: the
   Multi-Agency Proclamation, v2) and the id of the card it checks;
 - every card that waited on a builder's card also waits on its verify card,
   so nothing downstream starts on work that has not been verified;
@@ -40,7 +41,12 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.models import Task
-from src.core.task_claimability import VERIFICATION_CHECK_KEY, is_integration_task
+from src.core.task_claimability import (
+    COORDINATOR_ASSIGNEE,
+    RECONCILIATION_TYPE,
+    VERIFICATION_CHECK_KEY,
+    is_integration_task,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +59,10 @@ IMPLEMENT = "implement"
 VERIFY = "verify"
 INTEGRATION = "integration"
 VERIFY_PRODUCT = "verify-product"
-#: Types for cards that get no check; undeclared, so they stay ordinary cards.
 DESIGN = "design"
+VERIFY_DESIGN = "verify-design"
 DOCUMENTATION = "documentation"
+VERIFY_DOCUMENTATION = "verify-documentation"
 
 #: What an implement card's close must carry. The verifier reads ``commit``
 #: and ``branch`` through the handoff.
@@ -72,10 +79,23 @@ SEEDED_TYPE_GIVEN_KEY = "task_type_given"
 VERIFY_EVIDENCE: Tuple[str, ...] = ("verdict", "checks")
 #: What a verify-product card's close carries (the smoke verdict).
 VERIFY_PRODUCT_EVIDENCE: Tuple[str, ...] = ("verdict", "probes")
+#: What the kernel's own reconciliation card closes with: which work stays.
+RECONCILIATION_EVIDENCE: Tuple[str, ...] = ("decision",)
 
-#: The verify card's inputs that name the card it checks.
+#: The check cards' inputs that name the card each one checks.
 IMPLEMENT_CARD_KEY = "implement_card"
 INTEGRATION_CARD_KEY = "integration_card"
+DOCUMENTATION_CARD_KEY = "documentation_card"
+DESIGN_CARD_KEY = "design_card"
+#: Each builder's card type, with the check that follows it and the input in
+#: which that check names it. A type verifies one type, and names from
+#: upstream checks ride down the board, so each has its own (#969).
+CHECK_OF: Dict[str, Tuple[str, str]] = {
+    IMPLEMENT: (VERIFY, IMPLEMENT_CARD_KEY),
+    INTEGRATION: (VERIFY_PRODUCT, INTEGRATION_CARD_KEY),
+    DOCUMENTATION: (VERIFY_DOCUMENTATION, DOCUMENTATION_CARD_KEY),
+    DESIGN: (VERIFY_DESIGN, DESIGN_CARD_KEY),
+}
 COMMANDS_KEY = "verification_commands"
 
 _OPTION_KEYS = ("commands", "product_commands", "builder_roles")
@@ -95,7 +115,8 @@ class VerificationConfig:
     Parameters
     ----------
     commands : Tuple[str, ...]
-        What every ``verify`` card runs at the builder's commit.
+        What every ``verify`` card runs at the builder's commit; empty when
+        there is nothing to run, and the check only lands the work.
     product_commands : Tuple[str, ...]
         What every ``verify-product`` card runs; the commands when not given.
     builder_roles : Tuple[str, ...]
@@ -108,16 +129,16 @@ class VerificationConfig:
     builder_roles: Tuple[str, ...]
 
 
-def _names(value: Any, key: str) -> Tuple[str, ...]:
-    """Return a non-empty list of non-empty strings as a tuple, or raise."""
+def _names(value: Any, key: str, may_be_empty: bool = False) -> Tuple[str, ...]:
+    """Return a list of non-empty strings as a tuple, or raise."""
     if (
         not isinstance(value, list)
-        or not value
+        or not (value or may_be_empty)
         or not all(isinstance(item, str) and item.strip() for item in value)
     ):
         raise ValueError(
-            f"{OPTION}.{key} must be a non-empty list of non-empty strings, "
-            f"got {value!r}"
+            f"{OPTION}.{key} must be a {'' if may_be_empty else 'non-empty '}list of "
+            f"non-empty strings, got {value!r}"
         )
     return tuple(item.strip() for item in value)
 
@@ -140,15 +161,15 @@ def parse_option(value: Any) -> Optional[VerificationConfig]:
     ------
     ValueError
         When it is on but malformed; the message names the problem. ``true``
-        alone is refused: a verify card with nothing to run could only be
-        declined.
+        alone is refused: that there is nothing to run is said with an empty
+        ``commands`` list (contract 2.13.0, #969), never guessed.
     """
     if value is None or value is False or value == {}:
         return None
     if not isinstance(value, dict):
         raise ValueError(
             f"{OPTION} must be an object with a commands list, got {value!r}; "
-            "a verify card with nothing to run could only be declined"
+            "an empty list says there is nothing to run"
         )
     unknown = sorted(set(value) - set(_OPTION_KEYS))
     if unknown:
@@ -157,9 +178,9 @@ def parse_option(value: Any) -> Optional[VerificationConfig]:
         )
     if "commands" not in value:
         raise ValueError(f"{OPTION}.commands is required")
-    commands = _names(value["commands"], "commands")
+    commands = _names(value["commands"], "commands", may_be_empty=True)
     product = (
-        _names(value["product_commands"], "product_commands")
+        _names(value["product_commands"], "product_commands", may_be_empty=True)
         if "product_commands" in value
         else commands
     )
@@ -194,6 +215,15 @@ def registrations(config: VerificationConfig) -> Dict[str, Dict[str, Any]]:
     def schema(required: Sequence[str]) -> Dict[str, Any]:
         return {"type": "object", "required": list(required)}
 
+    def _light_check(checked: str) -> Dict[str, Any]:
+        """Declare the check of a card with nothing to run: it lands the work."""
+        return {
+            "evidence_schema": schema(VERIFY_EVIDENCE),
+            "verifies_task_type": checked,
+            "offered_to_roles": [VERIFIER_ROLE],
+            "requires_source_tree": False,
+        }
+
     builders: Dict[str, Any] = (
         {"offered_to_roles": list(config.builder_roles)} if config.builder_roles else {}
     )
@@ -215,11 +245,21 @@ def registrations(config: VerificationConfig) -> Dict[str, Dict[str, Any]]:
             "offered_to_roles": [VERIFIER_ROLE],
             "requires_source_tree": False,
         },
+        VERIFY_DOCUMENTATION: _light_check(DOCUMENTATION),
+        VERIFY_DESIGN: _light_check(DESIGN),
         VERIFY_PRODUCT: {
             "evidence_schema": schema(VERIFY_PRODUCT_EVIDENCE),
             "verifies_task_type": INTEGRATION,
             "offered_to_roles": [VERIFIER_ROLE],
             "requires_source_tree": False,
+        },
+        # The kernel opens this card itself when two sessions finished one
+        # task. It is a decision, so it has no commits and no check; without
+        # a declaration the verifier could be offered it (#969).
+        RECONCILIATION_TYPE: {
+            "evidence_schema": schema(RECONCILIATION_EVIDENCE),
+            "requires_source_tree": False,
+            **builders,
         },
     }
 
@@ -340,15 +380,23 @@ def _check_card(
     return check
 
 
+#: What each type's description gains: what its close must carry.
+_SENTENCES: Dict[str, str] = {
+    IMPLEMENT: _evidence_sentence(IMPLEMENT_EVIDENCE),
+    INTEGRATION: _evidence_sentence(INTEGRATION_EVIDENCE),
+    DOCUMENTATION: _other_evidence_sentence(),
+    DESIGN: _other_evidence_sentence(),
+}
+
+
 def _kind_of(card: Task) -> Optional[str]:
     """
     Return the type the option gives a card, or None to leave it alone.
 
-    A seeded card whose spec named its type keeps it (#1150): ``implement``
-    and ``integration`` get their checks, ``design`` and ``documentation``
-    their evidence, and any other type is the caller's own and is left
-    alone. Every other card is typed from its labels and name, as the
-    decomposer's always were.
+    A seeded card whose spec named its type keeps it (#1150), and any type
+    but the four builders' types is the caller's own and is left alone: it
+    gets no check, so nothing lands its work. Every other card is typed from
+    its labels and name, as the decomposer's always were.
 
     Parameters
     ----------
@@ -391,9 +439,9 @@ def add_verification_cards(
     Returns
     -------
     List[Task]
-        The cards, typed, followed by one ``verify`` card per ``implement``
-        card and one ``verify-product`` card per ``integration`` card. Every
-        card that depended on a builder's card also depends on its check.
+        The cards, typed, followed by one check per card a builder works on
+        (:data:`CHECK_OF`). Every card that depended on a builder's card also
+        depends on its check.
     """
     cards = [copy.copy(task) for task in tasks]
     for card in cards:
@@ -404,35 +452,21 @@ def add_verification_cards(
     check_of: Dict[str, str] = {}
     taken = {card.id for card in cards}
     names = {card.name for card in cards}
+    commands = {IMPLEMENT: config.commands, INTEGRATION: config.product_commands}
     for card in cards:
         kind = _kind_of(card)
         if kind is None:
             continue
         card.task_type = kind
-        if kind in (DESIGN, DOCUMENTATION):
-            card.description = (card.description or "") + _other_evidence_sentence()
-            _mark(card)
-            continue
-        if kind == INTEGRATION:
-            card.description = (card.description or "") + _evidence_sentence(
-                INTEGRATION_EVIDENCE
-            )
-            check = _check_card(
-                card,
-                VERIFY_PRODUCT,
-                INTEGRATION_CARD_KEY,
-                config.product_commands,
-                taken,
-                names,
-            )
-        else:
-            card.description = (card.description or "") + _evidence_sentence(
-                IMPLEMENT_EVIDENCE
-            )
-            check = _check_card(
-                card, VERIFY, IMPLEMENT_CARD_KEY, config.commands, taken, names
-            )
+        card.description = (card.description or "") + _SENTENCES[kind]
         _mark(card)
+        if kind == DESIGN and card.assigned_to == COORDINATOR_ASSIGNEE:
+            # Marcus writes this one itself when the project is created. No
+            # builder claims it and no branch holds it, so there is nothing
+            # to check or land.
+            continue
+        check_type, key = CHECK_OF[kind]
+        check = _check_card(card, check_type, key, commands.get(kind, ()), taken, names)
         checks.append(check)
         check_of[card.id] = check.id
     for card in cards:
@@ -491,11 +525,11 @@ async def remap_card_inputs(
     pause: float = 1.0,
 ) -> None:
     """
-    Point each check's ``implement_card`` or ``integration_card`` at a board id.
+    Point the card each check names at its board id.
 
     The decomposer names cards by its own ids; the board gives them new ones,
     and ``create_tasks_on_board`` remaps dependencies, matching cards by name,
-    but not inputs. This does the same for the two inputs a check carries.
+    but not inputs. This does the same for the input that names a check's card.
 
     Parameters
     ----------
@@ -527,7 +561,7 @@ async def remap_card_inputs(
     for card in created:
         inputs = dict(getattr(card, "inputs", None) or {})
         changed = False
-        for key in (IMPLEMENT_CARD_KEY, INTEGRATION_CARD_KEY):
+        for _, key in CHECK_OF.values():
             value = inputs.get(key)
             if isinstance(value, str) and value in board_id:
                 inputs[key] = board_id[value]

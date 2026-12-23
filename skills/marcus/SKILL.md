@@ -52,7 +52,7 @@ incomplete run.
 
 ## Overview of the Six Steps
 
-1. **Pre-flight checks** — verify MCP server, tmux, harness CLI. (Only stopping point.)
+1. **Pre-flight checks** — verify MCP server, tmux, harness CLI, marcus-software. (Only stopping point.)
 2. **Parse arguments** — extract description, name, session count, flags.
 3. **Write `project_spec.md`** into the current working directory.
 4. **Write `config.yaml`** into the current working directory.
@@ -82,8 +82,8 @@ Marcus is not installed. Follow the setup instructions:
 
 ## Step 1: Pre-flight Checks (the ONLY stopping point)
 
-Run all three checks before anything else. If any check fails, print its exact
-fix message and STOP. If all three pass, continue immediately to Step 2 — do not
+Run all four checks before anything else. If any check fails, print its exact
+fix message and STOP. If all four pass, continue immediately to Step 2 — do not
 ask the user anything.
 
 **Check 1 — Marcus MCP server is running.** Run `claude mcp list` (claude
@@ -117,7 +117,17 @@ If `--harness gemini` and Marcus MCP is not yet registered with gemini, print an
 gemini mcp add --transport http --scope user marcus http://localhost:4298/mcp
 ```
 
-**All three passed → go straight to Step 2. Do not pause. Do not ask.**
+**Check 4 — marcus-software is installed.** Its verifier checks each finished
+task and puts the work on `main`; Marcus itself does not, so a run without it
+would end with an empty `main`. Run
+`python3 -c "import marcus_software.verifier"`, using the `--verifier-python`
+interpreter instead when the user passed one. If it fails, print and stop:
+```
+marcus-software is not installed. Install it first:
+  python3 -m pip install git+https://github.com/painted-porch/marcus-software
+```
+
+**All four passed → go straight to Step 2. Do not pause. Do not ask.**
 
 ---
 
@@ -225,9 +235,10 @@ agents:
 timeouts:
   project_creation: 900
 
-# ONLY when the user passed --verify (see "Verification rule"); otherwise omit.
+# ONLY when the user passed --verify, --verify-product or --verifier-python
+# (see "Verification rule"); otherwise omit.
 verification:
-  commands: [<each --verify value>]
+  commands: [<each --verify value>]                  # omit when none given
   product_commands: [<each --verify-product value>]  # omit when none given
   python: "<--verifier-python value>"                # omit when not given
 ```
@@ -256,14 +267,17 @@ each pipeline step — test53 produced Python contracts and a TypeScript
 scaffold for one project (issue #604). `tech_stack` becomes a hard
 constraint binding every pipeline step.
 
-**Verification rule:** Write the `verification` block only when the user
-passes `--verify "<command>"` (repeatable; each value is one command).
-`--verify-product "<command>"` (repeatable) fills `product_commands`, and
-`--verifier-python <path>` fills `python`, the interpreter with
-marcus-software installed. With the block, the decomposer writes a check
-card after every builder's card and the launcher starts one verifier agent
-beside the sessions (issue #967). Never invent the commands: they are the
-task contract, and a command the user did not give could pass broken work.
+**Verification rule:** Every run has a verifier: the decomposer writes a check
+card after every builder's card, and the launcher starts one verifier agent
+beside the sessions, which puts each checked task's work on `main` (issues
+#967, #969). The `verification` block only says what it runs. Write it when
+the user passes `--verify "<command>"` (repeatable; each value is one
+command), `--verify-product "<command>"` (repeatable; fills
+`product_commands`) or `--verifier-python <path>` (fills `python`, the
+interpreter with marcus-software installed). Without `--verify` the verifier
+only confirms that each builder committed something: say in your final report
+that nothing tested the work. Never invent the commands: they are the task
+contract, and a command the user did not give could pass broken work.
 Never wrap a command so that "no tests found" passes. Before any builder
 starts, the launcher runs every command once on `main` and stops the run if
 one fails (#1149), so tell the user when that happens and show the command's
@@ -355,7 +369,7 @@ This completes the run.
 - The Marcus MCP server must be running at `http://localhost:4298/mcp` before launching
 - Each session is a fully independent harness CLI process, re-invoked once per task: `claude --dangerously-skip-permissions --print` (default), `codex exec --dangerously-bypass-approvals-and-sandbox` when `--harness codex`, or `gemini --skip-trust --yolo` when `--harness gemini`
 - Agents coordinate via MCP tools (register_agent, request_next_task, report_task_progress, etc.)
-- Each session works in its own worktree (`worktrees/<agent_id>`, branch `marcus/<agent_id>`); Marcus merges accepted work into `main` in `implementation/`
+- Each session works in its own worktree (`worktrees/<agent_id>`, branch `marcus/<agent_id>`); the verifier puts each task's work on `main` in `implementation/` once it passes its check
 - The launcher calls `mcp__marcus__create_project` itself, which uses AI to decompose the
   spec into tasks — this takes 30-90 seconds; sessions start after that
 - A session keeps its identity for the whole run but gets a fresh context every task: it registers (idempotently), takes one task, does it, reports it, and exits; the session script invokes it again

@@ -109,11 +109,6 @@ class TestStubWarningInCompletion:
                 "src.marcus_mcp.tools.task._verify_agent_has_commits",
                 return_value=None,
             ),
-            patch(
-                "src.marcus_mcp.tools.task._merge_agent_branch_to_main",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
             patch("src.marcus_mcp.tools.task.conversation_logger"),
         ):
             state.kanban_client.update_task = AsyncMock(return_value={})
@@ -149,11 +144,6 @@ class TestStubWarningInCompletion:
         with (
             patch(
                 "src.marcus_mcp.tools.task._verify_agent_has_commits",
-                return_value=None,
-            ),
-            patch(
-                "src.marcus_mcp.tools.task._merge_agent_branch_to_main",
-                new_callable=AsyncMock,
                 return_value=None,
             ),
             patch("src.marcus_mcp.tools.task.conversation_logger"),
@@ -195,11 +185,6 @@ class TestStubWarningInCompletion:
         with (
             patch(
                 "src.marcus_mcp.tools.task._verify_agent_has_commits",
-                return_value=None,
-            ),
-            patch(
-                "src.marcus_mcp.tools.task._merge_agent_branch_to_main",
-                new_callable=AsyncMock,
                 return_value=None,
             ),
             patch("src.marcus_mcp.tools.task.conversation_logger"),

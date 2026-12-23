@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-It implements **kernel contract 2.12.1** (`docs/architecture/kernel-contract.md`).
+It implements **kernel contract 2.13.0** (`docs/architecture/kernel-contract.md`).
 
 ### Added
 
@@ -83,6 +83,18 @@ It implements **kernel contract 2.12.1** (`docs/architecture/kernel-contract.md`
   The option left the decomposer's `design` and `documentation` cards undeclared, so they were open to every role, and a verifier takes any card it is offered and cannot hand one back: in the launcher's zero-spend live check it took a documentation card, left it, and stopped, so the cards after it waited for the claim to lapse.
   Both types are now declared (`src/integrations/verification_cards.py`): each close carries `files_changed`, `branch` and `commit`, which the card's description names; neither is split into subtasks; and with `builder_roles` named both are offered to those roles alone.
   The option was in no release before this, so no released caller changes.
+
+- **Marcus no longer merges code: work reaches `main` only after it has passed its check** (#969, step 36 of the modularization program, kernel contract 2.13.0, MINOR).
+  Until now the kernel merged a builder's branch into `main` the moment its card closed, before its check had run, so broken work was on `main` first and rejected second.
+  Closing a card now changes no branch; the verifier from painted-porch/marcus-software puts a card's work on `main` once it passes, and sends it back when it fails or conflicts.
+  For that every card a builder works on needs a check, so `verification_cards` also writes a `verify-documentation` card after every documentation card and a `verify-design` card after every design card an agent works on, both with nothing to run, and `commands` may be an empty list.
+  **Every launched run (`/marcus`, `run_experiment.py`, Posidonius) now needs marcus-software installed**: `pip install git+https://github.com/painted-porch/marcus-software`, at its #10 or later.
+  The launcher always turns `verification_cards` on and starts one verifier, and refuses to start without it; a run with no check command says at the start that nothing tests the work.
+  **If you run your own agents in Attach mode on branches named `marcus/<agent_id>`**, Marcus used to merge those into `main` and no longer does: bring them together yourself, or run a verifier.
+  When two sessions finish one card, the card that asks an agent to choose between them now waits for the accepted work's check and is offered only to builders; choosing other work sends the task back with `request_task_redo`, so it is checked too.
+  A session now starts each new card on exactly what `main` holds, with its earlier commits kept in its branch's history: rejected work no longer reaches `main`, so it stayed on the branch that made it, and once another session's fix landed that branch conflicted with `main` on every later card (found by the free rehearsal).
+  The free verification rehearsal checks `main` itself, and `--no-commands` runs it with no check command.
+  Removed with the merge: the `merge_conflict` answer to a completion, the blocked card it left, and the sweep that retried such cards when an agent asked for work.
 
 ### Fixed
 

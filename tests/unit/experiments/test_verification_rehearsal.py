@@ -74,6 +74,66 @@ class TestArguments:
 
         assert args.verifier_python == str(link)
 
+    def test_no_commands_and_a_check_that_cannot_fail_are_two_modes(
+        self, rehearsal: Any
+    ) -> None:
+        """One run has no command; the other has one that tests nothing."""
+        with pytest.raises(SystemExit):
+            rehearsal.parse_args(
+                [
+                    "--out",
+                    "o",
+                    "--verifier-python",
+                    "v",
+                    "--check-python",
+                    "p",
+                    "--no-commands",
+                    "--checks-always-pass",
+                ]
+            )
+
+
+class TestWhatMainHolds:
+    """The judge reads ``main``: every card's last accepted files, and no broken one."""
+
+    PLAN = {
+        "Build the counter": [
+            {"files": {"counter.py": "broken"}},
+            {"files": {"counter.py": "fixed"}},
+        ],
+        "Write the README": [{"files": {"README.md": "how"}}],
+    }
+
+    def test_everything_landed_is_an_empty_list(self, rehearsal: Any) -> None:
+        """The second attempt is the one that counts for a card built twice."""
+        missing = rehearsal.missing_from_main(
+            self.PLAN,
+            {"Build the counter": 2, "Write the README": 1},
+            {"counter.py": "fixed", "README.md": "how"}.get,
+        )
+
+        assert missing == []
+
+    def test_a_card_that_never_landed_is_named(self, rehearsal: Any) -> None:
+        """The README of the step 35 preview: built, done, and not on main."""
+        missing = rehearsal.missing_from_main(
+            self.PLAN,
+            {"Build the counter": 2, "Write the README": 1},
+            {"counter.py": "fixed"}.get,
+        )
+
+        assert missing == ["Write the README: README.md"]
+
+    def test_an_older_attempt_on_main_is_named(self, rehearsal: Any) -> None:
+        """The broken counter on main is not the fixed one."""
+        missing = rehearsal.missing_from_main(
+            self.PLAN,
+            {"Build the counter": 2, "Write the README": 1},
+            {"counter.py": "broken", "README.md": "how"}.get,
+        )
+
+        assert missing == ["Build the counter: counter.py"]
+
 
 class TestJudge:
     """A run that never made a project is a failed run, not a crash."""

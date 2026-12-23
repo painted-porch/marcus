@@ -142,12 +142,12 @@ class TestRequestTaskRedoHappyPath:
     async def test_redo_does_not_tell_the_claimant_to_merge_the_branch(
         self,
     ) -> None:
-        """The redo note points at main, not at the previous session branch.
+        """The redo note does not say to merge the previous session's branch.
 
-        A redo follows a completion, so Marcus has already landed that
-        attempt on main — the claimant has the code. Telling it to merge
-        the previous branch was harmless when a branch held one card and
-        wrong once a branch spans a session (issue #730, ADR-0012 D1).
+        A branch spans a session and can hold several cards, so merging it
+        would bring in other cards' work (issue #730, ADR-0012 D1). The note
+        must also not claim the previous attempt is on main: the kernel puts
+        nothing there, and a rejected attempt never lands (issue #969).
         """
         task = _make_task(assigned_to="agent_unicorn_1_3")
         state = _make_state(task)
@@ -163,7 +163,33 @@ class TestRequestTaskRedoHappyPath:
         info = task.recovery_info
         assert info is not None
         assert "git merge marcus/agent_unicorn_1_3" not in info.instructions
-        assert "already on main" in info.instructions
+        assert "already on main" not in info.instructions
+
+    @pytest.mark.asyncio
+    async def test_redo_names_the_attempt_the_board_holds(self) -> None:
+        """A second redo points at the second attempt, not the cached first.
+
+        A completion writes its evidence to the board and leaves the cached
+        card alone until the next refresh (Codex P2 on #1160).
+        """
+        task = _make_task(assigned_to="agent_unicorn_1_3")
+        task.source_context = {"evidence": {"commit": "1" * 40}}
+        fresh = _make_task(assigned_to="agent_unicorn_1_3")
+        fresh.source_context = {"evidence": {"commit": "2" * 40}}
+        state = _make_state(task)
+        state.kanban_client.get_task_by_id = AsyncMock(return_value=fresh)
+
+        with patch("src.marcus_mcp.tools.task.log_agent_event"):
+            await request_task_redo(
+                agent_id="agent_integration",
+                task_id="task-impl-1",
+                reason="wrong shape",
+                state=state,
+            )
+
+        assert task.recovery_info is not None
+        instructions = task.recovery_info.instructions
+        assert ("2" * 12 in instructions, "1" * 12 in instructions) == (True, False)
 
     @pytest.mark.asyncio
     async def test_redo_emits_task_redo_requested_event(self) -> None:

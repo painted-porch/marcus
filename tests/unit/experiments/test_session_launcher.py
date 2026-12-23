@@ -222,10 +222,12 @@ class TestSessionScript:
         assert "git worktree add" not in loop
         assert 'git branch -D "$BRANCH"' not in script
 
-    def test_script_pulls_main_before_a_new_card_only(self, tmp_path: Path) -> None:
+    def test_script_starts_from_main_before_a_new_card_only(
+        self, tmp_path: Path
+    ) -> None:
         """A new card starts from landed work; a held task resumes untouched.
 
-        Pulling main under a half-finished card is the agent's decision, so
+        Taking main under a half-finished card is the agent's decision, so
         the script does it only when the previous chore ended holding no
         task (the chore-done marker) or on the session's first chore.
         """
@@ -233,13 +235,13 @@ class TestSessionScript:
         wt = tmp_path / "worktrees" / "agent_unicorn_1"
         gate = f"if [ -f {wt / CHORE_DONE_MARKER} ] || [ $chore -eq 1 ]; then"
         assert gate in script
-        assert "pull_main() {" in script
+        assert "start_from_main() {" in script
         # The marker is consumed, or every later chore would read as new.
         gate_at = script.index(gate)
         chore_at = script.index("claude --add-dir /x")
         body = script[gate_at:chore_at]
         assert f"rm -f {wt / CHORE_DONE_MARKER}" in body
-        assert "pull_main" in body
+        assert body.count("start_from_main") == 1
         assert "resuming the held task" in body
         assert f"rm -f {wt / SESSION_DONE_MARKER} {wt / CHORE_DONE_MARKER}" in script
 
@@ -255,19 +257,24 @@ class TestSessionScript:
         wt = tmp_path / "worktrees" / "agent_unicorn_1"
         gate = f"if [ -f {wt / CHORE_DONE_MARKER} ] || [ $chore -eq 1 ]; then"
         assert "clean_tree() {" in script
-        clean = script[script.index("clean_tree() {") : script.index("pull_main() {")]
+        clean = script[
+            script.index("clean_tree() {") : script.index("start_from_main() {")
+        ]
+        start = script[
+            script.index("start_from_main() {") : script.index("pull_main() {")
+        ]
         assert "git reset -q --hard" in clean
         assert "git clean -qfd" in clean
-        assert "project_info.json" in clean, "the scaffold copy is restored"
+        assert "project_info.json" in start, "the scaffold copy is restored"
         body = script[script.index(gate) : script.index("claude --add-dir /x")]
-        assert body.index("clean_tree") < body.index("pull_main")
+        assert body.index("clean_tree") < body.index("start_from_main")
 
     def test_a_conflicting_pull_of_main_is_aborted_for_the_agent(
         self, tmp_path: Path
     ) -> None:
         """The mechanical path never resolves (ADR-0012 D2).
 
-        A session branch now spans many cards, so pulling main can conflict.
+        After a wait a card might still be held, so pulling main can conflict.
         The script aborts and says so; the agent merges main itself and
         resolves deliberately, as its contract says.
         """
@@ -583,7 +590,7 @@ class TestLauncherRun:
         assert all(
             w.parent == launcher.config.experiment_dir / "worktrees" for w in worktrees
         )
-        assert host.start_window.call_count == 3
+        assert host.start_window.call_count == 4  # the sessions and the verifier
         assert (launcher.config.prompts_dir / "session_3.sh").exists()
         assert (
             "ONE CHORE" in (launcher.config.prompts_dir / "session_3.txt").read_text()
@@ -630,7 +637,8 @@ class TestLauncherRun:
         launcher, host, _ = self._launcher(
             tmp_path, {"success": True, "project_id": "p1", "tasks_created": 3}
         )
-        host.count_live_panes = Mock(side_effect=[2, 1, 0])
+        # Per poll while anyone works: every pane, then the verifier's alone.
+        host.count_live_panes = Mock(side_effect=[3, 1, 2, 1, 0])
 
         with (
             patch("runners.session_launcher.shutil.which", return_value="/x"),
@@ -642,8 +650,8 @@ class TestLauncherRun:
         ):
             assert launcher.run() is True
 
-        assert host.count_live_panes.call_count == 3
-        assert host.start_window.call_count == 2  # never more than N
+        assert host.count_live_panes.call_count == 5
+        assert host.start_window.call_count == 3  # N sessions and the verifier
         host.kill_session.assert_called_once()
 
     def test_epictetus_keeps_tmux_alive(self, tmp_path: Path) -> None:
@@ -1105,7 +1113,7 @@ VERIFICATION = {"commands": ["pytest -q"], "python": "/venvs/sw/bin/python"}
 
 
 class TestLauncherStartsTheVerifier:
-    """With a verification block: the option on, and one verifier beside the sessions (#967)."""
+    """Every run: the option on, and one verifier beside the sessions (#967, #969)."""
 
     def _run(
         self,
@@ -1235,17 +1243,21 @@ class TestLauncherStartsTheVerifier:
             0,
         )
 
-    def test_without_the_block_no_verifier_starts(self, tmp_path: Path) -> None:
-        """A run with no verification block is unchanged."""
-        _, host, mcp, _ = self._run(tmp_path, verification=None)
+    def test_with_no_check_command_the_verifier_still_starts(
+        self, tmp_path: Path
+    ) -> None:
+        """The kernel puts nothing on main, so every run needs its verifier (#969)."""
+        _, host, mcp, _ = self._run(
+            tmp_path, verification=dict(VERIFICATION, commands=[])
+        )
 
         create = next(
             c for c in mcp.call_tool.call_args_list if c.args[0] == "create_project"
         )
         assert (
-            "verification_cards" in create.args[1]["options"],
+            create.args[1]["options"]["verification_cards"],
             host.start_window.call_count,
-        ) == (False, 2)
+        ) == ({"commands": [], "builder_roles": ["full-stack"]}, 3)
 
 
 class TestVerificationRefusedBeforeAnythingIsMade:
@@ -1320,10 +1332,12 @@ class TestTheChecksAreCheckedFirst:
     """Step 34.1 (#1149): the check commands run on main before any builder starts."""
 
     def _run(
-        self, tmp_path: Path, failures: Any
+        self, tmp_path: Path, failures: Any, verification: Any = None
     ) -> tuple[SessionLauncher, Mock, Mock, bool]:
         config = _config(tmp_path)
-        config.verification = dict(VERIFICATION, product_commands=["make smoke"])
+        config.verification = verification or dict(
+            VERIFICATION, product_commands=["make smoke"]
+        )
         host = _host(tmp_path)
         host.count_live_panes = Mock(return_value=0)
         mcp = _mcp({"success": True, "project_id": "p1", "tasks_created": 3})
@@ -1386,32 +1400,29 @@ class TestTheChecksAreCheckedFirst:
 
         assert (ok, host.start_window.call_count) == (True, 3)
 
-    def test_without_a_verification_block_nothing_is_checked(
+    def test_with_no_check_command_the_run_says_nothing_tests_the_work(
         self, tmp_path: Path
     ) -> None:
-        """A run with no block is unchanged."""
-        config = _config(tmp_path)
-        host = _host(tmp_path)
-        host.count_live_panes = Mock(return_value=0)
-        mcp = _mcp({"success": True, "project_id": "p1", "tasks_created": 3})
-        launcher = SessionLauncher(
-            config,
-            TEMPLATE.parent,
-            sessions=2,
-            host=host,
-            mcp_factory=lambda timeout: mcp,
-            sleep=lambda s: None,
+        """No command to try on main; the operator is told what that means (#969)."""
+        launcher, host, _, ok = self._run(
+            tmp_path, [], verification=dict(VERIFICATION, commands=[])
         )
-        checked = Mock(return_value=[])
-        with (
-            patch("runners.session_launcher.shutil.which", return_value="/x"),
-            patch("runners.session_launcher.check_mcp_health", return_value=True),
-            patch(
-                "runners.session_launcher.subprocess.run",
-                return_value=Mock(returncode=0, stdout=""),
-            ),
-            patch("runners.session_launcher.check_commands", checked),
-        ):
-            launcher.run()
 
-        assert checked.call_count == 0
+        log = launcher.runner_log.read_text()
+        assert (
+            ok,
+            host.checked.call_count,
+            "no check command is set" in log and "without testing it" in log,
+        ) == (
+            True,
+            0,
+            True,
+        )
+
+    def test_a_missing_product_command_is_said_too(self, tmp_path: Path) -> None:
+        """Commands for the builders' cards do not hide an untested product."""
+        launcher, _, _, _ = self._run(
+            tmp_path, [], verification=dict(VERIFICATION, product_commands=[])
+        )
+
+        assert "nothing tests the whole product" in launcher.runner_log.read_text()

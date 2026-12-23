@@ -190,10 +190,6 @@ class TestACloseReadsOneCard:
             patch(
                 "src.marcus_mcp.tools.task._verify_agent_has_commits", return_value=True
             ),
-            patch(
-                "src.marcus_mcp.tools.task._merge_agent_branch_to_main",
-                new=AsyncMock(return_value=None),
-            ),
         ):
             result: Dict[str, Any] = await report_task_progress(
                 agent_id="agent-1",

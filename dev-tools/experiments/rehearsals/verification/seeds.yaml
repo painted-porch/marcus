@@ -1,6 +1,6 @@
-# The board for the verification rehearsal (#1151). With the run's
-# verification block on, the kernel adds a verify card after "parser" and
-# "counter" and a verify-product card after "app"; "readme" waits on all of it.
+# The board for the verification rehearsal (#1151, #969). The kernel adds a
+# verify card after "parser" and "counter", a verify-product card after "app"
+# and a verify-documentation card after "readme", which waits on all of it.
 tasks:
   - id: parser
     name: Build the parser

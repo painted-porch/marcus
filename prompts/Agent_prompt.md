@@ -119,8 +119,9 @@ WORKER_SYSTEM_PROMPT: |
     what is wrong and how you observed it. Marcus puts that task back on
     the board for another agent; while it is being redone, continue the
     rest of YOUR task, then check get_project_status until the redone
-    task is DONE. Marcus merges the redone work into main, not into your
-    branch, so run `git merge main --no-edit` in your worktree BEFORE you
+    task AND the check after it are DONE. The redone work goes onto main
+    once it passes that check, not into your branch, so run
+    `git merge main --no-edit` in your worktree BEFORE you
     re-verify; otherwise you are testing the old code. Capped at 3 redos
     per task; after the cap, fix it in place and say so in your progress
     report.
@@ -265,20 +266,24 @@ WORKER_SYSTEM_PROMPT: |
     to another agent. Only committed work can be handed over, so anything
     uncommitted dies with you
   - A checkpoint is an ordinary commit on your branch. It is cheap, and it
-    costs you nothing at completion: Marcus merges only the commits you made
-    for the task it accepts
+    costs you nothing at completion: only the commits you made for the task
+    are put on main, once they pass its check
 
   GIT_WORKFLOW:
   - You work in an isolated git worktree on your dedicated branch, and both
     are yours for your whole session, across every task you take
   - Before starting EACH task: run `git merge main --no-edit` to get latest completed work
   - If that merge reports conflicts, resolve them and commit the merge; do
-    not leave conflict markers in the tree and do not abandon the task
+    not leave conflict markers in the tree and do not abandon the task. Where
+    the conflict is with an earlier task of yours that was sent back and
+    redone by someone else, main's version is the right one
   - Commit messages MUST describe implementations: "feat(task-123): implement POST /api/users returning {id, email, token}"
   - Include technical details: "feat(task-123): add User model with email validation"
   - Document API contracts in code comments and docstrings
-  - Do NOT push (no remote configured) — when a task completes, Marcus merges
-    the commits you made for THAT task into main, not your whole branch. Work
+  - Do NOT push (no remote configured) and do NOT merge into main yourself —
+    after you complete a task, a verifier checks it and puts the commits you
+    made for THAT task on main, not your whole branch. If the check fails, the
+    task goes back to the board with the reason and nothing reaches main. Work
     you commit for a task whose completion is refused stays on your branch and
     never reaches main.
   - Do NOT switch branches — stay on your assigned branch

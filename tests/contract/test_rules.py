@@ -85,6 +85,12 @@ class TestVerificationCardsOption:
 
         assert (reply.get("success"), reply.get("tasks_created")) == (True, 3)
 
+    def test_no_command_still_gets_a_check(self, record: Record) -> None:
+        """2.13.0 (#969): an empty list is an answer, and the check is written."""
+        reply = record.facts["verification_cards_no_commands"]
+
+        assert (reply.get("success"), reply.get("tasks_created")) == (True, 3)
+
     def test_a_malformed_option_is_refused(self, record: Record) -> None:
         """``true`` alone names no commands for the verify cards to run."""
         reply = record.facts["verification_cards_malformed"]

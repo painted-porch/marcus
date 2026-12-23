@@ -169,8 +169,8 @@ class TestReportTaskProgressIntegration:
         """Answer the git checks as git does for a folder that is not a repository.
 
         ``tmp_path`` is not a repository, so the commit check returns None
-        (skip) and the merge returns None (nothing to merge). Stubbing them
-        keeps these tests from starting ``git`` (#1020); the git behaviour
+        (skip). Stubbing it keeps these tests from starting ``git`` (#1020);
+        the git behaviour
         itself is covered in ``tests/integration/marcus_mcp/``.
 
         Yields
@@ -180,11 +180,6 @@ class TestReportTaskProgressIntegration:
         with (
             patch(
                 "src.marcus_mcp.tools.task._verify_agent_has_commits",
-                return_value=None,
-            ),
-            patch(
-                "src.marcus_mcp.tools.task._merge_agent_branch_to_main",
-                new_callable=AsyncMock,
                 return_value=None,
             ),
         ):
