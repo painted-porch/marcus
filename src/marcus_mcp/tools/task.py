@@ -29,7 +29,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
 
-from src.core.ai_powered_task_assignment import find_optimal_task_for_agent_ai_powered
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.event_loop_utils import finish_even_if_cancelled
 from src.core.kanban_project_scope import bound_project_id
@@ -51,6 +50,7 @@ from src.core.models import (
     TaskStatus,
     WorkerStatus,
 )
+from src.core.offer_order import first_to_offer
 from src.core.task_claimability import (
     COORDINATOR_ASSIGNEE,
     RECONCILIATION_TYPE,
@@ -11077,24 +11077,6 @@ def _task_needs_source_tree(task: Any, state: Any) -> bool:
     return not (registration and registration.get("requires_source_tree") is False)
 
 
-def _hybrid_inference_config() -> Any:
-    """Return the server's configured dependency-inference limits.
-
-    The pull's ranking builds its own dependency inferer. Until issue #1027
-    it was built with the defaults, so ``hybrid_inference`` settings such as
-    ``max_tasks_for_inference`` did not reach it.
-
-    Returns
-    -------
-    Any
-        A ``HybridInferenceConfig`` built from the loaded settings.
-    """
-    from src.config.hybrid_inference_config import HybridInferenceConfig
-    from src.config.marcus_config import get_config
-
-    return HybridInferenceConfig.from_settings(get_config().hybrid_inference)
-
-
 def _tasks_for_dependency_analysis(state: Any, agent_id: str) -> List[Task]:
     """Return the tasks dependency analysis should see for ``agent_id``.
 
@@ -11656,107 +11638,13 @@ async def _find_optimal_task_original_logic(
         if not available_tasks:
             return None
 
-        # Use AI-powered task selection if AI engine is available
-        if state.ai_engine:
-            try:
-                optimal_task = await find_optimal_task_for_agent_ai_powered(
-                    agent_id=agent_id,
-                    agent_status=agent.__dict__,
-                    project_tasks=scoped_tasks,
-                    available_tasks=available_tasks,
-                    assigned_task_ids=all_assigned_ids,
-                    ai_engine=state.ai_engine,
-                    hybrid_inference_config=_hybrid_inference_config(),
-                )
-
-                if optimal_task:
-                    state.tasks_being_assigned.add(optimal_task.id)
-                    # Track in server for cleanup on disconnect
-                    if hasattr(state, "_active_operations"):
-                        state._active_operations.add(
-                            f"task_assignment_{optimal_task.id}"
-                        )
-                    return optimal_task
-            except Exception as e:
-                # Log error using log_pm_thinking instead
-                conversation_logger.log_pm_thinking(
-                    f"AI task assignment failed, falling back to basic: {e}"
-                )
-
-        # Fallback to basic assignment if AI fails
-        return await find_optimal_task_basic(agent_id, available_tasks, state)
-
-
-async def find_optimal_task_basic(
-    agent_id: str, available_tasks: List[Task], state: Any
-) -> Optional[Task]:
-    """
-    Find optimal task using basic assignment logic (fallback).
-
-    Parameters
-    ----------
-    agent_id : str
-        The requesting agent's ID
-    available_tasks : List[Task]
-        List of available tasks to choose from
-    state : Any
-        Marcus server state instance
-
-    Returns
-    -------
-    Optional[Task]
-        The best task for the agent, or None if no suitable task found
-    """
-    agent = state.agent_status.get(agent_id)
-    if not agent:
-        return None
-
-    best_task = None
-    best_score: float = -1.0
-
-    # Check if this is a deployment task
-    deployment_keywords = ["deploy", "release", "production", "launch", "rollout"]
-
-    for task in available_tasks:
-        # Calculate skill match score
-        skill_score: float = 0.0
-        if agent.skills and task.labels:
-            matching_skills = set(agent.skills) & set(task.labels)
-            skill_score = len(matching_skills) / len(task.labels) if task.labels else 0
-
-        # Priority score
-        priority_score = {
-            Priority.URGENT: 1.0,
-            Priority.HIGH: 0.8,
-            Priority.MEDIUM: 0.5,
-            Priority.LOW: 0.2,
-        }.get(task.priority, 0.5)
-
-        # Deployment penalty - reduce score for deployment tasks
-        task_name_lower = task.name.lower()
-        task_labels_lower = [label.lower() for label in (task.labels or [])]
-        is_deployment = any(
-            keyword in task_name_lower or keyword in " ".join(task_labels_lower)
-            for keyword in deployment_keywords
-        )
-        deployment_penalty = 0.5 if is_deployment else 1.0
-
-        # Combined score with deployment penalty
-        total_score = (
-            (skill_score * 0.6) + (priority_score * 0.4)
-        ) * deployment_penalty
-
-        if total_score > best_score:
-            best_score = total_score
-            best_task = task
-
-    if best_task:
-        state.tasks_being_assigned.add(best_task.id)
-        # Track in server for cleanup on disconnect
-        if hasattr(state, "_active_operations"):
-            state._active_operations.add(f"task_assignment_{best_task.id}")
-
-    return best_task
+        chosen = first_to_offer(available_tasks, scoped_tasks)
+        if chosen is not None:
+            state.tasks_being_assigned.add(chosen.id)
+            # Track in server for cleanup on disconnect
+            if hasattr(state, "_active_operations"):
+                state._active_operations.add(f"task_assignment_{chosen.id}")
+        return chosen
 
 
 async def get_all_board_tasks(

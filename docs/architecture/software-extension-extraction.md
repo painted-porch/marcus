@@ -750,7 +750,7 @@ The six couplings with no step were filed as new steps on 2026-12-10, each place
 | The decomposer closure above moves as one unit | step 7.5, #992 |
 | `ai_analysis_engine.generate_task_instructions` (TDD duty text in every reply) and `prompts/Agent_prompt.md`'s git sections | steps 8b.2 and 8b.3, #995 and #996 |
 | `context.py`'s inference in the `request_next_task` reply (coupling 2) | step 8b.3, #996 |
-| `ai_powered_task_assignment.py` and `modes/adaptive/basic_adaptive.py` | step 8b.4, #997 |
+| `ai_powered_task_assignment.py` and `modes/adaptive/basic_adaptive.py` | step 8b.4, #997 (the first was removed early, by #1163) |
 | `code_analyzer.py`, `github_mcp_interface.py` | step 8b.1, #994 |
 | `tools/code_metrics.py` | deleted on 2026-12-11, not moved (decided by Lawrence Gray) |
 | `modes/enricher/basic_enricher.py`, which the feature adder calls for every task `add_feature` creates | step 7.5, #992, with the decomposer closure |

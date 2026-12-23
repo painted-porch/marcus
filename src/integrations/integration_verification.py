@@ -196,7 +196,10 @@ class IntegrationTaskGenerator:
             name=(f"Integration verification for {project_name}"),
             description=description,
             status=TaskStatus.TODO,
-            priority=Priority.URGENT,
+            # Not URGENT: this card waits for every other, so they would all
+            # count as urgent (#1163), and work sent back to be redone, which
+            # is marked URGENT, could no longer go before them.
+            priority=Priority.HIGH,
             labels=["integration", "verification", "type:integration"],
             dependencies=dependencies,
             estimated_hours=1.0,

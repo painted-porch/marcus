@@ -7,7 +7,7 @@ A function without a file below is in `src/marcus_mcp/tools/task.py`.
 
 ## The short answer
 
-Marcus removes every card this agent may not have, scores the rest, and offers the one with the highest score.
+Marcus removes every card this agent may not have and offers the most urgent of the rest.
 **No language model is called to choose a card.**
 A model may be called afterwards, to write the instructions that go with it.
 
@@ -59,40 +59,34 @@ The files are the list `declared_files` in the card's `source_context`.
 **Only the software decomposer writes that list**, so a board of cards you wrote yourself has no file locks.
 The locks are checked in the search and taken by `try_acquire` in `src/core/file_lock_registry.py` just before the claim is written, and [a restart loses them](leases.md#after-a-server-restart).
 
-## How the rest are ranked
+## Which of the rest goes first
 
-`_select_best_task` in `src/core/ai_powered_task_assignment.py` adds these up:
+`first_to_offer` in `src/core/offer_order.py` compares the cards that are left, one rule after another:
 
-| Part | Adds to the score |
-| --- | --- |
-| Cards still to do that wait directly for this one | 0.125 for each, with no upper limit |
-| On the longest chain of dependencies, measured in estimated hours | 0.125 |
-| Priority | `urgent` 0.15, `high` 0.12, `medium` 0.075, `low` 0.03 |
-| Skills | 0.15 times the share of the card's labels that are among the agent's skills, or 0.075 when either has none |
+1. **The most urgent goes first:** `urgent`, then `high`, `medium` and `low`.
+2. Between equally urgent cards, the one that more unfinished cards wait for directly.
+3. Then the one created first.
+4. Then the order in the server's reading of the board, which matters for cards seeded together.
 
-Between equal scores, the first card in the server's reading of the board wins.
+**A card is as urgent as the most urgent unfinished card that waits for it**, however far down the chain.
+A `low` card that an `urgent` one needs is therefore offered before every `medium` card.
+Without that, the urgent card would be stuck behind them.
 
-**One waiting card counts for more than the whole range of priority.**
-A `low` card that two others wait for scores above an `urgent` card that nothing waits for.
-If the order matters, write it as a dependency.
-Here labels must match skills exactly, including capital letters, unlike the skills a card type requires.
+So an `urgent` card at the end of a whole project makes everything before it urgent, and priorities stop telling the cards apart.
+The software decomposer gives its integration card `high` for this reason.
 
-The code also gives 0.30 of the score to an AI recommendation and 0.15 to predicted impact.
-It looks for the methods `analyze_task_assignment` and `predict_task_impact`, and `AIAnalysisEngine` in `src/integrations/ai_analysis_engine.py` has neither.
-Every card gets the same value for both parts, so they decide nothing.
+Only the dependencies the cards declare count, and an agent's skills do not.
+If the order must hold whatever the priorities say, write it as a dependency.
 
-The longest chain uses the dependencies the cards declare.
-If a board was not seeded and no card on it declares any, `HybridDependencyInferer` in `src/intelligence/dependency_inferer_hybrid.py` guesses them from the cards' wording, by patterns and without a model.
-The guess affects only the ranking and never holds a card back.
-
-`find_optimal_task_basic` is a simpler ranking by skill and priority, used only if the first one fails.
-Ranking by software keywords, such as `deploy` above, is leaving the kernel in [#997](https://github.com/painted-porch/marcus/issues/997).
+The same rule is in section 6 of [the kernel contract](../../build-with-marcus/kernel-contract.md).
+It replaced a weighted score in [#1163](https://github.com/painted-porch/marcus/issues/1163), in which one waiting card counted for more than the whole range of priority.
+Setting cards aside by software keywords, such as `deploy` above, is leaving the kernel in [#997](https://github.com/painted-porch/marcus/issues/997).
 The `memory` feature's predictions are made after the choice and only added to the reply.
 
 ## Subtasks go first
 
 Before any of this, `find_optimal_task_with_subtasks` in `src/marcus_mcp/coordinator/task_assignment_integration.py` looks for a subtask.
-If one is ready, it is offered without being scored, even when a card with a higher score is waiting.
+If one is ready, it is offered, even when a more urgent card is waiting.
 
 Only the software decomposer makes subtasks, so on other boards this finds nothing.
 The splitting itself, but not this step, is leaving the kernel in [#990](https://github.com/painted-porch/marcus/issues/990) and [#992](https://github.com/painted-porch/marcus/issues/992).
@@ -103,7 +97,7 @@ The splitting itself, but not this step, is leaving the kernel in [#990](https:/
 - The dependencies of both the subtask and its parent must be done, but one marked `soft` is ignored. An ordinary card has no soft dependencies: the mark is not read.
 - Both the subtask and its parent must be allowed for this agent.
 
-With `MARCUS_ENABLE_SUBTASKS=false` this step is skipped, and subtasks are ranked with the other cards.
+With `MARCUS_ENABLE_SUBTASKS=false` this step is skipped, and subtasks are compared with the other cards.
 
 ## From choice to claim
 
@@ -147,4 +141,4 @@ There is no `retry_after_seconds` when the agent already holds a card, has no pr
 - **A new rule about who may take a card** belongs in `is_eligible` in `src/marcus_mcp/coordinator/eligibility.py`. Both the card search and the subtask search use it.
 - **A new reason for leaving a card out** needs a count in `_SearchTally`, or the log line will not add up.
 - **Work inside the search holds a lock that every agent waits for.** Build lookups once for the whole board, and never call a model there.
-- **Run** `tests/unit/core/test_ai_powered_task_assignment.py`, `tests/unit/marcus_mcp/test_drain_signal.py`, `tests/unit/marcus_mcp/test_eligibility_wiring.py` and `tests/unit/marcus_mcp/test_a_claim_checks_the_board.py`.
+- **Run** `tests/unit/core/test_offer_order.py`, `tests/unit/marcus_mcp/test_drain_signal.py`, `tests/unit/marcus_mcp/test_eligibility_wiring.py` and `tests/unit/marcus_mcp/test_a_claim_checks_the_board.py`.
