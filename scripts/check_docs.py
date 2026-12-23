@@ -3,9 +3,9 @@
 Build the documentation and fail on a broken link or a strict-page warning.
 
 A link or menu entry that points nowhere fails the check on every page. Other
-warnings (docstring formatting, pages missing from a menu) still exist on older
-pages, so they fail only on the pages in ``STRICT``. Add a page or folder there
-when it is clean, and never remove one.
+warnings (docstring formatting) still exist in the generated code reference, so
+they fail only on the hand-written pages, listed in ``STRICT``. Add a new page
+or folder there, and never remove one.
 
 Usage::
 
@@ -23,9 +23,12 @@ SOURCE = Path(__file__).resolve().parents[1] / "docs" / "source"
 STRICT = (
     "index.rst",
     "gallery.md",
-    "software-building.md",
-    "work-on-marcus/",
     "build-with-marcus/",
+    "concepts/",
+    "developer/",
+    "getting-started/",
+    "software-building/",
+    "work-on-marcus/",
 )
 #: Warning types that mean a dead link, which fail the check on any page.
 DEAD_LINKS = (

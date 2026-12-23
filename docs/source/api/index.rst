@@ -1,43 +1,18 @@
-API Reference
-=============
+Code reference
+==============
 
-Marcus provides multiple APIs for different use cases:
+These pages list every class and function in ``src/``, taken from the comments in the code.
+Use them to look up a name you already have.
+To find out where something happens, start with :doc:`the map </work-on-marcus/map>`.
 
-.. grid:: 2
-    :gutter: 3
+This code is internal to Marcus and can change in any release.
+A program built on Marcus should use only what the :doc:`kernel contract </build-with-marcus/kernel-contract>` lists.
 
-    .. grid-item-card:: MCP Tools
-        :link: mcp_tools
-        :link-type: doc
-
-        Model Context Protocol tools that AI agents use to coordinate
-        with Marcus
-
-    .. grid-item-card:: Python API
-        :link: python_api
-        :link-type: doc
-
-        Core Python API for programmatic access to Marcus functionality
-
-    .. grid-item-card:: Data Models
-        :link: data_models
-        :link-type: doc
-
-        Data structures used throughout Marcus (Agent, Task, Project, etc.)
-
-    .. grid-item-card:: Error Handling
-        :link: error_handling
-        :link-type: doc
-
-        Error framework and recovery strategies
-
+* :ref:`modindex`
+* :ref:`genindex`
 
 .. toctree::
-   :maxdepth: 2
-   :hidden:
+   :maxdepth: 1
+   :glob:
 
-   mcp_tools
-   python_api
-   data_models
-   error_handling
-   cpm-function-reference
+   auto/src*

@@ -43,7 +43,7 @@ The Planka, Linear and GitHub boards are best effort: a problem in one of them i
 
 ## What belongs to software building
 
-These parts turn a product description into cards, or check and merge code.
+These parts turn a product description into cards, or check the code agents write.
 They are leaving the kernel, so do not build new kernel features on them.
 
 | Part | Where |
@@ -51,7 +51,7 @@ They are leaving the kernel, so do not build new kernel features on them.
 | Breaking a description into cards | `src/ai/advanced/prd/advanced_parser.py`, `src/integrations/nlp_tools.py`, `src/marcus_mcp/coordinator/decomposer.py` |
 | Checking an agent's code | `src/ai/validation/work_analyzer.py`, `src/integrations/product_smoke.py` |
 | AI model providers | `src/ai/providers/llm_abstraction.py` |
-| Merging an agent's branch | parts of `src/marcus_mcp/tools/task.py` |
+| Git: commits, branches and what a card changed | parts of `src/marcus_mcp/tools/task.py` |
 
 `src/marcus_mcp/tools/task.py` is the hardest file to read, because both halves still meet there.
 It is over 12,000 lines long.

@@ -77,6 +77,14 @@ It implements **kernel contract 2.14.0** (`docs/architecture/kernel-contract.md`
   It now opens with four new ones: a map of the repository, the life of one card traced through the functions that handle it, why the rules exist, and how to change Marcus without breaking the programs that depend on it.
   A unit test fails when one of these pages names a file, or the walk-through a function, that no longer exists (`tests/unit/scripts/test_docs_name_real_code.py`).
 
+- **The documentation describes only what the code does.**
+  About 100 older pages covered systems that were never built, had been deleted, or had changed since; they are removed, and the parts that exist are described in short pages written from the code.
+  "The kernel, part by part" has nine pages for contributors, and software building has three.
+  The quickstart was rewritten and its install and start steps were run in a clean environment; it told readers to use `--port`, which has no effect, and an example file that does not exist.
+  `.env.example` held settings from an unrelated game and now names the model key.
+  The code reference is generated on every build; the committed lists were missing 86 of 180 modules.
+  The unit test that checks named files and functions now covers all of these pages.
+
 ### Changed
 
 - **Under `verification_cards`, design and documentation cards are declared and closed with evidence** (#967, kernel contract 2.11.0, MINOR).
