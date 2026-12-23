@@ -88,11 +88,30 @@ class Run:
         )
 
     def pull(self, agent_id: str) -> Dict[str, Any]:
-        """Take the next card."""
+        """Take the next card, with the epoch of this claim on it."""
         reply = self.caller.call("request_next_task", {"agent_id": agent_id})
-        return reply.get("task") or {}
+        card = reply.get("task")
+        return {**card, "lease_epoch": reply.get("lease_epoch")} if card else {}
 
-    def build_and_close(self, agent_id: str, card: str) -> Dict[str, Any]:
+    def close(
+        self, agent_id: str, card: Dict[str, Any], evidence: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Close a card with evidence, under the claim it was pulled with."""
+        reply: Dict[str, Any] = self.caller.call(
+            "report_task_progress",
+            {
+                "agent_id": agent_id,
+                "task_id": card["id"],
+                "status": "completed",
+                "progress": 100,
+                "message": "done",
+                "evidence": evidence,
+                "lease_epoch": card.get("lease_epoch"),
+            },
+        )
+        return reply
+
+    def build_and_close(self, agent_id: str, card: Dict[str, Any]) -> Dict[str, Any]:
         """Commit one file on the agent's branch and close the card."""
         self.git("checkout", "-q", "-B", f"marcus/{agent_id}")
         (self.repo / "parser.py").write_text("one\n")
@@ -100,23 +119,16 @@ class Run:
         self.git("commit", "-q", "-m", "parser")
         commit = self.git("rev-parse", "HEAD")
         self.git("checkout", "-q", "main")
-        reply: Dict[str, Any] = self.caller.call(
-            "report_task_progress",
+        return self.close(
+            agent_id,
+            card,
             {
-                "agent_id": agent_id,
-                "task_id": card,
-                "status": "completed",
-                "progress": 100,
-                "message": "built",
-                "evidence": {
-                    "files_changed": ["parser.py"],
-                    "tests_run": [],
-                    "branch": f"marcus/{agent_id}",
-                    "commit": commit,
-                },
+                "files_changed": ["parser.py"],
+                "tests_run": [],
+                "branch": f"marcus/{agent_id}",
+                "commit": commit,
             },
         )
-        return reply
 
 
 def test_closing_a_card_with_no_check_leaves_main_where_it_was(
@@ -128,7 +140,7 @@ def test_closing_a_card_with_no_check_leaves_main_where_it_was(
     run.agent("nc-builder")
     card = run.pull("nc-builder")
 
-    closed = run.build_and_close("nc-builder", card["id"])
+    closed = run.build_and_close("nc-builder", card)
 
     assert (card["id"], closed["success"], run.git("rev-parse", "main")) == (
         "nc-x",
@@ -147,7 +159,7 @@ def test_a_builder_redoing_rejected_work_is_told_where_the_attempt_is(
         verification_cards={"commands": [], "builder_roles": ["worker"]},
     )
     run.agent("rd-builder")
-    run.build_and_close("rd-builder", run.pull("rd-builder")["id"])
+    run.build_and_close("rd-builder", run.pull("rd-builder"))
     attempt = run.git("rev-parse", "marcus/rd-builder")
     run.agent("rd-verifier", role="verifier")
     run.pull("rd-verifier")
@@ -171,3 +183,44 @@ def test_a_builder_redoing_rejected_work_is_told_where_the_attempt_is(
         attempt[:12] in told,
         run.git("rev-parse", "main"),
     ) == ("rd-x", False, True, run.start)
+
+
+def test_choosing_between_two_completions_waits_for_the_check(
+    caller: McpCaller, tmp_path: Path
+) -> None:
+    """The card that settles them is a builder's, once main can hold the work."""
+    run = Run(caller, tmp_path, "two-completions")
+    run.create(
+        tasks=[{"id": "tc-x", "name": "Build it", "task_type": "implement"}],
+        verification_cards={"commands": [], "builder_roles": ["worker"]},
+    )
+    for builder in ("tc-first", "tc-second"):
+        run.agent(builder)
+    run.agent("tc-verifier", role="verifier")
+    lapsed = run.pull("tc-first")
+    caller.call("unassign_task", {"task_id": "tc-x", "agent_id": "tc-first"})
+    run.build_and_close("tc-second", run.pull("tc-second"))
+    refused = run.build_and_close("tc-first", lapsed)
+
+    too_early = run.pull("tc-first")
+    check = run.pull("tc-verifier")
+    run.close("tc-verifier", check, {"verdict": "passed", "checks": []})
+    for_the_verifier = run.pull("tc-verifier")
+    settle = run.pull("tc-first")
+    settled = run.close("tc-first", settle, {"decision": "kept the second"})
+
+    assert {
+        "the late completion": refused["success"],
+        "offered before the check": too_early,
+        "the verifier's card": check["name"],
+        "offered to the verifier": for_the_verifier,
+        "offered after it": settle["name"],
+        "closed": settled["success"],
+    } == {
+        "the late completion": False,
+        "offered before the check": {},
+        "the verifier's card": "Verify: Build it",
+        "offered to the verifier": {},
+        "offered after it": "Reconcile two completions of: Build it",
+        "closed": True,
+    }

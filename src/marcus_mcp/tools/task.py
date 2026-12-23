@@ -53,6 +53,7 @@ from src.core.models import (
 )
 from src.core.task_claimability import (
     COORDINATOR_ASSIGNEE,
+    RECONCILIATION_TYPE,
     build_slug_to_id,
 )
 from src.core.task_claimability import deps_allow_claim as _deps_allow_claim
@@ -6907,8 +6908,14 @@ async def _open_reconciliation_card(
 
     The card states what to compare and what to record, never how to
     decide. It is created at URGENT priority with no dependencies so it is
-    claimable at once: until it is resolved, ``main`` holds one of several
-    implementations and nobody has looked at the others.
+    claimable at once: until it is resolved, one of several implementations
+    stands and nobody has looked at the others.
+
+    On a board with verification cards (its declaration names
+    ``RECONCILIATION_TYPE``) the accepted work reaches ``main`` only when its
+    check passes, so the card waits for that check. Its own commits would
+    never land, because no check follows it, so a decision to change the work
+    is carried out by sending the task back with ``request_task_redo`` (#969).
 
     When a card already exists for this task — a task can be recovered
     more than once, displacing several sessions — it is **updated** to
@@ -6942,22 +6949,47 @@ async def _open_reconciliation_card(
         for a in attempts
     )
     first_branch = (attempts[0].get("branch") if attempts else None) or "the branch"
+    checked = (
+        task is not None
+        and task_type_registration(
+            RECONCILIATION_TYPE, state, getattr(task, "project_id", None)
+        )
+        is not None
+    )
+    accepted_where = (
+        "whose work is on `main`, having passed its check"
+        if checked
+        else "whose work may still be only on its own branch"
+    )
+    carry_out = (
+        "3. If `main` should change, do not change it yourself: send the task "
+        f"back with `request_task_redo` (task id `{task_id}`), and say in the "
+        "reason which branch's work to take. The redone work is checked "
+        "before it reaches `main`.\n"
+        if checked
+        else "3. Leave `main` holding that result, with the tests passing.\n"
+    )
+    evidence = (
+        "\n5. Close this card with evidence that has one field, `decision`: "
+        "one sentence saying what you kept."
+        if checked
+        else ""
+    )
     description = (
         f"More than one session completed this task. Decide which work "
         f"survives.\n\n"
         f"{marker}\n\n"
         f"**The task:** {task_name} (`{task_id}`)\n"
-        f"**Accepted:** {accepted_agent}, whose work goes on `main` once it "
-        f"passes its check.\n"
+        f"**Accepted:** {accepted_agent}, {accepted_where}.\n"
         f"**Refused, and NOT merged:**\n{refused_lines}\n\n"
         f"**What to do:**\n"
         f"1. Read what is on `main` for this task, then read each refused "
         f"branch: `git log main..<branch>` and `git diff main..<branch>`.\n"
         f"2. Decide what the task should end up with: keep what is on "
         f"`main`, take a refused branch's work instead, or combine them.\n"
-        f"3. Leave `main` holding that result, with the tests passing.\n"
+        f"{carry_out}"
         f"4. Call `log_decision` with what you kept, what you dropped, and "
-        f"why. That record is the point of this card.\n\n"
+        f"why. That record is the point of this card.{evidence}\n\n"
         f"Nothing has been deleted. Every branch above is intact "
         f"(start with `{first_branch}`)."
     )
@@ -7049,8 +7081,13 @@ async def _open_reconciliation_card(
                     # gate and the validation gate, neither of which it can
                     # satisfy (Codex P2 on PR #794).
                     "labels": [_RECONCILIATION_LABEL],
-                    "dependencies": [],
+                    "dependencies": (
+                        _verifier_ids_of(task, state)
+                        if checked and task is not None
+                        else []
+                    ),
                     "estimated_hours": 1.0,
+                    **({"task_type": RECONCILIATION_TYPE} if checked else {}),
                 }
             )
         except Exception as exc:  # noqa: BLE001 - never fail a report
@@ -10047,6 +10084,7 @@ async def request_task_redo(
     # that returns ``None``) degrades to the in-memory status rather than
     # blocking the redo outright — stale-but-functional beats broken.
     board_status: Any = None
+    current_task: Optional[Task] = None
     try:
         current_task = await state.kanban_client.get_task_by_id(task_id)
         board_status = (
@@ -10112,8 +10150,10 @@ async def request_task_redo(
             state, previous_agent, task_id
         )
         # The commit the close reported ends the range at this card's work;
-        # the branch's tip has moved on if the builder has.
-        closed_with = (task.source_context or {}).get("evidence")
+        # the branch's tip has moved on if the builder has. Read from the
+        # board: the cached card can still hold an earlier attempt's evidence
+        # (Codex P2 on #1160).
+        closed_with = ((current_task or task).source_context or {}).get("evidence")
         reported = closed_with.get("commit") if isinstance(closed_with, dict) else None
         end = (
             reported[:12]

@@ -43,6 +43,7 @@ from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.models import Task
 from src.core.task_claimability import (
     COORDINATOR_ASSIGNEE,
+    RECONCILIATION_TYPE,
     VERIFICATION_CHECK_KEY,
     is_integration_task,
 )
@@ -78,6 +79,8 @@ SEEDED_TYPE_GIVEN_KEY = "task_type_given"
 VERIFY_EVIDENCE: Tuple[str, ...] = ("verdict", "checks")
 #: What a verify-product card's close carries (the smoke verdict).
 VERIFY_PRODUCT_EVIDENCE: Tuple[str, ...] = ("verdict", "probes")
+#: What the kernel's own reconciliation card closes with: which work stays.
+RECONCILIATION_EVIDENCE: Tuple[str, ...] = ("decision",)
 
 #: The check cards' inputs that name the card each one checks.
 IMPLEMENT_CARD_KEY = "implement_card"
@@ -249,6 +252,14 @@ def registrations(config: VerificationConfig) -> Dict[str, Dict[str, Any]]:
             "verifies_task_type": INTEGRATION,
             "offered_to_roles": [VERIFIER_ROLE],
             "requires_source_tree": False,
+        },
+        # The kernel opens this card itself when two sessions finished one
+        # task. It is a decision, so it has no commits and no check; without
+        # a declaration the verifier could be offered it (#969).
+        RECONCILIATION_TYPE: {
+            "evidence_schema": schema(RECONCILIATION_EVIDENCE),
+            "requires_source_tree": False,
+            **builders,
         },
     }
 

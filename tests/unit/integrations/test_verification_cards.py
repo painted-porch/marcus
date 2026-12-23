@@ -205,6 +205,18 @@ class TestTheDeclaration:
             declared["documentation"]["offered_to_roles"],
         ) == (["backend"], ["backend"])
 
+    def test_a_reconciliation_card_is_declared_for_the_builders(self) -> None:
+        """The kernel opens one mid-run; the verifier must not be offered it (#969)."""
+        config = vc.parse_option({"commands": ["pytest"], "builder_roles": ["backend"]})
+        assert config is not None
+        declared = vc.registrations(config)["reconciliation"]
+
+        assert (
+            declared["evidence_schema"]["required"],
+            declared["offered_to_roles"],
+            declared["requires_source_tree"],
+        ) == (["decision"], ["backend"], False)
+
     def test_without_builder_roles_design_and_documentation_go_to_anyone(
         self,
     ) -> None:

@@ -117,7 +117,7 @@ class TestTheDeclaration:
     """The four types join the declaration stamped on the project record."""
 
     def test_the_software_types_are_declared(self) -> None:
-        """The four software types, and design and documentation from 2.11.0 (#967)."""
+        """The builders' types, a check for each, and the kernel's own card (#969)."""
         declared = _apply({"verification_cards": ON})["task_type_registrations"]
 
         assert sorted(declared) == [
@@ -125,6 +125,7 @@ class TestTheDeclaration:
             "documentation",
             "implement",
             "integration",
+            "reconciliation",
             "verify",
             "verify-design",
             "verify-documentation",

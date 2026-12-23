@@ -91,6 +91,7 @@ It implements **kernel contract 2.13.0** (`docs/architecture/kernel-contract.md`
   **Every launched run (`/marcus`, `run_experiment.py`, Posidonius) now needs marcus-software installed**: `pip install git+https://github.com/painted-porch/marcus-software`, at its #10 or later.
   The launcher always turns `verification_cards` on and starts one verifier, and refuses to start without it; a run with no check command says at the start that nothing tests the work.
   **If you run your own agents in Attach mode on branches named `marcus/<agent_id>`**, Marcus used to merge those into `main` and no longer does: bring them together yourself, or run a verifier.
+  When two sessions finish one card, the card that asks an agent to choose between them now waits for the accepted work's check and is offered only to builders; choosing other work sends the task back with `request_task_redo`, so it is checked too.
   A session now starts each new card on exactly what `main` holds, with its earlier commits kept in its branch's history: rejected work no longer reaches `main`, so it stayed on the branch that made it, and once another session's fix landed that branch conflicted with `main` on every later card (found by the free rehearsal).
   The free verification rehearsal checks `main` itself, and `--no-commands` runs it with no check command.
   Removed with the merge: the `merge_conflict` answer to a completion, the blocked card it left, and the sweep that retried such cards when an agent asked for work.

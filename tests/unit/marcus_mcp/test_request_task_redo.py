@@ -166,6 +166,32 @@ class TestRequestTaskRedoHappyPath:
         assert "already on main" not in info.instructions
 
     @pytest.mark.asyncio
+    async def test_redo_names_the_attempt_the_board_holds(self) -> None:
+        """A second redo points at the second attempt, not the cached first.
+
+        A completion writes its evidence to the board and leaves the cached
+        card alone until the next refresh (Codex P2 on #1160).
+        """
+        task = _make_task(assigned_to="agent_unicorn_1_3")
+        task.source_context = {"evidence": {"commit": "1" * 40}}
+        fresh = _make_task(assigned_to="agent_unicorn_1_3")
+        fresh.source_context = {"evidence": {"commit": "2" * 40}}
+        state = _make_state(task)
+        state.kanban_client.get_task_by_id = AsyncMock(return_value=fresh)
+
+        with patch("src.marcus_mcp.tools.task.log_agent_event"):
+            await request_task_redo(
+                agent_id="agent_integration",
+                task_id="task-impl-1",
+                reason="wrong shape",
+                state=state,
+            )
+
+        assert task.recovery_info is not None
+        instructions = task.recovery_info.instructions
+        assert ("2" * 12 in instructions, "1" * 12 in instructions) == (True, False)
+
+    @pytest.mark.asyncio
     async def test_redo_emits_task_redo_requested_event(self) -> None:
         """The redo emits a task_redo_requested event for observability."""
         task = _make_task()
