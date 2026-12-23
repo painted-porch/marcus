@@ -65,10 +65,40 @@ def test_pytest_on_a_node_project_fails_with_no_tests(tmp_path: Path) -> None:
 
     failures = check_commands(repo, [PYTEST])
 
-    assert (_codes(failures), "no tests ran" in failures[0]["output_tail"]) == (
-        [5],
-        True,
+    assert (
+        _codes(failures),
+        "no tests ran" in failures[0]["output_tail"],
+        failures[0]["no_tests_yet"],
+    ) == ([5], True, False)
+
+
+def test_pytest_on_a_new_python_project_is_marked_as_having_no_tests_yet(
+    tmp_path: Path,
+) -> None:
+    """A brand new app: Marcus's starting files hold Python but no test (#1168)."""
+    repo = _repo(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "todo"\nversion = "0"\n',
+            "src/store.py": "# placeholder: the to-do store\n",
+            "tests/test_store.py": "# placeholder: tests for the store\n",
+        },
     )
+
+    failures = check_commands(repo, [PYTEST])
+
+    assert (_codes(failures), failures[0]["no_tests_yet"]) == ([5], True)
+
+
+def test_a_python_project_whose_tests_cannot_load_is_not_a_new_project(
+    tmp_path: Path,
+) -> None:
+    """A broken test is a real failure, though pytest runs none of it."""
+    repo = _repo(tmp_path, {"test_broken.py": "import nothing_called_this_1168\n"})
+
+    failures = check_commands(repo, [PYTEST])
+
+    assert failures[0]["no_tests_yet"] is False
 
 
 def test_a_command_that_is_not_installed_fails(tmp_path: Path) -> None:

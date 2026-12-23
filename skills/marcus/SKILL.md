@@ -281,7 +281,9 @@ contract, and a command the user did not give could pass broken work.
 Never wrap a command so that "no tests found" passes. Before any builder
 starts, the launcher runs every command once on `main` and stops the run if
 one fails (#1149), so tell the user when that happens and show the command's
-output.
+output. A new app has no tests yet: a test command that finds none is accepted
+at that moment only, when the project holds files in its language (#1168).
+After that, a finished card on which it finds no tests is sent back.
 Never use the role `verifier` for an agent block.
 
 **Agent blocks:** Write one agent block per session (so `sessions: 3` gets

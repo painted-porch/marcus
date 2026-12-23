@@ -125,7 +125,9 @@ A launched run always turns it on and starts one verifier.
 The commands come from the `verification` block of the run's `config.yaml`, never from the builder and never from a model.
 `parse_verification` in `dev-tools/experiments/runners/verification.py` reads that block.
 Before any builder starts, `check_the_checks` in `dev-tools/experiments/runners/session_launcher.py` runs each command once on `main` and stops the run if one fails.
-A test runner that finds no tests fails too, so a test command cannot be used on a new project until `main` holds a test.
+A new app has no tests yet, so a test runner that finds none is accepted at that moment, when the project holds files in the runner's language.
+`no_tests_yet` in `dev-tools/experiments/runners/verification.py` decides this for pytest, unittest, Jest and Vitest.
+After that, a finished card on which the runner finds no tests is sent back.
 
 **With no commands, work reaches `main` untested.**
 The verifier then only confirms that the builder committed something, and the launcher says so at the start.

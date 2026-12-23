@@ -34,13 +34,24 @@ process, in whichever interpreter has marcus-software installed.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import signal
 import subprocess  # nosec B404 - the run's own check commands and git
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 #: The role the verifier registers with; the kernel offers check cards only
 #: to it (``offered_to_roles``, contract 2.7.0).
@@ -61,6 +72,16 @@ KNOWN_KEYS = ("commands", "product_commands", "python")
 PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY")
 #: Seconds each check command may take when the launcher checks it on main.
 CHECK_TIMEOUT_SECONDS = 600
+#: The file endings of a JavaScript or TypeScript project.
+_JAVASCRIPT = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue"})
+#: How a test runner says it found no tests: its exit code, its last words, and
+#: the file endings of its language. pytest, unittest (Python 3.12), Jest, Vitest.
+#: Runners that exit 0 with no tests (go test, cargo test) need no entry.
+NO_TESTS_FOUND: Tuple[Tuple[int, "re.Pattern[str]", FrozenSet[str]], ...] = (
+    (5, re.compile(r"no tests ran", re.IGNORECASE), frozenset({".py"})),
+    (1, re.compile(r"No tests found, exiting with code 1"), _JAVASCRIPT),
+    (1, re.compile(r"No test files found, exiting with code 1"), _JAVASCRIPT),
+)
 #: Characters of a failing command's output the launcher shows.
 OUTPUT_TAIL = 1500
 
@@ -387,6 +408,37 @@ def run_check_command(
     return code, text
 
 
+def no_tests_yet(code: Optional[int], output: str, files: Iterable[Path]) -> bool:
+    """
+    Tell a new project with no tests from a command that is wrong for it (#1168).
+
+    Marcus's starting files hold no tests, so the right test command fails on
+    every new app. It fails the same way on a project in another language,
+    which is a mistake that must stop the run (#1149), so the runner's own
+    language has to be there too.
+
+    Parameters
+    ----------
+    code : Optional[int]
+        The command's exit code, None when it timed out.
+    output : str
+        What it printed.
+    files : Iterable[Path]
+        The project's files.
+
+    Returns
+    -------
+    bool
+        True when a known test runner said it found no tests, in a project
+        that holds files in its language.
+    """
+    suffixes = {path.suffix for path in files}
+    return any(
+        code == exit_code and phrase.search(output) and suffixes & languages
+        for exit_code, phrase, languages in NO_TESTS_FOUND
+    )
+
+
 def check_commands(
     repo: Path,
     commands: Sequence[str],
@@ -401,13 +453,14 @@ def check_commands(
     Run each check command once on ``main``, before any builder starts (#1149).
 
     The verifier will run these commands at every builder's commit; a
-    command that cannot pass on the starting project (it is not installed,
-    finds no tests, or tests another language) would pass or fail every
-    check for the wrong reason. In the paid step 34 run a pytest command on
-    a Node project found no tests on every card, was counted as a pass, and
-    the run spent two hours checking nothing. Each command runs through the
-    shell in a fresh detached checkout of ``main``, as the verifier runs it
-    at a commit, with no provider key in its environment.
+    command that cannot pass on the starting project (it is not installed, or
+    tests another language) would pass or fail every check for the wrong
+    reason. A new app has no tests yet, which is not such a mistake, so that
+    failure is marked for the caller to accept (#1168). In the paid step 34
+    run a pytest command on a Node project found no tests on every card, was
+    counted as a pass, and the run spent two hours checking nothing. Each
+    command runs through the shell in a fresh detached checkout of ``main``,
+    as the verifier runs it at a commit, with no provider key in its environment.
 
     Parameters
     ----------
@@ -425,9 +478,9 @@ def check_commands(
     Returns
     -------
     List[Dict[str, Any]]
-        One ``{"command", "exit_code", "output_tail"}`` per command that did
-        not exit 0 (``exit_code`` None when it timed out); empty when all
-        passed. Any non-zero exit fails, including pytest's "no tests ran".
+        One ``{"command", "exit_code", "output_tail", "no_tests_yet"}`` per
+        command that did not exit 0 (``exit_code`` None when it timed out);
+        empty when all passed. ``no_tests_yet`` is :func:`no_tests_yet`.
     """
     env = {k: v for k, v in os.environ.items() if k not in PROVIDER_KEYS}
     where = Path(tempfile.mkdtemp(prefix="marcus-check-"))
@@ -441,6 +494,8 @@ def check_commands(
             text=True,
             check=True,
         )
+        # Listed before any command runs, so what a command writes is not counted.
+        files = list(checkout.rglob("*"))
         for command in commands:
             code, output = run_one(command, checkout, env, timeout)
             if code != 0:
@@ -449,6 +504,7 @@ def check_commands(
                         "command": command,
                         "exit_code": code,
                         "output_tail": output.strip()[-OUTPUT_TAIL:],
+                        "no_tests_yet": no_tests_yet(code, output, files),
                     }
                 )
     finally:

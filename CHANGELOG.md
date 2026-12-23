@@ -152,6 +152,12 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   The decomposer's integration card is now high, not urgent, because everything waits upstream of it and would have counted as urgent too.
   A board that mixes priorities may be worked in another order than before.
 
+- **A brand new app can be built with a test command** (#1168).
+  Before any builder starts, the launcher runs each check command once, and a new app has no tests yet, so `--verify "python -m pytest -q"` stopped every run on a new project.
+  A test command that finds no tests is now accepted at that moment, when the project holds files in its language, and the launcher says so; on every finished card it still fails and the card is sent back.
+  A test command for another language still stops the run (#1149).
+  The free verification rehearsal now starts from a new app with no test.
+
 ## [0.4.3] - 2026-12-20
 
 Agents' reasons reach the board, and what a run spends can be trusted.
