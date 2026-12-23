@@ -101,7 +101,7 @@ It implements **kernel contract 2.14.0** (`docs/architecture/kernel-contract.md`
   That knowledge belongs to software building, so the verifier in painted-porch/marcus-software (from its #11) now does it, and sends the card back with the reason.
   It is as strict as the kernel was: taking in `main` is not work.
   A builder that forgot to commit used to be told while it still had its files; now its completion is accepted, so the launcher's session script keeps what was left uncommitted, as a commit under `refs/marcus/leftover/<agent_id>/`, before it starts the next card, and the reason the card comes back names that place.
-  It also keeps them when a session is killed.
+  It also keeps them when a session is killed, and never clears files it could not save.
   **If you run agents without a verifier**, nothing tells an agent that it committed nothing.
   In the free verification rehearsal one builder now forgets to commit, and must be sent back.
 

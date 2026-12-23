@@ -617,6 +617,38 @@ fi
             ["edited", "new"],
         )
 
+    def test_files_that_cannot_be_kept_are_not_cleared(self, tmp_path: Path) -> None:
+        """The session stops with its worktree in place (Codex P2 on #1161).
+
+        A git filter that must succeed and does not is enough to make git
+        refuse the file, and clearing it then would delete the only copy.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        _git(repo, "config", "filter.broken.clean", "false")
+        _git(repo, "config", "filter.broken.required", "true")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+echo started >> {tmp_path}/chores
+echo "*.dat filter=broken" > .gitattributes
+echo precious > work.dat
+touch .marcus_chore_done
+""")
+        stub.chmod(0o755)
+        script, workspace = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert (
+            (workspace / "work.dat").read_text(),
+            (tmp_path / "chores").read_text().split(),
+            result.returncode,
+            "could not be kept" in result.stdout,
+        ) == ("precious\n", ["started"], 1, True)
+
     def test_a_killed_session_leaves_no_worktree_behind(self, tmp_path: Path) -> None:
         """Kill the session mid-chore: the trap stops the chore's whole process
         tree, removes the worktree, and keeps the branch (Codex P2 on PR #784:

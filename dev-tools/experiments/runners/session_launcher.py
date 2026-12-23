@@ -293,10 +293,10 @@ def build_session_script(
 
     The script owns teardown (#628): an exit trap removes the worktree when
     the session goes home, hits the chore cap, or is killed, so no run leaves
-    orphaned worktrees behind. The branch is kept: Marcus's recovery path
-    reads a dead worker's branch so the next agent can inherit its commits.
-    There is no restart of a crashed harness beyond the next iteration and
-    no watchdog.
+    orphaned worktrees behind, except one holding files it could not save. The
+    branch is kept: Marcus's recovery path reads a dead worker's branch so the
+    next agent can inherit its commits. There is no restart of a crashed
+    harness beyond the next iteration and no watchdog.
 
     Parameters
     ----------
@@ -443,25 +443,28 @@ reap_chore() {{
 # nothing committed is accepted by Marcus and rejected by its check, and by
 # then this script has cleared the files; whoever redoes the card can bring
 # them back with git cherry-pick. The workspace and its index are not touched.
+# Fails when the files could not be saved; the caller must then not clear them.
 keep_leftovers() {{
     cd "$WORKSPACE" 2>/dev/null || return 0
     local index tree kept
-    index="$(git rev-parse --absolute-git-dir)/marcus-leftover-index" || return 0
+    index="$(git rev-parse --absolute-git-dir)/marcus-leftover-index" || return 1
     rm -f "$index"
     tree=$(export GIT_INDEX_FILE="$index"
         git read-tree HEAD \
             && git add -A -- . ':(exclude)project_info.json' ':(exclude).marcus_*' \
             && git write-tree) 2>/dev/null
     rm -f "$index"
-    if [ -z "$tree" ]; then
-        echo "[session {sid}] the uncommitted files could not be kept"
-    elif [ "$tree" != "$(git rev-parse 'HEAD^{{tree}}')" ]; then
-        kept=$(git commit-tree "$tree" -p HEAD \
-            -m "Left uncommitted by {sid} at the end of chore $1") \
-            && git update-ref "refs/marcus/leftover/{sid}/$1" "$kept" \
-            && echo "[session {sid}] uncommitted files kept at" \
-                "refs/marcus/leftover/{sid}/$1"
+    [ -n "$tree" ] && [ "$tree" = "$(git rev-parse 'HEAD^{{tree}}')" ] && return 0
+    if [ -n "$tree" ] \
+            && kept=$(git commit-tree "$tree" -p HEAD \
+                -m "Left uncommitted by {sid} at the end of chore $1") \
+            && git update-ref "refs/marcus/leftover/{sid}/$1" "$kept"; then
+        echo "[session {sid}] uncommitted files kept at refs/marcus/leftover/{sid}/$1"
+        return 0
     fi
+    echo "[session {sid}] uncommitted files could not be kept;" \
+        "they stay in $WORKSPACE"
+    return 1
 }}
 cleanup() {{
     trap - EXIT HUP TERM INT
@@ -471,7 +474,7 @@ cleanup() {{
     pkill -TERM -P $$ >/dev/null 2>&1
     [ -n "$WAIT_PID" ] && kill "$WAIT_PID" >/dev/null 2>&1
     reap_chore
-    keep_leftovers "${{chore:-0}}"
+    keep_leftovers "${{chore:-0}}" || return
     cd "$REPO" 2>/dev/null || exit 0
     git worktree remove --force "$WORKSPACE" >/dev/null 2>&1 || true
     git worktree prune >/dev/null 2>&1 || true
@@ -495,7 +498,9 @@ trap on_signal HUP TERM INT
 clean_tree() {{
     cd "$WORKSPACE" || exit 1
     if [ -n "$(git status --porcelain)" ]; then
-        keep_leftovers "$((chore - 1))"
+        # The files are the only copy: stop here rather than clear them. No
+        # card is held, so the other sessions go on.
+        keep_leftovers "$((chore - 1))" || exit 1
         git reset -q --hard >/dev/null 2>&1 || true
         git clean -qfd >/dev/null 2>&1 || true
     fi
