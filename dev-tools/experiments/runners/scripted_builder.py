@@ -130,7 +130,8 @@ def play_chore(
         The project from ``project_info.json``.
     plan : Dict[str, Any]
         ``{"cards": {<card name>: [<attempt>, ...]}}``; each attempt has
-        ``files`` (path to text) and optionally ``tests_run``.
+        ``files`` (path to text) and optionally ``tests_run``, and
+        ``"commit": false`` for a builder that forgets to commit.
     next_attempt : Callable[[str], int]
         Returns how many times a card id has been played before, and counts
         this play.
@@ -174,16 +175,17 @@ def play_chore(
         target = workspace / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text)
-    if files:
-        git(workspace, "add", *files)
-    git(
-        workspace,
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        f"{name}, attempt {played + 1}",
-    )
+    if attempt.get("commit", True):
+        if files:
+            git(workspace, "add", *files)
+        git(
+            workspace,
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            f"{name}, attempt {played + 1}",
+        )
     evidence: Dict[str, Any] = {
         "files_changed": sorted(files),
         "tests_run": list(attempt.get("tests_run") or []),

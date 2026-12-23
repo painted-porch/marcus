@@ -42,7 +42,7 @@ STEPS FOR THIS CHORE
 4. When your completion is accepted, OR you handed the task back with a
    high-severity blocker: create an empty file named .marcus_chore_done in
    your workspace. It tells the harness you no longer hold a task, so your
-   next chore starts a new card: the harness discards anything you left
+   next chore starts a new card: the harness clears away anything you left
    uncommitted, then makes your files exactly what main holds. Your worktree
    and branch stay the same for your whole session, and what you committed
    stays in the branch's history, so commit anything you want to keep before

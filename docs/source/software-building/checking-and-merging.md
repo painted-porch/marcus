@@ -14,7 +14,7 @@ The **verifier** is a separate agent, from [marcus-software](https://github.com/
 | Compare the interface documents | the kernel, before the cards are written | [#992](https://github.com/painted-porch/marcus/issues/992) |
 | Review a builder's code: the validation gate | the kernel | [#976](https://github.com/painted-porch/marcus/issues/976) |
 | Check a finished product: the smoke gate | the kernel | [#981](https://github.com/painted-porch/marcus/issues/981) |
-| Refuse a report with no commits | the kernel | [#970](https://github.com/painted-porch/marcus/issues/970) |
+| Reject a card whose builder committed nothing | the verifier | already out, since [#970](https://github.com/painted-porch/marcus/issues/970) |
 | Run the check commands | the verifier | already out |
 | Put the work on `main` | the verifier | already out, since [#969](https://github.com/painted-porch/marcus/issues/969) |
 
@@ -25,10 +25,18 @@ Closing a builder's card moves no branch, so a project with no verifier ends wit
 
 `create_worktree` in `dev-tools/experiments/runners/worker_host.py` gives each agent a git worktree, a second working folder that shares the same repository.
 It sits at `worktrees/<agent id>` beside the project folder, on the branch `marcus/<agent id>`.
-One agent keeps the same folder and branch for all its cards, and the session script merges `main` into it between cards.
+One agent keeps the same folder and branch for all its cards.
+Between cards the session script makes the folder's files exactly what `main` holds; the agent's earlier commits stay in the branch's history.
+
+**Files left uncommitted are kept, not lost.**
+Before the script clears the folder, it saves them as a commit named `refs/marcus/leftover/<agent id>/<chore number>`.
+Work that was staged and is no longer what the files hold is saved beside it, with `-staged` added to the name.
+`git for-each-ref refs/marcus/leftover`, run in the project folder, lists them, and `git cherry-pick` brings one back.
+If they cannot be saved, the session stops and leaves them where they are.
+`keep_leftovers` in the script that `build_session_script` writes, in `dev-tools/experiments/runners/session_launcher.py`, does this.
 
 The kernel relies on those exact names.
-If the branch does not exist, the kernel assumes the agent worked directly in the project folder, and it skips the commit check.
+If the branch does not exist, the kernel assumes the agent works directly in the project folder, and records its starting point there.
 The name `main` is fixed in the code too, so the repository must use it.
 The starting files are described in [from a description to cards](from-description-to-cards.md).
 The launcher waits for them before it makes the worktrees, so every agent starts with them.
@@ -52,9 +60,10 @@ The general checks, such as whether the agent still holds the card, come first a
 | Typed evidence is complete | cards of a declared type | `_apply_typed_evidence_gate` in `src/marcus_mcp/tools/task.py` |
 | The validation gate | builders' cards | `_validate_task_completion` in `src/marcus_mcp/tools/task.py` |
 | The smoke gate | the integration card | `_run_product_smoke_gate` in `src/marcus_mcp/tools/task.py` |
-| The branch has commits for this card | cards that need source code | `_verify_agent_has_commits` in `src/marcus_mcp/tools/task.py` |
 
-A card type declared with `requires_source_tree: false` skips the last one.
+**The kernel does not check that anything was committed.**
+A report with no commits is accepted, and the verifier rejects the card afterwards.
+A project with no verifier gets no such warning.
 
 ### The validation gate
 
@@ -121,9 +130,9 @@ The verifier then only confirms that the builder committed something, and the la
 ### What the verifier does
 
 1. The builder closes its card with evidence that names its branch and commit.
-2. The verifier takes the check card and runs the commands at that commit, in a working folder of its own.
+2. The verifier takes the check card and looks for work of the builder's own since the card was claimed. Taking in `main` does not count. It then runs the commands at that commit, in a working folder of its own.
 3. If they pass, it puts that card's changes on `main` and closes the check. Cards waiting on the check can now start.
-4. If one fails, or the changes conflict with `main`, nothing reaches `main`. The verifier sends the builder's card back with `request_task_redo` in `src/marcus_mcp/tools/task.py`, which also resets the check.
+4. If nothing was committed, a command fails, or the changes conflict with `main`, nothing reaches `main`. The verifier sends the builder's card back with `request_task_redo` in `src/marcus_mcp/tools/task.py`, which also resets the check.
 
 Only the files changed since the card was claimed are put on `main`.
 An agent's branch may also hold work that was refused, and that stays behind.

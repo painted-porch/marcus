@@ -104,13 +104,7 @@ class TestStubWarningInCompletion:
         task = _make_task("task-1", output_paths=[])
         state = _make_state(task, str(tmp_path))
 
-        with (
-            patch(
-                "src.marcus_mcp.tools.task._verify_agent_has_commits",
-                return_value=None,
-            ),
-            patch("src.marcus_mcp.tools.task.conversation_logger"),
-        ):
+        with (patch("src.marcus_mcp.tools.task.conversation_logger"),):
             state.kanban_client.update_task = AsyncMock(return_value={})
             state.kanban_client.get_task_by_id = AsyncMock(return_value=task)
 
@@ -141,13 +135,7 @@ class TestStubWarningInCompletion:
         task = _make_task("task-2", output_paths=["src/Card.tsx"])
         state = _make_state(task, str(tmp_path))
 
-        with (
-            patch(
-                "src.marcus_mcp.tools.task._verify_agent_has_commits",
-                return_value=None,
-            ),
-            patch("src.marcus_mcp.tools.task.conversation_logger"),
-        ):
+        with (patch("src.marcus_mcp.tools.task.conversation_logger"),):
             state.kanban_client.update_task = AsyncMock(return_value={})
             state.kanban_client.get_task_by_id = AsyncMock(return_value=task)
 
@@ -182,13 +170,7 @@ class TestStubWarningInCompletion:
         task = _make_task("task-3", output_paths=["src/Button.tsx"])
         state = _make_state(task, str(tmp_path))
 
-        with (
-            patch(
-                "src.marcus_mcp.tools.task._verify_agent_has_commits",
-                return_value=None,
-            ),
-            patch("src.marcus_mcp.tools.task.conversation_logger"),
-        ):
+        with (patch("src.marcus_mcp.tools.task.conversation_logger"),):
             state.kanban_client.update_task = AsyncMock(return_value={})
             state.kanban_client.get_task_by_id = AsyncMock(return_value=task)
 

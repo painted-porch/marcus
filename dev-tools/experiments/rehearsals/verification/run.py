@@ -1,16 +1,18 @@
 r"""The free verification rehearsal: a scripted run in which a check must fail.
 
-Issues #1151 and #969 (modularization steps 34.3 and 36). The only end-to-end check of
-verification used to be a two-hour paid run, and the one we made
-(2026-12-22) passed every check without testing anything. This runs the real
-launcher (``runners/run_experiment.py --seed``) against a real kernel with the
-model off, with two sessions played by the scripted builder
+Issues #1151, #969 and #970 (modularization steps 34.3, 36 and 37). The only
+end-to-end check of verification used to be a two-hour paid run, and the one
+we made (2026-12-22) passed every check without testing anything. This runs
+the real launcher (``runners/run_experiment.py --seed``) against a real kernel
+with the model off, with two sessions played by the scripted builder
 (``runners/scripted_builder.py``, harness ``scripted``) and the real verifier
-from painted-porch/marcus-software. The counter card's first attempt is
-broken on purpose (``scripted_plan.json``): its check must fail, the card
-must come back, and its second attempt must pass. At the end every card's work
-must be on ``main``, and the broken attempt must never have been there: only
-the verifier puts work on ``main``. It costs nothing and takes a few minutes.
+from painted-porch/marcus-software. The counter card's first attempt is broken
+on purpose (``scripted_plan.json``): its check must fail, the card must come
+back, and its second attempt must pass. The README's builder forgets to commit
+the first time, so its check must send it back too, and the files must be
+kept. At the end every card's work must be on ``main``, and the broken attempt
+must never have been there: only the verifier puts work on ``main``. It costs
+nothing and takes a few minutes.
 
 It needs ``tmux``, a kernel interpreter with ``marcus_toolkit`` and ``yaml``
 (the rehearsal environment), an interpreter with marcus-software installed for
@@ -25,9 +27,10 @@ Usage::
 ``--checks-always-pass`` replaces the check command with ``true``: the run
 must then FAIL its own check that the broken counter was caught, which shows
 the judge can tell a check that tests nothing. ``--no-commands`` names no
-check command at all, as a run with no ``verification`` commands does: every
-card is then built once and all of it must still reach ``main``, the broken
-counter included, because nothing tested it.
+check command at all, as a run with no ``verification`` commands does: the
+counter is then built once, and all work must still reach ``main``, the broken
+counter included, because nothing tested it. The README is sent back all the
+same: that nothing was committed needs no command to see.
 """
 
 from __future__ import annotations
@@ -48,6 +51,10 @@ CHECKOUT = HERE.parents[3]
 RUNNERS = CHECKOUT / "dev-tools" / "experiments" / "runners"
 PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY")
 BROKEN_CARD = "counter"
+#: The card whose first attempt is written and never committed.
+FORGETFUL_CARD = "readme"
+#: Where the session script keeps what a builder left uncommitted.
+LEFTOVER_REFS = "refs/marcus/leftover"
 #: Each seeded card, and the check the kernel writes after it.
 CHECK_AFTER = {
     "parser": "verify",
@@ -247,10 +254,10 @@ def _judge(
         ["rejected", "passed"] if tested else ["passed"],
     )
     check(
-        f"4. the counter was built {'twice' if tested else 'once'}; "
-        "every other card once",
+        f"4. the counter was built {'twice' if tested else 'once'}, the README "
+        "twice, the others once",
         {k: counts.get(k) for k in CHECK_AFTER},
-        {"parser": 1, "counter": 2 if tested else 1, "app": 1, "readme": 1},
+        {"parser": 1, "counter": 2 if tested else 1, "app": 1, "readme": 2},
     )
     check(
         "5. every check card was closed by the verifier and no builder",
@@ -289,6 +296,24 @@ def _judge(
             for commit in history
         ),
         not tested,
+    )
+    readme_check = [
+        o for o in outcomes if o.get("card") == checks_of.get(FORGETFUL_CARD)
+    ]
+    check(
+        "11. the README with nothing committed was sent back, then passed",
+        [
+            (o.get("status"), "no commits" in json.dumps(o.get("detail")))
+            for o in readme_check
+        ],
+        [("rejected", True), ("passed", False)],
+    )
+    kept = _git(repo, "for-each-ref", "--format=%(refname)", LEFTOVER_REFS).split()
+    written = plan[cards.get(FORGETFUL_CARD, {}).get("name", "")][0]["files"]
+    check(
+        "12. the uncommitted README was kept",
+        [{path: _file_at(repo, ref, path) for path in written} for ref in kept],
+        [written],
     )
     return checks
 

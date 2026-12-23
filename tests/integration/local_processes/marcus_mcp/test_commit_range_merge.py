@@ -47,7 +47,6 @@ from src.marcus_mcp.tools.task import (
     _capture_baseline_commit,
     _merge_agent_branch_to_main,
     _merge_card_range,
-    _verify_agent_has_commits,
     _worktree_path_for_branch,
 )
 
@@ -699,56 +698,6 @@ class TestFoundInReviewOfPR790:
         assert result is not None and result["success"] is True
         assert (session.repo / "README.md").read_text() == "base\n"
 
-    def test_merging_main_alone_does_not_satisfy_the_commit_gate(
-        self, session: _Session
-    ) -> None:
-        """An agent must write something of its own.
-
-        The gate counted every commit between the baseline and the branch
-        tip, so an agent that merged main as its contract asks and then
-        committed nothing passed it on another session's work.
-        """
-        # Arrange — main moves, the agent merges it and does nothing else.
-        baseline = _git(session.worktree, "rev-parse", "HEAD")
-        _commit(session.repo, "elsewhere.txt", "x\n", "another session landed work")
-        subprocess.run(
-            ["git", "merge", "main", "--no-edit"],
-            cwd=session.worktree,
-            check=True,
-            capture_output=True,
-        )
-
-        # Act / Assert
-        assert (
-            _verify_agent_has_commits(
-                session.agent_id, str(session.repo), baseline_commit=baseline
-            )
-            is False
-        )
-
-    def test_the_gate_still_passes_on_the_agents_own_commit(
-        self, session: _Session
-    ) -> None:
-        """The exclusion must not swallow genuine work done after a merge."""
-        # Arrange
-        baseline = _git(session.worktree, "rev-parse", "HEAD")
-        _commit(session.repo, "elsewhere.txt", "x\n", "another session landed work")
-        subprocess.run(
-            ["git", "merge", "main", "--no-edit"],
-            cwd=session.worktree,
-            check=True,
-            capture_output=True,
-        )
-        _commit(session.worktree, "mine.txt", "mine\n", "the task's own work")
-
-        # Act / Assert
-        assert (
-            _verify_agent_has_commits(
-                session.agent_id, str(session.repo), baseline_commit=baseline
-            )
-            is True
-        )
-
 
 class TestFoundInReviewOfPR1041:
     """Untracked files at the task's own paths survive a refused landing."""
@@ -1327,63 +1276,3 @@ class TestBaselineSurvivesTheAssignmentRelease:
         assert not (
             session.repo / "refused.txt"
         ).exists(), "a refused card rode into main on the conflict retry"
-
-
-class TestCommitGateScoping:
-    """The commit gate must ask about the card, not about the branch."""
-
-    def test_gate_fires_when_the_card_added_no_commits(self, session: _Session) -> None:
-        """A session that wrote nothing for this card fails the gate.
-
-        Without the baseline the branch is ahead of main from an earlier
-        card, so the gate passed every later card for free — the vacuity
-        the PRE-3 gate-1 inventory found.
-        """
-        # Arrange — an earlier card's commit is on the branch, unmerged.
-        _commit(session.worktree, "earlier.txt", "x\n", "earlier card")
-        baseline = _git(session.worktree, "rev-parse", "HEAD")
-
-        # Act
-        scoped = _verify_agent_has_commits(
-            session.agent_id, str(session.repo), baseline_commit=baseline
-        )
-        unscoped = _verify_agent_has_commits(session.agent_id, str(session.repo))
-
-        # Assert
-        assert scoped is False
-        assert unscoped is True, "documents the pre-#730 vacuity"
-
-    def test_gate_passes_when_the_card_has_commits(self, session: _Session) -> None:
-        """Commits after the baseline satisfy the gate."""
-        # Arrange
-        baseline = _git(session.worktree, "rev-parse", "HEAD")
-        _commit(session.worktree, "c.txt", "C\n", "card C")
-
-        # Act / Assert
-        assert (
-            _verify_agent_has_commits(
-                session.agent_id, str(session.repo), baseline_commit=baseline
-            )
-            is True
-        )
-
-    def test_gate_falls_back_when_the_baseline_is_unknown(
-        self, session: _Session
-    ) -> None:
-        """An unresolvable baseline reverts to the branch-level check."""
-        # Arrange
-        _commit(session.worktree, "c.txt", "C\n", "card C")
-
-        # Act / Assert
-        assert (
-            _verify_agent_has_commits(
-                session.agent_id, str(session.repo), baseline_commit="0" * 40
-            )
-            is True
-        )
-
-    def test_gate_skips_when_there_is_no_branch(self, session: _Session) -> None:
-        """No session branch means the check cannot apply."""
-        assert (
-            _verify_agent_has_commits("agent_without_branch", str(session.repo)) is None
-        )

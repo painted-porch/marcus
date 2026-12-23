@@ -1,11 +1,12 @@
 """
-Integration tests: the kernel puts no builder's work on ``main`` (issue #969).
+Integration tests: a close reads and changes nothing in git (#969, #970).
 
 A real kernel server with the model off, and a real git repository in which
 the builder works on ``marcus/<agent id>``, the branch the kernel used to
 merge when a card closed. Landing the work is the job of the check that
 follows the card (painted-porch/marcus-software's verifier, #968), so a close
-must leave ``main`` exactly where it was, checked or not.
+must leave ``main`` exactly where it was, checked or not. Whether there is any
+work is that check's question too.
 """
 
 import subprocess
@@ -227,3 +228,35 @@ def test_choosing_between_two_completions_waits_for_the_check(
         "names the late attempt": True,
         "closed": True,
     }
+
+
+def test_a_close_with_nothing_committed_is_left_to_the_check(
+    caller: McpCaller, tmp_path: Path
+) -> None:
+    """The kernel does not look at git; the check gets what it needs to (#970)."""
+    run = Run(caller, tmp_path, "nothing-committed")
+    run.create(
+        tasks=[{"id": "nw-x", "name": "Build it", "task_type": "implement"}],
+        verification_cards={"commands": [], "builder_roles": ["worker"]},
+    )
+    run.git("branch", "marcus/nw-builder")
+    run.agent("nw-builder")
+    run.agent("nw-verifier", role="verifier")
+
+    closed = run.close(
+        "nw-builder",
+        run.pull("nw-builder"),
+        {
+            "files_changed": [],
+            "tests_run": [],
+            "branch": "marcus/nw-builder",
+            "commit": run.start,
+        },
+    )
+    check = run.pull("nw-verifier")
+
+    assert (
+        closed["success"],
+        check["inputs"]["commit"],
+        check["inputs"]["baseline_commit.nw-x"],
+    ) == (True, run.start, run.start)

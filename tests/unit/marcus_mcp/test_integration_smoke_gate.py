@@ -164,27 +164,6 @@ class TestProductSmokeGate:
 class TestReportTaskProgressIntegration:
     """End-to-end: report_task_progress forwards declared commands to the gate."""
 
-    @pytest.fixture(autouse=True)
-    def no_git_repository(self) -> Iterator[None]:
-        """Answer the git checks as git does for a folder that is not a repository.
-
-        ``tmp_path`` is not a repository, so the commit check returns None
-        (skip). Stubbing it keeps these tests from starting ``git`` (#1020);
-        the git behaviour
-        itself is covered in ``tests/integration/marcus_mcp/``.
-
-        Yields
-        ------
-        None
-        """
-        with (
-            patch(
-                "src.marcus_mcp.tools.task._verify_agent_has_commits",
-                return_value=None,
-            ),
-        ):
-            yield
-
     @pytest.mark.asyncio
     async def test_non_integration_task_ignores_start_command(
         self, tmp_path: Path

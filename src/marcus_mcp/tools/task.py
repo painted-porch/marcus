@@ -458,7 +458,7 @@ def clear_blocker_attempts(task_id: str) -> None:
 _RECONCILIATION_MARKER = "<!-- marcus:reconciles task {task_id} -->"
 
 #: Label that identifies a reconciliation card. Its deliverable is a
-#: recorded decision rather than code, so the commit gate skips it.
+#: recorded decision rather than code.
 _RECONCILIATION_LABEL = "reconciliation"
 
 #: One lock per contested task around "find a card, else create one".
@@ -5299,112 +5299,6 @@ def _format_blocker_description(validation_result: Any) -> str:
     return "\n".join(lines)
 
 
-def _verify_agent_has_commits(
-    agent_id: str,
-    project_root: str,
-    baseline_commit: Optional[str] = None,
-) -> Optional[bool]:
-    """
-    Check whether the agent committed code for the card it is completing.
-
-    Used to detect false task completions where an agent calls
-    report_task_progress(status='completed') without having committed
-    any implementation code (dashboard-v88 post-mortem: agent_unicorn_3
-    reported two tasks done with zero commits; UD2 had to rescue both).
-
-    With a ``baseline_commit`` the question is per card: did the branch
-    gain commits **of its own** since this card was claimed? Commits the
-    agent merged in from ``main`` are excluded, or an agent could satisfy
-    the gate by integrating another session's work and writing nothing.
-    Without a baseline it falls back to the branch-level question, "is
-    the branch ahead of main".
-
-    That fallback goes vacuous under ADR-0012 D1 (issue #730): one
-    session branch spans many cards, so once any earlier commit is left
-    unmerged the branch stays ahead of main and every later card passes
-    the gate without the agent writing a line. Always pass the baseline
-    when it is known.
-
-    Parameters
-    ----------
-    agent_id : str
-        Agent identifier. Branch name is ``marcus/{agent_id}``.
-    project_root : str
-        Absolute path to the implementation git repository.
-    baseline_commit : Optional[str]
-        The branch tip captured when this card was claimed. When set and
-        resolvable, the check counts commits in ``baseline..branch``.
-
-    Returns
-    -------
-    Optional[bool]
-        True  — the agent has commits for this card (or, without a
-                baseline, the branch is ahead of main).
-        False — the branch exists but holds no commits for this card.
-        None  — branch does not exist (agent worked on main directly)
-                or git is unavailable; caller should skip the check.
-    """
-    import subprocess as _sp
-    from pathlib import Path
-
-    repo = Path(project_root)
-    branch = f"marcus/{agent_id}"
-
-    try:
-        # Verify it's a git repo
-        git_check = _sp.run(
-            ["git", "rev-parse", "--git-dir"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        )
-        if git_check.returncode != 0:
-            return None
-
-        # Check if agent's worktree branch exists
-        branch_check = _sp.run(
-            ["git", "branch", "--list", branch],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        )
-        if not branch_check.stdout.strip():
-            return None  # no worktree branch — skip check
-
-        # Count commits for this card when the baseline is known,
-        # otherwise fall back to the branch-level comparison.
-        scoped_args = ["main.." + branch]
-        if baseline_commit and _commit_exists(repo, baseline_commit):
-            # Reachable from the branch but from neither the baseline nor
-            # main. Excluding main matters: an agent that merges main as
-            # its contract asks and then commits nothing of its own would
-            # otherwise pass this gate on main's commits (Codex P2 on PR
-            # #790). It is the same exclusion the footprint's range uses.
-            scoped_args = [branch, "--not", baseline_commit, "main"]
-        elif baseline_commit:
-            logger.warning(
-                "[commit_gate] baseline %s for %s is not a commit in %s; "
-                "falling back to the branch-level check (issue #730)",
-                baseline_commit[:8],
-                branch,
-                repo,
-            )
-
-        log_result = _sp.run(
-            ["git", "rev-list", *scoped_args],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        )
-        if log_result.returncode != 0:
-            return None
-        has_commits = bool(log_result.stdout.strip())
-        return has_commits
-
-    except Exception:
-        return None  # git unavailable or unexpected error — skip check
-
-
 def _is_ancestor(repo: Any, candidate: str, descendant: str) -> bool:
     """Report whether ``candidate`` is an ancestor of ``descendant``.
 
@@ -7109,9 +7003,8 @@ async def _open_reconciliation_card(
                     # No implementation label: the deliverable is a
                     # decision, and one permitted outcome is "keep what is
                     # on main", which changes no files. Labelling it
-                    # implementation would put it in front of the commit
-                    # gate and the validation gate, neither of which it can
-                    # satisfy (Codex P2 on PR #794).
+                    # implementation would put it in front of the validation
+                    # gate, which it cannot satisfy (Codex P2 on PR #794).
                     "labels": [_RECONCILIATION_LABEL],
                     "dependencies": (
                         _verifier_ids_of(task, state)
@@ -8218,11 +8111,11 @@ async def _record_progress(
             # task the same way.
             #
             # Subtasks are excluded: a subtask's status is set to DONE by
-            # update_subtask_status() BEFORE the commit-verification gate
-            # accepts the completion, so a subtask can be DONE in memory
-            # while its completion was rejected (e.g. ``no_commits``).
+            # update_subtask_status() BEFORE the gates below accept the
+            # completion, so a subtask can be DONE in memory while its
+            # completion was rejected (e.g. by the validation gate).
             # Refusing here would permanently block the legitimate retry
-            # after the agent commits (Codex P1 on PR #780). The in-flight
+            # after the agent fixes it (Codex P1 on PR #780). The in-flight
             # guard below still dedupes overlapping subtask retries; making
             # the subtask DONE mutation reflect acceptance is the deeper
             # fix, owned by the subtask-completion lifecycle.
@@ -8299,14 +8192,14 @@ async def _record_progress(
                     "retry; returning a pending, retryable response."
                 )
                 # Do NOT return task_already_complete here: the in-flight
-                # original may still REJECT (no_commits or a validation
-                # failure), so telling this caller to move on would make it
-                # miss that rejection and its remediation, while
-                # request_next_task refuses a new task that is still active
-                # (Codex P2 on PR #780). Return an explicitly pending,
-                # retryable outcome instead; a re-send once the original
-                # settles gets the real result -- DONE (via the DONE guard
-                # above) or the rejection with its remediation steps.
+                # original may still REJECT (a validation failure), so telling
+                # this caller to move on would make it miss that rejection and
+                # its remediation, while request_next_task refuses a new task
+                # that is still active (Codex P2 on PR #780). Return an
+                # explicitly pending, retryable outcome instead; a re-send once
+                # the original settles gets the real result -- DONE (via the
+                # DONE guard above) or the rejection with its remediation
+                # steps.
                 return {
                     "success": False,
                     "status": "completion_in_progress",
@@ -8686,72 +8579,15 @@ async def _record_progress(
             else:
                 actual_hours = 1.0  # Default if no assignment found
 
-            # Commit verification gate (dashboard-v88 post-mortem):
-            # Reject completions from agents whose worktree branch has
-            # zero commits ahead of main. An empty branch means the
-            # agent reported done without implementing anything.
-            # Only fires when a worktree branch exists (returns None
-            # when no branch → agent worked on main → skip check).
-            #
-            # The gate is scoped to this card's commit range (issue #730),
-            # so the baseline is resolved here. It survives a Marcus restart
-            # because the claim persists it with the assignment.
-            _card_baseline = await _baseline_commit_for_task(state, agent_id, task_id)
             _ws_state = None
             if hasattr(state, "kanban_client") and state.kanban_client:
                 _ws_state = state.kanban_client._load_workspace_state()
             _project_root = _ws_state.get("project_root") if _ws_state else None
-            _is_reconciliation = _RECONCILIATION_LABEL in (
-                getattr(task, "labels", None) or []
-            )
-            if _is_reconciliation:
-                logger.info(
-                    "[commit_gate] Task %s is a reconciliation card; its "
-                    "deliverable is a recorded decision, and keeping the "
-                    "work already on main is a permitted outcome, so the "
-                    "commit check does not apply (ADR-0012 D11).",
-                    task_id,
-                )
-            # A card whose type declares no source tree is closed with
-            # evidence, not commits: there is no branch to check, so no git
-            # program is started for it (issue #1084).
-            _needs_source_tree = _task_needs_source_tree(task, state)
-            if _project_root and not _is_reconciliation and _needs_source_tree:
-                # Off the event loop, so one agent's git does not stop
-                # another agent's call while it runs.
-                _commit_ok = await asyncio.to_thread(
-                    _verify_agent_has_commits,
-                    agent_id,
-                    _project_root,
-                    baseline_commit=_card_baseline,
-                )
-                if _commit_ok is False:
-                    _scope = (
-                        f"since this task was claimed "
-                        f"(baseline {_card_baseline[:8]})"
-                        if _card_baseline
-                        else "ahead of main"
-                    )
-                    logger.warning(
-                        f"[commit_gate] {agent_id} reported task "
-                        f"{task_id} complete but branch "
-                        f"marcus/{agent_id} has no commits {_scope}. "
-                        f"Rejecting false completion."
-                    )
-                    return {
-                        "success": False,
-                        "status": "no_commits",
-                        "message": (
-                            f"Task {task_id} completion rejected: "
-                            f"branch marcus/{agent_id} has no commits "
-                            f"{_scope}. Commit your implementation "
-                            f"before reporting task complete."
-                        ),
-                    }
 
-            # The card is finished, so its claim is released. The kernel puts
-            # nothing on ``main`` (issue #969): the check that follows the
-            # card does, once the work has passed it.
+            # The card is finished, so its claim is released. The kernel does
+            # not look at git here: the check that follows the card rejects
+            # it when nothing was committed (issue #970), and otherwise puts
+            # the work on ``main`` once it has passed (issue #969).
             if agent_id in state.agent_status:
                 agent = state.agent_status[agent_id]
                 agent.current_tasks = []

@@ -10,7 +10,7 @@ that card by its id.
 
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -179,26 +179,21 @@ def _state(card: Task) -> Mock:
 
 
 class TestACloseReadsOneCard:
-    """A whole close, with the git steps stubbed out."""
+    """A whole close. It starts no git (#970), so nothing is stubbed out."""
 
     @pytest.mark.asyncio
     async def test_successful_close_makes_no_full_board_read(self) -> None:
         """The close goes through, and the board is never read whole."""
         card = _card()
         state = _state(card)
-        with (
-            patch(
-                "src.marcus_mcp.tools.task._verify_agent_has_commits", return_value=True
-            ),
-        ):
-            result: Dict[str, Any] = await report_task_progress(
-                agent_id="agent-1",
-                task_id=card.id,
-                status="completed",
-                progress=100,
-                message="done",
-                state=state,
-            )
+        result: Dict[str, Any] = await report_task_progress(
+            agent_id="agent-1",
+            task_id=card.id,
+            status="completed",
+            progress=100,
+            message="done",
+            state=state,
+        )
 
         assert (
             result.get("success"),

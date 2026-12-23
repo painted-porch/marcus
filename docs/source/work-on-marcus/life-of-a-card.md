@@ -68,8 +68,9 @@ Each check can refuse the report, and the reply says why.
 | An approval card is refused unless a person signed it | `_apply_approval_gate` |
 | The evidence is copied into the cards that depend on this one | `_handoff_evidence_to_dependents` |
 
-For software building, more checks run here: the code is reviewed, and a report with no commits is refused.
-They leave with that extension.
+For software building, one more check runs here: the code is reviewed.
+It leaves with that extension.
+The kernel does not look at git: a report with nothing committed is accepted, and the card that checks the work rejects it.
 The kernel never moves an agent's work onto another branch; [checking and merging](../software-building/checking-and-merging.md) says who does.
 
 ## 6. Or the card ends another way
