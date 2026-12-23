@@ -162,7 +162,7 @@ Newcomers: filter issues by [`good first issue`](https://github.com/lwgray/marcu
 - [ROADMAP.md](ROADMAP.md) — direction
 - [CLAUDE.md](CLAUDE.md) — full coding rules (tests, errors, file management, git)
 - [Local Development Setup](docs/source/developer/local-development.md)
-- [Development Workflow](docs/source/developer/development-workflow.md)
-- [Configuration Reference](docs/source/developer/configuration.md)
+- [Change Marcus safely](docs/source/work-on-marcus/change-safely.md)
+- [Configuration](docs/source/work-on-marcus/kernel/configuration.md)
 
 Every contribution makes Marcus better. Welcome.

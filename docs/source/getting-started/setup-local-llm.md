@@ -95,13 +95,8 @@ Edit `config_marcus.json`:
 }
 ```
 
-Or override with environment variables (these win over `config_marcus.json`):
-
-```bash
-export MARCUS_LLM_PROVIDER=local
-export MARCUS_LOCAL_LLM_PATH=qwen3.5:35b-a3b-coding-nvfp4
-export MARCUS_LOCAL_LLM_URL=http://localhost:11434/v1
-```
+The provider can only be set in this file.
+The variable `MARCUS_LLM_PROVIDER` is not read, although `./marcus status` shows it.
 
 ### 4. Start Marcus
 
@@ -118,11 +113,8 @@ Each worker is a coding agent — most commonly Claude Code, but any MCP-compati
 
 ```json
 {
-  "auto_find_board": false,
   "kanban": {
-    "provider": "sqlite",
-    "sqlite_db_path": "./data/kanban.db",
-    "sqlite_attachments_dir": "./data/attachments"
+    "provider": "sqlite"
   },
   "ai": {
     "provider": "local",
@@ -136,8 +128,7 @@ Each worker is a coding agent — most commonly Claude Code, but any MCP-compati
   "features": {
     "events": true,
     "context": true,
-    "memory": false,
-    "visibility": false
+    "memory": false
   }
 }
 ```
@@ -159,12 +150,6 @@ Anything that speaks the OpenAI API works (`llama.cpp` server, LocalAI, text-gen
 }
 ```
 
-### Configuration priority
-
-1. Environment variables (`MARCUS_*`)
-2. `config_marcus.json`
-3. Built-in defaults
-
 ### Ollama performance knobs
 
 ```bash
@@ -177,11 +162,7 @@ Local-provider request timeout is 120s by default.
 
 ### Switching back to cloud
 
-```bash
-export MARCUS_LLM_PROVIDER=anthropic   # or openai
-```
-
-Or set `"ai.provider"` in `config_marcus.json`.
+Set `ai.provider` in `config_marcus.json` to `"anthropic"` or `"openai"`, and restart Marcus.
 
 ## Troubleshooting
 
@@ -212,5 +193,4 @@ Or set `"ai.provider"` in `config_marcus.json`.
 ## Next
 
 - Browse [`good first issue`](https://github.com/painted-porch/marcus/labels/good%20first%20issue) and try a contribution end-to-end on local models.
-- See [Configuration Reference](../developer/configuration.md) for every option.
-- See [PROTOCOL.md](https://github.com/painted-porch/marcus/blob/main/PROTOCOL.md) if you're building a worker runner for a non-Claude agent.
+- See [Configuration](../work-on-marcus/kernel/configuration.md) for the other settings.

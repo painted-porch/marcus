@@ -572,7 +572,7 @@ class MarcusConfig:
         """Let ``MARCUS_AI_ENABLED`` set ``ai.enabled`` over the file.
 
         The variable is the documented switch for ``ai.enabled``
-        (``docs/source/reference/configuration-options.md``), and a $0
+        (``docs/source/work-on-marcus/kernel/configuration.md``), and a $0
         check depends on it: a server started from a config whose AI is on,
         with the key removed from the environment, must start with AI off
         rather than fail validation for the missing key (#942). Only this

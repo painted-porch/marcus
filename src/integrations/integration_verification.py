@@ -10,7 +10,7 @@ This is not a report-only task. The integration agent is the last line of
 defense: it glues components together, fills gaps left by task decomposition,
 and ensures the product actually works as a whole.
 
-See: https://github.com/lwgray/marcus/issues/296
+See: https://github.com/painted-porch/marcus/issues/296
 Related: #271, #267, #257
 """
 

@@ -11,7 +11,7 @@ None of them changes Marcus.
 | **Citation verifier** | One agent finds the source behind a news excerpt, a second checks it, and a person signs a sample. No fabricated link reached the reader. | [Study](https://marcus-ai.dev/on-the-record/) · [Code](https://github.com/painted-porch/citation-verifier) |
 | **Piano movers** | Thirty agents carry a T-shaped load through a maze, each choosing whether to pull, hold or let go. | [Study](https://marcus-ai.dev/piano-movers/) · [Code](https://github.com/painted-porch/piano-movers) |
 | **Slime mold** | Thirty-three agents, one for each city around Tokyo, grow a transport network by thickening the tubes that carry the most. | [Study](https://marcus-ai.dev/slime-mold/) · [Code](https://github.com/painted-porch/slime-mould) |
-| **Software building** | Several coding agents take cards from one board and build a program together. | [Guide](software-building.md) · [Code](https://github.com/painted-porch/marcus-software) |
+| **Software building** | Several coding agents take cards from one board and build a program together. | [Guide](software-building/index.md) · [Code](https://github.com/painted-porch/marcus-software) |
 
 ## Studies you can read
 
@@ -31,5 +31,5 @@ Open an issue on the [Marcus repository](https://github.com/painted-porch/marcus
 ```{toctree}
 :hidden:
 
-software-building
+software-building/index
 ```

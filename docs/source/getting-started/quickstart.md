@@ -1,265 +1,120 @@
-# Quickstart Guide
+# Build software with coding agents: quickstart
 
-Get Marcus running in 5 minutes.
+This page installs Marcus and runs a first project in which coding agents build a small app.
+It uses AI models, so it needs a model key and costs money, unless you [run a model on your own machine](setup-local-llm.md).
+To see the board work for free first, do [your first board](../build-with-marcus/first-board.md).
 
-## Prerequisites
+## You need
 
-- macOS or Linux (Windows: install [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) and follow the Linux path)
-- Python 3.11+
-- `tmux` (`brew install tmux` on macOS, `sudo apt install tmux` on Ubuntu/Debian) — only needed for Runner mode
-- An **MCP-compatible AI agent** (Claude Code, Codex, Gemini CLI, Kimi, AutoGen, LangGraph, or a custom runtime)
-- An **LLM provider** for Marcus's task decomposition (Anthropic, OpenAI, or [Ollama](https://ollama.ai) for free local models)
+- macOS or Linux. On Windows, use [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) and follow the Linux steps.
+- Python 3.11 or newer, and git.
+- `tmux`, to run several agents at once (`brew install tmux`, or `sudo apt install tmux`).
+- A coding agent, such as Claude Code, Codex or Gemini CLI, already signed in.
+- A key for the model Marcus uses to plan the work, from Anthropic or OpenAI. Your coding agents use their own accounts.
 
-> Marcus uses its own LLM provider for decomposition. Your coding agents use their own keys separately.
-
-## Step 1 — Install Marcus
+## 1. Install
 
 ```bash
 git clone https://github.com/painted-porch/marcus.git
 cd marcus
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -e .
 ```
 
-If you plan to use **Runner mode** (one-command experiments with the `/marcus` skill in Claude Code), also install the skill:
+## 2. Add your key
 
 ```bash
-cp -r skills/marcus ~/.claude/skills/marcus
-pip install git+https://github.com/painted-porch/marcus-software
-```
-
-The second line installs marcus-software, the extension that builds software with Marcus.
-Its verifier checks each finished task and puts the work on the project's `main` branch.
-Marcus itself coordinates the board and never merges code, so Runner mode refuses to start without it.
-
-## Step 2 — Configure your LLM provider
-
-```bash
-cp .env.example .env
 cp config_marcus.example.json config_marcus.json
+echo 'CLAUDE_API_KEY=your-key-here' > .env
 ```
 
-Edit `.env` for your API key:
+The variable is `CLAUDE_API_KEY`, not `ANTHROPIC_API_KEY`, because the second one would also change how Claude Code bills you.
+For OpenAI, set `OPENAI_API_KEY` and change `ai.provider` to `"openai"` in `config_marcus.json`.
 
-```bash
-CLAUDE_API_KEY=sk-ant-api03-your-key-here
-```
+Then change `transport.http_host` in `config_marcus.json` from `"0.0.0.0"` to `"127.0.0.1"`.
+Marcus has no passwords, and the example value lets other machines on your network use it.
 
-> Marcus reads `CLAUDE_API_KEY` (not `ANTHROPIC_API_KEY`) so it doesn't interfere with Claude Code's subscription auth.
-
-| Provider  | Cost | Setup |
-|-----------|------|-------|
-| Anthropic | Paid | Set `CLAUDE_API_KEY` in `.env` — works out of the box |
-| OpenAI    | Paid | Set `OPENAI_API_KEY` in `.env`, set `ai.provider` to `"openai"` in `config_marcus.json` |
-| Ollama    | Free | Install [Ollama](https://ollama.ai), pull a model, set `ai.provider` to `"local"` ([setup guide](setup-local-llm.md)) |
-
-## Step 3 — Start Marcus
+## 3. Start Marcus
 
 ```bash
 ./marcus start
+./marcus status
 ```
 
-Marcus is now running at `http://localhost:4298/mcp` with **SQLite as the default kanban board** — no Docker, no Postgres, no external services. Marcus creates `data/kanban.db` automatically on first project creation.
+Marcus runs in the background at `http://localhost:4298/mcp`.
+The board is a file, `data/kanban.db`, so there is nothing else to install.
 
-Inspect the board from the command line at any time:
+| Command | What it does |
+| --- | --- |
+| `./marcus board` | Shows the board in the terminal |
+| `./marcus logs --tail 50` | Shows what the server has been doing |
+| `./marcus stop` | Stops it |
+
+## 4. Run a project
+
+### With Claude Code: one command
+
+Install the skill and marcus-software once, from the `marcus` folder:
 
 ```bash
-./marcus board                          # rich terminal view
-sqlite3 data/kanban.db "SELECT name, status, assigned_to FROM tasks"
+mkdir -p ~/.claude/skills
+cp -r skills/marcus ~/.claude/skills/marcus
+pip install git+https://github.com/painted-porch/marcus-software
+claude mcp add --scope user --transport http marcus http://localhost:4298/mcp
 ```
 
-Other useful commands:
+marcus-software holds the verifier, the agent that checks each finished card and puts the work on the app's `main` branch.
+A run does not start without it.
+
+Then make an empty folder for the app and start Claude Code there:
 
 ```bash
-./marcus status                          # is Marcus running?
-./marcus logs --tail 50                  # recent logs
-./marcus stop                            # shut down
-./marcus restart                         # restart with previous config
+mkdir -p ~/projects/todo-app
+cd ~/projects/todo-app
+claude
 ```
 
-## Step 4 — Choose a visual dashboard (optional)
-
-### Option A: Cato — real-time visualization
-
-Cato is the active Marcus dashboard. Built-in kanban board, live agent activity, board health, run history.
-
-```bash
-# In a sibling directory to marcus/
-git clone https://github.com/painted-porch/cato.git
-cd cato && pip install -e . && ./cato start
-# Open http://localhost:5173
+```text
+/marcus Build a to-do list web page with 2 agents
 ```
 
-### Option B: Planka — drag-and-drop kanban
+**With this command, work reaches `main` without being tested.**
+The verifier only confirms that each agent committed something.
+`--verify "<command>"` makes it run a command on every finished card first, but the same command must already pass before any agent starts.
+A test runner that finds no tests counts as a failure, so on a brand new app `--verify "python -m pytest -q"` stops the run.
 
-If you want a hosted kanban UI you can drag tasks around in. Requires Docker; Docker is **infrastructure only** (Planka + Postgres). Marcus itself still runs locally via `./marcus start`.
+The skill writes the settings for the run and starts each agent in its own `tmux` window.
+**The agents run without asking for permission,** so use a folder and a machine where that is acceptable.
+Watch them with `tmux attach`, using the session name the skill prints, and watch the cards with `./marcus board`.
 
-```bash
-docker compose up -d
-# Open http://localhost:3333  (login: demo@demo.demo / demo)
-```
+The same command can start other agents: add `--harness codex` or `--harness gemini`.
 
-Then point Marcus at Planka by editing `config_marcus.json`:
+### With any other agent
 
-```json
-{
-  "kanban": {
-    "provider": "planka",
-    "planka_base_url": "http://localhost:3333",
-    "planka_email": "demo@demo.demo",
-    "planka_password": "demo"  // pragma: allowlist secret
-  }
-}
-```
+Any agent that speaks MCP (the Model Context Protocol) can work the board.
 
-Restart Marcus: `./marcus restart`.
+1. Connect it to `http://localhost:4298/mcp`.
+2. Give it the instructions in `prompts/Agent_prompt.md`, which explain how to take and finish cards.
+3. Ask one agent to call `create_project`. [Create a project from a description](../software-building/creating-a-project.md) shows what to send.
+4. Start as many agents as you want. Give each its own name and the project's id, and they will take different cards.
 
-> Create at least one list (e.g., Backlog / In Progress / Done) on the Planka board before creating projects, or task creation will fail.
+If they edit the same repository, give each its own git worktree, or they will overwrite each other's files.
+Marcus never merges code, so bringing their branches together is up to you, unless you run a verifier.
 
-## Step 5 — Your first project
+## If something goes wrong
 
-Marcus supports two operating modes. Pick whichever matches your agent.
+| What you see | What to do |
+| --- | --- |
+| `Connection refused` | Run `./marcus status`. If it is not running, read `./marcus logs --tail 50`. |
+| The server stops at once with a message about a missing key | Check that `.env` is in the `marcus` folder and that the name is `CLAUDE_API_KEY`. |
+| The port is in use | Change `transport.http_port` in `config_marcus.json`. The `--port` option has no effect. |
+| An agent is told there is no work | It must register with the project's id. If it did, see [when a board is stuck](../work-on-marcus/kernel/health.md). |
+| The project is not created, or its cards look wrong | See the end of [create a project from a description](../software-building/creating-a-project.md). |
 
-### Runner mode — Claude Code + the `/marcus` skill (one command)
+## Next
 
-```bash
-mkdir ~/projects/my-todo-app
-cd ~/projects/my-todo-app
-claude --dangerously-skip-permissions
-```
-
-Inside Claude Code:
-
-```
-/marcus Build a todo app with authentication using 3 agents
-```
-
-The `/marcus` skill registers the MCP server, injects the agent system prompt, decomposes the project, and spawns N agents in tmux panes. Walk away; come back to working software.
-
-Add `--verify "<command>"` (for example `--verify "python -m pytest -q"`) to have every finished task tested before it reaches `main`.
-Without it, work reaches `main` untested.
-
-### Attach mode — any MCP-compatible agent
-
-Use Attach mode for Codex, Gemini CLI, Kimi, AutoGen, LangGraph, or a custom runtime. You wire the agents yourself.
-
-**1. Connect your agent to Marcus.** Point your agent's MCP config at `http://localhost:4298/mcp` (HTTP transport).
-
-For Claude Code without tmux:
-
-```bash
-cd ~/projects/my-todo-app
-claude mcp add --transport http marcus http://localhost:4298/mcp
-```
-
-For other runtimes, consult that agent's MCP-server-registration docs.
-
-**2. Give your agent the system prompt.** `prompts/Agent_prompt.md` is the complete behavioral spec for a Marcus worker — how to call tools, manage the work loop, handle context, report blockers, when to exit. **Without it your agent won't know the protocol.**
-
-```bash
-cp <marcus-dir>/prompts/Agent_prompt.md ~/projects/my-todo-app/CLAUDE.md
-```
-
-For non-Claude agents, paste the contents into the agent's system prompt.
-
-**3. Bootstrap the board.** One agent calls `create_project` with `description` and `project_name`. Marcus returns `project_id`, `recommended_agents`, and the task graph.
-
-**4. Start workers.** Each worker calls `register_agent` once, then loops: `request_next_task` → `get_task_context` → do the work → `log_decision` → `log_artifact` → `report_task_progress` (25/50/75/100) → immediately request the next task. See [Agent Workflow Guide](../guides/agent-workflows/agent-workflow.md) and [PROTOCOL.md](https://github.com/painted-porch/marcus/blob/main/PROTOCOL.md).
-
-## Add More Agents
-
-Marcus throughput scales with the number of agents pulling from the board. Pick the option that matches your setup:
-
-### `/marcus` skill (Claude Code Runner mode — recommended for one-off projects)
-
-Already covered above. Pass `--agents N` to spawn N independent Claude agents in tmux panes:
-
-```
-/marcus Build X with 4 agents
-```
-
-### Attach mode — multiple agents from any runtime
-
-Once Marcus is running, any number of MCP-compatible agents can attach to the same `http://localhost:4298/mcp`. Open multiple terminal panes, multiple Claude windows, or wire up any combination of Codex, Gemini, custom runners. Each agent calls `register_agent` once and joins the work loop. They pull different tasks from the same board automatically.
-
-### Posidonius — multi-run experiments and dashboards
-
-[Posidonius](https://github.com/lwgray/posidonius) is the experiment platform for launching and monitoring **multiple Marcus runs** — useful for benchmarking, parameter sweeps, or batches of independent projects. It spawns experiments, tracks them in a web UI, and feeds results back to Cato/Epictetus.
-
-```bash
-git clone https://github.com/lwgray/posidonius.git
-cd posidonius && pip install -e .
-```
-
-By default Posidonius writes projects to `~/experiments/`. See the [Posidonius README](https://github.com/lwgray/posidonius) for setup.
-
-### Git worktrees (orthogonal — code isolation, not agent count)
-
-Worktrees aren't a way to *add* agents — they're a way to keep agents from stepping on each other's working tree:
-
-```bash
-git worktree add ../project-agent2 -b agent2-branch
-```
-
-Use this in Attach mode when multiple agents will edit the same files; `/marcus` and Posidonius already give each agent its own worktree.
-In Attach mode, bringing each branch back to `main` is up to you or your agents: Marcus does not merge code.
-
-## What you'll see
-
-When agents start working with Marcus:
-
-- ✅ Agent registers (`Agent claude-1 registered`)
-- ✅ Project decomposed into tasks on the board
-- ✅ Tasks moving through TODO → IN PROGRESS → DONE
-- ✅ Progress updates: 25%, 50%, 75%, 100%
-- ✅ Context flowing between tasks (API specs → implementation → tests)
-- ✅ If you started Cato, all of the above visible at `http://localhost:5173`
-- ✅ If you used Planka, the same flow visible at `http://localhost:3333`
-
-## Verify everything works
-
-From your agent (or directly via MCP):
-
-- `ping` — test Marcus connectivity
-- `get_agent_status` — agent capabilities, assignments, health
-- `get_project_status` — project health, tasks, predictions
-
-## Common Issues
-
-### `Connection refused`
-
-Check Marcus is running: `./marcus status`. If not: `./marcus start`. The default port is `4298`; if it's in use, start with `./marcus start --port 5000`.
-
-### `No tasks available`
-
-The board is empty. An agent must call `create_project` first to decompose a description into tasks.
-
-### `Agent not registered`
-
-The agent must call `register_agent` once at startup before requesting tasks. The system prompt at `prompts/Agent_prompt.md` handles this automatically — make sure your agent has it loaded.
-
-### Planka: `Failed to create any tasks` / `find_target_list failed`
-
-The Planka board has no lists/columns. Open `http://localhost:3333` and create at least: Backlog, In Progress, Done.
-
-### LLM provider errors
-
-- Verify `CLAUDE_API_KEY` (or `OPENAI_API_KEY`) is set in `.env` and has credits.
-- For free local LLMs: switch to Ollama via the [setup guide](setup-local-llm.md).
-
-## Next Steps
-
-1. **[Core Concepts](core-concepts.md)** — agents, tasks, projects, the board pattern
-2. **[Agent Workflow Guide](../guides/agent-workflows/agent-workflow.md)** — how agents work the board
-3. **[Configuration Reference](../developer/configuration.md)** — every option in `config_marcus.json`
-4. **[PROTOCOL.md](https://github.com/painted-porch/marcus/blob/main/PROTOCOL.md)** — build a runner for a new agent runtime
-5. **Build a custom programmatic agent** — see `examples/inspector_demo.py` in the repo
-
-## Getting Help
-
-- [Discord](https://discord.com/channels/1409498120739487859/1409498121456848907)
-- [GitHub Issues](https://github.com/painted-porch/marcus/issues)
-- [GitHub Discussions](https://github.com/painted-porch/marcus/discussions)
-
----
-
-*Ready to learn more? Continue to [Core Concepts](core-concepts.md).*
+- [Create a project from a description](../software-building/creating-a-project.md): the options that change what gets built.
+- [Checking and merging](../software-building/checking-and-merging.md): what Marcus does and does not check before code lands.
+- [Cato](https://github.com/painted-porch/cato), a separate dashboard that shows the board in a browser.
+- [Configuration](../work-on-marcus/kernel/configuration.md): the settings worth knowing.

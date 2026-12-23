@@ -14,19 +14,17 @@ If you want to use Marcus for your own agents, read [Build with Marcus](../build
 
 | You want to | Read |
 | --- | --- |
+| Understand or change one part of the kernel | [The kernel, part by part](kernel/index.md) |
 | Set up your machine and send a pull request | [Contributing](../developer/contributing.md) and [local development](../developer/local-development.md) |
 | See what the kernel promises | [The kernel contract](../build-with-marcus/kernel-contract.md) |
 | See where Marcus ends and an extension begins | [The extension contract](../build-with-marcus/extension-contract.md) |
+| Look up a class or function | [Code reference](../api/index.rst) |
 
-```{note}
-The older pages below, under Systems and Concepts, were written before Marcus was split into a kernel and extensions.
-Some describe parts that have since been removed.
-Where one disagrees with the four pages above or with the kernel contract, trust those.
-```
+The software-building code has [its own pages](../software-building/index.md).
 
 ```{toctree}
 :hidden:
-:maxdepth: 2
+:maxdepth: 1
 :caption: Start here
 
 map
@@ -38,49 +36,26 @@ change-safely
 ```{toctree}
 :hidden:
 :maxdepth: 2
+:caption: The kernel
+
+kernel/index
+```
+
+```{toctree}
+:hidden:
+:maxdepth: 1
 :caption: Contribute
 
 ../developer/contributing
 ../developer/local-development
-../developer/development-workflow
-../developer/configuration
 ```
 
 ```{toctree}
 :hidden:
-:maxdepth: 2
-:caption: Systems (older pages)
+:maxdepth: 1
+:caption: Background
 
-../systems/README
-../systems/intelligence/index
-../systems/coordination/index
-../systems/project-management/index
-../systems/architecture/index
-../systems/infrastructure/index
-../systems/quality/index
-```
-
-```{toctree}
-:hidden:
-:maxdepth: 2
-:caption: Concepts (older pages)
-
-../concepts/README
 ../concepts/philosophy
 ../concepts/core-values
-../concepts/contract-first-decomposition
-../roadmap/evolution
-../roadmap/public-release-roadmap
-```
-
-```{toctree}
-:hidden:
-:maxdepth: 2
-:caption: Code reference
-
 ../api/index
-../api/mcp_tools
-../api/python_api
-../api/data_models
-../api/error_handling
 ```

@@ -4,6 +4,11 @@ import os
 import sys
 from datetime import datetime, timezone
 
+from sphinx.ext.autodoc.mock import _MockObject
+
+# A mocked class cannot be used in "A | B", which stops server.py importing.
+_MockObject.__or__ = lambda self, other: self
+
 # Add project root to path for autodoc
 sys.path.insert(0, os.path.abspath("../.."))
 
@@ -16,7 +21,8 @@ release = "0.4.3"  # Update from your package version
 # -- General configuration ---------------------------------------------------
 extensions = [
     # Core Sphinx
-    "sphinx.ext.autodoc",  # Auto-generate from docstrings
+    "sphinx.ext.autodoc",
+    "sphinx.ext.apidoc",  # Writes one page per module at build time  # Auto-generate from docstrings
     "sphinx.ext.autosummary",  # Generate summary tables
     "sphinx.ext.napoleon",  # NumPy/Google docstring support
     "sphinx.ext.intersphinx",  # Link to other projects
@@ -29,6 +35,20 @@ extensions = [
     "sphinx_copybutton",  # Copy button for code blocks
     "sphinx_tabs.tabs",  # Tabbed content
     "sphinxcontrib.mermaid",  # Diagrams
+]
+
+# The code reference is generated on every build, so it cannot miss a module
+# or keep one that was deleted. The pages are not committed.
+apidoc_modules = [
+    {
+        "path": "../../src",
+        "destination": "api/auto",
+        "separate_modules": True,
+        "module_first": True,
+        "implicit_namespaces": True,
+        "max_depth": 2,
+        "automodule_options": {"members", "show-inheritance", "undoc-members"},
+    }
 ]
 
 # Autodoc settings
@@ -46,10 +66,12 @@ autodoc_class_signature = "separated"
 # This prevents import errors during doc builds
 autodoc_mock_imports = [
     "anthropic",
-    "mcp",
     "structlog",
     "psutil",
+    "mcp",
     "aiofiles",
+    "numpy",
+    "rich",
 ]
 
 # Autosummary settings
@@ -103,7 +125,8 @@ mermaid_height = "auto"
 # Templates
 templates_path = ["_templates"]
 # Running the tutorials' test leaves pytest's cache, README included, here.
-exclude_patterns = ["**/.pytest_cache"]
+# "modules" is a list apidoc writes; api/index.rst has its own.
+exclude_patterns = ["**/.pytest_cache", "api/auto/modules.rst"]
 
 # -- Options for HTML output -------------------------------------------------
 html_theme = "pydata_sphinx_theme"
