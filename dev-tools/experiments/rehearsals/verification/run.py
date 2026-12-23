@@ -1,6 +1,6 @@
 r"""The free verification rehearsal: a scripted run in which a check must fail.
 
-Issue #1151 (modularization step 34.3). The only end-to-end check of
+Issues #1151 and #969 (modularization steps 34.3 and 36). The only end-to-end check of
 verification used to be a two-hour paid run, and the one we made
 (2026-12-22) passed every check without testing anything. This runs the real
 launcher (``runners/run_experiment.py --seed``) against a real kernel with the
@@ -8,8 +8,9 @@ model off, with two sessions played by the scripted builder
 (``runners/scripted_builder.py``, harness ``scripted``) and the real verifier
 from painted-porch/marcus-software. The counter card's first attempt is
 broken on purpose (``scripted_plan.json``): its check must fail, the card
-must come back, and its second attempt must pass. It costs nothing and takes
-a few minutes.
+must come back, and its second attempt must pass. At the end every card's work
+must be on ``main``, and the broken attempt must never have been there: only
+the verifier puts work on ``main``. It costs nothing and takes a few minutes.
 
 It needs ``tmux``, a kernel interpreter with ``marcus_toolkit`` and ``yaml``
 (the rehearsal environment), an interpreter with marcus-software installed for
@@ -19,11 +20,14 @@ Usage::
 
     python dev-tools/experiments/rehearsals/verification/run.py \\
         --out <folder> --verifier-python <marcus-software python> \\
-        --check-python <python with pytest> [--checks-always-pass]
+        --check-python <python with pytest> [--checks-always-pass | --no-commands]
 
 ``--checks-always-pass`` replaces the check command with ``true``: the run
 must then FAIL its own check that the broken counter was caught, which shows
-the judge can tell a check that tests nothing.
+the judge can tell a check that tests nothing. ``--no-commands`` names no
+check command at all, as a run with no ``verification`` commands does: every
+card is then built once and all of it must still reach ``main``, the broken
+counter included, because nothing tested it.
 """
 
 from __future__ import annotations
@@ -37,14 +41,29 @@ import subprocess  # nosec B404 - the rehearsal's own git, launcher and server
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parents[3]
 RUNNERS = CHECKOUT / "dev-tools" / "experiments" / "runners"
 PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY")
 BROKEN_CARD = "counter"
-BUILT = ("parser", "counter", "app")
+#: Each seeded card, and the check the kernel writes after it.
+CHECK_AFTER = {
+    "parser": "verify",
+    "counter": "verify",
+    "app": "verify-product",
+    "readme": "verify-documentation",
+}
+#: The evidence key each check card names its card by. The handoff is
+#: cumulative, so a verify-product card carries an upstream implement_card too.
+CARD_KEY = {
+    "verify": "implement_card",
+    "verify-product": "integration_card",
+    "verify-documentation": "documentation_card",
+}
+#: What marks the counter's broken first attempt in its file.
+BROKEN_MARK = "broken on purpose"
 RUN_TIMEOUT_SECONDS = 900
 
 
@@ -54,8 +73,52 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def _file_at(repo: Path, commit: str, path: str) -> Optional[str]:
+    """Return a file's text at a commit, or None when it is not there."""
+    shown = subprocess.run(  # nosec B603 B607
+        ["git", "-C", str(repo), "show", f"{commit}:{path}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def missing_from_main(
+    plan: Mapping[str, Sequence[Mapping[str, Any]]],
+    attempts: Mapping[str, int],
+    on_main: Callable[[str], Optional[str]],
+) -> List[str]:
+    """
+    Name each planned file whose last attempt is not what ``main`` holds.
+
+    Parameters
+    ----------
+    plan : Mapping[str, Sequence[Mapping[str, Any]]]
+        The scripted plan's cards: each attempt's ``files``.
+    attempts : Mapping[str, int]
+        How often each card was built, by name.
+    on_main : Callable[[str], Optional[str]]
+        A file's text on ``main``, or None when it is not there.
+
+    Returns
+    -------
+    List[str]
+        ``"<card>: <path>"`` for each such file; empty when all landed.
+    """
+    missing: List[str] = []
+    for card, tries in plan.items():
+        last = tries[min(max(attempts.get(card, 1), 1), len(tries)) - 1]
+        missing += [
+            f"{card}: {path}"
+            for path, text in last["files"].items()
+            if on_main(path) != text
+        ]
+    return missing
+
+
 def _experiment(
-    out: Path, project: str, verifier_python: str, check_command: str
+    out: Path, project: str, verifier_python: str, check_command: Optional[str]
 ) -> Path:
     """Write the experiment folder and the project's starting repository."""
     import yaml
@@ -84,7 +147,7 @@ def _experiment(
                 "project_options": {"provider": "sqlite", "mode": "new_project"},
                 "agents": agents,
                 "verification": {
-                    "commands": [check_command],
+                    **({"commands": [check_command]} if check_command else {}),
                     "python": verifier_python,
                 },
             }
@@ -109,9 +172,17 @@ def _experiment(
 
 
 def _judge(
-    experiment: Path, data: Path, server_log: Path, seconds: float
+    experiment: Path,
+    data: Path,
+    server_log: Path,
+    seconds: float,
+    tested: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Score the run from its board, the verifier's log and the builders' counts."""
+    """Score the run from its board, the verifier's log, the counts and ``main``.
+
+    ``tested`` is False for a run with no check command, in which nothing can
+    catch the broken counter.
+    """
     checks: List[Dict[str, Any]] = []
 
     def check(name: str, got: Any, want: Any) -> None:
@@ -140,13 +211,10 @@ def _judge(
         }
         for r in rows
     }
-    # A check card names its card by its own type's key: the handoff is
-    # cumulative, so a verify-product card carries an upstream implement_card.
-    key_of = {"verify": "implement_card", "verify-product": "integration_card"}
     checks_of = {
-        c["inputs"].get(key_of[c["type"]]): cid
+        c["inputs"].get(CARD_KEY[c["type"]]): cid
         for cid, c in cards.items()
-        if c["type"] in key_of
+        if c["type"] in CARD_KEY
     }
     log = experiment / "logs" / "verifier.log"
     outcomes = [
@@ -164,19 +232,25 @@ def _judge(
     )
     check(
         "2. a check after each builder's card, of the right type",
-        {k: cards.get(checks_of.get(k, ""), {}).get("type") for k in BUILT},
-        {"parser": "verify", "counter": "verify", "app": "verify-product"},
+        {k: cards.get(checks_of.get(k, ""), {}).get("type") for k in CHECK_AFTER},
+        CHECK_AFTER,
     )
     counter_check = checks_of.get(BROKEN_CARD)
     check(
-        "3. the counter's check rejected the broken work, then passed the fixed work",
+        (
+            "3. the counter's check rejected the broken work, then passed the fixed "
+            "work"
+            if tested
+            else "3. the counter's check passed, because no command tested it"
+        ),
         [o.get("status") for o in outcomes if o.get("card") == counter_check],
-        ["rejected", "passed"],
+        ["rejected", "passed"] if tested else ["passed"],
     )
     check(
-        "4. the counter was built twice; every other card once",
-        {k: counts.get(k) for k in ("parser", "counter", "app", "readme")},
-        {"parser": 1, "counter": 2, "app": 1, "readme": 1},
+        f"4. the counter was built {'twice' if tested else 'once'}; "
+        "every other card once",
+        {k: counts.get(k) for k in CHECK_AFTER},
+        {"parser": 1, "counter": 2 if tested else 1, "app": 1, "readme": 1},
     )
     check(
         "5. every check card was closed by the verifier and no builder",
@@ -195,6 +269,26 @@ def _judge(
     )
     check(
         "8. the run finished in under 15 minutes", seconds < RUN_TIMEOUT_SECONDS, True
+    )
+    repo = experiment / "implementation"
+    plan = json.loads((experiment / "scripted_plan.json").read_text())["cards"]
+    check(
+        "9. every card's work is on main at the end",
+        missing_from_main(
+            plan,
+            {c["name"]: counts.get(cid, 0) for cid, c in cards.items()},
+            lambda path: _file_at(repo, "main", path),
+        ),
+        [],
+    )
+    history = _git(repo, "log", "--format=%H", "main").split()
+    check(
+        f"10. the broken counter was {'never' if tested else 'put'} on main",
+        any(
+            BROKEN_MARK in (_file_at(repo, commit, "counter.py") or "")
+            for commit in history
+        ),
+        not tested,
     )
     return checks
 
@@ -224,13 +318,16 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     Returns
     -------
     argparse.Namespace
-        ``out``, ``verifier_python``, ``check_python``, ``checks_always_pass``.
+        ``out``, ``verifier_python``, ``check_python``, ``checks_always_pass``,
+        ``no_commands``.
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--verifier-python", required=True)
     parser.add_argument("--check-python", required=True)
-    parser.add_argument("--checks-always-pass", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--checks-always-pass", action="store_true")
+    mode.add_argument("--no-commands", action="store_true")
     args = parser.parse_args(argv)
     args.out = Path(os.path.abspath(args.out))
     args.verifier_python = _absolute(args.verifier_python)
@@ -248,11 +345,13 @@ def main() -> int:
     # The launcher names its tmux session after the project, so two
     # rehearsals at once must not share a name.
     project = f"verification-rehearsal-{stamp}"
-    command = (
-        "true"
-        if args.checks_always_pass
-        else f"{shlex.quote(args.check_python)} -m pytest -q -p no:cacheprovider"
+    command: Optional[str] = (
+        f"{shlex.quote(args.check_python)} -m pytest -q -p no:cacheprovider"
     )
+    if args.checks_always_pass:
+        command = "true"
+    elif args.no_commands:
+        command = None
     experiment = _experiment(out, project, args.verifier_python, command)
     data = out / "data"
     config = out / "config_marcus.json"
@@ -301,7 +400,9 @@ def main() -> int:
             check=False,
         )
         server.stop()
-    checks = _judge(experiment, data, out / "server.log", seconds)
+    checks = _judge(
+        experiment, data, out / "server.log", seconds, tested=not args.no_commands
+    )
     for c in checks:
         print(
             ("PASS" if c["ok"] else "FAIL"),
@@ -317,6 +418,7 @@ def main() -> int:
         "seconds": round(seconds),
         "checks": checks,
         "checks_always_pass": args.checks_always_pass,
+        "no_commands": args.no_commands,
     }
     (out / "result.json").write_text(json.dumps(result, indent=1, default=str))
     print(

@@ -275,13 +275,11 @@ class TestExperimentConfig:
         with pytest.raises(ValueError, match="bedrock"):
             worker_host.ExperimentConfig(_write_config(tmp_path, harness="bedrock"))
 
-    def test_no_verification_block_means_verification_is_off(
-        self, tmp_path: Path
-    ) -> None:
-        """A config without the block leaves the run as it was (#967)."""
-        assert (
-            worker_host.ExperimentConfig(_write_config(tmp_path)).verification is None
-        )
+    def test_no_verification_block_means_no_check_command(self, tmp_path: Path) -> None:
+        """A run always has a verifier; without the block it runs no command (#969)."""
+        config = worker_host.ExperimentConfig(_write_config(tmp_path))
+
+        assert config.verification["commands"] == []
 
     def test_the_verification_block_is_read_at_load(self, tmp_path: Path) -> None:
         """The commands and the verifier's interpreter come from config.yaml."""
@@ -298,10 +296,10 @@ class TestExperimentConfig:
         }
 
     def test_a_malformed_verification_block_fails_at_load(self, tmp_path: Path) -> None:
-        """A block that runs nothing surfaces before tmux or git are touched."""
+        """A bad block surfaces before tmux or git are touched."""
         with pytest.raises(ValueError, match="verification"):
             worker_host.ExperimentConfig(
-                _write_config(tmp_path, verification={"commands": []})
+                _write_config(tmp_path, verification={"commands": "pytest -q"})
             )
 
     def test_spawn_loop_keys_are_gone(self, tmp_path: Path) -> None:

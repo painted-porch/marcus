@@ -43,10 +43,11 @@ STEPS FOR THIS CHORE
    high-severity blocker: create an empty file named .marcus_chore_done in
    your workspace. It tells the harness you no longer hold a task, so your
    next chore starts a new card: the harness discards anything you left
-   uncommitted, then pulls main into your branch. Your worktree and branch
-   stay the same for your whole session, so commit anything you want to
-   keep before you write that file. Commits for a task whose completion was
-   refused stay on your branch and are not merged into main.
+   uncommitted, then makes your files exactly what main holds. Your worktree
+   and branch stay the same for your whole session, and what you committed
+   stays in the branch's history, so commit anything you want to keep before
+   you write that file. Commits for a task whose completion was
+   refused stay on your branch and never reach main.
    Then print a one-line summary and EXIT. Do NOT create that file while you
    still hold the task: if Marcus asks you to fix issues, or answers
    "smoke_gate_unavailable", stay in this chore and re-report as the contract

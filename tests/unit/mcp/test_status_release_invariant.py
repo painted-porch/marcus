@@ -600,21 +600,19 @@ class TestStaleBlockedReportDoesNotClearACurrentTask:
         assert bool(state.agent_status["agent-1"].current_tasks) is True
 
 
-class TestCompletionReleasesLeaseEvenOnMergeFailure:
-    """``report_progress(status=completed)`` must release the lease even when
-    the worktree merge subsequently fails.
+class TestCompletionReleasesLease:
+    """``report_progress(status=completed)`` releases the lease and the hold.
 
     The snake_game-v1 cascade was:
-      1. Agent reports completion → board status flipped to DONE
-      2. Worktree merge hits a conflict and returns success=False
-      3. Old code: report_progress returns early before lease removal
-      4. Lease ticks down, expires 215s later, recovery reassigns the
-         already-completed task to a fresh agent
-      5. Both agents end up deadlocked, calling report_blocker as escape
+      1. Agent reports completion, and the board says DONE
+      2. The kernel's own merge failed, and the report returned early
+      3. The lease was never removed; it expired 215s later and recovery
+         reassigned the already-completed task to a fresh agent
+      4. Both agents ended up deadlocked
 
-    The decoupling fix (Simon decision 011b3fad): release coordination
-    state independently of merge correctness. Merge failure becomes
-    feedback in the response, not a coordination state pin.
+    The fix (Simon decision 011b3fad) released the hold whatever the merge
+    did. The kernel no longer merges at all (issue #969), so what is left to
+    guard is that a completion releases what it holds, once.
     """
 
     def _make_completion_state(self, task: Task) -> Any:
@@ -660,99 +658,42 @@ class TestCompletionReleasesLeaseEvenOnMergeFailure:
 
         return state
 
-    @pytest.mark.asyncio
-    async def test_lease_released_on_completion_when_merge_fails(self) -> None:
-        """A failed merge does NOT keep the lease alive."""
+    async def _complete(self, state: Any, task: Task) -> Any:
+        """Report ``task`` completed as the agent that holds it."""
         from src.marcus_mcp.tools.task import report_task_progress
 
-        task = _make_task()
-        state = self._make_completion_state(task)
-
-        # Patch _merge_agent_branch_to_main to return a merge failure
-        with patch(
-            "src.marcus_mcp.tools.task._merge_agent_branch_to_main",
-            new=AsyncMock(return_value={"success": False, "conflict": "x"}),
-        ):
-            result = await report_task_progress(
-                agent_id="agent-1",
-                task_id=task.id,
-                status="completed",
-                progress=100,
-                message="done",
-                state=state,
-            )
-
-        # Result reflects merge failure (feedback to agent)
-        assert result.get("success") is False
-        # But lease MUST be gone — coordination state is released
-        # regardless of correctness outcome
-        assert task.id not in state.lease_manager.active_leases, (
-            "Merge failure must not keep the lease ticking. The board "
-            "already says DONE and the lease will otherwise expire and "
-            "trigger spurious recovery on a completed task."
+        return await report_task_progress(
+            agent_id="agent-1",
+            task_id=task.id,
+            status="completed",
+            progress=100,
+            message="done",
+            state=state,
         )
-        # Assignment released too
-        assert "agent-1" not in state.agent_tasks
 
     @pytest.mark.asyncio
-    async def test_lease_released_on_completion_when_merge_succeeds(self) -> None:
-        """Merge success path still releases the lease (regression baseline)."""
-        from src.marcus_mcp.tools.task import report_task_progress
-
+    async def test_lease_released_on_completion(self) -> None:
+        """A completed task keeps neither a lease nor an assignment."""
         task = _make_task()
         state = self._make_completion_state(task)
 
-        with patch(
-            "src.marcus_mcp.tools.task._merge_agent_branch_to_main",
-            new=AsyncMock(return_value={"success": True}),
-        ):
-            await report_task_progress(
-                agent_id="agent-1",
-                task_id=task.id,
-                status="completed",
-                progress=100,
-                message="done",
-                state=state,
-            )
+        result = await self._complete(state, task)
 
-        assert task.id not in state.lease_manager.active_leases
-        assert "agent-1" not in state.agent_tasks
+        assert (
+            result.get("success"),
+            task.id in state.lease_manager.active_leases,
+            "agent-1" in state.agent_tasks,
+        ) == (True, False, False)
 
     @pytest.mark.asyncio
-    async def test_completed_tasks_count_incremented_after_merge_not_before(
-        self,
-    ) -> None:
-        """completed_tasks_count must be 1 after a failed merge (P2).
-
-        The count tracks agent work output, not git outcomes.  It must
-        increment exactly once regardless of whether the merge succeeded
-        or failed — and it must NOT be incremented before we know the
-        merge result (Codex review P2).
-        """
-        from src.marcus_mcp.tools.task import report_task_progress
-
+    async def test_completed_tasks_count_incremented_once(self) -> None:
+        """One completion counts as one piece of finished work."""
         task = _make_task()
         state = self._make_completion_state(task)
-        agent = state.agent_status["agent-1"]
-        assert agent.completed_tasks_count == 0  # precondition
 
-        with patch(
-            "src.marcus_mcp.tools.task._merge_agent_branch_to_main",
-            new=AsyncMock(return_value={"success": False, "conflict": "x"}),
-        ):
-            await report_task_progress(
-                agent_id="agent-1",
-                task_id=task.id,
-                status="completed",
-                progress=100,
-                message="done",
-                state=state,
-            )
+        await self._complete(state, task)
 
-        assert agent.completed_tasks_count == 1, (
-            "completed_tasks_count must be 1 after a failed merge — "
-            "the agent completed the work even though the git merge failed."
-        )
+        assert state.agent_status["agent-1"].completed_tasks_count == 1
 
 
 class TestStaleCompletedReportDoesNotClearACurrentTask:

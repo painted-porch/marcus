@@ -244,9 +244,12 @@ def _refusals_before_anything_is_written(
     # Contract 2.10.0 (#966): the decomposer's verification_cards option is
     # checked at the door too; a malformed one is refused before any project
     # exists. From 2.12.0 (#1150) it applies to a seeded board: the seeded
-    # card gets a verify card after it.
+    # card gets a verify card after it. From 2.13.0 (#969) an empty command
+    # list is accepted: the check is still written, because it is what puts
+    # the work on main.
     for fact, option in (
         ("verification_cards_seeded", {"commands": ["pytest -q"]}),
+        ("verification_cards_no_commands", {"commands": []}),
         ("verification_cards_malformed", True),
     ):
         record.facts[fact] = driver.call(

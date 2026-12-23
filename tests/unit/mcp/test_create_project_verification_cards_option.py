@@ -126,6 +126,8 @@ class TestTheDeclaration:
             "implement",
             "integration",
             "verify",
+            "verify-design",
+            "verify-documentation",
             "verify-product",
         ]
 

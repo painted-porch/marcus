@@ -132,7 +132,8 @@ The mean is unchanged, so the documented cadence still holds; the wait is never 
 
 
 The signal leans on ADR-0012 D3: a dead worker's lease is recovered within the silence timeout, so its task returns to claimable and the drain never fires over abandoned work.
-One `BLOCKED` card is treated as in flight rather than as a dead lane: a completion whose branch failed to merge into `main` is marked `BLOCKED` with a `merge_conflict` record while its own agent is told to resolve and re-report, and that card counts as in flight until the record is older than the silence timeout.
+One `BLOCKED` card is treated as in flight rather than as a dead lane: on a board written before kernel contract 2.13.0, a completion whose branch failed to merge into `main` was marked `BLOCKED` with a `merge_conflict` record while its own agent resolved it, and that card counts as in flight until the record is older than the silence timeout.
+The kernel no longer merges, so it writes no new ones (#969).
 It replaced the experiment monitor's `EXPERIMENT_COMPLETE`, which fired only when a model called `end_experiment`; the monitor, its three MCP tools (`start_experiment`, `end_experiment`, `get_experiment_status`) and that response are gone (ADR-0012 D10).
 The first drained `request_next_task` for a project also closes the project's open row in the cost store's `runs` table, the job `end_experiment` used to do.
 

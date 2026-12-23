@@ -24,7 +24,12 @@ If you plan to use **Runner mode** (one-command experiments with the `/marcus` s
 
 ```bash
 cp -r skills/marcus ~/.claude/skills/marcus
+pip install git+https://github.com/painted-porch/marcus-software
 ```
+
+The second line installs marcus-software, the extension that builds software with Marcus.
+Its verifier checks each finished task and puts the work on the project's `main` branch.
+Marcus itself coordinates the board and never merges code, so Runner mode refuses to start without it.
 
 ## Step 2 — Configure your LLM provider
 
@@ -130,6 +135,9 @@ Inside Claude Code:
 
 The `/marcus` skill registers the MCP server, injects the agent system prompt, decomposes the project, and spawns N agents in tmux panes. Walk away; come back to working software.
 
+Add `--verify "<command>"` (for example `--verify "python -m pytest -q"`) to have every finished task tested before it reaches `main`.
+Without it, work reaches `main` untested.
+
 ### Attach mode — any MCP-compatible agent
 
 Use Attach mode for Codex, Gemini CLI, Kimi, AutoGen, LangGraph, or a custom runtime. You wire the agents yourself.
@@ -192,7 +200,8 @@ Worktrees aren't a way to *add* agents — they're a way to keep agents from ste
 git worktree add ../project-agent2 -b agent2-branch
 ```
 
-Layer this on top of `/marcus`, Attach mode, or Posidonius when multiple agents will edit the same files.
+Use this in Attach mode when multiple agents will edit the same files; `/marcus` and Posidonius already give each agent its own worktree.
+In Attach mode, bringing each branch back to `main` is up to you or your agents: Marcus does not merge code.
 
 ## What you'll see
 

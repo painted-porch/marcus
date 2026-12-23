@@ -5,8 +5,8 @@
 | Field | Value |
 |-------|-------|
 | Status | Implemented |
-| Version | 1.0 |
-| Date | 2026-03-31 |
+| Version | 2.0 |
+| Date | 2026-12-22 |
 
 ## Problem
 
@@ -17,7 +17,7 @@ A naive fix would be to let agents work in isolation and merge everything at the
 The system needs a mechanism that provides:
 
 1. **Isolation** — agents never interfere with each other's in-progress work
-2. **Visibility** — when a task completes, its code becomes visible to dependent tasks immediately
+2. **Visibility** — when a task passes its check, its code becomes visible to dependent tasks immediately
 3. **Attribution** — every line of code is traceable to the agent that wrote it
 
 ## Solution
@@ -32,9 +32,13 @@ Each worker agent gets its own git worktree checked out on a dedicated branch na
 
 Each worktree has `git config user.name` set to the agent's ID. This ensures `git blame` and `git log` attribute commits to the correct agent without relying on global git configuration.
 
-### 3. Merge-on-completion
+### 3. Landing after a check
 
-When a task passes validation and is marked DONE, Marcus merges the agent's branch back to `main`. Dependent tasks then start from an updated `main` that contains all completed work. If the merge produces conflicts, Marcus aborts the merge and sends the agent back to resolve them.
+Marcus itself never merges code (issue #969).
+Every builder's card is followed by a check card, taken by the **verifier**, a separate agent from [marcus-software](https://github.com/painted-porch/marcus-software).
+The verifier runs the run's check commands at the commit the builder reported.
+When they pass, it puts that card's own changes on `main` and closes the check card, and only then can a dependent task start.
+When they fail, or when the changes conflict with `main`, nothing reaches `main` and the builder's card goes back to the board with the reason.
 
 ## Responsibility Matrix
 
@@ -42,9 +46,10 @@ When a task passes validation and is marked DONE, Marcus merges the agent's bran
 |-------|---------------|
 | `session_launcher.py` | `git init`, create `implementation/` on `main`, commit the scaffold |
 | `worker_host.py` | Creates one worktree per session via `WorkerHost.create_worktree()` at `worktrees/<agent_id>`. Git identity is set in the session script. |
-| Marcus MCP (`task.py`) | `_merge_agent_branch_to_main()` in `report_task_progress()` after validation passes. Sends agent back on conflicts. |
-| Worker agent | Works in its worktree, commits to its branch, resolves conflicts if sent back |
-| Integration agent | Works on `main` (everything already merged), verifies and fixes |
+| Marcus (the kernel) | Records the commit each claim started from, writes the check cards, and hands the builder's commit to the check. Puts nothing on `main`. |
+| Verifier (`marcus_software/verifier.py`, `landing.py`) | Checks each card at the builder's commit, then puts its changes on `main` or sends the card back |
+| Worker agent | Works in its worktree, commits to its branch, redoes a card that is sent back |
+| Integration agent | Works in its own worktree like any worker, with everything already on `main` merged in |
 | Epictetus | Uses `git blame` to attribute code per agent for contribution analysis |
 
 ## Directory Structure
@@ -73,7 +78,7 @@ experiment_dir/
 The `worktrees/` directory is outside `implementation/` to avoid nested
 tracking issues, and separate from experiment infrastructure so agents
 only see code files. Each worktree's `.git` is a symlink to the shared
-object store — merges are local operations with no network overhead.
+object store — landing is a local operation with no network overhead.
 
 **Stale .git protection:** `run_experiment.py` removes any `.git` at the
 experiment root on startup. Only `implementation/.git` should exist. A
@@ -85,7 +90,7 @@ worktrees to branch from the wrong repo.
 ```
 main ─────●──────●──────────────────●────●────●────────->
           |      |                  |    |    |
-          |  design artifacts   merge1 merge2 |
+          |  design artifacts   card1 card2  |
           |  (Marcus)                         integration
           |
           ├── marcus/agent_unicorn_1
@@ -95,7 +100,8 @@ main ─────●──────●────────────
               ●──●──●──●
 ```
 
-The `main` branch accumulates completed work. Each agent branch diverges from `main` at the point the agent started its current task and is merged back when the task passes validation.
+The `main` branch accumulates completed work. An agent keeps one branch for its whole session, and takes `main` in before each task.
+Only the changes of the card that passed its check are put on `main`, never the whole branch, which may hold other cards' work (issue #730).
 
 ## Task Lifecycle with Worktrees
 
@@ -111,18 +117,17 @@ The `main` branch accumulates completed work. Each agent branch diverges from `m
 │     └──> Validation gate runs                                   │
 │                                                                 │
 │  3. Validation fails?                                           │
-│     └──> Agent fixes, stays on branch, NO merge                 │
+│     └──> Agent fixes and reports again                          │
 │                                                                 │
 │  4. Validation passes?                                          │
-│     └──> Marcus merges branch to main                           │
+│     └──> Task DONE; its check card can be taken                 │
 │                                                                 │
-│  5. Merge conflicts?                                            │
-│     └──> Marcus aborts merge                                    │
-│     └──> Sends agent back: "git merge main, fix conflicts,      │
-│          commit, report again"                                  │
+│  5. Check fails, or the changes conflict with main?             │
+│     └──> Nothing reaches main                                   │
+│     └──> The task goes back to the board with the reason        │
 │                                                                 │
-│  6. Merge succeeds?                                             │
-│     └──> Task truly DONE, code on main                          │
+│  6. Check passes?                                               │
+│     └──> Verifier puts the changes on main, closes the check    │
 │     └──> Dependent tasks can now start                          │
 │                                                                 │
 │  7. Agent gets next task                                        │
@@ -136,7 +141,7 @@ The `main` branch accumulates completed work. Each agent branch diverges from `m
 
 Worktrees are created once at spawn time, not per-task. When an agent
 picks up a new task, it runs `git merge main --no-edit` to incorporate
-all previously merged code. This is enforced in two places:
+all work already on `main`. This is enforced in two places:
 
 1. **Shell script** (belt): before Claude starts, the worker script
    merges main into the worktree
@@ -144,8 +149,8 @@ all previously merged code. This is enforced in two places:
    "FIRST: run `git merge main --no-edit` to get latest completed work"
 
 This ensures that when Agent 2 picks up a task that depends on Agent 1's
-completed work, it sees that code — because Agent 1's branch was merged
-to main on completion, and Agent 2 merges main before starting.
+completed work, it sees that code — because Agent 1's work was put on
+main before the check closed, and Agent 2 merges main before starting.
 
 ## Interface Comparison
 
@@ -157,19 +162,19 @@ Marcus has three interfaces. Each handles worktree creation differently:
 | Posidonius | `session_launcher.py` via `run_experiment.py` (automatic) | Same code path |
 | MCP direct | User (manual `git worktree add`) | User's responsibility |
 
-For the `/marcus` skill and Posidonius interfaces, worktree creation is fully automated. When using the MCP server directly (without the experiment runner), the user is responsible for setting up git worktrees manually.
+For the `/marcus` skill and Posidonius interfaces, worktree creation is fully automated. When using the MCP server directly (without the experiment runner), the user is responsible for setting up git worktrees manually, and for bringing each branch back to `main`: without a verifier, nothing does it for them.
 
 ## What's NOT Handled (Deferred)
 
 - **Feature branches** — There is no Feature entity. Tasks branch directly from `main`. A feature branch abstraction may be added later if experiments grow to need it.
 - **Worktree cleanup** — Worktrees are not cleaned up after experiments. The entire experiment directory is disposable, so cleanup is unnecessary.
-- **Cross-agent worktree reuse** — Each task gets a new worktree from the current `main`. Worktrees are not reused across tasks.
 
 ## Implementation Files
 
 - `dev-tools/experiments/runners/worker_host.py` — `WorkerHost.create_worktree()`
 - `dev-tools/experiments/runners/session_launcher.py` — `SessionLauncher.launch_session()`
-- `src/marcus_mcp/tools/task.py` — `_merge_agent_branch_to_main()` in `report_task_progress()`
+- `src/integrations/verification_cards.py` — the check card after each builder's card
+- `marcus_software/landing.py` in marcus-software — puts one card's checked changes on `main`
 
 ## Prerequisite: Project Scaffolding
 
