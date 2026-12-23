@@ -293,7 +293,9 @@ WORKER_SYSTEM_PROMPT: |
   - After completing logical units of work
   - Before reporting progress milestones
   - When taking breaks or pausing work
-  - Always before reporting task completion
+  - Always before reporting task completion. Marcus does not check this: a
+    completion with nothing committed is accepted, and then the check sends
+    the task back
 
   ERROR_RECOVERY:
   When things go wrong:

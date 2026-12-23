@@ -110,6 +110,7 @@ python runners/run_experiment.py <experiment_dir> --seed templates/seed_tasks.ex
 It is the real launcher on a seeded board, with the real verifier and a real kernel whose model is off.
 The builder sessions are played by the `scripted` harness, which writes the files a plan gives for each card and calls no model.
 One card's first attempt is broken on purpose, so its check must reject it, send it back, and pass the second attempt.
+Another card's builder forgets to commit the first time, so its check must send it back too, and its files must be kept under `refs/marcus/leftover/`.
 At the end every card's work must be on `main`, and the broken attempt must never have been there.
 
 ```bash
@@ -119,6 +120,9 @@ python rehearsals/verification/run.py --out <folder> \
 
 Add `--checks-always-pass` to replace the check with one that cannot fail: the rehearsal must then fail, which shows it can tell a check that tests nothing.
 Add `--no-commands` instead to run with no check command at all: every card's work must still reach `main`.
+
+**Files a builder left uncommitted.** Marcus accepts a completion without looking at git; the check after the card sends it back when nothing was committed (#970).
+Before the session starts its next card, its script keeps such files as a commit: `git for-each-ref --sort=-creatordate refs/marcus/leftover` in `implementation/` lists them, and `git cherry-pick <ref>` brings one back.
 
 **marcus-software is required.** Every run starts its verifier, because it is what puts finished work on `main` (#969): `pip install git+https://github.com/painted-porch/marcus-software`, or set `verification.python` in `config.yaml` to an interpreter that has it.
 

@@ -95,14 +95,8 @@ def _make_state(board_tasks: List[Task]) -> Mock:
 
 @contextmanager
 def _gate_installed(validator: Any) -> Iterator[None]:
-    """Patch the git-shaped gates out and install ``validator`` as the gate."""
-    with (
-        patch(
-            "src.marcus_mcp.tools.task._verify_agent_has_commits",
-            return_value=None,
-        ),
-        patch("src.marcus_mcp.tools.task._validate_task_completion", validator),
-    ):
+    """Install ``validator`` as the gate."""
+    with patch("src.marcus_mcp.tools.task._validate_task_completion", validator):
         yield
 
 

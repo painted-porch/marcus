@@ -203,6 +203,19 @@ class TestPlayChore:
             in git.commands,
         ) == ([], True)
 
+    def test_an_attempt_may_leave_its_files_uncommitted(self, tmp_path: Path) -> None:
+        """A builder that forgets to commit writes its files and closes all the same."""
+        plan = {"cards": {"Docs": [{"files": {"a.md": "x"}, "commit": False}]}}
+        client, git = FakeClient(_task("Docs")), FakeGit()
+
+        play_chore(client, tmp_path, IDENTITY, "p1", plan, _counter({}), git)
+
+        assert (
+            (tmp_path / "a.md").read_text(),
+            [c for c in git.commands if c[0] in ("add", "commit")],
+            _report(client)["evidence"]["commit"],
+        ) == ("x", [], "abc123")
+
     def test_a_drained_board_sends_the_session_home(self, tmp_path: Path) -> None:
         """BOARD_DRAINED: the session marker, and nothing reported."""
         client = FakeClient({"status": "BOARD_DRAINED", "should_exit": True})

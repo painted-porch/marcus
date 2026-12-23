@@ -270,17 +270,18 @@ def build_session_script(
     path cost attribution reads. Worktree count equals session count, with
     no churn.
 
-    Before each new card the script discards anything left uncommitted and
-    makes the files exactly what ``main`` holds, so the session builds on
-    work that has passed its check and on nothing else (#969). Its own
-    earlier commits stay in the branch's history, where the recovery path
-    reads them, but not in its files: a card of its own that was rejected and
-    fixed by another session would otherwise conflict with ``main`` on every
-    later card. "A new card" means the previous chore ended holding no task (it wrote
+    Before each new card the script clears anything left uncommitted, after
+    keeping it under ``refs/marcus/leftover`` (#970), and makes the files
+    exactly what ``main`` holds, so the session builds on work that has passed
+    its check and on nothing else (#969). Its own earlier commits stay in the
+    branch's history, where the recovery path reads them, but not in its
+    files: a card of its own that was rejected and fixed by another session
+    would otherwise conflict with ``main`` on every later card. "A new card"
+    means the previous chore ended holding no task (it wrote
     ``CHORE_DONE_MARKER``), or this is the first chore. A chore that ended
-    **still holding** its task resumes on the tree as it stands, because
-    both decisions — what to keep and whether to pull — belong to the
-    agent while a card is in flight.
+    **still holding** its task resumes on the tree as it stands, because both
+    decisions — what to keep and whether to pull — belong to the agent while a
+    card is in flight.
 
     The discard matters because the workspace now outlives the chore: a
     worker that hands a task back with a blocker is not asked to commit or
@@ -437,6 +438,31 @@ reap_chore() {{
     wait "$CHORE_PID" 2>/dev/null
     CHORE_PID=""
 }}
+# Keep what is uncommitted in the workspace, edits and new files alike, as a
+# commit under refs/marcus/leftover/<session>/<chore> (#970). A close with
+# nothing committed is accepted by Marcus and rejected by its check, and by
+# then this script has cleared the files; whoever redoes the card can bring
+# them back with git cherry-pick. The workspace and its index are not touched.
+keep_leftovers() {{
+    cd "$WORKSPACE" 2>/dev/null || return 0
+    local index tree kept
+    index="$(git rev-parse --absolute-git-dir)/marcus-leftover-index" || return 0
+    rm -f "$index"
+    tree=$(export GIT_INDEX_FILE="$index"
+        git read-tree HEAD \
+            && git add -A -- . ':(exclude)project_info.json' ':(exclude).marcus_*' \
+            && git write-tree) 2>/dev/null
+    rm -f "$index"
+    if [ -z "$tree" ]; then
+        echo "[session {sid}] the uncommitted files could not be kept"
+    elif [ "$tree" != "$(git rev-parse 'HEAD^{{tree}}')" ]; then
+        kept=$(git commit-tree "$tree" -p HEAD \
+            -m "Left uncommitted by {sid} at the end of chore $1") \
+            && git update-ref "refs/marcus/leftover/{sid}/$1" "$kept" \
+            && echo "[session {sid}] uncommitted files kept at" \
+                "refs/marcus/leftover/{sid}/$1"
+    fi
+}}
 cleanup() {{
     trap - EXIT HUP TERM INT
     # Every direct child first (a pause's sleep whose pid was not yet
@@ -445,6 +471,7 @@ cleanup() {{
     pkill -TERM -P $$ >/dev/null 2>&1
     [ -n "$WAIT_PID" ] && kill "$WAIT_PID" >/dev/null 2>&1
     reap_chore
+    keep_leftovers "${{chore:-0}}"
     cd "$REPO" 2>/dev/null || exit 0
     git worktree remove --force "$WORKSPACE" >/dev/null 2>&1 || true
     git worktree prune >/dev/null 2>&1 || true
@@ -468,7 +495,7 @@ trap on_signal HUP TERM INT
 clean_tree() {{
     cd "$WORKSPACE" || exit 1
     if [ -n "$(git status --porcelain)" ]; then
-        echo "[session {sid}] discarding uncommitted leftovers before the next card"
+        keep_leftovers "$((chore - 1))"
         git reset -q --hard >/dev/null 2>&1 || true
         git clean -qfd >/dev/null 2>&1 || true
     fi

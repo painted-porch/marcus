@@ -36,7 +36,8 @@ Each worktree has `git config user.name` set to the agent's ID. This ensures `gi
 
 Marcus itself never merges code (issue #969).
 Every builder's card is followed by a check card, taken by the **verifier**, a separate agent from [marcus-software](https://github.com/painted-porch/marcus-software).
-The verifier runs the run's check commands at the commit the builder reported.
+The verifier first looks for work of the builder's own since the card was claimed, and rejects the card when there is none (issue #970): Marcus itself accepts a completion without looking at git.
+It then runs the run's check commands at the commit the builder reported.
 When they pass, it puts that card's own changes on `main` and closes the check card, and only then can a dependent task start.
 When they fail, or when the changes conflict with `main`, nothing reaches `main` and the builder's card goes back to the board with the reason.
 
@@ -44,7 +45,7 @@ When they fail, or when the changes conflict with `main`, nothing reaches `main`
 
 | Actor | Responsibility |
 |-------|---------------|
-| `session_launcher.py` | `git init`, create `implementation/` on `main`, commit the scaffold |
+| `session_launcher.py` | `git init`, create `implementation/` on `main`, commit the scaffold. Between two cards its session script keeps files left uncommitted under `refs/marcus/leftover/<agent_id>/`, and starts the next card on what `main` holds |
 | `worker_host.py` | Creates one worktree per session via `WorkerHost.create_worktree()` at `worktrees/<agent_id>`. Git identity is set in the session script. |
 | Marcus (the kernel) | Records the commit each claim started from, writes the check cards, and hands the builder's commit to the check. Puts nothing on `main`. |
 | Verifier (`marcus_software/verifier.py`, `landing.py`) | Checks each card at the builder's commit, then puts its changes on `main` or sends the card back |
@@ -122,7 +123,7 @@ Only the changes of the card that passed its check are put on `main`, never the 
 │  4. Validation passes?                                          │
 │     └──> Task DONE; its check card can be taken                 │
 │                                                                 │
-│  5. Check fails, or the changes conflict with main?             │
+│  5. Nothing committed, a check fails, or main conflicts?        │
 │     └──> Nothing reaches main                                   │
 │     └──> The task goes back to the board with the reason        │
 │                                                                 │

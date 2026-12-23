@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-It implements **kernel contract 2.13.0** (`docs/architecture/kernel-contract.md`).
+It implements **kernel contract 2.14.0** (`docs/architecture/kernel-contract.md`).
 
 ### Added
 
@@ -95,6 +95,15 @@ It implements **kernel contract 2.13.0** (`docs/architecture/kernel-contract.md`
   A session now starts each new card on exactly what `main` holds, with its earlier commits kept in its branch's history: rejected work no longer reaches `main`, so it stayed on the branch that made it, and once another session's fix landed that branch conflicted with `main` on every later card (found by the free rehearsal).
   The free verification rehearsal checks `main` itself, and `--no-commands` runs it with no check command.
   Removed with the merge: the `merge_conflict` answer to a completion, the blocked card it left, and the sweep that retried such cards when an agent asked for work.
+
+- **Marcus accepts a completion without looking at git; the check after the card rejects one with nothing committed** (#970, step 37 of the modularization program, kernel contract 2.14.0, MINOR).
+  Until now the kernel counted the commits on `marcus/<agent_id>` when a card closed and refused the completion with `status: "no_commits"` when there were none.
+  That knowledge belongs to software building, so the verifier in painted-porch/marcus-software (from its #11) now does it, and sends the card back with the reason.
+  It is as strict as the kernel was: taking in `main` is not work.
+  A builder that forgot to commit used to be told while it still had its files; now its completion is accepted, so the launcher's session script keeps what was left uncommitted, as a commit under `refs/marcus/leftover/<agent_id>/`, before it starts the next card, and the reason the card comes back names that place.
+  It also keeps them when a session is killed.
+  **If you run agents without a verifier**, nothing tells an agent that it committed nothing.
+  In the free verification rehearsal one builder now forgets to commit, and must be sent back.
 
 ### Fixed
 

@@ -560,7 +560,62 @@ fi
         assert (tmp_path / "dirty2").read_text().strip() == ""
         # The worktree still has the run's project_info.json.
         assert (tmp_path / "scaffold").read_text().strip() == "present"
-        assert "discarding uncommitted leftovers" in result.stdout
+        assert "uncommitted files kept at refs/marcus/leftover/" in result.stdout
+
+    def test_files_left_uncommitted_are_kept_before_they_are_cleared(
+        self, tmp_path: Path
+    ) -> None:
+        """A builder that forgot to commit has not lost its work (#970).
+
+        The kernel used to refuse such a close while the builder still had
+        its files. It is accepted now, so the script keeps them, edits and new
+        files alike, where whoever redoes the card can bring them back.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+if [ "$n" = "1" ]; then
+  echo edited > README.md
+  mkdir -p src && echo new > src/new.txt
+  touch .marcus_chore_done
+elif [ "$n" = "2" ]; then
+  touch .marcus_chore_done          # leaves nothing of its own
+else
+  git cherry-pick refs/marcus/leftover/agent_unicorn_1/1 > {tmp_path}/picked 2>&1
+  cat README.md src/new.txt > {tmp_path}/back
+  touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, _ = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        kept = _git(repo, "for-each-ref", "--format=%(refname)", "refs/marcus/leftover")
+        names = _git(
+            repo,
+            "show",
+            "--name-only",
+            "--format=",
+            "refs/marcus/leftover/agent_unicorn_1/1",
+        )
+        assert (
+            kept.split(),
+            sorted(names.split()),
+            (tmp_path / "back").read_text().split(),
+        ) == (
+            ["refs/marcus/leftover/agent_unicorn_1/1"],
+            ["README.md", "src/new.txt"],
+            ["edited", "new"],
+        )
 
     def test_a_killed_session_leaves_no_worktree_behind(self, tmp_path: Path) -> None:
         """Kill the session mid-chore: the trap stops the chore's whole process
