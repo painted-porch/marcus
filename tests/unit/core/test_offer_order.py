@@ -121,6 +121,19 @@ class TestInheritedPriority:
 
         assert _first(board, "medium", "low") == "medium"
 
+    def test_a_design_card_named_by_its_slug_is_lifted(self) -> None:
+        """Codex P2 on #1182: the claim gate reads such a name, so this must."""
+        design = _card("42", Priority.LOW)
+        design.name = "Design Productivity Tools"
+        design.labels = ["design", "architecture", "productivity tools"]
+        board = [
+            _card("medium"),
+            design,
+            _card("urgent", Priority.URGENT, ["design_productivity_tools"]),
+        ]
+
+        assert _first(board, "medium", "42") == "42"
+
     def test_a_circle_of_cards_does_not_hang(self) -> None:
         """Declared dependencies are input, and may be wrong."""
         board = [
@@ -196,7 +209,7 @@ def test_no_card_gives_none() -> None:
     assert first_to_offer([], [_card("a")]) is None
 
 
-def test_the_board_is_read_once_however_many_cards_can_be_offered() -> None:
+def test_the_board_is_not_read_again_for_each_card_offered() -> None:
     """The search holds a lock every agent waits for (issue #1091)."""
 
     class Counted(list):  # type: ignore[type-arg]

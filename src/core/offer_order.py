@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Sequence
 
 from src.core.models import Priority, Task, TaskStatus
+from src.core.task_claimability import build_slug_to_id, resolve_dependency_ids
 
 #: Most urgent first.
 _BY_URGENCY = (Priority.URGENT, Priority.HIGH, Priority.MEDIUM, Priority.LOW)
@@ -27,7 +28,7 @@ _RANK = {priority: rank for rank, priority in enumerate(_BY_URGENCY)}
 _FINISHED = (TaskStatus.DONE, TaskStatus.DECLINED)
 
 
-def _ranks(waiting: Sequence[Task]) -> Dict[str, int]:
+def _ranks(waiting: Sequence[Task], needs: Dict[str, List[str]]) -> Dict[str, int]:
     """
     Rank each card by its own priority or that of what waits for it.
 
@@ -35,6 +36,8 @@ def _ranks(waiting: Sequence[Task]) -> Dict[str, int]:
     ----------
     waiting : Sequence[Task]
         The board's unfinished cards.
+    needs : Dict[str, List[str]]
+        For each of them, the ids of the cards it waits for.
 
     Returns
     -------
@@ -42,7 +45,6 @@ def _ranks(waiting: Sequence[Task]) -> Dict[str, int]:
         Card id to rank, 0 for the most urgent. A card that is not
         unfinished may appear too, when an unfinished one names it.
     """
-    needs = {card.id: card.dependencies or [] for card in waiting}
     at_rank: Dict[int, List[str]] = defaultdict(list)
     for card in waiting:
         at_rank[_RANK[card.priority]].append(card.id)
@@ -75,8 +77,9 @@ def first_to_offer(offerable: Sequence[Task], board: Sequence[Task]) -> Optional
     offerable : Sequence[Task]
         The cards this agent may take now, in the order the board lists them.
     board : Sequence[Task]
-        Every card of the agent's project. Read once, whatever the number of
-        offerable cards: the search holds a lock every agent waits for.
+        Every card of the agent's project. How often it is read does not
+        depend on the number of offerable cards: the search holds a lock
+        every agent waits for.
 
     Returns
     -------
@@ -86,10 +89,14 @@ def first_to_offer(offerable: Sequence[Task], board: Sequence[Task]) -> Optional
     if not offerable:
         return None
     waiting = [card for card in board if card.status not in _FINISHED]
-    ranks = _ranks(waiting)
+    # A dependency may name a design card by its slug, resolved the way the
+    # rule for when a card is ready resolves it (Codex P2 on PR #1182).
+    slugs = build_slug_to_id(list(board))
+    needs = {card.id: resolve_dependency_ids(card, slugs) for card in waiting}
+    ranks = _ranks(waiting, needs)
     waited_for: Dict[str, int] = defaultdict(int)
     for card in waiting:
-        for needed in set(card.dependencies or []):
+        for needed in set(needs[card.id]):
             waited_for[needed] += 1
     # min() keeps the first of equals, which is the board's own order.
     return min(
