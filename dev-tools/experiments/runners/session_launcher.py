@@ -442,24 +442,49 @@ reap_chore() {{
 # commit under refs/marcus/leftover/<session>/<chore> (#970). A close with
 # nothing committed is accepted by Marcus and rejected by its check, and by
 # then this script has cleared the files; whoever redoes the card can bring
-# them back with git cherry-pick. The workspace and its index are not touched.
-# Fails when the files could not be saved; the caller must then not clear them.
+# them back with git cherry-pick. What was staged and is no longer what the
+# files hold is kept beside it, as <chore>-staged. The launcher's own files are
+# left out, and the workspace and its index are not touched.
+# Fails when anything could not be saved; the caller must then not clear it.
+save_leftover() {{
+    # $1: a tree; $2: the ref's last part. Nothing to keep when it is HEAD's.
+    [ -n "$1" ] || return 1
+    [ "$1" = "$(git rev-parse 'HEAD^{{tree}}')" ] && return 0
+    local kept
+    kept=$(git commit-tree "$1" -p HEAD \
+        -m "Left uncommitted by {sid} at the end of chore $2") \
+        && git update-ref "refs/marcus/leftover/{sid}/$2" "$kept" \
+        && echo "[session {sid}] uncommitted files kept at" \
+            "refs/marcus/leftover/{sid}/$2"
+}}
+leftover_trees() {{
+    # Prints the tree of what is staged, then of what the files hold. A merge
+    # left in conflict stages no one version, so its files stand for both.
+    export GIT_INDEX_FILE="$1"
+    local staged=""
+    # It names files in conflict on its standard output, whatever -q says.
+    git reset -q HEAD -- project_info.json ':(glob).marcus_*' >/dev/null \
+        || return 1
+    if [ -z "$(git ls-files -u)" ]; then
+        staged=$(git write-tree) || return 1
+    fi
+    git add -A -- . ':(exclude)project_info.json' ':(exclude).marcus_*' \
+        >/dev/null || return 1
+    local held
+    held=$(git write-tree) || return 1
+    echo "${{staged:-$held}} $held"
+}}
 keep_leftovers() {{
     cd "$WORKSPACE" 2>/dev/null || return 0
-    local index tree kept
-    index="$(git rev-parse --absolute-git-dir)/marcus-leftover-index" || return 1
+    local index trees staged held
+    index="$(git rev-parse --absolute-git-dir)/marcus-leftover-index" \
+        && cp "$(git rev-parse --git-path index)" "$index" \
+        && trees=$(leftover_trees "$index" 2>/dev/null)
     rm -f "$index"
-    tree=$(export GIT_INDEX_FILE="$index"
-        git read-tree HEAD \
-            && git add -A -- . ':(exclude)project_info.json' ':(exclude).marcus_*' \
-            && git write-tree) 2>/dev/null
-    rm -f "$index"
-    [ -n "$tree" ] && [ "$tree" = "$(git rev-parse 'HEAD^{{tree}}')" ] && return 0
-    if [ -n "$tree" ] \
-            && kept=$(git commit-tree "$tree" -p HEAD \
-                -m "Left uncommitted by {sid} at the end of chore $1") \
-            && git update-ref "refs/marcus/leftover/{sid}/$1" "$kept"; then
-        echo "[session {sid}] uncommitted files kept at refs/marcus/leftover/{sid}/$1"
+    read -r staged held <<< "$trees"
+    if save_leftover "$held" "$1" \
+            && {{ [ "$staged" = "$held" ] \
+                || save_leftover "$staged" "$1-staged"; }}; then
         return 0
     fi
     echo "[session {sid}] uncommitted files could not be kept;" \

@@ -30,6 +30,7 @@ Between cards the session script makes the folder's files exactly what `main` ho
 
 **Files left uncommitted are kept, not lost.**
 Before the script clears the folder, it saves them as a commit named `refs/marcus/leftover/<agent id>/<chore number>`.
+Work that was staged and is no longer what the files hold is saved beside it, with `-staged` added to the name.
 `git for-each-ref refs/marcus/leftover`, run in the project folder, lists them, and `git cherry-pick` brings one back.
 If they cannot be saved, the session stops and leaves them where they are.
 `keep_leftovers` in the script that `build_session_script` writes, in `dev-tools/experiments/runners/session_launcher.py`, does this.

@@ -617,6 +617,116 @@ fi
             ["edited", "new"],
         )
 
+    @pytest.mark.parametrize(
+        ("leaves", "expected"),
+        [
+            pytest.param(
+                "echo staged > README.md; git add README.md;"
+                " git show HEAD:README.md > README.md",
+                {"1-staged": {"README.md": "staged"}},
+                id="staged, then the file put back",
+            ),
+            pytest.param(
+                "echo staged > README.md; git add README.md; echo later > README.md",
+                {
+                    "1": {"README.md": "later"},
+                    "1-staged": {"README.md": "staged"},
+                },
+                id="staged, then changed again",
+            ),
+            pytest.param(
+                "echo '*.out' > \"$(git rev-parse --git-common-dir)/info/exclude\";"
+                " echo built > app.out; git add -f app.out",
+                {"1": {"app.out": "built"}},
+                id="an ignored file staged by force",
+            ),
+            pytest.param(
+                "git add -A; echo more > new.txt",
+                {"1": {"new.txt": "more"}},
+                id="the launcher's own files staged",
+            ),
+            pytest.param("git add -A", {}, id="only the launcher's own files staged"),
+        ],
+    )
+    def test_staged_work_is_kept_too(
+        self, tmp_path: Path, leaves: str, expected: Dict[str, Dict[str, str]]
+    ) -> None:
+        """What was staged can differ from the files on disk (Codex P2s on #1161)."""
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+if [ "$n" = "1" ]; then
+  {leaves}
+  touch .marcus_chore_done
+else
+  touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, _ = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        root = "refs/marcus/leftover/agent_unicorn_1/"
+        kept = {
+            ref[len(root) :]: {
+                name: _git(repo, "show", f"{ref}:{name}")
+                for name in _git(
+                    repo, "diff", "--name-only", f"{ref}^", ref
+                ).splitlines()
+            }
+            for ref in _git(
+                repo, "for-each-ref", "--format=%(refname)", root
+            ).splitlines()
+        }
+        assert kept == expected
+
+    def test_a_merge_left_in_conflict_is_kept_as_its_files_stand(
+        self, tmp_path: Path
+    ) -> None:
+        """A conflict stages no single version; the half-settled file is saved."""
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+if [ "$n" = "1" ]; then
+  echo mine > README.md && git commit -qam mine
+  echo theirs > {repo}/README.md && git -C {repo} commit -qam theirs
+  git merge main >/dev/null 2>&1
+  echo "half settled" >> README.md
+  touch .marcus_chore_done
+else
+  cat README.md > {tmp_path}/next
+  touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, _ = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        root = "refs/marcus/leftover/agent_unicorn_1/"
+        assert (
+            result.returncode,
+            _git(repo, "for-each-ref", "--format=%(refname)", root).split(),
+            "half settled" in _git(repo, "show", f"{root}1:README.md"),
+            (tmp_path / "next").read_text(),
+        ) == (0, [f"{root}1"], True, "theirs\n")
+
     def test_files_that_cannot_be_kept_are_not_cleared(self, tmp_path: Path) -> None:
         """The session stops with its worktree in place (Codex P2 on #1161).
 
