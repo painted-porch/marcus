@@ -201,6 +201,7 @@ def test_choosing_between_two_completions_waits_for_the_check(
     caller.call("unassign_task", {"task_id": "tc-x", "agent_id": "tc-first"})
     run.build_and_close("tc-second", run.pull("tc-second"))
     refused = run.build_and_close("tc-first", lapsed)
+    late_attempt = run.git("rev-parse", "marcus/tc-first")
 
     too_early = run.pull("tc-first")
     check = run.pull("tc-verifier")
@@ -215,6 +216,7 @@ def test_choosing_between_two_completions_waits_for_the_check(
         "the verifier's card": check["name"],
         "offered to the verifier": for_the_verifier,
         "offered after it": settle["name"],
+        "names the late attempt": late_attempt[:12] in settle["description"],
         "closed": settled["success"],
     } == {
         "the late completion": False,
@@ -222,5 +224,6 @@ def test_choosing_between_two_completions_waits_for_the_check(
         "the verifier's card": "Verify: Build it",
         "offered to the verifier": {},
         "offered after it": "Reconcile two completions of: Build it",
+        "names the late attempt": True,
         "closed": True,
     }

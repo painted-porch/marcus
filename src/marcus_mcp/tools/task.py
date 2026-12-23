@@ -6750,12 +6750,35 @@ async def _board_card(
     return card
 
 
+def _reported_commit(evidence: Any) -> Optional[str]:
+    """Return the commit a completion's evidence names, if it names one.
+
+    The value goes into commands other agents are told to run, and evidence
+    is an agent's own text, so only a commit id counts.
+
+    Parameters
+    ----------
+    evidence : Any
+        The evidence reported with a completion, or None.
+
+    Returns
+    -------
+    Optional[str]
+        The first 12 characters of the commit id, or None.
+    """
+    reported = evidence.get("commit") if isinstance(evidence, dict) else None
+    if isinstance(reported, str) and re.fullmatch(r"[0-9a-f]{7,64}", reported):
+        return reported[:12]
+    return None
+
+
 async def _record_refused_attempt(
     state: Any,
     task_id: str,
     task: Optional[Task],
     agent_id: str,
     lease_epoch: Optional[int],
+    commit: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Stamp a refused completion on the task and return every one so far.
 
@@ -6778,6 +6801,10 @@ async def _record_refused_attempt(
         The session whose completion was refused.
     lease_epoch : Optional[int]
         The epoch it reported under.
+    commit : Optional[str]
+        The commit its evidence named. The branch alone does not identify
+        the attempt for long: the session's next card starts from ``main``
+        on the same branch (#969).
 
     Returns
     -------
@@ -6789,6 +6816,7 @@ async def _record_refused_attempt(
         "branch": f"marcus/{agent_id}",
         "lease_epoch": lease_epoch,
         "refused_at": datetime.now(timezone.utc).isoformat(),
+        **({"commit": commit} if commit else {}),
     }
 
     # Marcus's own store is authoritative. Only the sqlite provider
@@ -6944,11 +6972,14 @@ async def _open_reconciliation_card(
     accepted_agent = getattr(task, "assigned_to", None) or "another session"
     marker = _RECONCILIATION_MARKER.format(task_id=task_id)
     refused_lines = "\n".join(
-        f"- `{a.get('branch')}` (agent {a.get('agent_id')}, "
+        "- "
+        + (f"`{a['commit']}` on " if a.get("commit") else "")
+        + f"`{a.get('branch')}` (agent {a.get('agent_id')}, "
         f"epoch {a.get('lease_epoch')}), refused {a.get('refused_at')}"
         for a in attempts
     )
-    first_branch = (attempts[0].get("branch") if attempts else None) or "the branch"
+    first = attempts[0] if attempts else {}
+    first_attempt = first.get("commit") or first.get("branch") or "the branch"
     checked = (
         task is not None
         and task_type_registration(
@@ -6964,7 +6995,7 @@ async def _open_reconciliation_card(
     carry_out = (
         "3. If `main` should change, do not change it yourself: send the task "
         f"back with `request_task_redo` (task id `{task_id}`), and say in the "
-        "reason which branch's work to take. The redone work is checked "
+        "reason which attempt's work to take. The redone work is checked "
         "before it reaches `main`.\n"
         if checked
         else "3. Leave `main` holding that result, with the tests passing.\n"
@@ -6984,14 +7015,15 @@ async def _open_reconciliation_card(
         f"**Refused, and NOT merged:**\n{refused_lines}\n\n"
         f"**What to do:**\n"
         f"1. Read what is on `main` for this task, then read each refused "
-        f"branch: `git log main..<branch>` and `git diff main..<branch>`.\n"
+        f"attempt by its commit, or by its branch where no commit is named: "
+        f"`git diff main...<commit>` shows what it changed.\n"
         f"2. Decide what the task should end up with: keep what is on "
         f"`main`, take a refused branch's work instead, or combine them.\n"
         f"{carry_out}"
         f"4. Call `log_decision` with what you kept, what you dropped, and "
         f"why. That record is the point of this card.{evidence}\n\n"
-        f"Nothing has been deleted. Every branch above is intact "
-        f"(start with `{first_branch}`)."
+        f"Nothing has been deleted. Every attempt above is still in the "
+        f"repository (start with `{first_attempt}`)."
     )
 
     kanban_client = getattr(state, "kanban_client", None)
@@ -7200,11 +7232,12 @@ async def _fence_stale_epoch(
     task_id: str,
     agent_id: str,
     lease_epoch: Optional[int],
+    evidence: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Refuse a completion whose claim has been superseded (ADR-0012 D11).
 
-    The fence sits where the resources are: this runs before the board's
-    DONE write and before the merge into ``main``, and it decides from the
+    The fence sits where the resource is: this runs before the board's
+    DONE write, and it decides from the
     **durable epoch high-water mark** rather than from in-memory ownership.
     Marcus's three in-memory ownership buckets have disagreed before
     (issue #485); the epoch sequence survives release and restart
@@ -7226,6 +7259,8 @@ async def _fence_stale_epoch(
     lease_epoch : Optional[int]
         The epoch that session was issued at claim. ``None`` or 0 means
         the report carried no token.
+    evidence : Optional[Dict[str, Any]]
+        What the report carried; its ``commit`` identifies the attempt.
 
     Returns
     -------
@@ -7262,7 +7297,7 @@ async def _fence_stale_epoch(
         agent_id,
     )
     attempts = await _record_refused_attempt(
-        state, task_id, task, agent_id, lease_epoch
+        state, task_id, task, agent_id, lease_epoch, _reported_commit(evidence)
     )
     # The status in hand was read before the epoch lookup was awaited, so
     # the replacement may have finished in between — and its own
@@ -7910,11 +7945,11 @@ async def _record_progress(
             #
             # Recording stays: it is how the collision rate is measured
             # rather than assumed. The fence then refuses a report whose
-            # claim is provably superseded, before either resource this
-            # function touches — the board's DONE write and the merge into
-            # main. It decides from the durable epoch high-water mark, not
-            # from in-memory ownership, because Marcus's in-memory buckets
-            # have disagreed with each other before (issue #485).
+            # claim is provably superseded, before the resource this function
+            # touches, the board's DONE write. It decides from the durable
+            # epoch high-water mark, not from in-memory ownership, because
+            # Marcus's in-memory buckets have disagreed with each other
+            # before (issue #485).
             #
             # A refused completion is preserved and reconciled on the
             # board, never discarded (D11 part 2).
@@ -7929,6 +7964,7 @@ async def _record_progress(
                 task_id,
                 agent_id,
                 lease_epoch,
+                evidence,
             )
             if _fenced is not None:
                 return _fenced
@@ -10154,12 +10190,7 @@ async def request_task_redo(
         # board: the cached card can still hold an earlier attempt's evidence
         # (Codex P2 on #1160).
         closed_with = ((current_task or task).source_context or {}).get("evidence")
-        reported = closed_with.get("commit") if isinstance(closed_with, dict) else None
-        end = (
-            reported[:12]
-            if isinstance(reported, str) and re.fullmatch(r"[0-9a-f]{7,64}", reported)
-            else previous_branch
-        )
+        end = _reported_commit(closed_with) or previous_branch
         previous_range = (
             f"{previous_baseline[:12]}..{end}" if previous_baseline else end
         )

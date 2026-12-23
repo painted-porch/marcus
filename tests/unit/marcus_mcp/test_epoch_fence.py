@@ -227,6 +227,31 @@ class TestReconciliationCard:
         assert "take a refused branch's work instead" in body
         assert "combine them" in body
 
+    @pytest.mark.asyncio
+    async def test_a_refused_attempt_is_named_by_its_commit(self) -> None:
+        """Its branch moves on to the session's next card (Codex P2 on #1160)."""
+        state = _state(highest_epoch=2)
+
+        await _fence_stale_epoch(
+            state, _task(), "contested", "session_1", 1, {"commit": "a" * 40}
+        )
+
+        body = state.created_card_data["description"]
+        assert f"`{'a' * 12}` on `marcus/session_1`" in body
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("evidence", [None, {}, {"commit": "main; rm -rf ."}])
+    async def test_a_refused_attempt_with_no_usable_commit_is_named_by_its_branch(
+        self, evidence: Any
+    ) -> None:
+        """Evidence is an agent's text: only a commit id is put in a command."""
+        state = _state(highest_epoch=2)
+
+        await _fence_stale_epoch(state, _task(), "contested", "session_1", 1, evidence)
+
+        body = state.created_card_data["description"]
+        assert ("`marcus/session_1`" in body, "rm -rf" in body) == (True, False)
+
     async def _card_on_a_checked_board(self) -> Dict[str, Any]:
         """Open the card on a board where a check puts work on main (#969)."""
         now = datetime.now(timezone.utc)
