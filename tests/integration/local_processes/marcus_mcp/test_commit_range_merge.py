@@ -43,11 +43,8 @@ import pytest
 
 from src.core.models import Priority, TaskAssignment
 from src.marcus_mcp.tools.task import (
-    _baseline_commit_for_task,
-    _capture_baseline_commit,
     _merge_agent_branch_to_main,
     _merge_card_range,
-    _worktree_path_for_branch,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.internal]
@@ -1094,56 +1091,6 @@ class TestRangeMergeFailureModes:
         assert not (session.repo / "c.txt").exists()
 
 
-class TestBaselineCapture:
-    """The baseline must come from the session worktree, not from main."""
-
-    def test_baseline_is_the_session_branch_tip(self, session: _Session) -> None:
-        """Capture reads HEAD in the worktree holding the agent's branch.
-
-        Main's HEAD moves whenever another session merges, so reading it
-        would hand the merge a baseline that is not on the agent's branch.
-        """
-        # Arrange
-        _commit(session.worktree, "earlier.txt", "x\n", "earlier card")
-        _commit(session.repo, "unrelated.txt", "y\n", "another session merged")
-        branch_tip = _git(session.worktree, "rev-parse", "HEAD")
-        assignment = _assignment("card-c", session.agent_id)
-
-        # Act
-        _capture_baseline_commit(
-            assignment, str(session.repo), agent_id=session.agent_id
-        )
-
-        # Assert
-        assert assignment.baseline_commit == branch_tip
-        assert assignment.baseline_commit != _git(session.repo, "rev-parse", "main")
-
-    def test_baseline_falls_back_to_the_repo_head(self, session: _Session) -> None:
-        """With no worktree for the agent, the repo HEAD is the baseline."""
-        # Arrange
-        assignment = _assignment("card-c", "agent_without_worktree")
-
-        # Act
-        _capture_baseline_commit(
-            assignment, str(session.repo), agent_id="agent_without_worktree"
-        )
-
-        # Assert
-        assert assignment.baseline_commit == _git(session.repo, "rev-parse", "HEAD")
-
-    def test_worktree_lookup_finds_the_branch(self, session: _Session) -> None:
-        """``_worktree_path_for_branch`` resolves a checked-out branch."""
-        found = _worktree_path_for_branch(
-            str(session.repo), f"marcus/{session.agent_id}"
-        )
-        assert found is not None
-        assert Path(found).resolve() == session.worktree.resolve()
-
-    def test_worktree_lookup_misses_unknown_branch(self, session: _Session) -> None:
-        """An unknown branch resolves to None rather than raising."""
-        assert _worktree_path_for_branch(str(session.repo), "marcus/nobody") is None
-
-
 class TestCheckpointProfile:
     """ADR-0012 D8: the checkpoint duty is measured, never gated."""
 
@@ -1202,77 +1149,3 @@ class TestCheckpointProfile:
         assert result is not None and result["success"] is True
         assert result["checkpoint_commits"] == 1
         assert result["max_checkpoint_gap_minutes"] is None
-
-
-class TestBaselineSurvivesTheAssignmentRelease:
-    """The retry after a conflict must not widen the merge (Codex P1, #790)."""
-
-    @pytest.mark.asyncio
-    async def test_conflict_retry_still_merges_only_the_card(
-        self, session: _Session, tmp_path: Path
-    ) -> None:
-        """A resolved conflict re-reported later lands the card, not the branch.
-
-        A completion releases the assignment **before** it merges, so by the
-        time the agent fixes the conflict and reports again, the in-memory
-        assignment and its persisted row are both gone. If the baseline went
-        with them, the retry would merge the whole branch and carry a
-        refused card into main — the exact defect #730 closes.
-        """
-        # Arrange — a real persistence store, and a refused card already on
-        # the session branch.
-        from src.core.assignment_persistence import AssignmentPersistence
-
-        persistence = AssignmentPersistence(storage_dir=tmp_path / "assignments")
-        _commit(session.worktree, "refused.txt", "refused\n", "card B (refused)")
-        baseline = _git(session.worktree, "rev-parse", "HEAD")
-        await persistence.save_assignment(
-            session.agent_id,
-            "card-c",
-            {"name": "card c", "baseline_commit": baseline},
-        )
-        await persistence.record_task_baseline("card-c", session.agent_id, baseline)
-
-        # The card's work, which conflicts with main.
-        _commit(session.worktree, "README.md", "session edit\n", "card C")
-        _commit(session.repo, "README.md", "main edit\n", "main moved on")
-        state = _make_state(session.repo)
-        state.agent_tasks = {}
-        state.assignment_persistence = persistence
-
-        found = await _baseline_commit_for_task(state, session.agent_id, "card-c")
-        assert found == baseline
-        first = await _merge_agent_branch_to_main(
-            session.agent_id, "card-c", state, baseline_commit=found
-        )
-        assert first is not None and first["error"] == "merge_conflict"
-
-        # The completion released the assignment before merging.
-        await persistence.remove_assignment(session.agent_id)
-
-        # The agent resolves the conflict the way the failure message says.
-        subprocess.run(
-            ["git", "merge", "main", "--no-edit"],
-            cwd=session.worktree,
-            capture_output=True,
-        )
-        (session.worktree / "README.md").write_text("resolved\n")
-        _git(session.worktree, "add", "-A")
-        _git(session.worktree, "commit", "--no-edit")
-
-        # Act — the retry, with no assignment row left anywhere.
-        assert await persistence.get_assignment(session.agent_id) is None
-        retry_baseline = await _baseline_commit_for_task(
-            state, session.agent_id, "card-c"
-        )
-        result = await _merge_agent_branch_to_main(
-            session.agent_id, "card-c", state, baseline_commit=retry_baseline
-        )
-
-        # Assert
-        assert retry_baseline == baseline, "the baseline did not survive release"
-        assert result is not None and result["success"] is True
-        assert (session.repo / "README.md").read_text() == "resolved\n"
-        assert not (
-            session.repo / "refused.txt"
-        ).exists(), "a refused card rode into main on the conflict retry"

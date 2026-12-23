@@ -562,6 +562,54 @@ fi
         assert (tmp_path / "scaffold").read_text().strip() == "present"
         assert "uncommitted files kept at refs/marcus/leftover/" in result.stdout
 
+    def test_each_card_starts_on_a_named_commit_of_its_own(
+        self, tmp_path: Path
+    ) -> None:
+        """The verifier measures a card's work from its recorded start (#971).
+
+        Chore 1 starts on main itself. Chore 2 waits for a card, so chore 3
+        looks again and is not a new start. Chore 3 closes a card with an
+        empty commit, whose files are main's: the start after it must still be
+        another commit, or the empty commit would look like no work at all.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+git rev-parse HEAD > {tmp_path}/head$n
+case $n in
+  1) echo one > one.txt; git add one.txt; git commit -q -m one
+     touch .marcus_chore_done;;
+  2) echo 1 > {RETRY_MARKER};;
+  3) git commit -q --allow-empty -m "nothing to change"
+     git rev-parse HEAD > {tmp_path}/empty; touch .marcus_chore_done;;
+  *) touch .marcus_session_done;;
+esac
+""")
+        stub.chmod(0o755)
+        script, _ = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        root = "refs/marcus/start/marcus/agent_unicorn_1/"
+        starts = dict(
+            line.split(" ")
+            for line in _git(
+                repo, "for-each-ref", "--format=%(refname) %(objectname)", root
+            ).splitlines()
+        )
+        heads = {n: (tmp_path / f"head{n}").read_text().strip() for n in (1, 2, 4)}
+        assert starts == {f"{root}{n}": sha for n, sha in heads.items()}
+        assert heads[1] == _git(repo, "rev-parse", "main")
+        assert heads[4] != (tmp_path / "empty").read_text().strip()
+
     def test_files_left_uncommitted_are_kept_before_they_are_cleared(
         self, tmp_path: Path
     ) -> None:

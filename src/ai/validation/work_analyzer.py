@@ -151,10 +151,10 @@ class WorkAnalyzer:
         project_root = self._get_project_root(task, state, agent_id=agent_id)
         logger.debug(f"Project root: {project_root}")
 
-        # 2. Scope evidence to git delta when a baseline_commit is available.
+        # 2. Scope evidence to git delta when the agent has its own branch.
         #    This prevents the token explosion caused by loading all merged-agent
         #    files when validating a single agent's work (issue #696).
-        allowed_files = self._get_git_delta_files(project_root, state, agent_id)
+        allowed_files = self._get_git_delta_files(project_root, agent_id)
 
         # 3. Discover source files — scoped to delta or full scan as fallback
         source_files = self._discover_source_files(
@@ -508,22 +508,22 @@ class WorkAnalyzer:
         )
 
     def _get_git_delta_files(
-        self, project_root: str, state: Any, agent_id: str | None
+        self, project_root: str, agent_id: str | None
     ) -> list[str] | None:
-        """Return the relative file paths changed by this agent since their baseline.
+        """Return the relative file paths this agent changed for its card.
 
-        Uses ``git diff <baseline_commit>..HEAD --name-only`` to isolate only
-        the files the agent wrote, preventing the entire merged codebase from
-        being loaded into the validation prompt (issue #696).
+        Uses ``git diff main...HEAD --name-only``, what the branch changed
+        since it last held ``main``, to isolate only the files the agent
+        wrote, preventing the entire merged codebase from being loaded into
+        the validation prompt (issue #696). A session starts each card on
+        what ``main`` holds (#969), so that is this card's work alone.
 
         Parameters
         ----------
         project_root : str
             Absolute path to the agent's worktree (or main repo as fallback)
-        state : Any
-            Marcus server state — used to look up the agent's TaskAssignment
         agent_id : str | None
-            Agent performing the task
+            Agent performing the task, for the log
 
         Returns
         -------
@@ -532,24 +532,26 @@ class WorkAnalyzer:
             succeeded but the agent changed no files — the caller must treat
             this as "no source-file evidence" (a correct completion failure),
             NOT as a reason to fall back to the full worktree scan. None is
-            returned only when the delta genuinely cannot be computed (no
-            baseline, git error), where the caller falls back to a full scan.
+            returned only when the delta genuinely cannot be computed (not a
+            repository, an agent working on ``main`` itself, a git error),
+            where the caller falls back to a full scan.
         """
-        baseline_commit: str | None = None
-        if agent_id and hasattr(state, "agent_tasks"):
-            assignment = state.agent_tasks.get(agent_id)
-            if assignment:
-                baseline_commit = getattr(assignment, "baseline_commit", None)
-
-        if not baseline_commit:
-            logger.debug(
-                f"No baseline_commit for agent {agent_id} — using full worktree scan"
-            )
+        if not (Path(project_root) / ".git").exists():
             return None
 
         try:
+            branch = subprocess.run(
+                ["git", "symbolic-ref", "--short", "-q", "HEAD"],
+                capture_output=True,
+                text=True,
+                cwd=project_root,
+                timeout=10,
+            )
+            if branch.stdout.strip() == "main":
+                logger.debug(f"Agent {agent_id} works on main itself — using full scan")
+                return None
             result = subprocess.run(
-                ["git", "diff", f"{baseline_commit}..HEAD", "--name-only"],
+                ["git", "diff", "main...HEAD", "--name-only"],
                 capture_output=True,
                 text=True,
                 cwd=project_root,
@@ -565,7 +567,7 @@ class WorkAnalyzer:
             files = [f.strip() for f in result.stdout.splitlines() if f.strip()]
             logger.info(
                 f"Git delta for agent {agent_id}: {len(files)} files changed "
-                f"since {baseline_commit[:8]}"
+                f"since the branch last held main"
             )
             # A successful-but-empty diff means the agent committed no changes.
             # Return the empty list (not None) so validation surfaces the
@@ -719,7 +721,7 @@ class WorkAnalyzer:
             )
             return source_files
 
-        # Legacy full-worktree mode (no baseline_commit available)
+        # Full-worktree mode (no delta could be computed)
         logger.debug(
             f"Full-scan mode: walking {project_root} "
             f"(excluding {self.EXCLUDE_DIRS})"

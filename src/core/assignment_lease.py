@@ -1498,60 +1498,6 @@ class AssignmentLeaseManager:
                 return task
         return None
 
-    async def _baseline_commit_for_lease(self, lease: AssignmentLease) -> Optional[str]:
-        """Read the baseline commit recorded when this card was claimed.
-
-        The baseline is the agent's branch tip at claim time. It turns
-        "the dead session's branch" into "the commits that belong to
-        this card", which is what a recovery handoff needs to hand
-        forward under ADR-0012 D1: one session branch spans many cards,
-        so merging the whole branch would pull the session's other
-        in-flight work into the new claimant's worktree (issue #730).
-
-        Parameters
-        ----------
-        lease : AssignmentLease
-            The expired lease being recovered.
-
-        Returns
-        -------
-        Optional[str]
-            Baseline commit sha, or None when it was never recorded (a
-            card claimed before issue #730, or a deployment with no
-            worktrees).
-        """
-        persistence = getattr(self, "assignment_persistence", None)
-        if persistence is None:
-            return None
-        try:
-            record = await persistence.get_assignment(lease.agent_id)
-        except Exception as exc:  # noqa: BLE001 - recovery must not fail here
-            logger.debug(
-                "Could not read assignment for %s while building the "
-                "recovery handoff: %s",
-                lease.agent_id,
-                exc,
-            )
-            record = None
-        if record and record.get("task_id") == lease.task_id:
-            baseline = (record.get("task_data") or {}).get("baseline_commit")
-            if baseline:
-                return str(baseline)
-
-        # The per-task store outlives the assignment row, which recovery
-        # itself removes.
-        get_task_baseline = getattr(persistence, "get_task_baseline", None)
-        if get_task_baseline is None:
-            return None
-        try:
-            recorded = await get_task_baseline(lease.task_id, lease.agent_id)
-        except Exception as exc:  # noqa: BLE001 - recovery must not fail here
-            logger.debug(
-                "Could not read the baseline for task %s: %s", lease.task_id, exc
-            )
-            return None
-        return str(recorded) if recorded else None
-
     async def recover_expired_lease(self, lease: AssignmentLease) -> bool:
         """
         Recover a task with an expired lease.
@@ -1636,43 +1582,29 @@ class AssignmentLeaseManager:
 
             # ADR-0012 D1 scopes a branch to the session, not the card,
             # so "merge their branch" would hand this claimant every
-            # other card that session had in flight. The baseline
-            # recorded at claim time narrows the handoff to the commits
-            # that belong to THIS card (issue #730).
-            baseline_commit = await self._baseline_commit_for_lease(lease)
-            if baseline_commit:
-                pickup_range = f"{baseline_commit[:12]}..{previous_branch}"
-                pickup_block = (
-                    f"**FIRST: Pick up this task's work from the previous "
-                    f"agent:**\n"
-                    f"```\n"
-                    f"git diff --binary {pickup_range} | git apply --3way\n"
-                    f"# resolve any conflicts, then: git add -A && git commit\n"
-                    f"```\n"
-                    f"That range is what they changed while holding THIS "
-                    f"task, including any conflict resolutions they made. "
-                    f"Their branch may also carry other tasks' work, so do "
-                    f"not merge or cherry-pick the whole branch. Applying "
-                    f"the range as a patch (rather than replaying its "
-                    f"commits) is deliberate: the range can contain merge "
-                    f"commits and states a later commit already fixed.\n\n"
-                )
-                inspect_command = f"git log {pickup_range}"
-                diff_command = f"git diff --binary {pickup_range}"
-            else:
-                pickup_block = (
-                    f"**FIRST: Pick up committed work from the previous "
-                    f"agent:**\n"
-                    f"```\n"
-                    f"git log {previous_branch}\n"
-                    f"```\n"
-                    f"Marcus has no record of where their work for this "
-                    f"task starts, so read the branch and take only the "
-                    f"commits that belong to this task. Their branch may "
-                    f"also carry other tasks' work.\n\n"
-                )
-                inspect_command = f"git log {previous_branch}"
-                diff_command = f"git diff main..{previous_branch}"
+            # other card that session had in flight. A session starts each
+            # card on exactly what main holds (#969), so what the branch
+            # changed since it last held main is THIS card's work, and git
+            # works that out itself (issue #730, #971).
+            pickup_range = f"main...{previous_branch}"
+            pickup_block = (
+                f"**FIRST: Pick up this task's work from the previous "
+                f"agent:**\n"
+                f"```\n"
+                f"git diff --binary {pickup_range} | git apply --3way\n"
+                f"# resolve any conflicts, then: git add -A && git commit\n"
+                f"```\n"
+                f"That is what they changed since their branch last held "
+                f"`main`, including any conflict resolutions they made. "
+                f"Their branch may also carry other tasks' work, so do "
+                f"not merge or cherry-pick the whole branch, and leave out "
+                f"anything here that is plainly another task's. Applying "
+                f"the changes as a patch (rather than replaying their "
+                f"commits) is deliberate: the commits can include merges "
+                f"and states a later commit already fixed.\n\n"
+            )
+            inspect_command = f"git log main..{previous_branch}"
+            diff_command = f"git diff --binary {pickup_range}"
 
             recovery_info = RecoveryInfo(
                 recovered_at=now,
@@ -1713,11 +1645,7 @@ class AssignmentLeaseManager:
                     + f"**Recovery Context:**\n"
                     f"- Previous agent: {lease.agent_id}\n"
                     f"- Previous branch: {previous_branch}\n"
-                    + (
-                        f"- This task's commits: {pickup_range}\n"
-                        if baseline_commit
-                        else ""
-                    )
+                    + f"- This task's changes: {pickup_range}\n"
                     + (
                         f"- Checkpoint duty: they were asked to commit at "
                         f"least every {self.checkpoint_cadence_minutes:.0f} "

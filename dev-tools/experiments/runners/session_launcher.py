@@ -537,19 +537,27 @@ clean_tree() {{
 # commit made here keeps those commits in the branch's history (the recovery
 # path reads them) and takes none of their files, so main never conflicts
 # with an attempt another session has since redone.
+# The commit the card starts on is then named, refs/marcus/start/<branch>/
+# <chore>, and the verifier measures the card's work from it (#971). It is
+# main's own commit or one made here, never one a card reported: otherwise a
+# card closed with an empty commit would look like one with no commit.
 start_from_main() {{
     cd "$WORKSPACE" || exit 1
-    if git merge-base --is-ancestor HEAD main; then
-        git merge -q --ff-only main >/dev/null 2>&1 || true
-    elif ! git diff --quiet HEAD main \
-            || ! git merge-base --is-ancestor main HEAD; then
-        fresh=$(git commit-tree "main^{{tree}}" -p HEAD -p main \
+    local main_at fresh
+    # Read once: main can move while this runs.
+    main_at=$(git rev-parse main)
+    if git merge-base --is-ancestor HEAD "$main_at"; then
+        git merge -q --ff-only "$main_at" >/dev/null 2>&1 || true
+    else
+        fresh=$(git commit-tree "$main_at^{{tree}}" -p HEAD -p "$main_at" \
             -m "Start the next card from main") \
             && git reset -q --hard "$fresh"
     fi
-    if ! git diff --quiet main HEAD; then
+    if ! git diff --quiet "$main_at" HEAD; then
         echo "[session {sid}] could not start from main; left for the agent"
     fi
+    git update-ref "refs/marcus/start/$BRANCH/$chore" HEAD \
+        || echo "[session {sid}] could not record where this card starts"
     cp {project_info_file} ./project_info.json
 }}
 

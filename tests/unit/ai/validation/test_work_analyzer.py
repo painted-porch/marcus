@@ -662,9 +662,9 @@ class TestNoSourceTreeRegistration:
 class TestGitDeltaEvidence:
     """Tests for git-delta-scoped evidence collection (issue #696).
 
-    Validates that when a baseline_commit is available on the agent's
-    assignment, gather_evidence uses git diff to collect only the files
-    the agent changed rather than the entire merged worktree.
+    In a git worktree on a branch of its own, gather_evidence uses git diff
+    to collect only the files the agent changed since the branch last held
+    main, rather than the entire merged worktree.
     """
 
     @pytest.fixture
@@ -686,7 +686,7 @@ class TestGitDeltaEvidence:
 
     @pytest.fixture
     def mock_state(self) -> Mock:
-        """Create mock state with agent_tasks carrying a baseline_commit."""
+        """Create mock state."""
         state = Mock()
         state.task_artifacts = {}
         state.kanban_client = Mock()
@@ -698,22 +698,21 @@ class TestGitDeltaEvidence:
         return state
 
     @pytest.fixture
-    def mock_assignment(self) -> Mock:
-        """Assignment with baseline_commit set."""
-        assignment = Mock()
-        assignment.baseline_commit = "abc1234"
-        return assignment
+    def worktree(self, tmp_path: Path) -> Path:
+        """A folder that is a git worktree, as far as can be seen without git."""
+        (tmp_path / ".git").write_text("gitdir: elsewhere\n")
+        return tmp_path
 
     @pytest.mark.asyncio
-    async def test_gather_evidence_uses_git_delta_when_baseline_commit_set(
+    async def test_gather_evidence_uses_git_delta_in_a_worktree(
         self,
         analyzer: WorkAnalyzer,
         mock_task: Mock,
         mock_state: Mock,
-        mock_assignment: Mock,
+        worktree: Path,
         tmp_path: Path,
     ) -> None:
-        """When assignment has baseline_commit, only delta files are collected.
+        """In a git worktree, only delta files are collected.
 
         Verifies that the validator does not load all 47 files from a merged
         worktree — only the 2 files the agent actually changed.
@@ -726,8 +725,6 @@ class TestGitDeltaEvidence:
         mock_state.kanban_client._load_workspace_state.return_value = {
             "project_root": str(tmp_path)
         }
-        mock_state.agent_tasks["agent-1"] = mock_assignment
-
         git_diff_output = "executor.py\ntest_executor.py\n"
 
         with patch("src.ai.validation.work_analyzer.subprocess.run") as mock_run:
@@ -751,23 +748,20 @@ class TestGitDeltaEvidence:
         assert "merged_by_other_agent.py" not in names
 
     @pytest.mark.asyncio
-    async def test_gather_evidence_falls_back_to_full_scan_when_no_baseline(
+    async def test_gather_evidence_scans_everything_outside_a_repository(
         self,
         analyzer: WorkAnalyzer,
         mock_task: Mock,
         mock_state: Mock,
         tmp_path: Path,
     ) -> None:
-        """When no baseline_commit exists, all files are collected (old behaviour)."""
+        """In a folder that is not a repository, all files are collected."""
         (tmp_path / "file_a.py").write_text("x = 1")
         (tmp_path / "file_b.py").write_text("y = 2")
 
         mock_state.kanban_client._load_workspace_state.return_value = {
             "project_root": str(tmp_path)
         }
-        # No agent_tasks entry → no baseline_commit
-        mock_state.agent_tasks = {}
-
         with patch(
             "src.ai.validation.work_analyzer.get_task_context",
             new_callable=AsyncMock,
@@ -785,7 +779,7 @@ class TestGitDeltaEvidence:
         analyzer: WorkAnalyzer,
         mock_task: Mock,
         mock_state: Mock,
-        mock_assignment: Mock,
+        worktree: Path,
         tmp_path: Path,
     ) -> None:
         """When git diff exits non-zero, fall back to scanning all files."""
@@ -795,8 +789,6 @@ class TestGitDeltaEvidence:
         mock_state.kanban_client._load_workspace_state.return_value = {
             "project_root": str(tmp_path)
         }
-        mock_state.agent_tasks["agent-1"] = mock_assignment
-
         with patch("src.ai.validation.work_analyzer.subprocess.run") as mock_run:
             mock_run.return_value = Mock(
                 returncode=128, stdout="", stderr="not a git repository"
@@ -869,7 +861,7 @@ class TestGitDeltaEvidence:
     # --- Codex P2 (PR #697): empty successful delta must NOT full-scan ---
 
     def test_get_git_delta_returns_empty_list_on_successful_empty_diff(
-        self, analyzer: WorkAnalyzer, mock_state: Mock, mock_assignment: Mock
+        self, analyzer: WorkAnalyzer, worktree: Path
     ) -> None:
         """A successful git diff with no changed files returns ``[]``, not None.
 
@@ -878,23 +870,27 @@ class TestGitDeltaEvidence:
         wrongly fall back to scanning the entire merged worktree — the exact
         #696 mis-scoping this PR removes. Regression for Codex P2 on PR #697.
         """
-        mock_state.agent_tasks["agent-1"] = mock_assignment
-
         with patch("src.ai.validation.work_analyzer.subprocess.run") as mock_run:
             mock_run.return_value = Mock(returncode=0, stdout="", stderr="")
-            result = analyzer._get_git_delta_files("/fake/root", mock_state, "agent-1")
+            result = analyzer._get_git_delta_files(str(worktree), "agent-1")
 
         assert result == []
 
-    def test_get_git_delta_returns_none_when_no_baseline(
-        self, analyzer: WorkAnalyzer, mock_state: Mock
+    def test_get_git_delta_returns_none_on_main_itself(
+        self, analyzer: WorkAnalyzer, worktree: Path
     ) -> None:
-        """No baseline_commit → None (full-scan fallback), distinct from ``[]``."""
-        mock_state.agent_tasks = {}
+        """An agent working on main has no start to measure from: full scan."""
+        with patch("src.ai.validation.work_analyzer.subprocess.run") as mock_run:
+            mock_run.return_value = Mock(returncode=0, stdout="main\n", stderr="")
+            result = analyzer._get_git_delta_files(str(worktree), "agent-1")
 
-        result = analyzer._get_git_delta_files("/fake/root", mock_state, "agent-1")
+        assert (result, mock_run.call_count) == (None, 1)
 
-        assert result is None
+    def test_get_git_delta_returns_none_outside_a_repository(
+        self, analyzer: WorkAnalyzer, tmp_path: Path
+    ) -> None:
+        """No git is started for a folder that is not a repository."""
+        assert analyzer._get_git_delta_files(str(tmp_path), "agent-1") is None
 
     @pytest.mark.asyncio
     async def test_gather_evidence_empty_delta_yields_no_source_files(
@@ -902,7 +898,7 @@ class TestGitDeltaEvidence:
         analyzer: WorkAnalyzer,
         mock_task: Mock,
         mock_state: Mock,
-        mock_assignment: Mock,
+        worktree: Path,
         tmp_path: Path,
     ) -> None:
         """An agent that committed nothing is not graded against merged neighbors.
@@ -917,8 +913,6 @@ class TestGitDeltaEvidence:
         mock_state.kanban_client._load_workspace_state.return_value = {
             "project_root": str(tmp_path)
         }
-        mock_state.agent_tasks["agent-1"] = mock_assignment
-
         with patch("src.ai.validation.work_analyzer.subprocess.run") as mock_run:
             mock_run.return_value = Mock(returncode=0, stdout="", stderr="")
             with patch(
@@ -1998,9 +1992,8 @@ class TestWorktreeResolutionOnRecovery:
     def _make_state(self, project_root: str) -> Mock:
         state = Mock()
         state.task_artifacts = {}
-        # No assignment, so no baseline commit: evidence comes from a scan
-        # of the worktree, not ``git diff`` (a Mock baseline ran real git,
-        # #1020).
+        # The folder is not a repository, so evidence comes from a scan of
+        # it, not ``git diff`` (#1020).
         state.agent_tasks = {}
         state.kanban_client = Mock()
         state.kanban_client._load_workspace_state.return_value = {

@@ -258,5 +258,5 @@ def test_a_close_with_nothing_committed_is_left_to_the_check(
     assert (
         closed["success"],
         check["inputs"]["commit"],
-        check["inputs"]["baseline_commit.nw-x"],
-    ) == (True, run.start, run.start)
+        [key for key in check["inputs"] if key.startswith("baseline_commit")],
+    ) == (True, run.start, [])

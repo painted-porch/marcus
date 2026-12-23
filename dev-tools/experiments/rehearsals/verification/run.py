@@ -1,10 +1,10 @@
 r"""The free verification rehearsal: a scripted run in which a check must fail.
 
-Issues #1151, #969 and #970 (modularization steps 34.3, 36 and 37). The only
-end-to-end check of verification used to be a two-hour paid run, and the one
-we made (2026-12-22) passed every check without testing anything. This runs
-the real launcher (``runners/run_experiment.py --seed``) against a real kernel
-with the model off, with two sessions played by the scripted builder
+Issues #1151, #969, #970 and #971 (modularization steps 34.3 and 36 to 38).
+The only end-to-end check of verification used to be a two-hour paid run, and
+the one we made (2026-12-22) passed every check without testing anything. This
+runs the real launcher (``runners/run_experiment.py --seed``) against a real
+kernel with the model off, with two sessions played by the scripted builder
 (``runners/scripted_builder.py``, harness ``scripted``) and the real verifier
 from painted-porch/marcus-software. The counter card's first attempt is broken
 on purpose (``scripted_plan.json``): its check must fail, the card must come
@@ -55,6 +55,8 @@ BROKEN_CARD = "counter"
 FORGETFUL_CARD = "readme"
 #: Where the session script keeps what a builder left uncommitted.
 LEFTOVER_REFS = "refs/marcus/leftover"
+#: Where the session script names the commit each card starts from.
+START_REFS = "refs/marcus/start"
 #: Each seeded card, and the check the kernel writes after it.
 CHECK_AFTER = {
     "parser": "verify",
@@ -314,6 +316,26 @@ def _judge(
         "12. the uncommitted README was kept",
         [{path: _file_at(repo, ref, path) for path in written} for ref in kept],
         [written],
+    )
+    starts = _git(repo, "for-each-ref", "--format=%(objectname)", START_REFS).split()
+    measured = [
+        (o.get("detail") or {}).get("baseline")
+        for o in outcomes
+        if o.get("status") in ("passed", "rejected")
+    ]
+    check(
+        "13. every check measured the work from a start the launcher recorded, and "
+        "the kernel named none",
+        (
+            bool(measured) and all(start in starts for start in measured),
+            [
+                k
+                for c in cards.values()
+                for k in c["inputs"]
+                if k.startswith("baseline_commit.")
+            ],
+        ),
+        (True, []),
     )
     return checks
 

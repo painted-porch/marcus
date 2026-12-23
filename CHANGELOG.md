@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-It implements **kernel contract 2.14.0** (`docs/architecture/kernel-contract.md`).
+It implements **kernel contract 2.15.0** (`docs/architecture/kernel-contract.md`).
 
 ### Added
 
@@ -112,6 +112,16 @@ It implements **kernel contract 2.14.0** (`docs/architecture/kernel-contract.md`
   It also keeps them when a session is killed, and never clears files it could not save.
   **If you run agents without a verifier**, nothing tells an agent that it committed nothing.
   In the free verification rehearsal one builder now forgets to commit, and must be sent back.
+
+- **Marcus no longer runs git when an agent takes a card; the verifier finds where a card's work starts** (#971, step 38 of the modularization program, kernel contract 2.15.0, MINOR).
+  Until now the kernel noted the commit an agent's branch was on when it claimed a card, and handed that commit to the card's check as `baseline_commit.<card id>`.
+  The launcher's session script now names that commit itself, `refs/marcus/start/<branch>/<chore>`, and the verifier in painted-porch/marcus-software (from its #12) reads it from git.
+  The builder is not asked, because where its work starts decides which work counts as its own.
+  An agent that takes over a card, or redoes one, is told to take what the earlier attempt changed since it last held `main` (`git diff main...<commit>`).
+  The review of a builder's code picks the files to read the same way, and no longer counts files the builder only brought in from `main`.
+  **If you run agents on `main` itself, without a branch each**, that review now reads the whole project, because nothing says where the agent's work starts.
+  Taking a card is faster by two git calls.
+  `task_baselines.json` in the data directory is no longer read or written.
 
 ### Fixed
 

@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.14.0**
+**Contract version: 2.15.0**
 
 ## What this is, briefly
 
@@ -39,6 +39,7 @@ Version 2.12.0 (issue #1150) lets that option apply to a seeded board too, where
 Version 2.12.1 (issue #1156) makes the kernel keep two rules when a card is finished as well as when it is offered: only an agent that was given a card may finish it, and nobody finishes the check of its own work (section 6).
 Version 2.13.0 (issue #969) says that the kernel puts no work on any branch: with `verification_cards` on, every card a builder works on now gets a check card, whose verifier does that, and a check with nothing to run is declared with an empty command list (sections 3 and 6).
 Version 2.14.0 (issue #970) says that a close does not look at git: whether a builder committed anything is the question of the card that checks it (section 6).
+Version 2.15.0 (issue #971) says that the kernel no longer records the commit a claim starts from, so the handoff no longer carries `baseline_commit.<card id>` (section 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -99,6 +100,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.15.0 | #971 | MINOR. The handoff (section 6) no longer writes `baseline_commit.<closing card id>`, and the kernel no longer runs git when a card is claimed. Where a card's work starts belongs to the extension whose work is commits: marcus-software's verifier finds it in git from its #12, from a name the session script gives each card's first commit. Removing something from the door is MAJOR by the table in section 1; this is numbered MINOR because the key was in no release before this version (2.8.0 added it, and v0.4.3 implements 2.6.0), so no released caller changes, and its one reader does not need it. An agent's evidence may still not write a key beginning `baseline_commit.`. |
 | 2.14.0 | #970 | MINOR. A completion is no longer refused with `status: "no_commits"` when the branch `marcus/<agent_id>` holds no commit since the card was claimed. That refusal was never part of this door. The kernel now accepts the close and hands the reported commit and the claim's baseline to the card that checks the work, as it does for any close; an extension whose work is commits must reject one that holds none there. marcus-software's verifier does from its #11. An agent working without a checker is no longer told that it forgot to commit. |
 | 2.13.0 | #969 | MINOR. The kernel no longer merges a builder's branch into `main` when its card closes; section 6 now says the kernel writes to no branch. The merge was never part of this door, and it ran before anything had checked the work. Putting checked work on `main` belongs to the verifier. So that every builder's card has one, `verification_cards` also writes a `verify-documentation` card after every `documentation` card and a `verify-design` card after every `design` card, except a design card Marcus finishes itself while creating the project; each names its card as `documentation_card` or `design_card` and carries an empty `verification_commands`. `commands` and `product_commands` may now be an empty list, which says there is nothing to run; before, it was refused. A verifier that takes the option's cards must therefore take the two new types and accept an empty list: marcus-software does from its #10. A close can no longer be answered with a merge conflict, and a card is no longer marked blocked for one. The option also declares the type `reconciliation` for the card the kernel opens when two agents finished one card, so that card waits for the accepted work's check and is never offered to the verifier. With the option off, no card and no reply field changes. |
 | 2.12.1 | #1156 | PATCH. The kernel now keeps two rules of section 6 when a card is reported complete. A completion from an agent that does not hold the card is accepted only when that agent was given the card earlier; before, any agent with no card of its own could finish any card nobody held, by its id, even before the cards it depends on were done. Such a report is refused with `status: "never_claimed"`. A card whose type verifies another type is also refused to the author of the work it checks, and to an agent of the author's vendor, with `status: "self_check_refused"`: the rule was applied only to the offer. A card finished after its claim ended now names the agent that finished it; before, it named nobody, so the kernel could not tell whose work it was and offered its author the check. An agent whose claim lapsed may still finish its card, after a kernel restart too. No tool, argument or reply field changes. |
@@ -688,9 +690,9 @@ Anything that should happen only on a passing verdict is the extension's own act
 When a card of a declared type, or an approval card, closes with evidence, its evidence and its own inputs, minus the `raw` field, are copied into the `inputs` of every card that depends on it.
 A dependent's seeded inputs are never overwritten.
 When a card is sent back and closes again, only the keys it contributed last time are replaced (ADR-0013 K7).
-When the kernel recorded a baseline commit at the closing card's claim (the commit its work started from, for a card whose project folder is a git repository), the handoff also writes it under `baseline_commit.<closing card id>` (#962).
-The key names the closing card, so a card with two upstream cards receives both, and a verifier finds the baseline of the card it checks by that card's id.
-An agent's evidence may not write any key beginning `baseline_commit.`: such fields are dropped, so an agent cannot hand on a baseline of its own choosing, for its own card or another.
+The kernel does not say where a card's work starts in git, since it does not look at git (#971); a verifier that needs to know finds out itself.
+An agent's evidence may not write any key beginning `baseline_commit.`: such fields are dropped, so an agent cannot tell a verifier where its own work, or another's, starts.
+Contracts 2.8.0 to 2.14.0 wrote that key themselves, so a board from then may still hold some.
 The handoff is the only way upstream results reach a downstream worker.
 
 **Offer-time eligibility.**
@@ -719,7 +721,7 @@ The gate reads a dependency's status, not its verdict, which is why sending work
 
 **The kernel puts no work anywhere.**
 A card's close records its evidence and hands it on; it moves no branch and changes no file of the project (#969).
-A close does not look at git either: a completion whose agent committed nothing is accepted, and rejecting it is the business of the card that checks the work, which receives the reported commit and `baseline_commit.<card id>` (#970).
+A close does not look at git either: a completion whose agent committed nothing is accepted, and rejecting it is the business of the card that checks the work, which receives the reported commit (#970).
 Where work goes once it has been checked, `main` for software, is the extension's business: the verifier's, for the cards `verification_cards` writes.
 A project with no verifier must bring its agents' branches together itself.
 

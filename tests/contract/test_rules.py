@@ -217,16 +217,19 @@ class TestRolesAndSkills:
         assert reply["success"] is False and "offered_to_roles" in json.dumps(reply)
 
 
-class TestBaselineHandoff:
-    """Section 6, 2.8.0: the handoff carries the closing card's baseline commit."""
+class TestNoBaselineHandoff:
+    """Section 6, 2.15.0: where work starts is the extension's to find (#971)."""
 
-    def test_the_checker_receives_the_build_cards_baseline(
+    def test_the_checker_receives_the_evidence_and_no_baseline(
         self, record: Record
     ) -> None:
-        """The commit the build card's claim started from, keyed by its id."""
+        """Neither one of the kernel's nor one the builder wrote for itself."""
         inputs = record.facts["baseline_checker_offer"]["task"]["inputs"]
 
-        assert inputs.get("baseline_commit.gb-build") == record.facts["baseline_head"]
+        assert (
+            inputs.get("done"),
+            [key for key in inputs if key.startswith("baseline_commit.")],
+        ) == ("built", [])
 
 
 class TestTheVerifiersView:
