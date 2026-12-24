@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-It implements **kernel contract 2.15.0** (`docs/architecture/kernel-contract.md`).
+It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`).
 
 ### Added
 
@@ -113,7 +113,7 @@ It implements **kernel contract 2.15.0** (`docs/architecture/kernel-contract.md`
   **If you run agents without a verifier**, nothing tells an agent that it committed nothing.
   In the free verification rehearsal one builder now forgets to commit, and must be sent back.
 
-- **Marcus no longer runs git when an agent takes a card; the verifier finds where a card's work starts** (#971, step 38 of the modularization program, kernel contract 2.15.0, MINOR).
+- **Marcus no longer runs git when an agent takes a card; the verifier finds where a card's work starts** (#971, step 38 of the modularization program, kernel contract 2.16.0, MINOR).
   Until now the kernel noted the commit an agent's branch was on when it claimed a card, and handed that commit to the card's check as `baseline_commit.<card id>`.
   The launcher's session script now names that commit itself, `refs/marcus/start/<branch>/<chore>`, and the verifier in painted-porch/marcus-software (from its #12) reads it from git.
   The builder is not asked, because where its work starts decides which work counts as its own.
@@ -140,6 +140,17 @@ It implements **kernel contract 2.15.0** (`docs/architecture/kernel-contract.md`
   Voids recorded by an earlier development version in `voided_claims.json` are read and kept.
   Giving a card out and finishing one each make fewer trips off the event loop than before, because each assignment file is now written in one job instead of three.
   A search of 2,791 past boards found no run in which an agent had checked its own work against the rule.
+
+- **A card's priority decides what is offered first** (#1163, kernel contract 2.15.0, MINOR).
+  Marcus added up a score in which one card waiting for another counted for more than the whole range of priority, so a low card could be offered before an urgent one.
+  Now the most urgent card goes first.
+  A card counts as being as urgent as the most urgent unfinished card that waits for it, so an urgent card is never stuck behind less urgent ones because of a low card it needs.
+  Ties go to the card more cards wait for, then to the oldest.
+  The rule is one function, `first_to_offer` in `src/core/offer_order.py`, for every board; it replaces two rankings that disagreed, the second of which took over when the first failed.
+  Only declared dependencies count: on a board that declared none, Marcus used to guess them from the cards' names.
+  Labels that match an agent's skills no longer add to the order; a card type can require skills instead (`required_skills`).
+  The decomposer's integration card is now high, not urgent, because everything waits upstream of it and would have counted as urgent too.
+  A board that mixes priorities may be worked in another order than before.
 
 ## [0.4.3] - 2026-12-20
 

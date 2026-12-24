@@ -218,7 +218,7 @@ class TestRolesAndSkills:
 
 
 class TestNoBaselineHandoff:
-    """Section 6, 2.15.0: where work starts is the extension's to find (#971)."""
+    """Section 6, 2.16.0: where work starts is the extension's to find (#971)."""
 
     def test_the_checker_receives_the_evidence_and_no_baseline(
         self, record: Record
@@ -314,6 +314,21 @@ class TestWhoMayFinish:
             "fin-find": ("done", "fin-author"),
             "fin-verify": ("done", "fin-checker"),
         }
+
+
+class TestWhichCardIsOfferedFirst:
+    """Section 6, 2.15.0: priority decides, and what waits for a card counts."""
+
+    def test_the_board_is_worked_most_urgent_first(self, record: Record) -> None:
+        """``needed`` counts as urgent, and goes first because a card waits for it."""
+        assert record.facts["offer_order"] == [
+            "needed",
+            "urgent",
+            "emergency",
+            "ordinary",
+            "routine",
+            "afterwards",
+        ]
 
 
 class TestRedoBudget:

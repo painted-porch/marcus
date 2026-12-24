@@ -217,6 +217,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _blocker(driver, roots)
     _fence(driver, roots, record)
     _who_may_finish(driver, roots, data_dir, record)
+    _offer_order(driver, roots, record)
     _undeclared(driver, roots, record)
     _redo_resets_the_check(driver, roots, data_dir, record)
     _castes(driver, roots, record)
@@ -814,6 +815,46 @@ def _who_may_finish(
     }
 
 
+def _offer_order(driver: _Driver, roots: Path, record: Record) -> None:
+    """One agent works a board of mixed priorities (2.15.0, #1163).
+
+    ``routine`` is low and has a card waiting for it, which used to put it
+    before every other card here. ``needed`` is low too, but an urgent card
+    waits for it.
+    """
+
+    def spec(name: str, priority: str, needs: Optional[str] = None) -> Dict[str, Any]:
+        card: Dict[str, Any] = {
+            "id": f"order-{name}",
+            "name": name.capitalize(),
+            "priority": priority,
+        }
+        return {**card, "depends_on": [f"order-{needs}"]} if needs else card
+
+    project = str(
+        driver.seed(
+            "order",
+            roots,
+            [
+                spec("routine", "low"),
+                spec("afterwards", "low", "routine"),
+                spec("ordinary", "medium"),
+                spec("urgent", "urgent"),
+                spec("needed", "low"),
+                spec("emergency", "urgent", "needed"),
+            ],
+            declare=False,
+        )["project_id"]
+    )
+    driver.register("order-worker", project, "")
+    offered = []
+    for _ in range(6):
+        card = str(driver.pull("order-worker")["task"]["id"])
+        offered.append(card.removeprefix("order-"))
+        driver.report("order-worker", card, "completed", evidence={"done": True})
+    record.facts["offer_order"] = offered
+
+
 def _undeclared(driver: _Driver, roots: Path, record: Record) -> None:
     """A find and a verify on a project that declares no types (#941).
 
@@ -930,7 +971,7 @@ def _castes(driver: _Driver, roots: Path, record: Record) -> None:
 
 
 def _no_baseline_handoff(driver: _Driver, roots: Path, record: Record) -> None:
-    """Contract 2.15.0 (#971): the kernel says nothing about where work starts.
+    """Contract 2.16.0 (#971): the kernel says nothing about where work starts.
 
     The project's folder is a git repository, where a kernel of contracts
     2.8.0 to 2.14.0 recorded the commit a claim started from and handed it

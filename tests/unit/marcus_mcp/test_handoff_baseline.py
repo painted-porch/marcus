@@ -75,7 +75,7 @@ async def test_evidence_may_not_name_a_cards_start(named: str) -> None:
 
 @pytest.mark.asyncio
 async def test_a_start_an_earlier_kernel_handed_on_still_travels() -> None:
-    """A board from before 2.15.0 keeps what its cards already hold."""
+    """A board from before 2.16.0 keeps what its cards already hold."""
     build = _card("build-1", inputs={"baseline_commit.design-1": SHA_DOCS})
     check = _card("check-1", ["build-1"])
     state = _state([build, check])
