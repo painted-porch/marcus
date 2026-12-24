@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.14.0**
+**Contract version: 2.15.0**
 
 ## What this is, briefly
 
@@ -39,6 +39,7 @@ Version 2.12.0 (issue #1150) lets that option apply to a seeded board too, where
 Version 2.12.1 (issue #1156) makes the kernel keep two rules when a card is finished as well as when it is offered: only an agent that was given a card may finish it, and nobody finishes the check of its own work (section 6).
 Version 2.13.0 (issue #969) says that the kernel puts no work on any branch: with `verification_cards` on, every card a builder works on now gets a check card, whose verifier does that, and a check with nothing to run is declared with an empty command list (sections 3 and 6).
 Version 2.14.0 (issue #970) says that a close does not look at git: whether a builder committed anything is the question of the card that checks it (section 6).
+Version 2.15.0 (issue #1163) says which card is offered first: the most urgent, counting the priority of what waits for it (sections 4 and 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -99,6 +100,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.15.0 | #1163 | MINOR. A new rule in section 6 says which of the cards an agent may take is offered first: the most urgent, where a card is as urgent as the most urgent unfinished card that waits for it; then the one more cards wait for; then the oldest. This document listed `priority` before and never said what it did. The kernel had let one waiting card outweigh the whole range of priority, so a low card could go before an urgent one, and it had added a little for labels matching the agent's skills, which no longer counts. No tool, argument or reply changes, and every seed that was accepted still is, but a board that mixes priorities may be worked in another order. |
 | 2.14.0 | #970 | MINOR. A completion is no longer refused with `status: "no_commits"` when the branch `marcus/<agent_id>` holds no commit since the card was claimed. That refusal was never part of this door. The kernel now accepts the close and hands the reported commit and the claim's baseline to the card that checks the work, as it does for any close; an extension whose work is commits must reject one that holds none there. marcus-software's verifier does from its #11. An agent working without a checker is no longer told that it forgot to commit. |
 | 2.13.0 | #969 | MINOR. The kernel no longer merges a builder's branch into `main` when its card closes; section 6 now says the kernel writes to no branch. The merge was never part of this door, and it ran before anything had checked the work. Putting checked work on `main` belongs to the verifier. So that every builder's card has one, `verification_cards` also writes a `verify-documentation` card after every `documentation` card and a `verify-design` card after every `design` card, except a design card Marcus finishes itself while creating the project; each names its card as `documentation_card` or `design_card` and carries an empty `verification_commands`. `commands` and `product_commands` may now be an empty list, which says there is nothing to run; before, it was refused. A verifier that takes the option's cards must therefore take the two new types and accept an empty list: marcus-software does from its #10. A close can no longer be answered with a merge conflict, and a card is no longer marked blocked for one. The option also declares the type `reconciliation` for the card the kernel opens when two agents finished one card, so that card waits for the accepted work's check and is never offered to the verifier. With the option off, no card and no reply field changes. |
 | 2.12.1 | #1156 | PATCH. The kernel now keeps two rules of section 6 when a card is reported complete. A completion from an agent that does not hold the card is accepted only when that agent was given the card earlier; before, any agent with no card of its own could finish any card nobody held, by its id, even before the cards it depends on were done. Such a report is refused with `status: "never_claimed"`. A card whose type verifies another type is also refused to the author of the work it checks, and to an agent of the author's vendor, with `status: "self_check_refused"`: the rule was applied only to the offer. A card finished after its claim ended now names the agent that finished it; before, it named nobody, so the kernel could not tell whose work it was and offered its author the check. An agent whose claim lapsed may still finish its card, after a kernel restart too. No tool, argument or reply field changes. |
@@ -631,7 +633,7 @@ The validator is `validate_seed_specs` in `src/integrations/seeded_tasks.py`.
 | `labels` | list of strings | no | free labels; `case:<id>` groups cards for `export_case` |
 | `completion_criteria` | list of strings | no | what done means, in words |
 | `estimated_hours` | positive number | no | default `1.0` |
-| `priority` | `low`, `medium`, `high` or `urgent` | no | default `medium` |
+| `priority` | `low`, `medium`, `high` or `urgent` | no | which card is offered first (section 6); default `medium` |
 
 Any other key is refused.
 A dependency is resolved against names in the same call first, then ids in the same call, then the board.
@@ -711,6 +713,13 @@ An agent that was never given the card is refused with `status: "never_claimed"`
 Sending work back voids the earlier claims on the cards that check it (section 3, `request_task_redo`).
 The self-check rule above is applied again here: the author of the work, or an agent of its vendor, is refused with `status: "self_check_refused"`, and the card stays on the board for somebody else.
 The finished card names the agent that finished it.
+
+**Which card is offered first.**
+Among the cards an agent may take, the most urgent is offered first: `urgent`, then `high`, `medium` and `low`.
+A card counts as being as urgent as the most urgent unfinished card that depends on it, directly or through others, so an urgent card is never left behind a less urgent card that something else is keeping back.
+Between equally urgent cards, the one that more unfinished cards directly depend on goes first, and then the oldest.
+Only the dependencies the cards declare count.
+Two exceptions remain, both for software building: a subtask, which only Marcus's own decomposer makes, is offered before any card, and a card whose name or label contains `deploy`, `release`, `production`, `launch` or `rollout` waits while the agent can be offered anything else.
 
 **Dependencies.**
 A card is offered only when every card it depends on is done.

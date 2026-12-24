@@ -313,6 +313,21 @@ class TestWhoMayFinish:
         }
 
 
+class TestWhichCardIsOfferedFirst:
+    """Section 6, 2.15.0: priority decides, and what waits for a card counts."""
+
+    def test_the_board_is_worked_most_urgent_first(self, record: Record) -> None:
+        """``needed`` counts as urgent, and goes first because a card waits for it."""
+        assert record.facts["offer_order"] == [
+            "needed",
+            "urgent",
+            "emergency",
+            "ordinary",
+            "routine",
+            "afterwards",
+        ]
+
+
 class TestRedoBudget:
     """Section 3: a card can be sent back at most three times."""
 
