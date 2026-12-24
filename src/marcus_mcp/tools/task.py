@@ -552,51 +552,6 @@ def _reconciliation_lock(task_id: str) -> asyncio.Lock:
         return lock
 
 
-def _worktree_path_for_branch(repo_root: str, branch: str) -> Optional[str]:
-    """Find the worktree that currently has ``branch`` checked out.
-
-    The session's worktree path is a launcher convention, so asking git
-    is more reliable than rebuilding the path. ``git worktree list
-    --porcelain`` prints one block per worktree, with a ``branch
-    refs/heads/<name>`` line for any worktree that is not detached.
-
-    Parameters
-    ----------
-    repo_root : str
-        Any directory inside the repository.
-    branch : str
-        Branch name without the ``refs/heads/`` prefix.
-
-    Returns
-    -------
-    Optional[str]
-        Filesystem path of the worktree holding ``branch``, or None when
-        no worktree has it checked out (or git is unavailable).
-    """
-    try:
-        listing = subprocess.run(
-            ["git", "worktree", "list", "--porcelain"],
-            capture_output=True,
-            text=True,
-            cwd=repo_root,
-            timeout=5,
-        )
-        if listing.returncode != 0:
-            return None
-        current: Optional[str] = None
-        for line in listing.stdout.splitlines():
-            if line.startswith("worktree "):
-                current = line[len("worktree ") :].strip()
-            elif line.startswith("branch "):
-                ref = line[len("branch ") :].strip()
-                if ref == f"refs/heads/{branch}" and current:
-                    return current
-        return None
-    except Exception as exc:  # noqa: BLE001 - never fail a claim over this
-        logger.debug(f"Could not list worktrees in {repo_root}: {exc}")
-        return None
-
-
 def _commit_exists(repo: Any, rev: str) -> bool:
     """Report whether ``rev`` resolves to a commit in ``repo``.
 
@@ -680,132 +635,6 @@ def _card_commit_range(
         return listing.stdout.split()
     except Exception:  # noqa: BLE001 - caller falls back
         return None
-
-
-def _capture_baseline_commit(
-    assignment: "TaskAssignment",
-    project_root: str,
-    agent_id: Optional[str] = None,
-) -> None:
-    """Snapshot the session's branch tip into the assignment.
-
-    The baseline marks where this card's work starts. It scopes two
-    things: the ``git diff <baseline>..HEAD`` delta ``WorkAnalyzer``
-    validates (issue #696) and, since issue #730, the commit range
-    that is this card's own work, which the verifier reads through the
-    handoff to put that work, and no other, on ``main`` (issue #969).
-
-    The snapshot is taken **in the agent's own worktree** when one
-    exists. ``main`` moves whenever another session's card merges, so a
-    baseline read from the main repo can point at a commit that is not
-    on this agent's branch at all — which would make the card's merge
-    range include other sessions' work or nothing at all.
-
-    Parameters
-    ----------
-    assignment : TaskAssignment
-        The assignment object to update in-place.
-    project_root : str
-        Any directory inside the git repo to run git commands from.
-    agent_id : Optional[str]
-        Agent claiming the task. Its branch is ``marcus/{agent_id}``;
-        when that branch is checked out in a worktree, HEAD is read
-        there instead of in ``project_root``.
-    """
-    baseline_cwd = project_root
-    if agent_id:
-        worktree = _worktree_path_for_branch(project_root, f"marcus/{agent_id}")
-        if worktree:
-            baseline_cwd = worktree
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            cwd=baseline_cwd,
-            timeout=5,
-        )
-        if result.returncode == 0:
-            assignment.baseline_commit = result.stdout.strip()
-            logger.debug(
-                f"Captured baseline commit {assignment.baseline_commit[:8]} "
-                f"for task {assignment.task_id}"
-            )
-        else:
-            logger.warning(
-                f"git rev-parse HEAD failed for task {assignment.task_id}: "
-                f"{result.stderr.strip()}"
-            )
-    except Exception as exc:
-        logger.warning(
-            f"Could not capture baseline commit for task {assignment.task_id}: {exc}"
-        )
-
-
-async def _baseline_commit_for_task(
-    state: Any,
-    agent_id: str,
-    task_id: str,
-) -> Optional[str]:
-    """Recover the baseline commit captured when this card was claimed.
-
-    Three sources, in order of authority:
-
-    1. the in-memory assignment, while it exists;
-    2. the persisted assignment row, which survives a Marcus restart;
-    3. the per-task baseline store, which survives the **assignment
-       release** a completion performs before it merges. Without this
-       third source, an agent sent back to resolve a merge conflict
-       would report again with no baseline and have its whole branch
-       merged — the very thing issue #730 closes (Codex P1 on PR #790).
-
-    A record pointing at a different task is ignored: a baseline from
-    another card would merge the wrong range.
-
-    Parameters
-    ----------
-    state : Any
-        Marcus server state.
-    agent_id : str
-        Agent reporting completion.
-    task_id : str
-        The card being completed.
-
-    Returns
-    -------
-    Optional[str]
-        The baseline commit sha, or None when it cannot be recovered —
-        in which case callers fall back to branch-level behaviour.
-    """
-    assignment = getattr(state, "agent_tasks", {}).get(agent_id)
-    if assignment is not None and getattr(assignment, "task_id", None) == task_id:
-        baseline = getattr(assignment, "baseline_commit", None)
-        if baseline:
-            return str(baseline)
-
-    persistence = getattr(state, "assignment_persistence", None)
-    if persistence is None:
-        return None
-    try:
-        record = await persistence.get_assignment(agent_id)
-    except Exception as exc:  # noqa: BLE001 - never fail a completion
-        logger.debug(f"Could not read persisted assignment for {agent_id}: {exc}")
-        record = None
-    if record and record.get("task_id") == task_id:
-        baseline = (record.get("task_data") or {}).get("baseline_commit")
-        if baseline:
-            return str(baseline)
-
-    # The per-task store, which outlives the assignment row.
-    get_task_baseline = getattr(persistence, "get_task_baseline", None)
-    if get_task_baseline is None:
-        return None
-    try:
-        recorded = await get_task_baseline(task_id, agent_id)
-    except Exception as exc:  # noqa: BLE001 - never fail a completion
-        logger.debug(f"Could not read the baseline for task {task_id}: {exc}")
-        return None
-    return str(recorded) if recorded else None
 
 
 def _record_missing_verification_attempt(task_id: str) -> int:
@@ -1352,27 +1181,10 @@ async def _apply_self_check_gate(
 BASELINE_INPUT_PREFIX = "baseline_commit."
 
 
-def baseline_input_key(task_id: str) -> str:
-    """Return the ``inputs`` key that carries a closing card's baseline commit.
-
-    Parameters
-    ----------
-    task_id : str
-        The id of the card that closed.
-
-    Returns
-    -------
-    str
-        ``baseline_commit.<task_id>``.
-    """
-    return f"{BASELINE_INPUT_PREFIX}{task_id}"
-
-
 async def _handoff_evidence_to_dependents(
     task: Task,
     evidence: Dict[str, Any],
     state: Any,
-    agent_id: Optional[str] = None,
 ) -> None:
     """Copy a closed task's evidence minus ``raw`` into dependents' inputs.
 
@@ -1397,22 +1209,16 @@ async def _handoff_evidence_to_dependents(
     state : Any
         Marcus server state with ``project_tasks`` and
         ``kanban_client``.
-    agent_id : Optional[str]
-        The agent closing the card. Issue #962: when given, the baseline
-        commit recorded when that agent claimed this card is handed on
-        under :func:`baseline_input_key`, after the evidence, so the
-        agent cannot replace it. No baseline, no key.
     """
     # Accumulative: the closing task's own inputs ride along with its
     # evidence, so case state builds down the chain (a sampled case's
     # synthesize task depends on approve, not verify, and still needs
     # the claim and the verdict). ``raw`` is stripped at every hop.
-    # Codex P2 on PR #1144: an agent's evidence may not write any key in
-    # the baseline namespace. Card A naming ``baseline_commit.B`` would
-    # otherwise reach a shared dependent first, and the handoff keeps a
-    # key another card contributed, so B's recorded baseline would lose.
-    # Baselines in the closing card's own inputs were written by the
-    # kernel's earlier handoffs and ride on.
+    # An agent's evidence may not say where a card's work starts, its own or
+    # another's (Codex P2 on PR #1144): that decides which work counts as
+    # whose. The kernel wrote these keys up to contract 2.14.0 and writes
+    # none now (#971), but a verifier may still read them. One in the closing
+    # card's own inputs came from such a kernel, and rides on.
     own_evidence = {
         k: v for k, v in evidence.items() if not k.startswith(BASELINE_INPUT_PREFIX)
     }
@@ -1421,10 +1227,6 @@ async def _handoff_evidence_to_dependents(
         for k, v in {**(task.inputs or {}), **own_evidence}.items()
         if k != RAW_EVIDENCE_FIELD
     }
-    if agent_id:
-        baseline = await _baseline_commit_for_task(state, agent_id, task.id)
-        if baseline:
-            payload[baseline_input_key(task.id)] = baseline
     persistence = getattr(state, "assignment_persistence", None)
     for dependent in getattr(state, "project_tasks", None) or []:
         if task.id not in (dependent.dependencies or []):
@@ -4587,50 +4389,10 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 # If kanban update succeeded, track assignment
                 state.agent_tasks[agent_id] = assignment
 
-                # Capture git HEAD as baseline for validation delta scoping
-                # (issue #696). Allows WorkAnalyzer to later compute
-                # git diff <baseline>..HEAD --name-only and load only the
-                # files this agent changed, not the entire merged codebase.
-                _project_root_for_baseline: Optional[str] = None
-                if hasattr(state, "kanban_client") and state.kanban_client:
-                    _ws = state.kanban_client._load_workspace_state()
-                    if _ws and "project_root" in _ws:
-                        _project_root_for_baseline = _ws["project_root"]
-                if not _project_root_for_baseline and (
-                    hasattr(state, "workspace_manager")
-                    and state.workspace_manager
-                    and hasattr(state.workspace_manager, "project_config")
-                    and state.workspace_manager.project_config
-                ):
-                    _project_root_for_baseline = (
-                        str(state.workspace_manager.project_config.main_workspace or "")
-                        or None
-                    )
-                # A card whose type declares no source tree has no commit
-                # range to scope, so no git is started for it (issue #1084).
-                # For the others git runs off the event loop: it is two
-                # programs of about 40 ms each, and run inline they stopped
-                # every other agent's call while they ran.
-                if _project_root_for_baseline and _task_needs_source_tree(
-                    optimal_task, state
-                ):
-                    await asyncio.to_thread(
-                        _capture_baseline_commit,
-                        assignment,
-                        _project_root_for_baseline,
-                        agent_id=agent_id,
-                    )
-
                 agent = state.agent_status[agent_id]
                 agent.current_tasks = [optimal_task]
 
-                # Persist assignment. ``baseline_commit`` rides along
-                # (issue #730) because the completion path merges only
-                # ``baseline..HEAD`` for this card. A Marcus restart
-                # mid-card clears ``state.agent_tasks``, and without the
-                # persisted copy the merge would silently widen back to
-                # the whole session branch — carrying any card this
-                # session had refused into ``main``.
+                # Persist the assignment, so it survives a Marcus restart.
                 await state.assignment_persistence.save_assignment(
                     agent_id,
                     optimal_task.id,
@@ -4638,7 +4400,6 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                         "name": optimal_task.name,
                         "priority": optimal_task.priority.value,
                         "estimated_hours": optimal_task.estimated_hours,
-                        "baseline_commit": assignment.baseline_commit,
                         # Issue #856 round 4: without this, the assignment
                         # monitor's reversion check can't tell "this task
                         # isn't on the CURRENTLY bound board" from "this
@@ -4647,15 +4408,6 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                         "project_id": getattr(optimal_task, "project_id", None),
                     },
                 )
-                # And again keyed by TASK, in a store the completion does
-                # not delete. A completion releases the assignment before
-                # it merges, so an agent sent back to resolve a merge
-                # conflict would otherwise report again with no baseline
-                # and have its whole branch merged (Codex P1 on PR #790).
-                if assignment.baseline_commit:
-                    await state.assignment_persistence.record_task_baseline(
-                        optimal_task.id, agent_id, assignment.baseline_commit
-                    )
                 # ADR-0012 D11 fencing token. 0 means "no epoch" and never
                 # compares equal to a real claim, so a deployment without a
                 # lease manager simply never fences.
@@ -8519,9 +8271,7 @@ async def _record_progress(
             ):
                 update_data["source_context"] = {"evidence": evidence}
                 _clear_smoke_attempts(task_id)
-                await _handoff_evidence_to_dependents(
-                    task, evidence, state, agent_id=agent_id
-                )
+                await _handoff_evidence_to_dependents(task, evidence, state)
 
             # Handle subtask completion
             if hasattr(state, "subtask_manager") and state.subtask_manager:
@@ -10012,24 +9762,17 @@ async def request_task_redo(
     )
     previous_branch = f"marcus/{previous_agent}" if previous_agent else None
 
-    # Issue #730: the previous attempt's commits are a range on that
-    # branch, not the whole branch. The baseline recorded at claim time
-    # is usually gone by now (completion removes the assignment row), in
-    # which case the branch alone is the best reference available.
-    previous_range: Optional[str] = None
-    if previous_agent and previous_branch:
-        previous_baseline = await _baseline_commit_for_task(
-            state, previous_agent, task_id
-        )
-        # The commit the close reported ends the range at this card's work;
+    # Issue #730: the previous attempt is not the whole branch. A session
+    # starts each card on what main holds (#969), so the attempt is what its
+    # commit changed since it last held main, which git works out itself.
+    attempt_end: Optional[str] = None
+    if previous_branch:
+        # The commit the close reported ends the attempt at this card's work;
         # the branch's tip has moved on if the builder has. Read from the
         # board: the cached card can still hold an earlier attempt's evidence
         # (Codex P2 on #1160).
         closed_with = ((current_task or task).source_context or {}).get("evidence")
-        end = _reported_commit(closed_with) or previous_branch
-        previous_range = (
-            f"{previous_baseline[:12]}..{end}" if previous_baseline else end
-        )
+        attempt_end = _reported_commit(closed_with) or previous_branch
 
     # Best-effort worktree resolution via the session launcher's convention
     # ``<project_root>/../worktrees/<agent_id>``. The worktree may already
@@ -10079,12 +9822,13 @@ async def request_task_redo(
             # session's other cards (#730).
             + "- The previous attempt may not be on main: work that fails "
             "its check is not put there. Read it before changing it, and if "
-            "your files do not have its changes, bring its commits in first "
-            "(`git cherry-pick` them; do not merge the whole branch, which "
-            "holds other tasks' work).\n"
+            "your files do not have its changes, bring them in first. Do not "
+            "merge the whole branch, which holds other tasks' work.\n"
             + (
-                f"- Previous attempt's commits: `git log {previous_range}`\n"
-                if previous_range
+                f"- Previous attempt's changes: `git diff main...{attempt_end}`. "
+                f"To bring them in: `git diff --binary main...{attempt_end} | "
+                f"git apply --3way`\n"
+                if attempt_end
                 else ""
             )
             + (
@@ -11043,38 +10787,6 @@ async def _report_blocker_body(
 
 
 # Helper functions for task assignment
-
-
-def _task_needs_source_tree(task: Any, state: Any) -> bool:
-    """Report whether a card's declared type has source code behind it.
-
-    A project declares its card types when it is created, and a type may say
-    ``requires_source_tree: false`` (ADR-0013 K3): its cards are closed with
-    evidence, not with commits. For such a card the pull records no baseline
-    commit and the close neither looks for commits nor merges a branch, so no
-    ``git`` program is started for it (issue #1084).
-
-    Parameters
-    ----------
-    task : Any
-        The card.
-    state : Any
-        Marcus server state, read for the project registry.
-
-    Returns
-    -------
-    bool
-        False only when the card's type is declared with
-        ``requires_source_tree: false``. A type that does not say, a type the
-        project never declared and a server with no registry all return
-        True, which keeps the behaviour they had.
-    """
-    registration = task_type_registration(
-        getattr(task, "task_type", None) or "",
-        state,
-        getattr(task, "project_id", None),
-    )
-    return not (registration and registration.get("requires_source_tree") is False)
 
 
 def _tasks_for_dependency_analysis(state: Any, agent_id: str) -> List[Task]:

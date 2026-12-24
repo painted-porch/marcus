@@ -1303,7 +1303,7 @@ class TestRecoveryHandoffDualWrite:
 
         instructions = mock_task.recovery_info.instructions
         assert "no progress notes" in instructions
-        assert "git diff main" in instructions
+        assert "git diff --binary main...marcus/agent-001" in instructions
         assert "Do NOT re-implement" in instructions
 
     @pytest.mark.asyncio
@@ -1422,33 +1422,23 @@ class TestRecoveryHandoffDualWrite:
             # Should include key guidance for worktree recovery
             assert "agent-001" in instructions
             assert "marcus/agent-001" in instructions  # Branch name
-            assert "git log marcus/agent-001" in instructions
+            assert "git log main..marcus/agent-001" in instructions
             assert "30%" in instructions
-            # Issue #730: with no recorded baseline Marcus cannot say
-            # which commits belong to this card, so it must not tell the
-            # claimant to swallow the whole branch — under ADR-0012 D1
-            # that branch carries the session's other cards.
+            # Issue #730: under ADR-0012 D1 the branch also carries the
+            # session's other cards, so the claimant must not swallow it.
             assert "git merge marcus/agent-001" not in instructions
 
     @pytest.mark.asyncio
-    async def test_recovery_handoff_scopes_pickup_to_this_cards_range(
-        self, lease_manager, mock_persistence, mock_task
+    async def test_recovery_handoff_scopes_pickup_to_what_is_not_on_main(
+        self, lease_manager, mock_task
     ):
-        """Test that a recorded baseline narrows the handoff to one card.
+        """The handoff takes the branch's changes since it last held main.
 
-        ADR-0012 D1 gives a session one branch for many cards, so the
-        handoff has to name the commit range this card produced rather
-        than the branch (issue #730). The baseline recorded at claim
-        time is what makes that range expressible.
+        ADR-0012 D1 gives a session one branch for many cards, and each card
+        starts on exactly what main holds (#969), so that is this card's work
+        alone. Marcus keeps no record of where the card started (#971).
         """
         # Arrange
-        baseline = "a" * 40
-        mock_persistence.get_assignment = AsyncMock(
-            return_value={
-                "task_id": "task-123",
-                "task_data": {"baseline_commit": baseline},
-            }
-        )
         expired_lease = AssignmentLease(
             task_id="task-123",
             agent_id="agent-001",
@@ -1464,7 +1454,7 @@ class TestRecoveryHandoffDualWrite:
 
         # Assert
         instructions = mock_task.recovery_info.instructions
-        expected_range = f"{baseline[:12]}..marcus/agent-001"
+        expected_range = "main...marcus/agent-001"
         # Applied as a patch, not replayed: the range can hold merge
         # commits (the dead agent merging main in) and intermediate states
         # a later commit already fixed, so a cherry-pick of it stops half

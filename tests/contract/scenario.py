@@ -221,7 +221,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _undeclared(driver, roots, record)
     _redo_resets_the_check(driver, roots, data_dir, record)
     _castes(driver, roots, record)
-    _baseline_handoff(driver, roots, record)
+    _no_baseline_handoff(driver, roots, record)
     _generated_ids(driver, roots, data_dir, record)
     _around_the_board(driver, data_dir)
     return record
@@ -970,13 +970,12 @@ def _castes(driver: _Driver, roots: Path, record: Record) -> None:
     )
 
 
-def _baseline_handoff(driver: _Driver, roots: Path, record: Record) -> None:
-    """Contract 2.8.0 (#962): the handoff carries the closing card's baseline.
+def _no_baseline_handoff(driver: _Driver, roots: Path, record: Record) -> None:
+    """Contract 2.16.0 (#971): the kernel says nothing about where work starts.
 
-    The project's folder is a git repository with one commit, so the claim
-    records that commit as the build card's baseline. The build card closes
-    with evidence; the check card that depends on it must receive the
-    commit under ``baseline_commit.<build card id>``.
+    The project's folder is a git repository, where a kernel of contracts
+    2.8.0 to 2.14.0 recorded the commit a claim started from and handed it
+    on. The builder also tries to write that key itself.
     """
     root = roots / "baseline-chain"
     root.mkdir(parents=True, exist_ok=True)
@@ -985,9 +984,6 @@ def _baseline_handoff(driver: _Driver, roots: Path, record: Record) -> None:
     (root / "README.md").write_text("baseline\n")
     subprocess.run([*git, "add", "README.md"], check=True)
     subprocess.run([*git, "commit", "-q", "-m", "baseline"], check=True)
-    record.facts["baseline_head"] = subprocess.run(
-        [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
-    ).stdout.strip()
     created = driver.call(
         "create_project",
         {
@@ -1023,7 +1019,7 @@ def _baseline_handoff(driver: _Driver, roots: Path, record: Record) -> None:
         "git-builder",
         "gb-build",
         "completed",
-        evidence={"done": "built"},
+        evidence={"done": "built", "baseline_commit.gb-build": "a" * 40},
         lease_epoch=offer.get("lease_epoch"),
     )
     record.facts["baseline_checker_offer"] = driver.pull("git-checker")

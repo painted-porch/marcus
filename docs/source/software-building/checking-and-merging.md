@@ -36,15 +36,18 @@ If they cannot be saved, the session stops and leaves them where they are.
 `keep_leftovers` in the script that `build_session_script` writes, in `dev-tools/experiments/runners/session_launcher.py`, does this.
 
 The kernel relies on those exact names.
-If the branch does not exist, the kernel assumes the agent works directly in the project folder, and records its starting point there.
+If the branch does not exist, the agent works directly in the project folder, and nothing records where a card's work starts.
 The name `main` is fixed in the code too, so the repository must use it.
 The starting files are described in [from a description to cards](from-description-to-cards.md).
 The launcher waits for them before it makes the worktrees, so every agent starts with them.
 
 ## When a card is taken
 
-`_capture_baseline_commit` in `src/marcus_mcp/tools/task.py` records where the agent's branch stands.
-That commit is the **baseline**: everything after it belongs to this card.
+The kernel starts no git and keeps no record of where a card's work starts.
+The session script does: before each new card it names the commit the branch is on, `refs/marcus/start/<branch>/<chore number>`.
+Everything after that commit belongs to the card, and the verifier measures the work from it.
+A commit is made for the purpose, so it is never one that another card reported; only a branch with nothing of its own starts on `main`'s own commit.
+`start_from_main`, in the script that `build_session_script` writes in `dev-tools/experiments/runners/session_launcher.py`, does this.
 
 Marcus also holds back a card when another agent's card has declared the same file.
 `FileLockRegistry` in `src/core/file_lock_registry.py` keeps the list, which comes from the card's `declared_files`.
@@ -130,11 +133,12 @@ The verifier then only confirms that the builder committed something, and the la
 ### What the verifier does
 
 1. The builder closes its card with evidence that names its branch and commit.
-2. The verifier takes the check card and looks for work of the builder's own since the card was claimed. Taking in `main` does not count. It then runs the commands at that commit, in a working folder of its own.
+2. The verifier takes the check card, finds the card's recorded start in git, and looks for work of the builder's own since then. Taking in `main` does not count. It then runs the commands at that commit, in a working folder of its own.
 3. If they pass, it puts that card's changes on `main` and closes the check. Cards waiting on the check can now start.
 4. If nothing was committed, a command fails, or the changes conflict with `main`, nothing reaches `main`. The verifier sends the builder's card back with `request_task_redo` in `src/marcus_mcp/tools/task.py`, which also resets the check.
 
-Only the files changed since the card was claimed are put on `main`.
+Only the files changed since the card's start are put on `main`.
+Where there is no recorded start, the verifier measures from the last commit the work shares with `main`.
 An agent's branch may also hold work that was refused, and that stays behind.
 The code is `marcus_software/verifier.py` and `marcus_software/landing.py` in the marcus-software repository.
 

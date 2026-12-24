@@ -1,11 +1,9 @@
 """
-Unit tests for skipping git on cards that need no source tree (issue #1084).
+Unit tests: closing a card starts no git (issues #1084, #970).
 
-Every pull and every close started two ``git`` programs, about 42 ms each,
-even for a card whose declared type says it has no source code. A project
-declares its card types when it is created, and a type may say
-``requires_source_tree: false`` (ADR-0013 K3). The pull asks that declaration
-before it touches a source tree; the close touches none at all (issue #970).
+Every pull and every close started two ``git`` programs, about 42 ms each.
+#1084 spared the cards whose type declares ``requires_source_tree: false``;
+the close stopped for every card with #970, and the pull with #971.
 """
 
 from datetime import datetime, timezone
@@ -17,7 +15,7 @@ import pytest
 from src.core.models import Priority, Task, TaskAssignment, TaskStatus
 from src.core.persistence import MemoryPersistence, Persistence
 from src.core.project_registry import ProjectConfig, ProjectRegistry
-from src.marcus_mcp.tools.task import _task_needs_source_tree, report_task_progress
+from src.marcus_mcp.tools.task import report_task_progress
 from tests.utils.board_mocks import cards_by_id
 
 pytestmark = pytest.mark.unit
@@ -62,50 +60,6 @@ async def _registry(registrations: Dict[str, Dict[str, Any]]) -> ProjectRegistry
         )
     )
     return registry
-
-
-class TestTaskNeedsSourceTree:
-    """Asking a card's declared type whether it has source code."""
-
-    @pytest.mark.asyncio
-    async def test_type_declared_without_a_source_tree_does_not_need_one(self) -> None:
-        """``requires_source_tree: false`` is the one way to say so."""
-        state = Mock()
-        state.project_registry = await _registry(
-            {"load": {"requires_source_tree": False}}
-        )
-
-        assert _task_needs_source_tree(_card("load"), state) is False
-
-    @pytest.mark.asyncio
-    async def test_type_declared_with_a_source_tree_needs_one(self) -> None:
-        """An explicit true is honoured."""
-        state = Mock()
-        state.project_registry = await _registry(
-            {"build": {"requires_source_tree": True}}
-        )
-
-        assert _task_needs_source_tree(_card("build"), state) is True
-
-    @pytest.mark.asyncio
-    async def test_type_that_does_not_say_needs_one(self) -> None:
-        """Silence keeps today's behaviour: the git plumbing runs."""
-        state = Mock()
-        state.project_registry = await _registry({"find": {"evidence_schema": {}}})
-
-        assert _task_needs_source_tree(_card("find"), state) is True
-
-    @pytest.mark.asyncio
-    async def test_card_of_an_undeclared_type_needs_one(self) -> None:
-        """A type the project never declared is not assumed to be code-free."""
-        state = Mock()
-        state.project_registry = await _registry({})
-
-        assert _task_needs_source_tree(_card("mystery"), state) is True
-
-    def test_card_on_a_server_with_no_registry_needs_one(self) -> None:
-        """No declaration to ask means no exemption."""
-        assert _task_needs_source_tree(_card("load"), Mock()) is True
 
 
 NO_TREE = {

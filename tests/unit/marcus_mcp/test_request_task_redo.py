@@ -189,7 +189,10 @@ class TestRequestTaskRedoHappyPath:
 
         assert task.recovery_info is not None
         instructions = task.recovery_info.instructions
-        assert ("2" * 12 in instructions, "1" * 12 in instructions) == (True, False)
+        assert (
+            f"git diff --binary main...{'2' * 12} | git apply --3way" in instructions,
+            "1" * 12 in instructions,
+        ) == (True, False)
 
     @pytest.mark.asyncio
     async def test_redo_emits_task_redo_requested_event(self) -> None:
