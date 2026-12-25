@@ -1117,17 +1117,22 @@ class SessionLauncher:
     def check_the_checks(self) -> bool:
         """Run the check commands once on ``main`` before any builder starts (#1149).
 
-        A command that fails on the starting project (not installed, no
-        tests found, the wrong language) would decide every check for the
-        wrong reason, so the run stops here, before a session or the
+        A command that fails on the starting project (not installed, the
+        wrong language) would decide every check for the wrong reason, so
+        the run stops here, before a session or the
         verifier is started and before builders spend anything. The project
         and its board are left as they are. What no command tests is said
         first, so a run that checks nothing never looks like one that does.
 
+        A new app has no tests yet, so a test command that finds none is
+        accepted here, and only here: the verifier sends back a finished
+        card on which it finds none (#1168).
+
         Returns
         -------
         bool
-            True when every command exits 0, or there is none.
+            True when every command exits 0 or finds no tests in a new
+            project, or there is no command.
         """
         for gap in untested_work(self.verification):
             self.say(f"[Verification] {gap}")
@@ -1139,7 +1144,17 @@ class SessionLauncher:
         if not failures:
             self.say("[Verification] every check command passed on main")
             return True
+        broken = [f for f in failures if not f.get("no_tests_yet")]
         for failure in failures:
+            if failure.get("no_tests_yet"):
+                self.say(
+                    f"[Verification] {failure['command']!r} found no tests on main. "
+                    "The project is new, so the run goes on; from now on, a "
+                    "finished card on which it finds no tests is sent back"
+                )
+        if not broken:
+            return True
+        for failure in broken:
             code = failure["exit_code"]
             self.say(
                 f"[Verification] {failure['command']!r} "
@@ -1151,8 +1166,8 @@ class SessionLauncher:
         self.say(
             "[Verification] stopping before any builder starts: a check command "
             "must pass on the starting project, or every check would be decided "
-            "for the wrong reason. Fix the commands in config.yaml (a command "
-            "that finds no tests must fail, not pass) and start a new run."
+            "for the wrong reason. Fix the commands in config.yaml and start a "
+            "new run. Never make a command pass when it finds no tests."
         )
         return False
 

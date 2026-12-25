@@ -1394,6 +1394,43 @@ class TestTheChecksAreCheckedFirst:
             "pytest -q" in log and "exit 5" in log and "no tests ran" in log,
         ) == (False, 0, 0, True)
 
+    def test_a_new_project_without_tests_starts_and_the_run_says_so(
+        self, tmp_path: Path
+    ) -> None:
+        """Only now is it accepted; the operator is told what happens later (#1168)."""
+        new = {
+            "command": "pytest -q",
+            "exit_code": 5,
+            "output_tail": "no tests ran",
+            "no_tests_yet": True,
+        }
+        launcher, host, _, ok = self._run(tmp_path, [new])
+
+        log = launcher.runner_log.read_text()
+        assert (
+            ok,
+            host.start_window.call_count,
+            "'pytest -q' found no tests" in log and "is sent back" in log,
+            "every check command passed" in log,
+        ) == (True, 3, True, False)
+
+    def test_a_broken_command_stops_a_new_project_too(self, tmp_path: Path) -> None:
+        """One command with no tests yet does not excuse another that fails."""
+        new = {
+            "command": "pytest -q",
+            "exit_code": 5,
+            "output_tail": "no tests ran",
+            "no_tests_yet": True,
+        }
+        broken = {"command": "make smoke", "exit_code": 2, "output_tail": "no rule"}
+        launcher, host, _, ok = self._run(tmp_path, [new, broken])
+
+        assert (
+            ok,
+            host.start_window.call_count,
+            "'make smoke' failed with exit 2" in launcher.runner_log.read_text(),
+        ) == (False, 0, True)
+
     def test_passing_check_commands_let_the_run_go_on(self, tmp_path: Path) -> None:
         """The verifier and both sessions start."""
         _, host, _, ok = self._run(tmp_path, [])

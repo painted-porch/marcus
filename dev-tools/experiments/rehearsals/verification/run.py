@@ -165,17 +165,15 @@ def _experiment(
     (experiment / "scripted_plan.json").write_text(
         (HERE / "scripted_plan.json").read_text()
     )
-    # The project starts with one passing test, so the launcher's check of
-    # the check commands on main (#1149) passes before any builder starts.
+    # The project starts as a new app does, with a placeholder and no test:
+    # the launcher must accept that once (#1168) and test every card after.
     repo = experiment / "implementation"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.name", "rehearsal")
     _git(repo, "config", "user.email", "rehearsal@example.invalid")
-    (repo / "test_starts.py").write_text(
-        "def test_the_project_starts():\n    assert True\n"
-    )
-    _git(repo, "add", "test_starts.py")
+    (repo / "app.py").write_text("# placeholder: the command line\n")
+    _git(repo, "add", "app.py")
     _git(repo, "commit", "-q", "-m", "start")
     return experiment
 
@@ -336,6 +334,13 @@ def _judge(
             ],
         ),
         (True, []),
+    )
+    said = experiment / "logs" / "runner.log"
+    check(
+        "14. the launcher said the new project has no tests"
+        + ("" if tested else ", or had no command to try"),
+        "found no tests on main" in (said.read_text() if said.exists() else ""),
+        tested,
     )
     return checks
 

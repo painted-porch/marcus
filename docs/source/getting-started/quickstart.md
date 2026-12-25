@@ -55,12 +55,13 @@ The board is a file, `data/kanban.db`, so there is nothing else to install.
 
 ### With Claude Code: one command
 
-Install the skill and marcus-software once, from the `marcus` folder:
+Install the skill, marcus-software and the test runner used below once, from the `marcus` folder:
 
 ```bash
 mkdir -p ~/.claude/skills
 cp -r skills/marcus ~/.claude/skills/marcus
 pip install git+https://github.com/painted-porch/marcus-software
+pip install pytest
 claude mcp add --scope user --transport http marcus http://localhost:4298/mcp
 ```
 
@@ -76,13 +77,16 @@ claude
 ```
 
 ```text
-/marcus Build a to-do list web page with 2 agents
+/marcus Build a to-do list for the command line in Python, with 2 agents --verify "python -m pytest -q"
 ```
 
-**With this command, work reaches `main` without being tested.**
-The verifier only confirms that each agent committed something.
-`--verify "<command>"` makes it run a command on every finished card first, but the same command must already pass before any agent starts.
-A test runner that finds no tests counts as a failure, so on a brand new app `--verify "python -m pytest -q"` stops the run.
+`--verify` names a command that must pass on every finished card before its work reaches `main`.
+A card with no tests is sent back too.
+**Leave it out and work reaches `main` without being tested.**
+
+Choose a command that fits the app's language.
+It is also run once before any agent starts, and the run stops if it fails, for example because it is not installed.
+A new app has no tests yet, and that is accepted.
 
 The skill writes the settings for the run and starts each agent in its own `tmux` window.
 **The agents run without asking for permission,** so use a folder and a machine where that is acceptable.

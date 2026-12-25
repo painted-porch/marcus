@@ -23,6 +23,7 @@ from runners.verification import (
     builder_roles,
     check_commands,
     commands_to_check,
+    no_tests_yet,
     parse_verification,
     verification_cards_option,
     verifier_agent_id,
@@ -233,7 +234,7 @@ class TestCheckCommands:
     def test_a_failing_command_is_named_with_its_exit_and_output(
         self, tmp_path: Path
     ) -> None:
-        """pytest's "no tests ran" (exit 5) fails: a check that finds no tests proves nothing."""
+        """pytest's "no tests ran" (exit 5) is reported, never dropped."""
         run = FakeRun({"pytest -q": (5, "no tests ran in 0.12s\n")})
 
         assert check_commands(
@@ -243,8 +244,32 @@ class TestCheckCommands:
                 "command": "pytest -q",
                 "exit_code": 5,
                 "output_tail": "no tests ran in 0.12s",
+                "no_tests_yet": False,
             }
         ]
+
+    @pytest.mark.parametrize(
+        "code, output, files, expected",
+        [
+            (5, "no tests ran in 0.1s", ["src/store.py"], True),
+            (5, "Ran 0 tests in 0.0s\n\nNO TESTS RAN", ["store.py"], True),
+            (1, "No tests found, exiting with code 1", ["src/a.ts"], True),
+            (1, "No test files found, exiting with code 1", ["a.js"], True),
+            # The step 34 run: Python's pytest on a JavaScript project (#1149).
+            (5, "no tests ran in 0.1s", ["package.json", "src/main.js"], False),
+            (1, "No tests found, exiting with code 1", ["store.py"], False),
+            (5, "no tests ran in 0.1s", [], False),
+            # A failure that only mentions the words.
+            (1, "1 failed: assert 'no tests ran' in log", ["store.py"], False),
+            (127, "pytest: command not found", ["store.py"], False),
+            (None, "no tests ran\ntimed out after 1 s", ["store.py"], False),
+        ],
+    )
+    def test_only_a_new_project_in_the_runners_language_has_no_tests_yet(
+        self, code: Any, output: str, files: List[str], expected: bool
+    ) -> None:
+        """No tests in a project of another language is a wrong command (#1168)."""
+        assert no_tests_yet(code, output, [Path(name) for name in files]) is expected
 
     def test_a_command_that_hangs_fails_with_the_time_it_was_given(
         self, tmp_path: Path
