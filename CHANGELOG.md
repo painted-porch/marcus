@@ -167,6 +167,12 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   A test command for another language still stops the run (#1149).
   The free verification rehearsal now starts from a new app with no test.
 
+- **An agent that checks a card is no longer shown the reasoning of the agent that did it** (#1162, kernel contract 2.18.0, MINOR).
+  Marcus promises that a checker sees the work and not the explanation, so that it judges for itself.
+  `get_task_context` kept that promise, and the reply that hands the card out did not: it carried the author's decisions and the names of its documents.
+  Both now ask the same function, `is_verify_card` in `src/marcus_mcp/tools/context.py`.
+  Ordinary cards still get all of it.
+
 ## [0.4.3] - 2026-12-20
 
 Agents' reasons reach the board, and what a run spends can be trusted.

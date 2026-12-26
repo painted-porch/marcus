@@ -247,6 +247,19 @@ class TestTheVerifiersView:
             "inputs": record.facts["checker_offer"]["task"]["inputs"],
         }
 
+    def test_the_offer_shows_nothing_the_checked_agent_said(
+        self, record: Record
+    ) -> None:
+        """2.18.0 (#1162): the reply that hands out the card keeps the rule too.
+
+        The finder logged three decisions, an opinion and ``notes.md`` on the
+        card this verify card checks.
+        """
+        offer = json.dumps(record.facts["checker_offer"])
+        said = ("page 12", "second edition", "archive copy", "primary source")
+
+        assert [text for text in (*said, "notes.md") if text in offer] == []
+
     def test_the_case_answer_is_the_answer_a_card_reported(
         self, record: Record
     ) -> None:

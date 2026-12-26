@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.17.0**
+**Contract version: 2.18.0**
 
 ## What this is, briefly
 
@@ -42,6 +42,7 @@ Version 2.14.0 (issue #970) says that a close does not look at git: whether a bu
 Version 2.15.0 (issue #1163) says which card is offered first: the most urgent, counting the priority of what waits for it (sections 4 and 6).
 Version 2.16.0 (issue #971) says that the kernel no longer records the commit a claim starts from, so the handoff no longer carries `baseline_commit.<card id>` (section 6).
 Version 2.17.0 (issue #972) makes the notes about another agent's work quote what that agent reported, instead of naming a git branch and git commands (sections 3 and 6).
+Version 2.18.0 (issue #1162) makes the reply that hands out a check follow the rule `get_task_context` already followed: a checker gets the card's `inputs` and nothing its author said (sections 3 and 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -102,6 +103,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.18.0 | #1162 | MINOR. `request_next_task` no longer sends a card whose type verifies another the decisions, artifacts and implementations of the cards before it. Section 3 promised that the checked work reaches a verifier "only through what the handoff wrote", and `get_task_context` kept to it, but the reply that hands out the card did not. The fields that carried them were never in this document; `dependency_artifacts`, `transitive_context` and `project_contract` stay in the reply, empty, and `full_context` is left out. Ordinary cards are unchanged. |
 | 2.17.0 | #972 | MINOR. Marcus no longer names the branch `marcus/<agent_id>` or a git command in anything it tells an agent. A card that is recovered, sent back or finished twice comes with the earlier agent's id and what it reported; how to find that work is in each worker's own instructions, and an extension whose workers relied on the git commands must give them there (software building's are in `prompts/Agent_prompt.md`). `recovery_info`, whose fields are written down in section 3 for the first time, carries `previous_evidence` and no longer `previous_agent_branch` or `previous_worktree_path`. Neither was ever part of this door, so this is MINOR, and a search of the toolkit, the extensions and Cato found no reader of either. The claim is also no longer lengthened for an agent whose git worktree holds a merge conflict: like any other, it keeps its card by reporting. |
 | 2.16.0 | #971 | MINOR. The handoff (section 6) no longer writes `baseline_commit.<closing card id>`, and the kernel no longer runs git when a card is claimed. Where a card's work starts belongs to the extension whose work is commits: marcus-software's verifier finds it in git from its #12, from a name the session script gives each card's first commit. Removing something from the door is MAJOR by the table in section 1; this is numbered MINOR because the key was in no release before this version (2.8.0 added it, and v0.4.3 implements 2.6.0), so no released caller changes, and its one reader does not need it. An agent's evidence may still not write a key beginning `baseline_commit.`. |
 | 2.15.0 | #1163 | MINOR. A new rule in section 6 says which of the cards an agent may take is offered first: the most urgent, where a card is as urgent as the most urgent unfinished card that waits for it; then the one more cards wait for; then the oldest. This document listed `priority` before and never said what it did. The kernel had let one waiting card outweigh the whole range of priority, so a low card could go before an urgent one, and it had added a little for labels matching the agent's skills, which no longer counts. No tool, argument or reply changes, and every seed that was accepted still is, but a board that mixes priorities may be worked in another order. |
@@ -702,7 +704,7 @@ The handoff is the only way upstream results reach a downstream worker.
 
 **Offer-time eligibility.**
 A card whose type verifies another type is never offered to the agent that closed the card it checks, nor to any agent registered with that agent's vendor (ADR-0013 K12).
-Its `get_task_context` reply is its own `inputs` alone (section 3).
+The reply that hands it out and its `get_task_context` reply carry its own `inputs` and nothing the author of the checked work logged: no decision, no artifact, no reasoning (section 3, #1162).
 The refused agent sees the ordinary no-task reply, so the rule cannot be probed.
 An approval card is offered only to an agent registered with `principal: "human"`, and every other card only to `principal: "agent"`.
 A card whose type names `offered_to_roles` is offered only to an agent whose registered `role` is one of them, and one whose type names `required_skills` only to an agent whose registered `skills` include all of them (#1115).
