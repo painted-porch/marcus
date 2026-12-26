@@ -249,81 +249,85 @@ class TestTheReviewerSeesTheWholeCard:
     """What is sent to the model for a card with both lists (#1167)."""
 
     async def _ask(
-        self, tests: list[str], outcomes: list[str], configured: int = 16384
-    ) -> tuple[str, int]:
-        """Return the prompt the model gets and the room it has to answer."""
+        self, tests: list[str], outcomes: list[str], answers: list[str] | None = None
+    ) -> tuple[list[str], str]:
+        """Return the prompts the model gets, and its answers as one text."""
         from src.ai.validation.validation_models import WorkEvidence
 
         with patch("src.ai.validation.work_analyzer.LLMAbstraction"):
             analyzer = WorkAnalyzer()
         analyzer._validation_llm = MagicMock()
         analyzer._validation_llm.analyze = AsyncMock(
-            return_value="VALIDATION RESULT: PASS"
+            side_effect=answers or ["VALIDATION RESULT: PASS"] * 50
         )
         evidence = WorkEvidence(
             source_files=[], design_artifacts=[], decisions=[], project_root="/x"
         )
 
-        config = MagicMock()
-        config.ai.max_tokens = configured
-        with patch("src.ai.validation.work_analyzer.get_config", return_value=config):
-            await analyzer._validate_with_ai(
-                _make_task(completion_criteria=tests, acceptance_criteria=outcomes),
-                evidence,
-            )
+        answer = await analyzer._validate_with_ai(
+            _make_task(completion_criteria=tests, acceptance_criteria=outcomes),
+            evidence,
+        )
 
-        sent = analyzer._validation_llm.analyze.await_args.kwargs
-        return sent["prompt"], sent["context"].max_tokens
+        calls = analyzer._validation_llm.analyze.await_args_list
+        assert {call.kwargs["context"].max_tokens for call in calls} == {4000}
+        return [call.kwargs["prompt"] for call in calls], answer
 
     @pytest.mark.asyncio
     async def test_both_lists_are_in_the_prompt(self) -> None:
         """Numbered as one list, since the model answers each by number."""
-        prompt, _ = await self._ask(["unit test A"], ["SUCCESS: the snake turns"])
+        prompts, _ = await self._ask(["unit test A"], ["SUCCESS: the snake turns"])
 
-        assert "1. unit test A\n2. SUCCESS: the snake turns" in prompt
-
-    @pytest.mark.asyncio
-    async def test_a_short_list_keeps_the_room_it_had(self) -> None:
-        """Most cards: nothing changes."""
-        _, room = await self._ask(["unit test A"] * 4, ["it works"])
-
-        assert room == 4000
+        assert "1. unit test A\n2. SUCCESS: the snake turns" in prompts[0]
 
     @pytest.mark.asyncio
-    async def test_a_long_list_gets_more_room_to_answer(self) -> None:
-        """
-        The answer has a block for each criterion.
+    async def test_a_short_list_is_one_request(self) -> None:
+        """Most cards: ten criteria or fewer."""
+        prompts, _ = await self._ask(["unit test A"], [f"it {n}" for n in range(9)])
 
-        The longest real card has 38. An answer cut off at the end would keep
-        its verdict and lose the faults it found.
+        assert len(prompts) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_long_list_is_asked_ten_at_a_time(self) -> None:
+        """Each criterion once, under its own number.
+
+        Asked about 31 at once, a model passed faults it caught when it was
+        asked about 9.
         """
-        _, room = await self._ask(
-            [f"test {n}" for n in range(4)],
-            [f"outcome {n}: " + "word " * 60 for n in range(34)],
+        wanted = [f"outcome-{n}." for n in range(1, 32)]
+
+        prompts, _ = await self._ask([], wanted)
+
+        asked = [
+            [n for n, w in enumerate(wanted, 1) if f"\n{n}. {w}" in prompt]
+            for prompt in prompts
+        ]
+        assert asked == [
+            list(range(1, 11)),
+            list(range(11, 21)),
+            list(range(21, 31)),
+            [31],
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_fault_in_the_first_part_is_not_lost(self) -> None:
+        """A PASS for the last part does not cover a fault in the first."""
+        fault = "❌ CRITERION 2: b\n   EVIDENCE: a.py:1\nVALIDATION RESULT: FAIL"
+        _, answer = await self._ask(
+            [], [f"o{n}" for n in range(11)], [fault, "VALIDATION RESULT: PASS"]
         )
+        with patch("src.ai.validation.work_analyzer.LLMAbstraction"):
+            result = WorkAnalyzer()._parse_validation_response(answer)
 
-        assert 38 * 250 <= room <= 16000
-
-    @pytest.mark.asyncio
-    async def test_the_room_to_answer_has_a_limit(self) -> None:
-        """Models refuse a request for more than they can write."""
-        _, room = await self._ask([f"test {n} " * 50 for n in range(500)], [])
-
-        assert room == 16000
+        assert [issue.issue for issue in result.issues] == ["CRITERION 2: b"]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("configured", "expected"), [(4096, 4096), (2000, 4000)])
-    async def test_the_configured_limit_is_kept(
-        self, configured: int, expected: int
-    ) -> None:
-        """
-        A model with a small limit refuses the request, and the review fails.
+    async def test_only_the_request_that_failed_is_repeated(self) -> None:
+        """What was already answered is not paid for twice."""
+        first, second = "VALIDATION RESULT: PASS #1", "VALIDATION RESULT: PASS #2"
+        with patch("asyncio.sleep", AsyncMock()):
+            prompts, answer = await self._ask(
+                [], [f"o{n}" for n in range(11)], [first, OSError("net"), second]
+            )
 
-        ``ai.max_tokens`` says how long an answer the chosen model may give.
-        Below 4,000 the review asks for what it always did.
-        """
-        _, room = await self._ask(
-            [f"test {n}" for n in range(40)], [], configured=configured
-        )
-
-        assert room == expected
+        assert (len(prompts), answer) == (3, f"{first}\n\n{second}")

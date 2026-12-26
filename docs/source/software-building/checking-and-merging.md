@@ -86,7 +86,9 @@ Composition cards, and cards the description check added, carry no builder label
 | none matched, or no test runner found | decides | the review's answer |
 
 If there are no source files to review, the report is refused without either step.
-A complaint that cites a file or line that does not exist is thrown away before the answer is used.
+
+The model has to quote the code it finds fault with.
+A complaint that cites a file or line that does not exist, or quotes code that is not in that file, is thrown away before the answer is used (`_verify_citations`).
 
 **The gate does not hold a card forever.**
 A refusal goes back to the agent to fix.

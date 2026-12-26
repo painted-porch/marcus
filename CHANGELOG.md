@@ -169,10 +169,16 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
 - **The review of a builder's code reads everything the card asks for** (#1167).
   A card can carry two lists: the tests to write, and what must be true when it works, such as what a user should see.
   The review read the first and stopped, and read the second only when the first was empty, so a feature could pass its review without doing what it was for.
-  It now reads both, each criterion once, and gets more room to answer when the list is long, so an answer is not cut off before the faults it found.
-  That room never goes past `ai.max_tokens`; with a small value there (the default is 4,096), a list of more than about 16 criteria can still be cut off.
+  It now reads both, each criterion once, ten at a time: asked about 31 at once, a model passed faults it caught when asked about nine.
+  A card with more than ten criteria therefore takes more than one model request, each with the builder's code in it.
   **Reviews of cards with both lists are stricter and a little longer**, so work that passed before can be sent back when no test ran on it.
   When its tests ran and passed, the review is still advice and blocks nothing.
+
+- **A fault the review finds in a builder's code is no longer thrown away** (#1167).
+  Marcus drops a fault whose quoted code is not in the file, because a model can invent one.
+  It never read the quote, and compared the suggested fix with the first cited line instead, so in a paid test all three faults the reviewer found, each explained correctly, were dropped and the work passed.
+  A fault now stands when every line it quotes is in the file it cites, and the builder is told the quote and the reason too.
+  The reviewer is also asked to say what the code does before it decides on each criterion, and for its overall result last; asked for the result first, it opened every answer with PASS.
 
 ## [0.4.3] - 2026-12-20
 
