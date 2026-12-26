@@ -6,6 +6,7 @@ Validates:
 3. nested dict with 'criteria' key extracted correctly
 4. empty / None criteria → empty list (triggers auto-pass)
 5. _validate_with_ai returns auto-pass JSON when criteria is empty
+6. a card with both lists is reviewed against both (#1167)
 """
 
 from datetime import datetime, timezone
@@ -115,6 +116,38 @@ class TestExtractCriteria:
         result = analyzer._extract_criteria(task)
         assert result == ["AC fallback"]
 
+    @pytest.mark.parametrize(
+        "completion", [["unit test A"], {"criteria": ["unit test A"]}]
+    )
+    def test_both_lists_are_returned_tests_first(
+        self, analyzer: WorkAnalyzer, completion: object
+    ) -> None:
+        """What a user should see was dropped when tests were listed (#1167)."""
+        task = _make_task(
+            completion_criteria=completion,
+            acceptance_criteria=["SUCCESS: the snake turns when a key is pressed"],
+        )
+
+        assert analyzer._extract_criteria(task) == [
+            "unit test A",
+            "SUCCESS: the snake turns when a key is pressed",
+        ]
+
+    def test_a_criterion_on_both_lists_is_returned_once(
+        self, analyzer: WorkAnalyzer
+    ) -> None:
+        """Case and spacing do not make it another criterion."""
+        task = _make_task(
+            completion_criteria=["Saves the file", "Has a test"],
+            acceptance_criteria=[" saves  the FILE ", "Prints 3"],
+        )
+
+        assert analyzer._extract_criteria(task) == [
+            "Saves the file",
+            "Has a test",
+            "Prints 3",
+        ]
+
     def test_none_both_returns_empty_list(self, analyzer: WorkAnalyzer) -> None:
         """No criteria anywhere → empty list."""
         task = _make_task(completion_criteria=None, acceptance_criteria=[])
@@ -201,3 +234,65 @@ class TestValidateWithAIEmptyCriteria:
 
         analyzer._validation_llm.analyze.assert_called_once()
         assert response == llm_response
+
+
+class TestTheReviewerSeesTheWholeCard:
+    """What is sent to the model for a card with both lists (#1167)."""
+
+    async def _ask(self, tests: list[str], outcomes: list[str]) -> tuple[str, int]:
+        """Return the prompt the model gets and the room it has to answer."""
+        from src.ai.validation.validation_models import WorkEvidence
+
+        with patch("src.ai.validation.work_analyzer.LLMAbstraction"):
+            analyzer = WorkAnalyzer()
+        analyzer._validation_llm = MagicMock()
+        analyzer._validation_llm.analyze = AsyncMock(
+            return_value="VALIDATION RESULT: PASS"
+        )
+        evidence = WorkEvidence(
+            source_files=[], design_artifacts=[], decisions=[], project_root="/x"
+        )
+
+        await analyzer._validate_with_ai(
+            _make_task(completion_criteria=tests, acceptance_criteria=outcomes),
+            evidence,
+        )
+
+        sent = analyzer._validation_llm.analyze.await_args.kwargs
+        return sent["prompt"], sent["context"].max_tokens
+
+    @pytest.mark.asyncio
+    async def test_both_lists_are_in_the_prompt(self) -> None:
+        """Numbered as one list, since the model answers each by number."""
+        prompt, _ = await self._ask(["unit test A"], ["SUCCESS: the snake turns"])
+
+        assert "1. unit test A\n2. SUCCESS: the snake turns" in prompt
+
+    @pytest.mark.asyncio
+    async def test_a_short_list_keeps_the_room_it_had(self) -> None:
+        """Most cards: nothing changes."""
+        _, room = await self._ask(["unit test A"] * 4, ["it works"])
+
+        assert room == 4000
+
+    @pytest.mark.asyncio
+    async def test_a_long_list_gets_more_room_to_answer(self) -> None:
+        """
+        The answer has a block for each criterion.
+
+        The longest real card has 38. An answer cut off at the end would keep
+        its verdict and lose the faults it found.
+        """
+        _, room = await self._ask(
+            [f"test {n}" for n in range(4)],
+            [f"outcome {n}: " + "word " * 60 for n in range(34)],
+        )
+
+        assert 38 * 250 <= room <= 16000
+
+    @pytest.mark.asyncio
+    async def test_the_room_to_answer_has_a_limit(self) -> None:
+        """Models refuse a request for more than they can write."""
+        _, room = await self._ask([f"test {n} " * 50 for n in range(500)], [])
+
+        assert room == 16000

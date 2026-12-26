@@ -32,6 +32,15 @@ from src.marcus_mcp.tools.context import get_task_context
 
 logger = logging.getLogger(__name__)
 
+#: Tokens the review may answer with, at least and at most. A model refuses a
+#: request for more than it can write, so there is a limit.
+MIN_ANSWER_TOKENS = 4000
+MAX_ANSWER_TOKENS = 16000
+#: Tokens one criterion's verdict takes besides the criterion's own text.
+VERDICT_BLOCK_TOKENS = 250
+#: Characters in a token of English, roughly.
+CHARS_PER_TOKEN = 4
+
 
 class WorkAnalyzer:
     """Core validation engine with isolated LLM instance.
@@ -1347,7 +1356,9 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
         full_prompt = system_instructions + task_prompt
 
         # Create simple context object
-        context = type("ValidationContext", (), {"max_tokens": 4000})()
+        context = type(
+            "ValidationContext", (), {"max_tokens": self._room_to_answer(criteria)}
+        )()
 
         # Call dedicated validation LLM with retry support
         logger.debug("Calling AI provider for validation analysis")
@@ -1358,48 +1369,80 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
 
         return response
 
+    @staticmethod
+    def _room_to_answer(criteria: List[str]) -> int:
+        """Return how many tokens the review may answer with.
+
+        The answer repeats each criterion and adds a citation, a quote and,
+        for a fault, how to fix it. One cut off at the end would keep its
+        verdict, which comes first, and lose the faults it found.
+
+        Parameters
+        ----------
+        criteria : List[str]
+            What the card asks for.
+
+        Returns
+        -------
+        int
+            Room for a block per criterion, within the limits.
+        """
+        needed = sum(
+            VERDICT_BLOCK_TOKENS + len(criterion) // CHARS_PER_TOKEN
+            for criterion in criteria
+        )
+        return min(max(needed, MIN_ANSWER_TOKENS), MAX_ANSWER_TOKENS)
+
     def _extract_criteria(self, task: Any) -> List[str]:
-        """Extract acceptance criteria from task, handling dict and list forms.
+        """Return everything a card asks for, as one flat list.
+
+        A card can carry two lists: the tests to write
+        (``completion_criteria``) and what must be true when it works
+        (``acceptance_criteria``, where the decomposer also writes the signs
+        of success a user sees and the ways the feature tends to break).
+        The review reads both (#1167); it used to stop at the first.
 
         Parameters
         ----------
         task : Any
-            Task object. ``completion_criteria`` is ``Optional[Dict[str, Any]]``;
-            ``acceptance_criteria`` is ``List[str]``.
+            Task object. ``completion_criteria`` is a list of strings, or on
+            older boards a JSON dict holding one; ``acceptance_criteria`` is
+            ``List[str]``.
 
         Returns
         -------
         List[str]
-            Flat list of criterion strings, empty if none found.
+            The tests, then the rest, each criterion once; empty if none.
 
         Notes
         -----
-        ``completion_criteria`` is stored as a JSON dict whose shape varies
-        by decomposer strategy.  Iterating the dict directly yields keys,
-        not criteria.  We look for list values inside the dict instead.
+        The dict's shape varies by decomposer strategy.  Iterating it
+        directly yields keys, not criteria.  We look for list values inside
+        the dict instead.
         """
-        # 1. Try completion_criteria (dict form)
+        found: List[Any] = []
         cc = getattr(task, "completion_criteria", None)
-        if isinstance(cc, dict) and cc:
-            # Look for a list value — common keys: 'criteria', 'items',
-            # 'acceptance_criteria', or any list-typed value.
-            for key in ("criteria", "items", "acceptance_criteria", "checklist"):
-                val = cc.get(key)
-                if isinstance(val, list) and val:
-                    return [str(v) for v in val]
-            # Fallback: first list value found
-            for val in cc.values():
-                if isinstance(val, list) and val:
-                    return [str(v) for v in val]
-        elif isinstance(cc, list) and cc:
-            return [str(v) for v in cc]
+        if isinstance(cc, dict):
+            # Look for a list value — common keys first, then any.
+            named = [
+                cc.get(key)
+                for key in ("criteria", "items", "acceptance_criteria", "checklist")
+            ]
+            found += next(
+                (v for v in [*named, *cc.values()] if isinstance(v, list) and v), []
+            )
+        elif isinstance(cc, list):
+            found += cc
 
-        # 2. Fallback to acceptance_criteria (list form from PRD parser)
         ac = getattr(task, "acceptance_criteria", None)
-        if isinstance(ac, list) and ac:
-            return [str(v) for v in ac]
+        if isinstance(ac, list):
+            found += ac
 
-        return []
+        once: Dict[str, str] = {}
+        for criterion in found:
+            text = str(criterion)
+            once.setdefault(" ".join(text.lower().split()), text)
+        return list(once.values())
 
     def _build_validation_prompt(self, task: Any, evidence: WorkEvidence) -> str:
         """Build AI prompt for validation.
@@ -1422,10 +1465,7 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
             "\nACCEPTANCE CRITERIA (ALL must be met):",
         ]
 
-        # Add criteria — try completion_criteria first, fall back to
-        # acceptance_criteria (generated by PRD parser).
-        # completion_criteria is Optional[Dict[str, Any]]; iterate its
-        # values if it is a dict (iterating the dict itself gives keys).
+        # Everything the card asks for: its tests and its outcomes.
         criteria = self._extract_criteria(task)
         if not criteria:
             # No actionable criteria — the LLM has nothing specific to

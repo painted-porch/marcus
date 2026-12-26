@@ -157,6 +157,11 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   A test command that finds no tests is now accepted at that moment, when the project holds files in its language, and the launcher says so; on every finished card it still fails and the card is sent back.
   A test command for another language still stops the run (#1149).
   The free verification rehearsal now starts from a new app with no test.
+- **The review of a builder's code reads everything the card asks for** (#1167).
+  A card can carry two lists: the tests to write, and what must be true when it works, such as what a user should see.
+  The review read the first and stopped, and read the second only when the first was empty, so a feature could pass its review without doing what it was for.
+  It now reads both, each criterion once, and gets more room to answer when the list is long, so an answer is not cut off before the faults it found.
+  **Reviews of cards with both lists are stricter and a little longer**, so some work that passed before is sent back.
 
 ## [0.4.3] - 2026-12-20
 
