@@ -23,6 +23,7 @@ from src.ai.validation.validation_models import (
     ValidationSeverity,
     WorkEvidence,
 )
+from src.config.marcus_config import get_config
 from src.core.error_framework import ErrorContext, ProjectRootNotFoundError
 from src.core.resilience import RetryConfig, with_retry
 from src.marcus_mcp.coordinator.task_type_registration import (
@@ -1385,13 +1386,15 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
         Returns
         -------
         int
-            Room for a block per criterion, within the limits.
+            Room for a block per criterion, within the limits and the longest
+            answer the configured model may give (``ai.max_tokens``).
         """
         needed = sum(
             VERDICT_BLOCK_TOKENS + len(criterion) // CHARS_PER_TOKEN
             for criterion in criteria
         )
-        return min(max(needed, MIN_ANSWER_TOKENS), MAX_ANSWER_TOKENS)
+        allowed = min(get_config().ai.max_tokens, MAX_ANSWER_TOKENS)
+        return max(min(needed, allowed), MIN_ANSWER_TOKENS)
 
     def _extract_criteria(self, task: Any) -> List[str]:
         """Return everything a card asks for, as one flat list.

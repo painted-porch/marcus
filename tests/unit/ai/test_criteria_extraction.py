@@ -248,7 +248,9 @@ class TestValidateWithAIEmptyCriteria:
 class TestTheReviewerSeesTheWholeCard:
     """What is sent to the model for a card with both lists (#1167)."""
 
-    async def _ask(self, tests: list[str], outcomes: list[str]) -> tuple[str, int]:
+    async def _ask(
+        self, tests: list[str], outcomes: list[str], configured: int = 16384
+    ) -> tuple[str, int]:
         """Return the prompt the model gets and the room it has to answer."""
         from src.ai.validation.validation_models import WorkEvidence
 
@@ -262,10 +264,13 @@ class TestTheReviewerSeesTheWholeCard:
             source_files=[], design_artifacts=[], decisions=[], project_root="/x"
         )
 
-        await analyzer._validate_with_ai(
-            _make_task(completion_criteria=tests, acceptance_criteria=outcomes),
-            evidence,
-        )
+        config = MagicMock()
+        config.ai.max_tokens = configured
+        with patch("src.ai.validation.work_analyzer.get_config", return_value=config):
+            await analyzer._validate_with_ai(
+                _make_task(completion_criteria=tests, acceptance_criteria=outcomes),
+                evidence,
+            )
 
         sent = analyzer._validation_llm.analyze.await_args.kwargs
         return sent["prompt"], sent["context"].max_tokens
@@ -305,3 +310,20 @@ class TestTheReviewerSeesTheWholeCard:
         _, room = await self._ask([f"test {n} " * 50 for n in range(500)], [])
 
         assert room == 16000
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("configured", "expected"), [(4096, 4096), (2000, 4000)])
+    async def test_the_configured_limit_is_kept(
+        self, configured: int, expected: int
+    ) -> None:
+        """
+        A model with a small limit refuses the request, and the review fails.
+
+        ``ai.max_tokens`` says how long an answer the chosen model may give.
+        Below 4,000 the review asks for what it always did.
+        """
+        _, room = await self._ask(
+            [f"test {n}" for n in range(40)], [], configured=configured
+        )
+
+        assert room == expected
