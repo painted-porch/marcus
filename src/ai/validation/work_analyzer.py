@@ -1438,11 +1438,8 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
         if isinstance(ac, list):
             found += ac
 
-        once: Dict[str, str] = {}
-        for criterion in found:
-            text = str(criterion)
-            once.setdefault(" ".join(text.lower().split()), text)
-        return list(once.values())
+        # Only exact repeats go: a letter's case can be the whole requirement.
+        return list(dict.fromkeys(str(criterion) for criterion in found))
 
     def _build_validation_prompt(self, task: Any, evidence: WorkEvidence) -> str:
         """Build AI prompt for validation.

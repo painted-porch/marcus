@@ -136,10 +136,10 @@ class TestExtractCriteria:
     def test_a_criterion_on_both_lists_is_returned_once(
         self, analyzer: WorkAnalyzer
     ) -> None:
-        """Case and spacing do not make it another criterion."""
+        """The same words on both lists are one thing to check."""
         task = _make_task(
             completion_criteria=["Saves the file", "Has a test"],
-            acceptance_criteria=[" saves  the FILE ", "Prints 3"],
+            acceptance_criteria=["Saves the file", "Prints 3"],
         )
 
         assert analyzer._extract_criteria(task) == [
@@ -147,6 +147,15 @@ class TestExtractCriteria:
             "Has a test",
             "Prints 3",
         ]
+
+    def test_criteria_that_differ_only_in_case_are_both_kept(
+        self, analyzer: WorkAnalyzer
+    ) -> None:
+        """The key ``a`` and the key ``A`` are two requirements."""
+        wanted = ["Accept the key `a`", "Accept the key `A`"]
+        task = _make_task(completion_criteria=None, acceptance_criteria=wanted)
+
+        assert analyzer._extract_criteria(task) == wanted
 
     def test_none_both_returns_empty_list(self, analyzer: WorkAnalyzer) -> None:
         """No criteria anywhere → empty list."""
