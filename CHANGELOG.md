@@ -161,7 +161,8 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   A card can carry two lists: the tests to write, and what must be true when it works, such as what a user should see.
   The review read the first and stopped, and read the second only when the first was empty, so a feature could pass its review without doing what it was for.
   It now reads both, each criterion once, and gets more room to answer when the list is long, so an answer is not cut off before the faults it found.
-  **Reviews of cards with both lists are stricter and a little longer**, so some work that passed before is sent back.
+  **Reviews of cards with both lists are stricter and a little longer**, so work that passed before can be sent back when no test ran on it.
+  When its tests ran and passed, the review is still advice and blocks nothing.
 
 ## [0.4.3] - 2026-12-20
 
