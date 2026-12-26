@@ -1897,11 +1897,12 @@ not use STRUCTURAL for files that contain real code.""")
             #    was already handled in pass 1 as a block delimiter,
             #    so any ``### CRITERION`` we see here is a subheading
             #    inside a single issue that we should ignore.
-            if line.startswith("#") and current_section != "quote":
-                header_text = line.lstrip("#").strip().lower()
-                if header_text.endswith(":"):
-                    header_text = header_text[:-1].strip()
-                if header_text in field_names:
+            header_text = line.lstrip("#").strip().lower().removesuffix(":").strip()
+            names_a_field = header_text in field_names
+            # In quoted code, a line that starts with ``#`` is a comment
+            # unless it names a field.
+            if line.startswith("#") and (names_a_field or current_section != "quote"):
+                if names_a_field:
                     current_section = header_text
                 else:
                     # Unknown subheading — stop routing prose into

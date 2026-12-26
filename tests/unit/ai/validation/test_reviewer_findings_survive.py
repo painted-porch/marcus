@@ -132,6 +132,29 @@ class TestAFoundFaultSurvives:
 
         assert self._review(analyzer, answer).passed is False
 
+    def test_a_heading_ends_the_quote(self, analyzer: WorkAnalyzer) -> None:
+        """A comment in the quoted code does not, a heading does."""
+        code = CODE.replace(
+            "        return done, True", "        # done\n        return 1"
+        )
+        answer = """❌ CRITERION 1: x
+   EVIDENCE: todo.py:7
+   QUOTE:
+        # done
+        return 1
+
+### Remediation
+Write updated_at.
+
+VALIDATION RESULT: FAIL"""
+        with patch.dict(globals(), CODE=code):
+            issue = self._review(analyzer, answer).issues[0]
+
+        assert (issue.remediation, "# done" in issue.evidence) == (
+            "Write updated_at.",
+            True,
+        )
+
     def test_the_builder_is_told_why(self, analyzer: WorkAnalyzer) -> None:
         """The quote and the explanation go back with the card."""
         issue = self._review(analyzer, _answer("item = self._find(item_id)")).issues[0]
