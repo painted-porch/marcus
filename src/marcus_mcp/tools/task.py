@@ -5581,11 +5581,10 @@ async def _open_reconciliation_card(
         if checked
         else "whose work has not been checked by anyone else"
     )
-    # The cached card may not hold what its completion reported yet.
-    accepted = (getattr(task, "source_context", None) or {}).get("evidence")
-    if not accepted:
-        fresh = await _board_card(state, task_id, tolerate_failure=True)
-        accepted = (getattr(fresh, "source_context", None) or {}).get("evidence")
+    # A completion writes its report to the board and leaves the cached card
+    # alone, so after a redo the cache can hold the attempt before this one.
+    current = await _board_card(state, task_id, tolerate_failure=True) or task
+    accepted = (getattr(current, "source_context", None) or {}).get("evidence")
     accepted_report = _quote_report(accepted)
     carry_out = (
         "3. If the accepted work should change, do not change it yourself: "

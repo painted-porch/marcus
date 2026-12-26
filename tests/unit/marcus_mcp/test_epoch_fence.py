@@ -258,14 +258,35 @@ class TestReconciliationCard:
         assert "`session_1` (epoch 1)" in body and "It reported: nothing" in body
 
     @pytest.mark.asyncio
-    async def test_the_accepted_work_is_quoted_from_the_board(self) -> None:
-        """The cached card may not hold what its completion reported yet."""
+    @pytest.mark.parametrize("cached", [None, {"evidence": {"commit": "b" * 40}}])
+    async def test_the_accepted_work_is_quoted_from_the_board(
+        self, cached: Optional[Dict[str, Any]]
+    ) -> None:
+        """The cached card holds nothing, or the attempt before a redo."""
         state = _state(highest_epoch=2)
         fresh = _task()
         fresh.source_context = {"evidence": {"commit": "a" * 40}}
         state.kanban_client.get_task_by_id = AsyncMock(return_value=fresh)
 
-        await _fence_stale_epoch(state, _task(), "contested", "session_1", 1)
+        stale = _task()
+        stale.source_context = cached
+
+        await _fence_stale_epoch(state, stale, "contested", "session_1", 1)
+
+        body = state.created_card_data["description"]
+        assert ("a" * 40 in body, "b" * 40 in body) == (True, False)
+
+    @pytest.mark.asyncio
+    async def test_the_cached_report_is_quoted_when_the_board_cannot_be_read(
+        self,
+    ) -> None:
+        """A failed read must not lose what is already known."""
+        state = _state(highest_epoch=2)
+        state.kanban_client.get_task_by_id = AsyncMock(side_effect=OSError("down"))
+        cached = _task()
+        cached.source_context = {"evidence": {"commit": "a" * 40}}
+
+        await _fence_stale_epoch(state, cached, "contested", "session_1", 1)
 
         assert "a" * 40 in state.created_card_data["description"]
 
