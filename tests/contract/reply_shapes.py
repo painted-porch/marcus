@@ -168,7 +168,15 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
             "task_id": None,
             "redo_count": None,
             "verifiers_reset": None,
-            "recovery_info": None,
+            "recovery_info": {
+                "recovered_from_agent": None,
+                "redo_reason": None,
+                "requested_by": None,
+                "defect_type": None,
+                "redo_count": None,
+                "instructions": None,
+                "previous_evidence": None,
+            },
             "message": None,
         },
         "refused_after_three": {

@@ -126,11 +126,11 @@ class AssignmentPersistence:
         call, which silently discarded everything
         ``AssignmentLeaseManager._persist_lease`` had just written —
         ``lease_expires``, ``lease_renewed_at``, ``renewal_count``,
-        ``progress_percentage``, ``update_timestamps``,
-        ``merge_conflict_extensions`` — and reset ``assigned_at`` to now
-        on every progress report. Because ``load_active_leases`` defaults
-        a missing ``lease_expires`` to *now*, every lease rehydrated
-        after a restart was born already expiring. Found while adding the
+        ``progress_percentage``, ``update_timestamps`` — and reset
+        ``assigned_at`` to now on every progress report. Because
+        ``load_active_leases`` defaults a missing ``lease_expires`` to
+        *now*, every lease rehydrated after a restart was born already
+        expiring. Found while adding the
         ADR-0012 D11 fencing token, which has the same durability
         requirement.
 
@@ -744,7 +744,8 @@ class AssignmentPersistence:
             task_id
                 The contested task.
             attempt
-                The refusal: agent id, branch, lease epoch, timestamp.
+                The refusal: agent id, lease epoch, timestamp, and what
+                the agent reported.
 
         Returns
         -------
@@ -819,7 +820,7 @@ class AssignmentPersistence:
         inside the lock on the write path and the file is small. A
         corrupt store degrades to "no refusals", which means a
         reconciliation card is not opened — logged loudly, because the
-        refused work would then sit on its branch unmentioned.
+        refused work would then go unmentioned.
         """
         if self._refused_attempts_loaded:
             return
@@ -843,7 +844,7 @@ class AssignmentPersistence:
                 f"Failed to read refused completions from "
                 f"{self.refused_attempts_file}: {e}. A contested task may "
                 "complete without a reconciliation card, leaving the "
-                "refused work on its branch unmentioned (ADR-0012 D11)."
+                "refused work unmentioned (ADR-0012 D11)."
             )
 
     async def _write_refused_attempts(self) -> None:

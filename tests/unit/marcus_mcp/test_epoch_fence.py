@@ -12,8 +12,8 @@ touches, the board's DONE write (the kernel merges nothing, #969),
 rather than relying on in-memory ownership, which has disagreed with
 itself before (issue #485).
 
-A refused completion is never discarded. The late session's commits stay
-on its branch and a board-visible reconciliation card asks an agent to
+A refused completion is never discarded. What the late session reported is
+recorded and a board-visible reconciliation card asks an agent to
 compare the two attempts and keep the better work (D11 part 2), which is
 what closes obligation O3.
 """
@@ -30,9 +30,13 @@ from src.core.persistence import MemoryPersistence, Persistence
 from src.core.project_registry import ProjectConfig, ProjectRegistry
 from src.integrations import verification_cards
 from src.marcus_mcp.tools.task import (
+    MAX_QUOTED_REPORT,
+    MAX_QUOTED_VALUE,
     _fence_stale_epoch,
     _find_reconciliation_card,
     _open_reconciliation_card,
+    _quotable_report,
+    _quote_report,
     maybe_open_reconciliation_card,
 )
 from tests.utils.board_mocks import cards_by_id
@@ -206,10 +210,10 @@ class TestReconciliationCard:
         assert card["dependencies"] == []
         assert "reconciliation" in card["labels"]
         body = card["description"]
-        assert "marcus/session_1" in body
+        assert "session_1" in body
         assert "session_2" in body, "the accepted agent is named"
         assert "log_decision" in body
-        assert "Nothing has been deleted" in body
+        assert "Marcus has deleted nothing" in body
 
     @pytest.mark.asyncio
     async def test_the_card_does_not_dictate_the_outcome(self) -> None:
@@ -223,34 +227,58 @@ class TestReconciliationCard:
         await _fence_stale_epoch(state, _task(), "contested", "session_1", 1)
 
         body = state.created_card_data["description"].lower()
-        assert "keep what is on `main`" in body
-        assert "take a refused branch's work instead" in body
+        assert "keep the accepted work" in body
+        assert "take a refused attempt's work instead" in body
         assert "combine them" in body
 
     @pytest.mark.asyncio
-    async def test_a_refused_attempt_is_named_by_its_commit(self) -> None:
-        """Its branch moves on to the session's next card (Codex P2 on #1160)."""
+    async def test_a_refused_attempt_is_quoted_not_interpreted(self) -> None:
+        """What the agent reported is passed on, whatever kind of place it is.
+
+        Marcus does not know where work lives (#972): a commit, a page and a
+        place in a game world are all just what the agent said.
+        """
         state = _state(highest_epoch=2)
 
         await _fence_stale_epoch(
-            state, _task(), "contested", "session_1", 1, {"commit": "a" * 40}
+            state, _task(), "contested", "session_1", 1, {"chest": "x=12 z=-4"}
         )
 
         body = state.created_card_data["description"]
-        assert f"`{'a' * 12}` on `marcus/session_1`" in body
+        assert '`{"chest": "x=12 z=-4"}`' in body
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("evidence", [None, {}, {"commit": "main; rm -rf ."}])
-    async def test_a_refused_attempt_with_no_usable_commit_is_named_by_its_branch(
-        self, evidence: Any
-    ) -> None:
-        """Evidence is an agent's text: only a commit id is put in a command."""
+    async def test_a_refused_attempt_that_reported_nothing_says_so(self) -> None:
+        """The agent is named and nothing is made up about where its work is."""
         state = _state(highest_epoch=2)
 
-        await _fence_stale_epoch(state, _task(), "contested", "session_1", 1, evidence)
+        await _fence_stale_epoch(state, _task(), "contested", "session_1", 1)
 
         body = state.created_card_data["description"]
-        assert ("`marcus/session_1`" in body, "rm -rf" in body) == (True, False)
+        assert "`session_1` (epoch 1)" in body and "It reported: nothing" in body
+
+    @pytest.mark.asyncio
+    async def test_the_accepted_work_is_quoted_from_the_board(self) -> None:
+        """The cached card may not hold what its completion reported yet."""
+        state = _state(highest_epoch=2)
+        fresh = _task()
+        fresh.source_context = {"evidence": {"commit": "a" * 40}}
+        state.kanban_client.get_task_by_id = AsyncMock(return_value=fresh)
+
+        await _fence_stale_epoch(state, _task(), "contested", "session_1", 1)
+
+        assert "a" * 40 in state.created_card_data["description"]
+
+    @pytest.mark.asyncio
+    async def test_the_card_says_nothing_about_git(self) -> None:
+        """How to find another agent's work is in each worker's instructions."""
+        state = _state(highest_epoch=2)
+
+        await _fence_stale_epoch(state, _task(), "contested", "session_1", 1)
+
+        body = state.created_card_data["description"].lower()
+        words = ("git ", "branch", "commit", "`main`", "worktree", "marcus/")
+        assert [w for w in words if w in body] == []
 
     async def _card_on_a_checked_board(self) -> Dict[str, Any]:
         """Open the card on a board where a check puts work on main (#969)."""
@@ -295,14 +323,14 @@ class TestReconciliationCard:
     async def test_on_a_checked_board_other_work_goes_back_through_a_check(
         self,
     ) -> None:
-        """Nothing lands this card's own commits, so a change is a redo."""
+        """Nobody checks this card's own work, so a change is a redo."""
         body = (await self._card_on_a_checked_board())["description"]
 
         assert (
             "request_task_redo" in body,
             "`decision`" in body,
-            "Leave `main` holding" in body,
-            "keep what is on `main`" in body,
+            "Leave the project holding" in body,
+            "keep the accepted work" in body,
         ) == (True, True, False, True)
 
     @pytest.mark.asyncio
@@ -395,7 +423,7 @@ class TestReconciliationCard:
         assert state.kanban_client.create_task.await_count == 0
         recorded = (task.source_context or {})["refused_attempts"]
         assert [a["agent_id"] for a in recorded] == ["session_1"]
-        assert recorded[0]["branch"] == "marcus/session_1"
+        assert recorded[0]["evidence"] == {}
         assert "recorded on the task" in result["message"]
 
     @pytest.mark.asyncio
@@ -414,7 +442,7 @@ class TestReconciliationCard:
         # Assert
         assert card_id == "recon_card_1"
         body = state.created_card_data["description"]
-        assert "marcus/session_1" in body
+        assert "session_1" in body
         assert "session_2" in body
 
     @pytest.mark.asyncio
@@ -431,7 +459,7 @@ class TestReconciliationCard:
         """A task recovered twice displaces two sessions; name both.
 
         Reusing the card without updating it meant the reconciling agent
-        never heard about the second branch and could close the card
+        never heard about the second attempt and could close the card
         without looking at it (Codex P2 on PR #794).
         """
         # Arrange — one refusal, card open, then a second recovery.
@@ -443,7 +471,7 @@ class TestReconciliationCard:
         # Act — a different displaced session reports.
         second = await _fence_stale_epoch(state, task, "contested", "session_2", 2)
 
-        # Assert — same card, both branches named on it.
+        # Assert — same card, both attempts named on it.
         assert second is not None
         assert second["reconciliation_task_id"] == first["reconciliation_task_id"]
         assert state.kanban_client.create_task.await_count == 1
@@ -451,8 +479,8 @@ class TestReconciliationCard:
         body = (updated.args[1] if len(updated.args) > 1 else updated.kwargs)[
             "description"
         ]
-        assert "marcus/session_1" in body
-        assert "marcus/session_2" in body
+        assert "session_1" in body
+        assert "session_2" in body
         recorded = (task.source_context or {})["refused_attempts"]
         assert [a["agent_id"] for a in recorded] == ["session_1", "session_2"]
 
@@ -515,7 +543,7 @@ class TestReconciliationCard:
 
         # Assert
         assert card_id == "recon_card_1"
-        assert "marcus/session_1" in state.created_card_data["description"]
+        assert "session_1" in state.created_card_data["description"]
 
     @pytest.mark.asyncio
     async def test_two_refusals_are_both_kept_in_the_store(
@@ -574,7 +602,7 @@ class TestReconciliationCard:
 
         # Assert
         assert card_id == "recon_card_1"
-        assert "marcus/session_1" in state.created_card_data["description"]
+        assert "session_1" in state.created_card_data["description"]
 
     @pytest.mark.asyncio
     async def test_a_replacement_that_finishes_mid_refusal_still_gets_a_card(
@@ -727,7 +755,7 @@ class TestReconciliationCard:
 
         assert second is not None
         assert state.kanban_client.create_task.await_count == 2
-        assert "marcus/session_2" in state.created_card_data["description"]
+        assert "session_2" in state.created_card_data["description"]
 
     @pytest.mark.asyncio
     async def test_the_marker_finds_only_this_tasks_card(self) -> None:
@@ -756,3 +784,58 @@ class TestReconciliationCard:
 
         assert card_id == "recon_card_1"
         assert "contested" in state.created_card_data["name"]
+
+
+class TestQuotedReport:
+    """Marcus quotes what an agent reported without knowing what it means."""
+
+    @pytest.mark.parametrize(
+        ("evidence", "expected"),
+        [
+            (None, "nothing"),
+            ("done", "nothing"),
+            ({"raw": "why I did it", "baseline_commit.sha": "x"}, "nothing"),
+            ({"commit": "abc", "raw": "why"}, '`{"commit": "abc"}`'),
+            ({"page": "a`b"}, '`{"page": "a\'b"}`'),
+            ({"files": 3}, '`{"files": 3}`'),
+        ],
+    )
+    def test_a_report_is_quoted_as_it_was_given(
+        self, evidence: Any, expected: str
+    ) -> None:
+        """Reasoning and a self-chosen start are left out; the rest is kept."""
+        assert _quote_report(evidence) == expected
+
+    def test_a_long_value_is_cut(self) -> None:
+        """One field cannot fill the card."""
+        quoted = _quotable_report({"log": "x" * 5000})
+
+        assert quoted == {"log": "x" * MAX_QUOTED_VALUE + "..."}
+
+    def test_a_long_report_is_cut(self) -> None:
+        """Many fields cannot fill the card either."""
+        quoted = _quotable_report({f"field{i}": "x" * 150 for i in range(100)})
+
+        assert 0 < len(str(quoted)) < MAX_QUOTED_REPORT + 200
+
+    def test_the_short_fields_survive_a_long_report(self) -> None:
+        """The place of the work is short, and is what the next agent needs."""
+        report = {f"field{i}": "x" * 150 for i in range(100)}
+
+        quoted = _quotable_report({**report, "commit": "a" * 40})
+
+        assert quoted["commit"] == "a" * 40
+
+    @pytest.mark.asyncio
+    async def test_a_record_from_an_older_marcus_keeps_what_it_named(self) -> None:
+        """Before contract 2.17.0 a refusal named a branch and a commit."""
+        state = _state()
+
+        await _open_reconciliation_card(
+            state,
+            None,
+            "contested",
+            [{"agent_id": "s1", "branch": "marcus/s1", "lease_epoch": 1}],
+        )
+
+        assert '`{"branch": "marcus/s1"}`' in state.created_card_data["description"]

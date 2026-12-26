@@ -13,10 +13,7 @@ import inspect
 import json
 import logging
 import os
-import re
 import secrets
-import shutil
-import subprocess
 import threading
 import time
 from contextlib import (
@@ -550,91 +547,6 @@ def _reconciliation_lock(task_id: str) -> asyncio.Lock:
             lock = asyncio.Lock()
             _RECONCILIATION_LOCKS[task_id] = lock
         return lock
-
-
-def _commit_exists(repo: Any, rev: str) -> bool:
-    """Report whether ``rev`` resolves to a commit in ``repo``.
-
-    Used before scoping anything to a baseline: a sha that git cannot
-    resolve (a stale record, a rewritten branch) must degrade to
-    branch-level behaviour rather than silently matching nothing.
-
-    Parameters
-    ----------
-    repo : Any
-        Repository path (str or Path) to run git in.
-    rev : str
-        Revision to resolve.
-
-    Returns
-    -------
-    bool
-        True when ``rev`` names a commit object in this repository.
-    """
-    try:
-        probe = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        return probe.returncode == 0 and bool(probe.stdout.strip())
-    except Exception:  # noqa: BLE001 - treat git trouble as "unknown"
-        return False
-
-
-def _card_commit_range(
-    repo: Any, branch: str, baseline_commit: str
-) -> Optional[List[str]]:
-    """List the commits this card added to ``branch``, oldest first.
-
-    The range is "reachable from the branch, but from neither the
-    baseline nor ``main``". Excluding ``main`` keeps already-merged work
-    out of the replay; excluding the baseline keeps every card the
-    session worked on **before** this one out of it, which is the whole
-    point of issue #730.
-
-    Parameters
-    ----------
-    repo : Any
-        Repository path (str or Path) to run git in.
-    branch : str
-        The session's branch, ``marcus/{agent_id}``.
-    baseline_commit : str
-        Branch tip captured when the card was claimed.
-
-    Returns
-    -------
-    Optional[List[str]]
-        Commit shas in apply order, possibly empty. None means the range
-        could not be computed (unresolvable baseline or a git failure),
-        so the caller should fall back to a branch-level merge.
-    """
-    if not _commit_exists(repo, baseline_commit):
-        return None
-    try:
-        listing = subprocess.run(
-            [
-                "git",
-                "rev-list",
-                "--reverse",
-                "--topo-order",
-                branch,
-                "--not",
-                baseline_commit,
-                "main",
-            ],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if listing.returncode != 0:
-            return None
-        return listing.stdout.split()
-    except Exception:  # noqa: BLE001 - caller falls back
-        return None
 
 
 def _record_missing_verification_attempt(task_id: str) -> int:
@@ -2327,8 +2239,6 @@ async def _run_product_smoke_gate(
     )
 
     # Resolve project root via the kanban client's workspace state.
-    # This is the source of truth the kernel's other git reads use, so
-    # the smoke gate sees the same project root as they do.
     # Helper: PARK the task when the gate itself cannot run. Integration
     # tasks MUST be verifiable, so "cannot run the gate" is never a pass
     # (Codex P2-2), but it is not the agent's failure either: under
@@ -5051,1023 +4961,6 @@ def _format_blocker_description(validation_result: Any) -> str:
     return "\n".join(lines)
 
 
-def _is_ancestor(repo: Any, candidate: str, descendant: str) -> bool:
-    """Report whether ``candidate`` is an ancestor of ``descendant``.
-
-    Parameters
-    ----------
-    repo : Any
-        Repository path (str or Path) to run git in.
-    candidate : str
-        The possible ancestor.
-    descendant : str
-        The ref it may be an ancestor of.
-
-    Returns
-    -------
-    bool
-        True only when git confirms the ancestry. A git failure answers
-        False, which takes the cautious branch rather than one Marcus
-        cannot justify.
-    """
-    try:
-        ancestry = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", candidate, descendant],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except Exception as exc:  # noqa: BLE001 - answer "not an ancestor"
-        logger.debug(
-            f"Could not test ancestry of {candidate[:8]} against "
-            f"{descendant} in {repo}: {exc}"
-        )
-        return False
-    return ancestry.returncode == 0
-
-
-def _card_footprint(repo: Any, baseline_commit: str, tip: str) -> Optional[List[str]]:
-    """List the files this task touched, from its baseline to its tip.
-
-    The footprint, not the commit list, is what gets landed. Working from
-    the files rather than replaying commits is what makes a resolution the
-    agent already made survive: the content of the agent's tree is taken
-    as it stands, and no intermediate state is reapplied.
-
-    Two details that an endpoint-to-endpoint diff gets wrong, both found
-    in review of PR #790:
-
-    * **Renames.** Git's rename detection reports only the destination,
-      so ``old.py -> new.py`` would land as two files with the source
-      still present. ``--no-renames`` makes both endpoints appear.
-    * **A deliberate revert.** An agent that integrates ``main``, then
-      decides a file should go back to the content it had at claim time,
-      leaves ``baseline..tip`` empty for that file while ``main`` still
-      holds the content it is reverting. Collecting the paths each commit
-      in the range touched catches it; the endpoint diff cannot.
-
-    Paths that only ``main``'s own merged-in commits touched can come
-    along, which is harmless: taking the tip's version of such a path
-    copies the content the agent already integrated, and in the
-    three-way case the patch for it is empty.
-
-    Parameters
-    ----------
-    repo : Any
-        Repository path (str or Path) to run git in.
-    baseline_commit : str
-        The branch tip captured when the task was claimed.
-    tip : str
-        The branch tip now.
-
-    Returns
-    -------
-    Optional[List[str]]
-        Paths the task touched, possibly empty. None when git could not
-        answer, which the caller treats as a refusal rather than widening
-        the merge.
-    """
-    paths: List[str] = []
-    seen: Set[str] = set()
-    for command in (
-        # Every path any commit in the range touched, which includes a
-        # path reverted to its baseline content.
-        [
-            "git",
-            "log",
-            "--name-only",
-            "--no-renames",
-            "--format=",
-            "-z",
-            f"{baseline_commit}..{tip}",
-        ],
-        # And the endpoint difference, which covers a path changed with
-        # no commit of its own in the range (an amended or squashed tip).
-        [
-            "git",
-            "diff",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            f"{baseline_commit}..{tip}",
-        ],
-    ):
-        try:
-            listing = subprocess.run(
-                command,
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-        except Exception as exc:  # noqa: BLE001 - caller refuses
-            logger.warning("[worktree] Could not read the task's footprint: %s", exc)
-            return None
-        if listing.returncode != 0:
-            logger.warning(
-                "[worktree] Could not read the task's footprint: %s",
-                listing.stderr.strip(),
-            )
-            return None
-        for path in listing.stdout.split("\0"):
-            if path and path not in seen:
-                seen.add(path)
-                paths.append(path)
-    return paths
-
-
-#: One untracked file as it stood before a landing: ``("link", target)``
-#: for a symbolic link, ``("file", (content, mode))`` for anything else.
-_UntrackedEntry = Tuple[str, Any]
-
-
-def _snapshot_untracked(
-    repo: Any, paths: List[str]
-) -> Optional[Dict[str, _UntrackedEntry]]:
-    """Record the untracked files sitting at a landing's paths, by content.
-
-    A landing writes the task's files over the main checkout, and a
-    refused landing rolls back with ``git reset --hard`` and a
-    ``git clean`` restricted to those paths. Neither can tell a file the
-    landing put there from one that was already there untracked, so a
-    refusal that says main was left unchanged could delete, or leave
-    overwritten, a file nobody committed (Codex P1, second pass on PR
-    #1041). Recording the bytes, not just the names, is what lets the
-    rollback put such a file back exactly, whichever git step touched it.
-
-    Ignored files are included: ``git checkout`` writes over an ignored
-    file as readily as over any other. So is an untracked file or link
-    sitting where one of the task's directories has to go.
-
-    Parameters
-    ----------
-    repo : Any
-        Repository path (str or Path), checked out on the merge target.
-    paths : List[str]
-        The task's footprint.
-
-    Returns
-    -------
-    Optional[Dict[str, _UntrackedEntry]]
-        Relative path to its recorded state, empty when nothing untracked
-        sits at those paths, or None when git could not list them.
-    """
-    # A file or link where one of the task's directories has to go is in
-    # the way too: copying ``output/report.json`` replaces an untracked
-    # file ``output`` with a directory (Codex P1, third pass on PR #1041).
-    # Only ancestors that exist as something other than a real directory
-    # are added; a real directory needs nothing recorded, and listing one
-    # would sweep in every untracked file beneath it.
-    candidates = list(paths)
-    seen = set(paths)
-    for path in paths:
-        parent = os.path.dirname(path)
-        while parent and parent not in seen:
-            seen.add(parent)
-            full = os.path.join(str(repo), parent)
-            if os.path.islink(full) or (
-                os.path.lexists(full) and not os.path.isdir(full)
-            ):
-                candidates.append(parent)
-            parent = os.path.dirname(parent)
-    listed = subprocess.run(
-        ["git", "ls-files", "--others", "-z", "--", *candidates],
-        cwd=repo,
-        capture_output=True,
-    )
-    if listed.returncode != 0:
-        return None
-    snapshot: Dict[str, _UntrackedEntry] = {}
-    for raw in listed.stdout.split(b"\0"):
-        if not raw:
-            continue
-        rel = os.fsdecode(raw)
-        full = os.path.join(str(repo), rel)
-        # A file Marcus cannot read (no permission, or removed while
-        # listed) must refuse the landing, not raise: the caller treats
-        # an exception as no merge at all, which would close the card
-        # with nothing landed (Codex P1 on PR #1043).
-        try:
-            if os.path.islink(full):
-                snapshot[rel] = ("link", os.readlink(full))
-            elif os.path.isfile(full):
-                with open(full, "rb") as handle:
-                    content = handle.read()
-                snapshot[rel] = ("file", (content, os.stat(full).st_mode & 0o7777))
-        except OSError as exc:
-            logger.error(
-                "[worktree] Could not record untracked %s before a landing: %s",
-                rel,
-                exc,
-            )
-            return None
-    return snapshot
-
-
-def _restore_untracked(repo: Any, snapshot: Dict[str, _UntrackedEntry]) -> None:
-    """Put each recorded untracked file back exactly as it was.
-
-    Parameters
-    ----------
-    repo : Any
-        Repository path (str or Path), already rolled back.
-    snapshot : Dict[str, _UntrackedEntry]
-        What :func:`_snapshot_untracked` recorded before the landing.
-    """
-    for rel, (kind, value) in snapshot.items():
-        full = os.path.join(str(repo), rel)
-        # Never raise out of a rollback: the caller treats an exception
-        # as no merge at all and would close the card with nothing
-        # landed. A file that cannot be put back is named in the log and
-        # the others are still restored.
-        try:
-            if os.path.islink(full) or os.path.isfile(full):
-                os.unlink(full)
-            elif os.path.isdir(full):
-                shutil.rmtree(full)
-            os.makedirs(os.path.dirname(full) or ".", exist_ok=True)
-            if kind == "link":
-                os.symlink(value, full)
-                continue
-            content, mode = value
-            with open(full, "wb") as handle:
-                handle.write(content)
-            os.chmod(full, mode)
-        except OSError as exc:
-            logger.error(
-                "[worktree] Could not restore untracked %s after a refused "
-                "landing: %s",
-                rel,
-                exc,
-            )
-
-
-def _take_tip_paths(repo: Any, tip: str, paths: List[str]) -> Optional[str]:
-    """Copy ``tip``'s version of ``paths`` into the current tree.
-
-    Used when the agent has already integrated the current ``main``: its
-    tree is then strictly newer for everything it touched, so there is
-    nothing to merge and no conflict to have. A path the task deleted is
-    deleted here too.
-
-    Parameters
-    ----------
-    repo : Any
-        Repository path (str or Path), checked out on the merge target.
-    tip : str
-        The agent's branch tip.
-    paths : List[str]
-        The task's footprint.
-
-    Returns
-    -------
-    Optional[str]
-        None on success, or the first error message.
-    """
-    for path in paths:
-        exists = subprocess.run(
-            ["git", "cat-file", "-e", f"{tip}:{path}"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        )
-        if exists.returncode == 0:
-            taken = subprocess.run(
-                ["git", "checkout", tip, "--", path],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-            )
-            if taken.returncode != 0:
-                return f"could not take {path}: {taken.stderr.strip()}"
-        else:
-            subprocess.run(
-                ["git", "rm", "-q", "--ignore-unmatch", "--", path],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-            )
-    return None
-
-
-def _blob_at(repo: Any, rev: str, path: str) -> Optional[str]:
-    """Return the blob sha of ``path`` at ``rev``, or None when absent.
-
-    Parameters
-    ----------
-    repo : Any
-        Repository path (str or Path) to run git in.
-    rev : str
-        Revision to read.
-    path : str
-        Path inside that tree.
-
-    Returns
-    -------
-    Optional[str]
-        The blob sha, or None when the path does not exist there.
-    """
-    probe = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{rev}:{path}"],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-    )
-    return probe.stdout.strip() or None
-
-
-def _remove_paths_the_task_deleted(
-    repo: Any,
-    baseline_commit: str,
-    tip: str,
-    paths: List[str],
-) -> None:
-    """Delete footprint paths the task removed, and only those.
-
-    A three-way patch cannot always express a deletion: when the common
-    ancestor predates the file, the diff has no hunk for it and the file
-    survives on the merge target. A rename is the ordinary case, where
-    the task removed ``old.py`` and added ``new.py``.
-
-    The deletion has to be established against the **task's baseline**,
-    not merely "absent from the tip". A path the task added and then
-    removed inside its own range is absent from the tip too, and if
-    another session independently added that same path to the merge
-    target meanwhile, treating absence as a deletion wipes their file
-    and commits it as a success (Codex P1 on PR #790).
-
-    A path the task deleted that the target has since **changed** is left
-    in place: removing it would discard a concurrent edit silently, and
-    deciding between a deletion and an edit is a judgement call, not
-    something the mechanical path settles.
-
-    Parameters
-    ----------
-    repo : Any
-        Repository path (str or Path), checked out on the merge target.
-    baseline_commit : str
-        The branch tip captured when the task was claimed.
-    tip : str
-        The agent's branch tip.
-    paths : List[str]
-        The task's footprint.
-    """
-    for path in paths:
-        if _blob_at(repo, tip, path) is not None:
-            continue
-        at_baseline = _blob_at(repo, baseline_commit, path)
-        if at_baseline is None:
-            # The task never started with this path, so its absence from
-            # the tip is not a deletion the task made.
-            continue
-        on_target = _blob_at(repo, "HEAD", path)
-        if on_target is None:
-            continue
-        if on_target != at_baseline:
-            logger.warning(
-                "[worktree] Task deleted %s but the merge target has changed "
-                "it since; leaving it in place rather than discarding that "
-                "change",
-                path,
-            )
-            continue
-        subprocess.run(
-            ["git", "rm", "-q", "--ignore-unmatch", "--", path],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        )
-
-
-def _apply_footprint_three_way(
-    repo: Any, base: str, tip: str, paths: List[str]
-) -> Optional[str]:
-    """Merge ``tip``'s footprint into the current tree against ``base``.
-
-    Used when ``main`` has moved since the agent last integrated it, so
-    there are genuinely concurrent changes. The patch is generated with
-    ``--binary`` so an image or other binary asset in the footprint
-    transfers rather than failing to apply, and it is applied with a
-    three-way merge so a concurrent edit elsewhere in the same file is
-    preserved instead of clobbered.
-
-    Parameters
-    ----------
-    repo : Any
-        Repository path (str or Path), checked out on the merge target.
-    base : str
-        Common ancestor to merge against.
-    tip : str
-        The agent's branch tip.
-    paths : List[str]
-        The task's footprint.
-
-    Returns
-    -------
-    Optional[str]
-        None on success, or the conflict/error detail.
-    """
-    patch = subprocess.run(
-        ["git", "diff", "--binary", "--no-renames", f"{base}..{tip}", "--", *paths],
-        cwd=repo,
-        capture_output=True,
-    )
-    if patch.returncode != 0:
-        return (patch.stderr or b"").decode("utf-8", "replace").strip()
-    if not patch.stdout.strip():
-        return None
-    applied = subprocess.run(
-        ["git", "apply", "--3way", "--index"],
-        cwd=repo,
-        input=patch.stdout,
-        capture_output=True,
-    )
-    if applied.returncode != 0:
-        detail = (applied.stderr or applied.stdout or b"").decode("utf-8", "replace")
-        return detail.strip()
-    return None
-
-
-def _merge_card_range(
-    *,
-    repo: Any,
-    branch: str,
-    agent_id: str,
-    task_id: str,
-    baseline_commit: str,
-    card_commits: List[str],
-    pre_merge_sha: str,
-) -> Dict[str, Any]:
-    """Land one task's changes on the merge target, all or nothing.
-
-    What gets landed is the task's **footprint**: the files it changed
-    between the baseline captured at claim and its branch tip. Working
-    from files rather than replaying commits is deliberate — a replay
-    reapplies intermediate states that a later commit in the same range
-    already fixed, so a task the agent had finished resolving would
-    conflict on its own history.
-
-    Two cases, decided by whether the agent has integrated the current
-    merge target:
-
-    * **It has** (the target is an ancestor of the branch tip, which is
-      the normal case because the harness pulls before each task and the
-      contract asks the agent to as well). The agent's tree is then
-      strictly newer for everything it touched, so its version of the
-      footprint is taken as it stands. No merge, no conflict, and any
-      resolution the agent made is preserved exactly.
-    * **It has not** (the target moved after the agent's last
-      integration). The footprint is merged three-way against their
-      common ancestor, with a binary-capable patch, so a concurrent
-      change elsewhere in the same file survives. A real conflict rolls
-      the target back and hands the task to the agent, whose own
-      ``git merge main`` then moves it into the first case.
-
-    Work from a task whose completion Marcus refused stays out either
-    way, because it is not in this task's footprint — unless it sits in
-    the same file as this task's own changes, in which case the two are
-    inseparable in that file's content. That residual is named in
-    ADR-0012 D2 rather than guessed at.
-
-    Parameters
-    ----------
-    repo : Any
-        Repository path (str or Path), already checked out on the merge
-        target with a clean working tree.
-    branch : str
-        The session branch, ``marcus/{agent_id}``.
-    agent_id : str
-        Completing agent, named in the landing commit and the failure.
-    task_id : str
-        The task being completed.
-    baseline_commit : str
-        Branch tip captured when the task was claimed.
-    card_commits : List[str]
-        The task's commits, oldest first, used for provenance. May be
-        empty.
-    pre_merge_sha : str
-        Where the target stood before this call, used to roll back.
-
-    Returns
-    -------
-    Dict[str, Any]
-        ``{"success": True, "commits_merged": n, ...}`` when the task
-        landed, otherwise a failure dict carrying ``error`` and
-        ``message`` with the target restored to ``pre_merge_sha``.
-    """
-    tip_read = subprocess.run(
-        ["git", "rev-parse", branch],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-    )
-    tip = tip_read.stdout.strip() if tip_read.returncode == 0 else ""
-    # Untracked files already at the task's paths, recorded before
-    # anything is written so the rollback can put them back.
-    untracked_before: Dict[str, _UntrackedEntry] = {}
-
-    def _rollback(paths: Optional[List[str]] = None) -> None:
-        """Restore the merge target to where it stood before this call.
-
-        Cleanup is restricted to the paths this landing touched. A
-        repository-wide ``git clean -fd`` would delete untracked files
-        that were already there and have nothing to do with the task,
-        while the refusal says main was left unchanged (Codex P1 on PR
-        #790). Untracked files that were already at the task's own paths
-        are then put back byte for byte, since the reset and the clean
-        cannot tell them from the landing's (Codex P1, second pass on PR
-        #1041).
-        """
-        subprocess.run(
-            ["git", "reset", "--hard", pre_merge_sha],
-            cwd=repo,
-            capture_output=True,
-        )
-        if paths:
-            subprocess.run(
-                ["git", "clean", "-qfd", "--", *paths],
-                cwd=repo,
-                capture_output=True,
-            )
-        _restore_untracked(repo, untracked_before)
-
-    def _refuse(
-        error: str,
-        detail: str,
-        message: str,
-        paths: Optional[List[str]] = None,
-    ) -> Dict[str, Any]:
-        """Roll back and build the refusal."""
-        _rollback(paths)
-        return {
-            "success": False,
-            "error": error,
-            "commits_merged": 0,
-            "detail": detail,
-            "message": message,
-        }
-
-    footprint = _card_footprint(repo, baseline_commit, tip) if tip else None
-    if footprint is None:
-        logger.error(
-            "[worktree] Could not scope task %s on %s; refusing rather than "
-            "widening the merge (issue #730)",
-            task_id,
-            branch,
-        )
-        return _refuse(
-            "range_merge_failed",
-            "footprint unreadable",
-            "Your task passed validation but Marcus could not work out "
-            "which files it changed, so it merged nothing. Main was left "
-            "unchanged. This needs an operator, not another attempt.",
-        )
-
-    if not footprint:
-        logger.info(
-            "[worktree] Task %s changed no files on %s; nothing to merge",
-            task_id,
-            branch,
-        )
-        return {
-            "success": True,
-            "commits_merged": len(card_commits),
-            "paths_landed": 0,
-        }
-
-    snapshot = _snapshot_untracked(repo, footprint)
-    if snapshot is None:
-        return _refuse(
-            "range_merge_failed",
-            "untracked files unreadable",
-            "Your task passed validation but Marcus could not read which "
-            "untracked files sit at its paths on main, so it merged nothing "
-            "rather than risk overwriting one. Main was left unchanged. "
-            "This needs an operator, not another attempt.",
-        )
-    untracked_before.update(snapshot)
-
-    if _is_ancestor(repo, pre_merge_sha, tip):
-        mode = "take-tip"
-        failure = _take_tip_paths(repo, tip, footprint)
-        if failure is not None:
-            logger.error(
-                "[worktree] Could not take task %s's files from %s: %s",
-                task_id,
-                branch,
-                failure,
-            )
-            return _refuse(
-                "range_merge_failed",
-                failure,
-                f"Your task passed validation but Marcus could not copy its "
-                f"files onto main: {failure}. Main was left unchanged.",
-                paths=footprint,
-            )
-    else:
-        mode = "three-way"
-        base_read = subprocess.run(
-            ["git", "merge-base", pre_merge_sha, tip],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        )
-        if base_read.returncode != 0:
-            return _refuse(
-                "range_merge_failed",
-                base_read.stderr.strip(),
-                "Your task passed validation but Marcus could not find a "
-                "common ancestor between your branch and main, so it merged "
-                "nothing. Main was left unchanged.",
-                paths=footprint,
-            )
-        conflict = _apply_footprint_three_way(
-            repo, base_read.stdout.strip(), tip, footprint
-        )
-        if conflict is None:
-            # A deletion the patch could not carry, because the common
-            # ancestor predates the file. A rename is the ordinary case.
-            _remove_paths_the_task_deleted(repo, baseline_commit, tip, footprint)
-        if conflict is not None:
-            logger.warning(
-                "[worktree] Conflict landing task %s from %s: %s",
-                task_id,
-                branch,
-                conflict,
-            )
-            return _refuse(
-                "merge_conflict",
-                conflict,
-                f"Your task passed validation but its changes conflict with "
-                f"main:\n{conflict}\nMain was left unchanged. Please "
-                f"resolve:\n"
-                f"  git merge main\n"
-                f"  (resolve conflicts in your editor)\n"
-                f"  git add . && git commit\n"
-                f"Then report completion again.",
-                paths=footprint,
-            )
-
-    logger.info(
-        "[worktree] Landing %d file(s) for task %s from %s (%s, base %s)",
-        len(footprint),
-        task_id,
-        branch,
-        mode,
-        baseline_commit[:8],
-    )
-
-    subjects = []
-    commit_times: List[int] = []
-    for sha in card_commits:
-        described = subprocess.run(
-            ["git", "log", "-1", "--format=%ct%x00%s", sha],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        when, _, subject = described.partition("\x00")
-        subjects.append(f"- {sha[:8]} {subject}")
-        if when.isdigit():
-            commit_times.append(int(when))
-    body = (
-        f"Range {baseline_commit[:8]}..{tip[:8]} on {branch}, "
-        f"{len(footprint)} file(s), {len(card_commits)} commit(s):\n"
-        + "\n".join(subjects)
-    )
-
-    subprocess.run(
-        ["git", "add", "-A", "--", *footprint], cwd=repo, capture_output=True
-    )
-    commit = subprocess.run(
-        [
-            "git",
-            "commit",
-            "-m",
-            f"Land task {task_id} from {branch} (agent {agent_id})",
-            "-m",
-            body,
-        ],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-    )
-    if commit.returncode != 0:
-        combined = f"{commit.stdout}\n{commit.stderr}"
-        if "nothing to commit" in combined or "no changes added" in combined:
-            # The task's files are already byte-identical on main (another
-            # session landed the same content, or the work was a no-op).
-            logger.info(
-                "[worktree] Task %s brought no net change to main",
-                task_id,
-            )
-            _rollback(footprint)
-            return {
-                "success": True,
-                "commits_merged": len(card_commits),
-                "paths_landed": 0,
-                "net_change": False,
-            }
-        logger.error(
-            "[worktree] Could not commit the landing for task %s: %s",
-            task_id,
-            combined.strip(),
-        )
-        return _refuse(
-            "range_merge_failed",
-            combined.strip(),
-            f"Your task passed validation but Marcus could not commit it "
-            f"onto main: {combined.strip()}. Main was left unchanged.",
-            paths=footprint,
-        )
-
-    # ADR-0012 D8: how well the checkpoint duty was kept on this task.
-    # Measured, never gated — a gate on self-reported virtue invites
-    # compliance theatre (D4). The gap from claim to the first commit is
-    # deliberately not counted here: the silence timeout already answers
-    # that, and the baseline commit's own timestamp can be much older
-    # than the claim.
-    max_gap_minutes: Optional[float] = None
-    if len(commit_times) > 1:
-        ordered = sorted(commit_times)
-        max_gap_minutes = round(
-            max(b - a for a, b in zip(ordered, ordered[1:])) / 60.0, 1
-        )
-    logger.info(
-        "[worktree] Landed %d file(s) for task %s (agent %s) on main; "
-        "longest gap between checkpoints: %s",
-        len(footprint),
-        task_id,
-        agent_id,
-        f"{max_gap_minutes} min" if max_gap_minutes is not None else "n/a",
-    )
-    return {
-        "success": True,
-        "commits_merged": len(card_commits),
-        "paths_landed": len(footprint),
-        "mode": mode,
-        "checkpoint_commits": len(card_commits),
-        "max_checkpoint_gap_minutes": max_gap_minutes,
-    }
-
-
-async def _merge_agent_branch_to_main(
-    agent_id: str,
-    task_id: str,
-    state: Any,
-    baseline_commit: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """
-    Land the completing card's commits on main.
-
-    Convention: if branch marcus/{agent_id} exists, the agent used a
-    worktree, and its work has to reach ``main`` for dependent tasks to
-    build on it.
-
-    **What gets merged (issue #730).** With a ``baseline_commit`` —
-    the branch tip captured when this card was claimed — only the
-    changes this card added are merged, as one commit on ``main``.
-    Without a baseline the whole branch is merged, which is the
-    pre-#730 behaviour.
-
-    The difference matters once a branch outlives a single card
-    (ADR-0012 D1). A card whose completion Marcus **refused** leaves
-    its commits on the session branch; a whole-branch merge on the next
-    accepted card would carry that refused work into ``main``, which
-    nobody decided. Merging per card keeps Marcus's accept/reject
-    decision and the contents of ``main`` in agreement.
-
-    If the replay conflicts, ``main`` is restored to exactly where it
-    was and a failure is returned — the agent resolves the conflict and
-    reports completion again.
-
-    Parameters
-    ----------
-    agent_id : str
-        Completing agent. Its branch is ``marcus/{agent_id}``.
-    task_id : str
-        The card being completed, used in the log and commit trailers.
-    state : Any
-        Marcus server state, read for the workspace's ``project_root``.
-    baseline_commit : Optional[str]
-        Branch tip captured at claim time. When absent or unresolvable,
-        the merge falls back to the whole branch.
-
-    Returns
-    -------
-    Optional[Dict[str, Any]]
-        None when no merge is needed (no branch, no repo, git
-        unavailable). ``{"success": True, ...}`` when the work landed.
-        ``{"success": False, "error": "merge_conflict", ...}`` when it
-        did not, with ``main`` untouched.
-
-    See: https://github.com/lwgray/marcus/issues/250,
-    https://github.com/lwgray/marcus/issues/730
-    """
-    import subprocess as _sp
-    from pathlib import Path
-
-    # Find the main repo (implementation/ directory)
-    # Use workspace state file to get project_root, then use
-    # git rev-parse to find the actual repo root regardless
-    # of whether we're in a worktree or the main repo.
-    project_root = None
-    if hasattr(state, "kanban_client") and state.kanban_client:
-        ws_state = state.kanban_client._load_workspace_state()
-        if ws_state and "project_root" in ws_state:
-            project_root = ws_state["project_root"]
-
-    if not project_root:
-        return None
-
-    # project_root points to implementation/ (main repo).
-    # Use it directly — git commands run here.
-    repo = Path(project_root)
-    if not repo.exists():
-        return None
-
-    # Verify it's a git repo (or inside one)
-    try:
-        check = _sp.run(
-            ["git", "rev-parse", "--git-dir"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        )
-        if check.returncode != 0:
-            return None
-    except Exception:
-        return None
-
-    branch = f"marcus/{agent_id}"
-
-    # Check if this agent's branch exists
-    try:
-        result = _sp.run(
-            ["git", "branch", "--list", branch],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        )
-        if not result.stdout.strip():
-            # No worktree branch — agent worked on main directly
-            return None
-    except Exception:
-        return None
-
-    logger.info(
-        f"[worktree] Merging {branch} to main " f"after task {task_id} completion"
-    )
-
-    try:
-        # Checkout main
-        _sp.run(
-            ["git", "checkout", "main"],
-            cwd=repo,
-            check=True,
-            capture_output=True,
-        )
-
-        # Bug #651 — defensive working-tree cleanup before merge.
-        #
-        # The verify-snake-4 run (test66, 2026-05-24) surfaced that
-        # the composer smoke gate ran ``npm install --silent && npm
-        # run build`` directly in ``project_root``.  The ``npm
-        # install`` step writes to ``package-lock.json``, leaving
-        # the main repo's working tree dirty.  The subsequent merge
-        # then fails with:
-        #
-        #     error: Your local changes to the following files would
-        #     be overwritten by merge: package-lock.json
-        #     Aborting
-        #
-        # Two consecutive merges (composer task ``a7d5bbe7`` and
-        # integration verifier ``8ff99c5b``) hit this exact pattern,
-        # dropping the composer's wiring and the integration
-        # verifier's renderer implementation despite both tasks
-        # reporting build-verified.  The kanban marked DONE, the
-        # filesystem missed the work, and the user saw a blank
-        # snake game.
-        #
-        # The proper architectural fix is #652 (gates run in agent
-        # worktree or scratch dir, never in ``project_root``).  This
-        # defensive reset is the surgical safety net: discard any
-        # uncommitted changes in ``main``'s working tree before
-        # attempting the merge.  Safe by design — merging only
-        # cares about committed state in ``main``; any uncommitted
-        # changes in ``project_root`` are gate-test side effects
-        # that should not influence merge outcomes.
-        try:
-            _sp.run(
-                ["git", "reset", "--hard", "HEAD"],
-                cwd=repo,
-                check=True,
-                capture_output=True,
-            )
-        except _sp.CalledProcessError as reset_err:
-            # Rare — git reset failed.  Log and proceed to merge
-            # attempt anyway; the merge will surface the underlying
-            # problem more concretely than a half-recovered reset.
-            logger.warning(
-                "[worktree] Pre-merge reset --hard failed for %s: %s. "
-                "Continuing to merge attempt — the merge will surface "
-                "any concrete blocker.",
-                branch,
-                reset_err.stderr,
-            )
-
-        # Where main stands before anything is applied. A failed replay
-        # resets here, so a conflict can never leave main half-merged.
-        main_before = _sp.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        )
-        pre_merge_sha = (
-            main_before.stdout.strip() if main_before.returncode == 0 else None
-        )
-
-        # Per-card range (issue #730), when the baseline is known.
-        card_commits: Optional[List[str]] = None
-        if baseline_commit:
-            card_commits = _card_commit_range(repo, branch, baseline_commit)
-            if card_commits is None:
-                logger.warning(
-                    "[worktree] Could not scope task %s to baseline %s on %s; "
-                    "merging the whole branch instead (issue #730)",
-                    task_id,
-                    baseline_commit[:8],
-                    branch,
-                )
-
-        if card_commits is not None and pre_merge_sha and baseline_commit:
-            return _merge_card_range(
-                repo=repo,
-                branch=branch,
-                agent_id=agent_id,
-                task_id=task_id,
-                baseline_commit=baseline_commit,
-                card_commits=card_commits,
-                pre_merge_sha=pre_merge_sha,
-            )
-
-        # Fall back: merge the whole branch. Correct while a branch holds
-        # exactly one card's commits; see #730 for why that stops being
-        # true under session-scoped branches.
-        logger.info(
-            "[worktree] No baseline for task %s; merging all of %s",
-            task_id,
-            branch,
-        )
-        merge = _sp.run(
-            [
-                "git",
-                "merge",
-                branch,
-                "--no-ff",
-                "-m",
-                f"Merge {branch} (task {task_id} by {agent_id})",
-            ],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-        )
-
-        if merge.returncode == 0:
-            logger.info(f"[worktree] Successfully merged {branch} to main")
-            return {"success": True}
-        else:
-            # Merge conflict — abort and send agent back
-            _sp.run(
-                ["git", "merge", "--abort"],
-                cwd=repo,
-                capture_output=True,
-            )
-            logger.warning(
-                f"[worktree] Merge conflict for {branch}: " f"{merge.stderr}"
-            )
-            return {
-                "success": False,
-                "error": "merge_conflict",
-                "message": (
-                    f"Your task passed validation but merging "
-                    f"your branch ({branch}) to main has "
-                    f"conflicts. Please resolve them:\n"
-                    f"  git merge main\n"
-                    f"  (resolve conflicts in your editor)\n"
-                    f"  git add . && git commit\n"
-                    f"Then report completion again."
-                ),
-            }
-
-    except Exception as e:
-        logger.warning(f"[worktree] Merge failed: {e}")
-        # Don't block completion if git is unavailable
-        return None
-
-
 def _resolve_completed_task(
     task_id: str,
     board_tasks: List[Task],
@@ -6396,11 +5289,20 @@ async def _board_card(
     return card
 
 
-def _reported_commit(evidence: Any) -> Optional[str]:
-    """Return the commit a completion's evidence names, if it names one.
+#: Characters of one reported value, and of a whole report, that Marcus quotes
+#: to another agent. A report can hold a page of prose; the note needs where
+#: the work is and what it touched.
+MAX_QUOTED_VALUE = 200
+MAX_QUOTED_REPORT = 1500
 
-    The value goes into commands other agents are told to run, and evidence
-    is an agent's own text, so only a commit id counts.
+
+def _quotable_report(evidence: Any) -> Dict[str, Any]:
+    """Return what a completion reported, short enough to quote to others.
+
+    Marcus does not know what a report means: where the work is (a commit, a
+    page, a place in a world) is between the workers of one kind of project
+    (issue #972). It passes on what was said, without the author's reasoning
+    (``raw``), and without a start the author chose for its own work.
 
     Parameters
     ----------
@@ -6409,13 +5311,51 @@ def _reported_commit(evidence: Any) -> Optional[str]:
 
     Returns
     -------
-    Optional[str]
-        The first 12 characters of the commit id, or None.
+    Dict[str, Any]
+        The fields, long ones cut; empty when nothing usable was reported.
     """
-    reported = evidence.get("commit") if isinstance(evidence, dict) else None
-    if isinstance(reported, str) and re.fullmatch(r"[0-9a-f]{7,64}", reported):
-        return reported[:12]
-    return None
+    if not isinstance(evidence, dict):
+        return {}
+    fields: Dict[str, Any] = {}
+    size: Dict[str, int] = {}
+    for key, value in evidence.items():
+        name = str(key)
+        if name == RAW_EVIDENCE_FIELD or name.startswith(BASELINE_INPUT_PREFIX):
+            continue
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+        if len(text) > MAX_QUOTED_VALUE:
+            value = text = text[:MAX_QUOTED_VALUE] + "..."
+        fields[name], size[name] = value, len(name) + len(text)
+    # Short fields first: the place of the work (a commit, a page) is short,
+    # and must not be what a long report loses.
+    room = MAX_QUOTED_REPORT
+    kept = set()
+    for name in sorted(size, key=lambda field: size[field]):
+        room -= size[name]
+        if room < 0:
+            break
+        kept.add(name)
+    return {name: value for name, value in fields.items() if name in kept}
+
+
+def _quote_report(evidence: Any) -> str:
+    """Return a report as one line of text, or that there was none.
+
+    Parameters
+    ----------
+    evidence : Any
+        The evidence, or what :func:`_quotable_report` made of it.
+
+    Returns
+    -------
+    str
+        The fields as JSON in backticks. A backtick inside becomes a quote
+        mark, so an agent's words cannot end the quotation.
+    """
+    quoted = _quotable_report(evidence)
+    if not quoted:
+        return "nothing"
+    return "`" + json.dumps(quoted, default=str).replace("`", "'") + "`"
 
 
 async def _record_refused_attempt(
@@ -6424,15 +5364,15 @@ async def _record_refused_attempt(
     task: Optional[Task],
     agent_id: str,
     lease_epoch: Optional[int],
-    commit: Optional[str] = None,
+    evidence: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Stamp a refused completion on the task and return every one so far.
 
     The refusal itself is not the whole of D11 part 2: the work has to
-    stay findable. A fenced session's commits are on its branch, and this
-    record is what tells a later reader the branch exists and why it was
-    refused — including when the task is recovered twice and several
-    sessions are displaced.
+    stay findable. This record is what tells a later reader that there was
+    another attempt, what its agent reported, and why it was refused,
+    including when the task is recovered twice and several sessions are
+    displaced.
 
     Parameters
     ----------
@@ -6447,10 +5387,9 @@ async def _record_refused_attempt(
         The session whose completion was refused.
     lease_epoch : Optional[int]
         The epoch it reported under.
-    commit : Optional[str]
-        The commit its evidence named. The branch alone does not identify
-        the attempt for long: the session's next card starts from ``main``
-        on the same branch (#969).
+    evidence : Optional[Dict[str, Any]]
+        What it reported. It says where the work is, which Marcus does not
+        know itself.
 
     Returns
     -------
@@ -6459,10 +5398,9 @@ async def _record_refused_attempt(
     """
     attempt = {
         "agent_id": agent_id,
-        "branch": f"marcus/{agent_id}",
         "lease_epoch": lease_epoch,
         "refused_at": datetime.now(timezone.utc).isoformat(),
-        **({"commit": commit} if commit else {}),
+        "evidence": _quotable_report(evidence),
     }
 
     # Marcus's own store is authoritative. Only the sqlite provider
@@ -6576,7 +5514,7 @@ async def _open_reconciliation_card(
 
     ADR-0012 D11 part 2: a refused completion is **preserved and
     reconciled**, never thrown away. Two or more sessions have now built
-    the same task, each on its own branch. Deciding which implementation
+    the same task, each in a place of its own. Deciding which implementation
     survives is a judgement call, so it belongs to an agent on a board
     card, not to Marcus (Invariant #2).
 
@@ -6586,15 +5524,15 @@ async def _open_reconciliation_card(
     stands and nobody has looked at the others.
 
     On a board with verification cards (its declaration names
-    ``RECONCILIATION_TYPE``) the accepted work reaches ``main`` only when its
-    check passes, so the card waits for that check. Its own commits would
-    never land, because no check follows it, so a decision to change the work
-    is carried out by sending the task back with ``request_task_redo`` (#969).
+    ``RECONCILIATION_TYPE``) the accepted work counts only when its check
+    passes, so the card waits for that check. Work done on this card itself
+    would never be checked, so a decision to change the work is carried out
+    by sending the task back with ``request_task_redo`` (#969).
 
     When a card already exists for this task — a task can be recovered
     more than once, displacing several sessions — it is **updated** to
     name the newly refused attempt rather than left as it was, or the
-    reconciling agent would never hear about that branch (Codex P2 on PR
+    reconciling agent would never hear about that attempt (Codex P2 on PR
     #794).
 
     Parameters
@@ -6617,15 +5555,20 @@ async def _open_reconciliation_card(
     task_name = getattr(task, "name", None) or task_id
     accepted_agent = getattr(task, "assigned_to", None) or "another session"
     marker = _RECONCILIATION_MARKER.format(task_id=task_id)
+    known = {"agent_id", "lease_epoch", "refused_at", "reconciled_by", "evidence"}
     refused_lines = "\n".join(
-        "- "
-        + (f"`{a['commit']}` on " if a.get("commit") else "")
-        + f"`{a.get('branch')}` (agent {a.get('agent_id')}, "
-        f"epoch {a.get('lease_epoch')}), refused {a.get('refused_at')}"
+        f"- `{a.get('agent_id')}` (epoch {a.get('lease_epoch')}), refused "
+        f"{a.get('refused_at')}. It reported: "
+        # A record from before contract 2.17.0 named the place in fields of
+        # its own; they are part of what is known, so they are quoted too.
+        + _quote_report(
+            {
+                **{k: v for k, v in a.items() if k not in known},
+                **(a.get("evidence") or {}),
+            }
+        )
         for a in attempts
     )
-    first = attempts[0] if attempts else {}
-    first_attempt = first.get("commit") or first.get("branch") or "the branch"
     checked = (
         task is not None
         and task_type_registration(
@@ -6634,17 +5577,23 @@ async def _open_reconciliation_card(
         is not None
     )
     accepted_where = (
-        "whose work is on `main`, having passed its check"
+        "whose work has passed its check"
         if checked
-        else "whose work may still be only on its own branch"
+        else "whose work has not been checked by anyone else"
     )
+    # The cached card may not hold what its completion reported yet.
+    accepted = (getattr(task, "source_context", None) or {}).get("evidence")
+    if not accepted:
+        fresh = await _board_card(state, task_id, tolerate_failure=True)
+        accepted = (getattr(fresh, "source_context", None) or {}).get("evidence")
+    accepted_report = _quote_report(accepted)
     carry_out = (
-        "3. If `main` should change, do not change it yourself: send the task "
-        f"back with `request_task_redo` (task id `{task_id}`), and say in the "
-        "reason which attempt's work to take. The redone work is checked "
-        "before it reaches `main`.\n"
+        "3. If the accepted work should change, do not change it yourself: "
+        f"send the task back with `request_task_redo` (task id `{task_id}`), "
+        "and say in the reason which attempt's work to take. The redone work "
+        "is then checked like any other.\n"
         if checked
-        else "3. Leave `main` holding that result, with the tests passing.\n"
+        else "3. Leave the project holding that result, and make sure it works.\n"
     )
     evidence = (
         "\n5. Close this card with evidence that has one field, `decision`: "
@@ -6657,19 +5606,19 @@ async def _open_reconciliation_card(
         f"survives.\n\n"
         f"{marker}\n\n"
         f"**The task:** {task_name} (`{task_id}`)\n"
-        f"**Accepted:** {accepted_agent}, {accepted_where}.\n"
-        f"**Refused, and NOT merged:**\n{refused_lines}\n\n"
+        f"**Accepted:** `{accepted_agent}`, {accepted_where}. It reported: "
+        f"{accepted_report}\n"
+        f"**Refused, and NOT used:**\n{refused_lines}\n\n"
         f"**What to do:**\n"
-        f"1. Read what is on `main` for this task, then read each refused "
-        f"attempt by its commit, or by its branch where no commit is named: "
-        f"`git diff main...<commit>` shows what it changed.\n"
-        f"2. Decide what the task should end up with: keep what is on "
-        f"`main`, take a refused branch's work instead, or combine them.\n"
+        f"1. Look at the accepted work, then at each refused attempt. What "
+        f"each agent reported says where its work is, and your own "
+        f"instructions say how to find another agent's work.\n"
+        f"2. Decide what the task should end up with: keep the accepted "
+        f"work, take a refused attempt's work instead, or combine them.\n"
         f"{carry_out}"
         f"4. Call `log_decision` with what you kept, what you dropped, and "
         f"why. That record is the point of this card.{evidence}\n\n"
-        f"Nothing has been deleted. Every attempt above is still in the "
-        f"repository (start with `{first_attempt}`)."
+        f"Marcus has deleted nothing of any attempt."
     )
 
     kanban_client = getattr(state, "kanban_client", None)
@@ -6770,7 +5719,7 @@ async def _open_reconciliation_card(
         except Exception as exc:  # noqa: BLE001 - never fail a report
             logger.error(
                 "[fence] Could not open a reconciliation card for task %s: "
-                "%s. The refused work is still on its branch.",
+                "%s. The refused attempt stays on record.",
                 task_id,
                 exc,
             )
@@ -6905,7 +5854,7 @@ async def _fence_stale_epoch(
         The epoch that session was issued at claim. ``None`` or 0 means
         the report carried no token.
     evidence : Optional[Dict[str, Any]]
-        What the report carried; its ``commit`` identifies the attempt.
+        What the report carried; it says where the attempt's work is.
 
     Returns
     -------
@@ -6933,16 +5882,14 @@ async def _fence_stale_epoch(
 
     logger.warning(
         "[fence] Refusing completion of task %s from %s: epoch %s is "
-        "superseded by %s (ADR-0012 D11). The work stays on branch "
-        "marcus/%s.",
+        "superseded by %s (ADR-0012 D11). The attempt is recorded.",
         task_id,
         agent_id,
         lease_epoch,
         highest,
-        agent_id,
     )
     attempts = await _record_refused_attempt(
-        state, task_id, task, agent_id, lease_epoch, _reported_commit(evidence)
+        state, task_id, task, agent_id, lease_epoch, evidence
     )
     # The status in hand was read before the epoch lookup was awaited, so
     # the replacement may have finished in between — and its own
@@ -6960,7 +5907,7 @@ async def _fence_stale_epoch(
             task = fresh
     # The card waits for the replacement attempt to finish. Opened while
     # that session is still working, it would send an agent to reconcile
-    # against an implementation that is not on main yet, and the
+    # against an implementation that is not finished yet, and the
     # replacement could land afterwards and overwrite the decision (Codex
     # P1 on PR #794). The refused attempt is on record either way, and
     # ``maybe_open_reconciliation_card`` opens the card at the moment a
@@ -6990,8 +5937,7 @@ async def _fence_stale_epoch(
             f"Cannot complete task {task_id}: your claim (epoch "
             f"{lease_epoch}) was superseded by a later one (epoch "
             f"{highest}), so another session has been working this task. "
-            f"Nothing of yours was deleted — your commits are on branch "
-            f"marcus/{agent_id}"
+            f"Nothing of yours was deleted"
             + (
                 f", and reconciliation card {card_id} now asks an agent to "
                 f"compare the attempts and keep the better work"
@@ -7792,9 +6738,8 @@ async def _record_progress(
                             f"Cannot complete task {task_id}: your "
                             f"assignment was revoked because the "
                             f"lease expired and another agent took "
-                            f"ownership. Your work on branch "
-                            f"marcus/{agent_id} is preserved in git "
-                            f"— request your next task to continue."
+                            f"ownership. Nothing of yours was deleted. "
+                            f"Request your next task to continue."
                         ),
                     }
 
@@ -9622,7 +8567,7 @@ async def request_task_redo(
     This tool resets the DONE task to TODO with a redo diagnostic in
     ``RecoveryInfo``; the next agent claims it through the normal
     ``request_next_task`` cycle (Invariant #1) and decides HOW to fix it
-    (Invariant #2) — reuse the previous worktree or start fresh.
+    (Invariant #2) — build on the previous attempt or start fresh.
 
     Issue #809: a rejection can be one of three things (arXiv 2609.12039)
     — the implementation was wrong, the acceptance criteria were wrong,
@@ -9760,39 +8705,12 @@ async def request_task_redo(
     previous_agent = task.assigned_to or (
         task.recovery_info.recovered_from_agent if task.recovery_info else None
     )
-    previous_branch = f"marcus/{previous_agent}" if previous_agent else None
-
-    # Issue #730: the previous attempt is not the whole branch. A session
-    # starts each card on what main holds (#969), so the attempt is what its
-    # commit changed since it last held main, which git works out itself.
-    attempt_end: Optional[str] = None
-    if previous_branch:
-        # The commit the close reported ends the attempt at this card's work;
-        # the branch's tip has moved on if the builder has. Read from the
-        # board: the cached card can still hold an earlier attempt's evidence
-        # (Codex P2 on #1160).
-        closed_with = ((current_task or task).source_context or {}).get("evidence")
-        attempt_end = _reported_commit(closed_with) or previous_branch
-
-    # Best-effort worktree resolution via the session launcher's convention
-    # ``<project_root>/../worktrees/<agent_id>``. The worktree may already
-    # be cleaned up — the branch is the durable handle.
-    previous_worktree_path: Optional[str] = None
-    if previous_agent:
-        try:
-            ws_state = state.kanban_client._load_workspace_state()
-            project_root = (ws_state or {}).get("project_root")
-            if project_root:
-                candidate = os.path.normpath(
-                    os.path.join(project_root, "..", "worktrees", previous_agent)
-                )
-                previous_worktree_path = candidate
-        except Exception as ws_err:
-            logger.debug(
-                "request_task_redo: could not resolve worktree for %s: %s",
-                task_id,
-                ws_err,
-            )
+    # What the attempt being sent back reported says where its work is. Read
+    # from the board: the cached card can still hold an earlier attempt's
+    # evidence (Codex P2 on #1160).
+    previous_evidence = _quotable_report(
+        ((current_task or task).source_context or {}).get("evidence")
+    )
 
     now = datetime.now(timezone.utc)
     redo_count = previous_redo_count + 1
@@ -9802,10 +8720,9 @@ async def request_task_redo(
         previous_progress=100,
         time_spent_minutes=0.0,
         recovery_reason="redo_requested",
-        previous_agent_branch=previous_branch,
+        previous_evidence=previous_evidence or None,
         redo_reason=reason,
         requested_by=agent_id,
-        previous_worktree_path=previous_worktree_path,
         redo_count=redo_count,
         defect_type=defect_type,
         recovery_expires_at=now + timedelta(hours=24),
@@ -9815,28 +8732,14 @@ async def request_task_redo(
             f"{agent_id} (redo {redo_count}/{MAX_TASK_REDO_COUNT}).\n\n"
             f"**What is wrong (from the requesting agent):**\n{reason}\n\n"
             "**Start from the previous attempt, don't restart:**\n"
-            # Work that fails its check never reaches main (issue #969), so
-            # whoever takes the card has to bring the attempt in: a session
-            # starts each card on main's files, its own attempt's not among
-            # them. By commit, not by branch: that branch carries the
-            # session's other cards (#730).
-            + "- The previous attempt may not be on main: work that fails "
-            "its check is not put there. Read it before changing it, and if "
-            "your files do not have its changes, bring them in first. Do not "
-            "merge the whole branch, which holds other tasks' work.\n"
-            + (
-                f"- Previous attempt's changes: `git diff main...{attempt_end}`. "
-                f"To bring them in: `git diff --binary main...{attempt_end} | "
-                f"git apply --3way`\n"
-                if attempt_end
-                else ""
-            )
-            + (
-                f"- Previous worktree (may still exist): "
-                f"`{previous_worktree_path}`\n"
-                if previous_worktree_path
-                else ""
-            )
+            # Whoever takes the card has to find the attempt, the agent that
+            # made it included: work that failed its check is not used, and a
+            # new claim need not start from it (issue #969).
+            + "- The previous attempt is not in use: work that fails its "
+            "check is put aside. Your own instructions say how to find "
+            "another agent's work. Read it before changing it, and take what "
+            "belongs to THIS task only.\n"
+            f"- That attempt reported: {_quote_report(previous_evidence)}\n"
             + "- Fix the reported problem within THIS task's scope, then "
             "complete the original task requirements.\n"
         ),
@@ -9913,8 +8816,7 @@ async def request_task_redo(
                 f"🔁 REDO requested by {agent_id} "
                 f"(redo {redo_count}/{MAX_TASK_REDO_COUNT})\n\n"
                 f"Reason: {reason}\n\n"
-                f"Previous attempt: {previous_agent or 'unknown'}"
-                + (f" on branch {previous_branch}" if previous_branch else ""),
+                f"Previous attempt: {previous_agent or 'unknown'}",
             )
         except Exception as e:
             logger.warning(
@@ -10526,7 +9428,6 @@ async def _report_blocker_body(
                     previous_progress=0,
                     time_spent_minutes=0.0,
                     recovery_reason="blocker_repair",
-                    previous_agent_branch=f"marcus/{agent_id}",
                     recovery_expires_at=now + timedelta(hours=24),
                     # #809: a blocker-repair requeue is always the agent
                     # itself admitting it got stuck on execution, never a

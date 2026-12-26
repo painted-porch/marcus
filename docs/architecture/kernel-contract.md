@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.16.0**
+**Contract version: 2.17.0**
 
 ## What this is, briefly
 
@@ -41,6 +41,7 @@ Version 2.13.0 (issue #969) says that the kernel puts no work on any branch: wit
 Version 2.14.0 (issue #970) says that a close does not look at git: whether a builder committed anything is the question of the card that checks it (section 6).
 Version 2.15.0 (issue #1163) says which card is offered first: the most urgent, counting the priority of what waits for it (sections 4 and 6).
 Version 2.16.0 (issue #971) says that the kernel no longer records the commit a claim starts from, so the handoff no longer carries `baseline_commit.<card id>` (section 6).
+Version 2.17.0 (issue #972) makes the notes about another agent's work quote what that agent reported, instead of naming a git branch and git commands (sections 3 and 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -101,6 +102,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.17.0 | #972 | MINOR. Marcus no longer names the branch `marcus/<agent_id>` or a git command in anything it tells an agent. A card that is recovered, sent back or finished twice comes with the earlier agent's id and what it reported; how to find that work is in each worker's own instructions, and an extension whose workers relied on the git commands must give them there (software building's are in `prompts/Agent_prompt.md`). `recovery_info`, whose fields are written down in section 3 for the first time, carries `previous_evidence` and no longer `previous_agent_branch` or `previous_worktree_path`. Neither was ever part of this door, so this is MINOR, and a search of the toolkit, the extensions and Cato found no reader of either. The claim is also no longer lengthened for an agent whose git worktree holds a merge conflict: like any other, it keeps its card by reporting. |
 | 2.16.0 | #971 | MINOR. The handoff (section 6) no longer writes `baseline_commit.<closing card id>`, and the kernel no longer runs git when a card is claimed. Where a card's work starts belongs to the extension whose work is commits: marcus-software's verifier finds it in git from its #12, from a name the session script gives each card's first commit. Removing something from the door is MAJOR by the table in section 1; this is numbered MINOR because the key was in no release before this version (2.8.0 added it, and v0.4.3 implements 2.6.0), so no released caller changes, and its one reader does not need it. An agent's evidence may still not write a key beginning `baseline_commit.`. |
 | 2.15.0 | #1163 | MINOR. A new rule in section 6 says which of the cards an agent may take is offered first: the most urgent, where a card is as urgent as the most urgent unfinished card that waits for it; then the one more cards wait for; then the oldest. This document listed `priority` before and never said what it did. The kernel had let one waiting card outweigh the whole range of priority, so a low card could go before an urgent one, and it had added a little for labels matching the agent's skills, which no longer counts. No tool, argument or reply changes, and every seed that was accepted still is, but a board that mixes priorities may be worked in another order. |
 | 2.14.0 | #970 | MINOR. A completion is no longer refused with `status: "no_commits"` when the branch `marcus/<agent_id>` holds no commit since the card was claimed. That refusal was never part of this door. The kernel now accepts the close and hands the reported commit and the claim's baseline to the card that checks the work, as it does for any close; an extension whose work is commits must reject one that holds none there. marcus-software's verifier does from its #11. An agent working without a checker is no longer told that it forgot to commit. |
@@ -283,6 +285,7 @@ A blocker never means "this cannot be done"; that is `request_task_decline`.
 | `defect_type` | string | no | `null` |
 
 **Reply:** `success`, `task_id`, `redo_count`, `verifiers_reset`, `recovery_info` and `message`.
+`recovery_info` is what the next claimant is told. It includes `recovered_from_agent`, `redo_reason`, `requested_by`, `defect_type`, `redo_count`, `instructions`, and `previous_evidence`, the fields the earlier completion reported (without `raw`, long ones cut), or `null`.
 
 **Rules.**
 The caller must currently hold a claimed card, typically the verify card that found the defect.
@@ -733,6 +736,8 @@ A card's close records its evidence and hands it on; it moves no branch and chan
 A close does not look at git either: a completion whose agent committed nothing is accepted, and rejecting it is the business of the card that checks the work, which receives the reported commit (#970).
 Where work goes once it has been checked, `main` for software, is the extension's business: the verifier's, for the cards `verification_cards` writes.
 A project with no verifier must bring its agents' branches together itself.
+Nor does the kernel know where an agent's work is (#972).
+When a card is recovered after its holder went silent, sent back, or finished by two agents, the next agent is told who worked on it before and what they reported, and nothing else: an extension's own worker instructions must say how to find another agent's work.
 
 **One holder at a time.**
 A card is offered only while the board says it is to do.

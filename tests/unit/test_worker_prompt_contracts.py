@@ -228,6 +228,20 @@ class TestLoopContract:
         assert "git merge main --no-edit" in redo[: redo.index("Mechanical GLUE")]
         assert "BEFORE you re-verify" in redo
 
+    def test_the_builder_is_told_how_to_find_another_agents_work(self) -> None:
+        """Marcus only names the agent and quotes its report (#972)."""
+        text = CANONICAL_PROMPT.read_text()
+        section = text.split("ANOTHER AGENT'S WORK:")[1].split("COMMIT_TRIGGERS:")[0]
+        needed = (
+            "marcus/<that agent's id>",
+            "git diff main...WORK",
+            "git diff --binary main...WORK | git apply --3way",
+            "refs/marcus/leftover/",
+            "RECOVERED or SENT BACK",
+            "RECONCILE",
+        )
+        assert [part for part in needed if part not in section] == []
+
     def test_tdd_is_a_project_standard_not_a_how(self) -> None:
         """Tests first, watched to fail, framework left to the agent."""
         text = CANONICAL_PROMPT.read_text()

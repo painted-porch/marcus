@@ -1285,8 +1285,8 @@ class TestRecoveryHandoffDualWrite:
         """Test that empty last_progress_message produces the no-notes warning.
 
         When an agent dies before its first progress report, the recovery note
-        must tell the recovering agent to inspect git diff rather than assuming
-        nothing was committed. Addresses Codex P2 from PR #395 review.
+        must tell the recovering agent to look at the work itself rather than
+        assume nothing was done. Addresses Codex P2 from PR #395 review.
         """
         expired_lease = AssignmentLease(
             task_id="task-123",
@@ -1303,8 +1303,7 @@ class TestRecoveryHandoffDualWrite:
 
         instructions = mock_task.recovery_info.instructions
         assert "no progress notes" in instructions
-        assert "git diff --binary main...marcus/agent-001" in instructions
-        assert "Do NOT re-implement" in instructions
+        assert "Do NOT redo what already exists" in instructions
 
     @pytest.mark.asyncio
     async def test_recover_expired_lease_dual_writes_to_kanban(
@@ -1397,46 +1396,14 @@ class TestRecoveryHandoffDualWrite:
             assert 23 <= expiry_delta.total_seconds() / 3600 <= 25  # 23-25 hours
 
     @pytest.mark.asyncio
-    async def test_recovery_info_includes_git_instructions(
+    async def test_recovery_note_names_the_agent_and_not_a_place(
         self, lease_manager, mock_task
     ):
-        """Test that recovery info includes helpful git instructions."""
-        # Arrange
-        expired_lease = AssignmentLease(
-            task_id="task-123",
-            agent_id="agent-001",
-            assigned_at=datetime.now(timezone.utc) - timedelta(hours=2),
-            lease_expires=datetime.now(timezone.utc) - timedelta(hours=1),
-            last_renewed=datetime.now(timezone.utc) - timedelta(hours=2),
-            progress_percentage=30,
-        )
+        """Marcus knows who held the card, not where their work is (#972).
 
-        with patch.object(lease_manager, "_find_task", return_value=mock_task):
-            # Act
-            await lease_manager.recover_expired_lease(expired_lease)
-
-            # Assert
-            assert mock_task.recovery_info is not None
-            instructions = mock_task.recovery_info.instructions
-
-            # Should include key guidance for worktree recovery
-            assert "agent-001" in instructions
-            assert "marcus/agent-001" in instructions  # Branch name
-            assert "git log main..marcus/agent-001" in instructions
-            assert "30%" in instructions
-            # Issue #730: under ADR-0012 D1 the branch also carries the
-            # session's other cards, so the claimant must not swallow it.
-            assert "git merge marcus/agent-001" not in instructions
-
-    @pytest.mark.asyncio
-    async def test_recovery_handoff_scopes_pickup_to_what_is_not_on_main(
-        self, lease_manager, mock_task
-    ):
-        """The handoff takes the branch's changes since it last held main.
-
-        ADR-0012 D1 gives a session one branch for many cards, and each card
-        starts on exactly what main holds (#969), so that is this card's work
-        alone. Marcus keeps no record of where the card started (#971).
+        A software builder's work is on a git branch and a Minecraft bot's
+        is in a world, so each kind of worker is told in its own
+        instructions how to find another agent's work.
         """
         # Arrange
         expired_lease = AssignmentLease(
@@ -1448,28 +1415,21 @@ class TestRecoveryHandoffDualWrite:
             progress_percentage=30,
         )
 
+        # Act
         with patch.object(lease_manager, "_find_task", return_value=mock_task):
-            # Act
             await lease_manager.recover_expired_lease(expired_lease)
 
         # Assert
-        instructions = mock_task.recovery_info.instructions
-        expected_range = "main...marcus/agent-001"
-        # Applied as a patch, not replayed: the range can hold merge
-        # commits (the dead agent merging main in) and intermediate states
-        # a later commit already fixed, so a cherry-pick of it stops half
-        # way (Codex P2 on PR #790).
-        # --binary, or a committed image in the range cannot transfer:
-        # a plain diff emits only "Binary files differ" (Codex P2 on #790).
-        assert f"git diff --binary {expected_range} | git apply --3way" in instructions
-        # ADR-0012 D8: say what there should be to salvage, so a claimant
-        # that finds nothing knows the previous agent died before its
-        # first checkpoint rather than wondering what it missed.
-        assert "Checkpoint duty" in instructions
-        assert "nothing to salvage" in instructions
-        assert "do not merge or cherry-pick the whole branch" in instructions.lower()
-        assert "git merge marcus/agent-001" not in instructions
-        assert "git cherry-pick marcus/agent-001" not in instructions
+        note = mock_task.recovery_info.instructions
+        words = ("git ", "branch", "commit", "worktree", "marcus/")
+        assert [word for word in words if word in note] == []
+        assert "agent-001" in note and "30%" in note
+        # An agent holds several cards in a session, so only this one's work
+        # is to be taken (issue #730).
+        assert "Take what belongs to THIS task only" in note
+        # ADR-0012 D8: a claimant that finds nothing learns that the
+        # previous agent stopped before its first checkpoint.
+        assert "Checkpoint duty" in note and "nothing to salvage" in note
 
 
 class TestExpiredLeaseProgressCapture:
@@ -1671,495 +1631,6 @@ class TestExpiredLeaseProgressCapture:
         assert result is None
         assert expired.is_expired  # lease remains expired
         assert expired.progress_percentage == 80  # but progress captured
-
-
-class TestMergeConflictExtension:
-    """
-    Lease grants a one-shot extension when the agent's worktree has
-    unresolved git merge conflicts.
-
-    Regression for dashboard-v73: agent_unicorn_2 was actively
-    resolving merge conflicts when its lease silently expired. The
-    work was discarded and recovery handed the task to a fresh agent
-    that re-did everything (and the same merge conflicts) from
-    scratch. The fix grants up to ``MAX_MERGE_CONFLICT_EXTENSIONS``
-    extensions of ``MERGE_CONFLICT_EXTENSION_SECONDS`` each when the
-    worktree's git porcelain status reports unmerged paths.
-
-    Truth-grounded: the worktree git state IS the source of truth.
-    No new agent API surface, no agent self-declaration, agent
-    cannot lie or forget.
-    """
-
-    @pytest.fixture
-    def mock_kanban_client(self, tmp_path):
-        client = Mock()
-        client.update_task_status = AsyncMock()
-        client.update_task = AsyncMock()
-        # Workspace state points at a fake project_root so the
-        # worktree convention (../worktrees/<agent_id>) lands inside
-        # tmp_path. Tests that need the worktree to "exist" populate
-        # it manually via Path.mkdir.
-        impl_dir = tmp_path / "implementation"
-        impl_dir.mkdir()
-        client._load_workspace_state = Mock(
-            return_value={"project_root": str(impl_dir)}
-        )
-        return client
-
-    @pytest.fixture
-    def mock_persistence(self):
-        persistence = Mock()
-        persistence.save_assignment = AsyncMock()
-        persistence.update_assignment_fields = AsyncMock()
-        persistence.remove_assignment = AsyncMock()
-        persistence.load_assignments = AsyncMock(return_value={})
-        persistence.record_task_epoch = AsyncMock()
-        persistence.load_task_epochs = AsyncMock(return_value={})
-        # Default to returning an assignment dict so _persist_lease's
-        # "if assignment:" branch fires when extensions are granted.
-        # Tests that need a different shape override this directly.
-        persistence.get_assignment = AsyncMock(
-            return_value={
-                "task_id": "task-build",
-                "assigned_at": datetime.now(timezone.utc).isoformat(),
-            }
-        )
-        return persistence
-
-    @pytest.fixture
-    def lease_manager(self, mock_kanban_client, mock_persistence):
-        return AssignmentLeaseManager(
-            mock_kanban_client,
-            mock_persistence,
-            default_lease_hours=4.0,
-            grace_period_minutes=0.001,  # ~0s grace so tests don't wait
-        )
-
-    def _make_expired_lease(
-        self, task_id: str = "task-build", agent_id: str = "agent-001"
-    ) -> AssignmentLease:
-        """Build a lease that is comfortably past its grace period."""
-        now = datetime.now(timezone.utc)
-        return AssignmentLease(
-            task_id=task_id,
-            agent_id=agent_id,
-            assigned_at=now - timedelta(hours=1),
-            lease_expires=now - timedelta(minutes=10),
-            last_renewed=now - timedelta(minutes=15),
-            progress_percentage=75,
-        )
-
-    def _make_worktree_with_conflict(self, kanban_client, agent_id: str) -> None:
-        """Create the worktree dir on disk so _resolve_worktree_path finds it."""
-        impl_dir = Path(kanban_client._load_workspace_state()["project_root"])
-        worktree = impl_dir.parent / "worktrees" / agent_id
-        worktree.mkdir(parents=True, exist_ok=True)
-
-    @pytest.mark.asyncio
-    async def test_extension_granted_when_worktree_has_unmerged_paths(
-        self, lease_manager, mock_kanban_client
-    ):
-        """Worktree with unmerged paths → lease extended, not recovered."""
-        lease = self._make_expired_lease()
-        lease_manager.active_leases[lease.task_id] = lease
-        self._make_worktree_with_conflict(mock_kanban_client, lease.agent_id)
-        original_expiry = lease.lease_expires
-
-        with patch.object(
-            lease_manager,
-            "_has_unresolved_conflicts",
-            new_callable=AsyncMock,
-            return_value=True,
-        ):
-            expired = await lease_manager.check_expired_leases()
-
-        assert expired == []  # not in the recovery list
-        assert lease.merge_conflict_extensions == 1
-        assert lease.lease_expires > original_expiry
-        # Lease is now in the future (extension applied)
-        assert not lease.is_expired
-
-    @pytest.mark.asyncio
-    async def test_extension_not_granted_without_worktree(
-        self, lease_manager, mock_kanban_client
-    ):
-        """No worktree on disk → no extension, lease recovered normally."""
-        lease = self._make_expired_lease()
-        lease_manager.active_leases[lease.task_id] = lease
-        # Note: NOT creating the worktree dir
-
-        expired = await lease_manager.check_expired_leases()
-
-        assert lease in expired
-        assert lease.merge_conflict_extensions == 0
-
-    @pytest.mark.asyncio
-    async def test_extension_not_granted_when_no_conflicts(
-        self, lease_manager, mock_kanban_client
-    ):
-        """Worktree exists but no conflicts → no extension."""
-        lease = self._make_expired_lease()
-        lease_manager.active_leases[lease.task_id] = lease
-        self._make_worktree_with_conflict(mock_kanban_client, lease.agent_id)
-
-        with patch.object(
-            lease_manager,
-            "_has_unresolved_conflicts",
-            new_callable=AsyncMock,
-            return_value=False,
-        ):
-            expired = await lease_manager.check_expired_leases()
-
-        assert lease in expired
-        assert lease.merge_conflict_extensions == 0
-
-    @pytest.mark.asyncio
-    async def test_extension_capped_at_max(self, lease_manager, mock_kanban_client):
-        """After MAX_MERGE_CONFLICT_EXTENSIONS, no further extensions."""
-        from src.core.assignment_lease import MAX_MERGE_CONFLICT_EXTENSIONS
-
-        lease = self._make_expired_lease()
-        lease.merge_conflict_extensions = MAX_MERGE_CONFLICT_EXTENSIONS
-        lease_manager.active_leases[lease.task_id] = lease
-        self._make_worktree_with_conflict(mock_kanban_client, lease.agent_id)
-
-        # Even with conflicts present, the cap stops further extensions
-        with patch.object(
-            lease_manager,
-            "_has_unresolved_conflicts",
-            new_callable=AsyncMock,
-            return_value=True,
-        ):
-            expired = await lease_manager.check_expired_leases()
-
-        assert lease in expired
-        assert lease.merge_conflict_extensions == MAX_MERGE_CONFLICT_EXTENSIONS
-
-    @pytest.mark.asyncio
-    async def test_extension_increments_counter_each_grant(
-        self, lease_manager, mock_kanban_client
-    ):
-        """Each successful extension increments the counter."""
-        lease = self._make_expired_lease()
-        lease_manager.active_leases[lease.task_id] = lease
-        self._make_worktree_with_conflict(mock_kanban_client, lease.agent_id)
-
-        with patch.object(
-            lease_manager,
-            "_has_unresolved_conflicts",
-            new_callable=AsyncMock,
-            return_value=True,
-        ):
-            await lease_manager.check_expired_leases()
-            assert lease.merge_conflict_extensions == 1
-
-            # Force another expiry by rewinding lease_expires
-            lease.lease_expires = datetime.now(timezone.utc) - timedelta(minutes=10)
-            await lease_manager.check_expired_leases()
-            assert lease.merge_conflict_extensions == 2
-
-    @pytest.mark.asyncio
-    async def test_extension_logged_to_lease_history(
-        self, lease_manager, mock_kanban_client
-    ):
-        """Each extension appends a merge_conflict_extension event."""
-        lease = self._make_expired_lease()
-        lease_manager.active_leases[lease.task_id] = lease
-        self._make_worktree_with_conflict(mock_kanban_client, lease.agent_id)
-
-        with patch.object(
-            lease_manager,
-            "_has_unresolved_conflicts",
-            new_callable=AsyncMock,
-            return_value=True,
-        ):
-            await lease_manager.check_expired_leases()
-
-        events = [
-            e
-            for e in lease_manager.lease_history
-            if e.get("event") == "merge_conflict_extension"
-        ]
-        assert len(events) == 1
-        assert events[0]["task_id"] == lease.task_id
-        assert events[0]["agent_id"] == lease.agent_id
-        assert events[0]["extension_count"] == 1
-
-    @pytest.mark.asyncio
-    async def test_resolve_worktree_path_returns_none_without_workspace_state(
-        self, lease_manager, mock_kanban_client
-    ):
-        """No workspace state → _resolve_worktree_path returns None."""
-        mock_kanban_client._load_workspace_state = Mock(return_value=None)
-        lease = self._make_expired_lease()
-        result = lease_manager._resolve_worktree_path(lease)
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_resolve_worktree_path_returns_none_when_dir_missing(
-        self, lease_manager, mock_kanban_client
-    ):
-        """Workspace state present but worktree dir doesn't exist → None."""
-        lease = self._make_expired_lease()
-        # Don't create the worktree dir
-        result = lease_manager._resolve_worktree_path(lease)
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_extension_persists_lease_for_restart_safety(
-        self, lease_manager, mock_kanban_client, mock_persistence
-    ):
-        """
-        Codex P1 on PR #350: extension must call _persist_lease so a
-        service restart during the 5-min extension window doesn't
-        reload the old expiry and immediately recover the lease.
-        """
-        # Persistence has an existing assignment for this agent so
-        # _persist_lease's "if assignment:" branch fires.
-        mock_persistence.get_assignment = AsyncMock(
-            return_value={
-                "task_id": "task-build",
-                "assigned_at": datetime.now(timezone.utc).isoformat(),
-            }
-        )
-        lease = self._make_expired_lease()
-        lease_manager.active_leases[lease.task_id] = lease
-        self._make_worktree_with_conflict(mock_kanban_client, lease.agent_id)
-
-        with patch.object(
-            lease_manager,
-            "_has_unresolved_conflicts",
-            new_callable=AsyncMock,
-            return_value=True,
-        ):
-            await lease_manager.check_expired_leases()
-
-        # _persist_lease writes via update_assignment_fields, which merges
-        # onto the record instead of replacing it. The previous
-        # save_assignment path discarded merge_conflict_extensions before
-        # it reached disk, so the restart-safety guarantee this test
-        # describes did not actually hold.
-        mock_persistence.update_assignment_fields.assert_called()
-        persisted_counters = [
-            call.args[2].get("merge_conflict_extensions")
-            for call in mock_persistence.update_assignment_fields.call_args_list
-        ]
-        assert (
-            1 in persisted_counters
-        ), f"extension counter never persisted; saw {persisted_counters}"
-        # The persisted fields must also carry the expiry, so a restart
-        # rehydrates both the cap counter and the extended lease window.
-        #
-        # This previously asserted that the dict returned by
-        # ``get_assignment`` had been mutated in place. That dict never
-        # reached disk -- ``save_assignment`` replaced the cached record
-        # wholesale -- so the assertion described a guarantee the code
-        # did not provide.
-        persisted_fields = [
-            call.args[2]
-            for call in mock_persistence.update_assignment_fields.call_args_list
-        ]
-        assert any("lease_expires" in fields for fields in persisted_fields)
-
-    @pytest.mark.asyncio
-    async def test_extension_does_not_hold_lock_during_git_probe(
-        self, lease_manager, mock_kanban_client
-    ):
-        """
-        Codex P2 on PR #350: git subprocess must not run while the
-        lease lock is held, otherwise concurrent renew_lease calls
-        starve.
-
-        The test forces _has_unresolved_conflicts to acquire the
-        lease_lock itself. If check_expired_leases were holding the
-        lock during the probe, this would deadlock. Under the fix
-        (probe outside lock, brief reacquire for mutation), the
-        probe sees the lock as available and the test completes.
-        """
-        lease = self._make_expired_lease()
-        lease_manager.active_leases[lease.task_id] = lease
-        self._make_worktree_with_conflict(mock_kanban_client, lease.agent_id)
-
-        async def probe_acquires_lock(_worktree):
-            # If check_expired_leases is holding lease_lock, this hangs
-            async with lease_manager.lease_lock:
-                return True
-
-        with patch.object(
-            lease_manager,
-            "_has_unresolved_conflicts",
-            side_effect=probe_acquires_lock,
-        ):
-            # Bound the test so a regression manifests as a timeout
-            # rather than an indefinite hang
-            result = await asyncio.wait_for(
-                lease_manager.check_expired_leases(), timeout=5.0
-            )
-
-        assert result == []  # extension was granted
-        assert lease.merge_conflict_extensions == 1
-
-    @pytest.mark.asyncio
-    async def test_has_unresolved_conflicts_times_out_on_wedged_git(
-        self, lease_manager, tmp_path, monkeypatch
-    ):
-        """
-        Subprocess timeout (human review on PR #350): a wedged git
-        process must not stall the lease loop indefinitely. The
-        helper bounds git status with MERGE_CONFLICT_GIT_TIMEOUT_SECONDS
-        and returns False on timeout.
-        """
-        from src.core import assignment_lease as al_mod
-
-        # Drop the timeout to a sub-second value for the test
-        monkeypatch.setattr(al_mod, "MERGE_CONFLICT_GIT_TIMEOUT_SECONDS", 0.1)
-
-        worktree = tmp_path / "wedge"
-        worktree.mkdir()
-
-        # Patch create_subprocess_exec to return a process that
-        # never completes communicate() — simulates a wedged git.
-        class _HangingProcess:
-            def __init__(self):
-                self.returncode = None
-
-            async def communicate(self):
-                await asyncio.sleep(60)  # > timeout
-                return b"", b""
-
-            def kill(self):
-                pass
-
-            async def wait(self):
-                return 0
-
-        async def fake_create(*args, **kwargs):
-            return _HangingProcess()
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create)
-
-        # Should return False quickly, not hang
-        result = await asyncio.wait_for(
-            lease_manager._has_unresolved_conflicts(worktree), timeout=2.0
-        )
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_load_active_leases_restores_merge_conflict_extensions(
-        self, lease_manager, mock_persistence
-    ):
-        """Codex P1 on PR #350: cap counter survives restart via persistence."""
-        # Persistence returns an assignment with the new field set
-        mock_persistence.load_assignments = AsyncMock(
-            return_value={
-                "agent-001": {
-                    "task_id": "task-build",
-                    "assigned_at": datetime.now(timezone.utc).isoformat(),
-                    "lease_expires": datetime.now(timezone.utc).isoformat(),
-                    "lease_renewed_at": datetime.now(timezone.utc).isoformat(),
-                    "merge_conflict_extensions": 2,
-                }
-            }
-        )
-
-        await lease_manager.load_active_leases()
-        loaded = lease_manager.active_leases["task-build"]
-        assert loaded.merge_conflict_extensions == 2
-
-    @pytest.mark.asyncio
-    async def test_load_active_leases_defaults_extensions_to_zero_for_legacy(
-        self, lease_manager, mock_persistence
-    ):
-        """Older persistence rows without the field must default to 0."""
-        mock_persistence.load_assignments = AsyncMock(
-            return_value={
-                "agent-001": {
-                    "task_id": "task-build",
-                    "assigned_at": datetime.now(timezone.utc).isoformat(),
-                    "lease_expires": datetime.now(timezone.utc).isoformat(),
-                    "lease_renewed_at": datetime.now(timezone.utc).isoformat(),
-                    # NOTE: no merge_conflict_extensions key
-                }
-            }
-        )
-
-        await lease_manager.load_active_leases()
-        loaded = lease_manager.active_leases["task-build"]
-        assert loaded.merge_conflict_extensions == 0
-
-    @pytest.mark.asyncio
-    async def test_extension_skipped_when_lease_renewed_during_git_probe(
-        self, lease_manager, mock_kanban_client
-    ):
-        """P1 fix (PR #384): renew_lease wins race during git probe → no extension.
-
-        If renew_lease advances the lease while _has_unresolved_conflicts is
-        running, the lease is no longer expired when Phase 3 runs. The
-        under-lock is_expired re-check must skip the extension so we don't
-        burn a conflict-extension slot on an active lease.
-        """
-        lease = self._make_expired_lease()
-        lease_manager.active_leases[lease.task_id] = lease
-        self._make_worktree_with_conflict(mock_kanban_client, lease.agent_id)
-
-        async def probe_then_renew(_worktree):
-            # Simulate renew_lease winning while git probe runs.
-            lease.lease_expires = datetime.now(timezone.utc) + timedelta(hours=1)
-            return True  # conflicts still present, but lease already renewed
-
-        with patch.object(
-            lease_manager,
-            "_has_unresolved_conflicts",
-            new=probe_then_renew,
-        ):
-            expired = await lease_manager.check_expired_leases()
-
-        # Lease is active again — should not be in expired list
-        assert expired == []
-        # Extension slot must NOT have been consumed
-        assert lease.merge_conflict_extensions == 0
-
-    @pytest.mark.asyncio
-    async def test_extension_expiry_uses_grant_time_not_scan_time(
-        self, lease_manager, mock_kanban_client
-    ):
-        """P2 fix (PR #384): new expiry is based on grant time, not scan start.
-
-        check_expired_leases used to compute ``now`` once and pass it to every
-        candidate's extension. If prior candidates' git probes took time, later
-        candidates received a shorter-than-intended extension. The fix captures
-        a fresh timestamp inside the lock at grant time.
-        """
-        lease = self._make_expired_lease()
-        lease_manager.active_leases[lease.task_id] = lease
-        self._make_worktree_with_conflict(mock_kanban_client, lease.agent_id)
-
-        before_grant = datetime.now(timezone.utc)
-
-        with patch.object(
-            lease_manager,
-            "_has_unresolved_conflicts",
-            new_callable=AsyncMock,
-            return_value=True,
-        ):
-            expired = await lease_manager.check_expired_leases()
-
-        after_grant = datetime.now(timezone.utc)
-
-        assert expired == []
-        assert lease.merge_conflict_extensions == 1
-
-        from src.core.assignment_lease import MERGE_CONFLICT_EXTENSION_SECONDS
-
-        # New expiry must be at least (before_grant + extension) and no more
-        # than (after_grant + extension) — i.e., based on a timestamp taken
-        # during the grant, not before the git probe.
-        expected_min = before_grant + timedelta(
-            seconds=MERGE_CONFLICT_EXTENSION_SECONDS
-        )
-        expected_max = after_grant + timedelta(seconds=MERGE_CONFLICT_EXTENSION_SECONDS)
-        assert expected_min <= lease.lease_expires <= expected_max
 
 
 class TestExtendForValidation:
