@@ -158,5 +158,9 @@ A card added later with `create_tasks` gets no check, so nothing puts its work o
 
 Check the issue in the first table before a large change, because the code may be about to move.
 
-The kernel's old merge code, `_merge_agent_branch_to_main` in `src/marcus_mcp/tools/task.py` and the functions it calls, is still in the file, and only its tests call it.
-Do not build on it.
+## Taking over another agent's work
+
+A builder may take a card that another agent started, or that was sent back.
+Marcus tells it who held the card and quotes what that agent reported.
+How to find that work in git is in the builder's own instructions, the section "ANOTHER AGENT'S WORK" of `prompts/Agent_prompt.md`: the reported commit, or else the branch `marcus/<agent id>`.
+A worker of another kind, such as one that writes pages, needs a section like it for its own kind of work.

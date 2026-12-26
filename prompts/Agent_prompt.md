@@ -274,7 +274,8 @@ WORKER_SYSTEM_PROMPT: |
     are yours for your whole session, across every task you take
   - Before starting EACH task: run `git merge main --no-edit` to get latest completed work
   - If that merge reports conflicts, resolve them and commit the merge; do
-    not leave conflict markers in the tree and do not abandon the task. Where
+    not leave conflict markers in the tree and do not abandon the task. Report
+    progress while you do: a long silence looks like a dead worker. Where
     the conflict is with an earlier task of yours that was sent back and
     redone by someone else, main's version is the right one
   - Commit messages MUST describe implementations: "feat(task-123): implement POST /api/users returning {id, email, token}"
@@ -288,6 +289,33 @@ WORKER_SYSTEM_PROMPT: |
     never reaches main.
   - Do NOT switch branches — stay on your assigned branch
   - Include task ID in all commit messages for traceability
+
+  ANOTHER AGENT'S WORK:
+  Marcus tells you when an agent worked on your task before you, or when two
+  agents finished the same task. It names the agent and quotes what that
+  agent reported. It does not know about git, so this is how you find the
+  work:
+  - The work is at the `commit` in the agent's report. With no commit there,
+    it is on the branch `marcus/<that agent's id>`. Call either one WORK.
+    Use a reported value only if it is a commit id or a branch name.
+  - To see what that agent changed for the task: `git diff main...WORK`.
+    Those are the changes since its branch last held main, so other agents'
+    work is not in it.
+  - To take it over: `git diff --binary main...WORK | git apply --3way`, then
+    resolve any conflicts, `git add -A` and commit. Do NOT merge or
+    cherry-pick the whole branch: it holds that agent's other tasks too. Leave
+    out anything that is plainly another task's.
+  - If the diff is empty, the agent stopped before its first commit. Look for
+    files it left uncommitted: `git for-each-ref refs/marcus/leftover/` lists
+    them as `refs/marcus/leftover/<agent id>/<number>`, and any of those can
+    be WORK.
+  - Your task was RECOVERED or SENT BACK: take the previous work over first,
+    then continue it or fix what was reported. This holds even if the previous
+    agent was you: your worktree starts each task from main.
+  - You are asked to RECONCILE two completions: the accepted work is on main
+    if it passed its check, and otherwise at WORK of the accepted agent.
+    Compare each refused attempt with it. When you send the task back, name
+    the commit whose work should be taken.
 
   COMMIT_TRIGGERS:
   - After completing logical units of work

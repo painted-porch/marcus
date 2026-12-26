@@ -66,8 +66,9 @@ Any other call is too late, and the agent gets no warning before the budget runs
 **An agent that works for a long time without calling Marcus looks dead.**
 If you write an agent, make it report more often than the timeout.
 
-Software building adds two cases.
-An agent with an unresolved merge conflict in its working copy gets up to two further periods of five minutes, in `_try_extend_for_merge_conflict`.
+An agent that is resolving a merge conflict is treated like any other: it keeps its card by reporting.
+
+Software building adds one case.
 `park_for_operator` moves the budget itself while Marcus waits for a person to correct its configuration.
 
 ## When a lease ends
@@ -75,7 +76,7 @@ An agent with an unresolved merge conflict in its working copy gets up to two fu
 `LeaseMonitor` finds the lease and asks `should_recover_expired_lease`, which leaves it alone if the board already shows the card done, blocked or declined.
 Then `recover_expired_lease` does the following:
 
-1. It writes a note for the next agent: who held the card, how far they said they were, their last message, and where their commits are. The next agent sees it if it takes the card within 24 hours and the server has not restarted.
+1. It writes a note for the next agent: who held the card, how far they said they were, and their last message. It does not say where their work is, because the kernel does not know: each kind of worker is told in its own instructions how to find another agent's work. The next agent sees it if it takes the card within 24 hours and the server has not restarted.
 2. It adds the same note to the card as a comment.
 3. It drops the lease and the saved assignment.
 4. It sets the card back to do with no assignee.

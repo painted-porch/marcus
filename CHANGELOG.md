@@ -123,6 +123,15 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   Taking a card is faster by two git calls.
   `task_baselines.json` in the data directory is no longer read or written.
 
+- **Marcus no longer names a git branch or a git command to an agent; a builder's own instructions say how to find another agent's work** (#972, step 39 of the modularization program, kernel contract 2.17.0, MINOR).
+  Until now a card that was recovered, sent back or finished twice came with git commands naming the branch `marcus/<agent_id>`, whatever kind of work the project did.
+  Marcus now says who worked on the card before and quotes what that agent reported.
+  The software worker prompt (`prompts/Agent_prompt.md`) has a new section, "ANOTHER AGENT'S WORK", with the commands.
+  **If you write your own worker prompt for software building**, add that section to it.
+  `recovery_info` carries `previous_evidence` instead of `previous_agent_branch` and `previous_worktree_path`.
+  An agent resolving a merge conflict no longer gets extra time by itself: it keeps its card by reporting progress, as the prompt now says.
+  The merge code that nothing has called since #969, about 1,000 lines, is deleted.
+
 ### Fixed
 
 - **A session that waited for a card starts its next card on current code** (#1151).

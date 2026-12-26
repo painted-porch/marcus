@@ -141,10 +141,10 @@ class RecoveryInfo:
         Why recovery happened (e.g., "lease_expired", "agent_crashed")
     instructions : str
         Multi-line guidance for next agent about what to check
-    previous_agent_branch : Optional[str]
-        Git branch the previous agent was working on (e.g., "marcus/agent-3").
-        In worktree mode, each agent works on an isolated branch. The new
-        agent should merge this branch to pick up committed work.
+    previous_evidence : Optional[Dict[str, Any]]
+        What the previous attempt's completion reported, shortened. Where
+        its work is belongs there: Marcus itself does not know (#972). None
+        when nothing was reported.
     recovery_expires_at : Optional[datetime]
         When this recovery info becomes stale (default 24 hours)
     redo_reason : Optional[str]
@@ -153,10 +153,6 @@ class RecoveryInfo:
     requested_by : Optional[str]
         Agent ID that requested the redo (typically the integration
         verification agent). None for lease-expiry recovery.
-    previous_worktree_path : Optional[str]
-        Filesystem path of the previous attempt's worktree, when it can be
-        resolved (``<project_root>/../worktrees/<agent_id>`` convention).
-        The next agent may reuse it or start fresh.
     redo_count : int
         How many times this task has been sent back via
         ``request_task_redo``. Capped by the tool (3); 0 for
@@ -182,11 +178,10 @@ class RecoveryInfo:
     time_spent_minutes: float
     recovery_reason: str
     instructions: str
-    previous_agent_branch: Optional[str] = None
+    previous_evidence: Optional[Dict[str, Any]] = None
     recovery_expires_at: Optional[datetime] = None
     redo_reason: Optional[str] = None
     requested_by: Optional[str] = None
-    previous_worktree_path: Optional[str] = None
     redo_count: int = 0
     defect_type: Optional[str] = None
 
@@ -206,7 +201,7 @@ class RecoveryInfo:
             "time_spent_minutes": round(self.time_spent_minutes, 1),
             "recovery_reason": self.recovery_reason,
             "instructions": self.instructions,
-            "previous_agent_branch": self.previous_agent_branch,
+            "previous_evidence": self.previous_evidence,
             "recovery_expires_at": (
                 self.recovery_expires_at.isoformat()
                 if self.recovery_expires_at
@@ -214,7 +209,6 @@ class RecoveryInfo:
             ),
             "redo_reason": self.redo_reason,
             "requested_by": self.requested_by,
-            "previous_worktree_path": self.previous_worktree_path,
             "redo_count": self.redo_count,
             "defect_type": self.defect_type,
         }
@@ -243,7 +237,7 @@ class RecoveryInfo:
             time_spent_minutes=data["time_spent_minutes"],
             recovery_reason=data["recovery_reason"],
             instructions=data["instructions"],
-            previous_agent_branch=data.get("previous_agent_branch"),
+            previous_evidence=data.get("previous_evidence"),
             recovery_expires_at=(
                 parse(data["recovery_expires_at"])
                 if data.get("recovery_expires_at")
@@ -251,7 +245,6 @@ class RecoveryInfo:
             ),
             redo_reason=data.get("redo_reason"),
             requested_by=data.get("requested_by"),
-            previous_worktree_path=data.get("previous_worktree_path"),
             redo_count=data.get("redo_count", 0),
             defect_type=data.get("defect_type"),
         )

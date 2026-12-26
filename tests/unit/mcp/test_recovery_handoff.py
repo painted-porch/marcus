@@ -105,28 +105,20 @@ def _create_recovery_info(
     # in ``AssignmentLeaseManager.recover_expired_lease``; this module
     # tests that ``build_tiered_instructions`` passes it through, so the
     # exact phrasing here does not track production (see issue #730).
-    branch = f"marcus/{agent_id}"
     return RecoveryInfo(
         recovered_at=recovered_at,
         recovered_from_agent=agent_id,
         previous_progress=previous_progress,
         time_spent_minutes=time_spent_minutes,
         recovery_reason=recovery_reason,
-        previous_agent_branch=branch,
         instructions=(
             f"⚠️ **RECOVERY ADDENDUM** - This task was recovered "
             f"from agent {agent_id}\n\n"
-            f"**FIRST: Pick up committed work from the previous agent:**\n"
-            f"```\n"
-            f"git merge {branch} --no-edit\n"
-            f"```\n"
-            f"This merges any commits the previous agent made before "
-            f"they disconnected.\n\n"
+            f"**FIRST: Pick up this task's work from {agent_id}.**\n\n"
             f"**Then check what was done:**\n"
-            f"1. Run `git log {branch}` to see their commits\n"
-            f"2. Check for artifacts or design documents\n"
-            f"3. Previous agent reached {previous_progress}%\n"
-            f"4. **Continue from where they left off** - "
+            f"1. Check for artifacts or design documents\n"
+            f"2. Previous agent reached {previous_progress}%\n"
+            f"3. **Continue from where they left off** - "
             f"don't restart from scratch\n"
         ),
         recovery_expires_at=expires_at,
@@ -220,37 +212,6 @@ class TestRecoveryHandoffLayer:
         assert "65%" in instructions
         assert "120" in instructions
 
-    def test_recovery_includes_worktree_merge_instruction(self) -> None:
-        """Test that recovery tells agent to merge the dead agent's branch."""
-        recovery = _create_recovery_info(agent_id="agent-7")
-        task = _create_task(recovery_info=recovery)
-
-        instructions = build_tiered_instructions(
-            base_instructions="Base",
-            task=task,
-            context_data=None,
-            dependency_awareness=None,
-            predictions=None,
-        )
-
-        assert "git merge marcus/agent-7" in instructions
-        assert "agent-7" in instructions
-
-    def test_recovery_includes_branch_name(self) -> None:
-        """Test that recovery info references the dead agent's branch."""
-        recovery = _create_recovery_info(agent_id="agent-5")
-        task = _create_task(recovery_info=recovery)
-
-        instructions = build_tiered_instructions(
-            base_instructions="Base",
-            task=task,
-            context_data=None,
-            dependency_awareness=None,
-            predictions=None,
-        )
-
-        assert "marcus/agent-5" in instructions
-
     def test_recovery_with_zero_progress(self) -> None:
         """Test recovery when previous agent made no progress at all."""
         recovery = _create_recovery_info(previous_progress=0, time_spent_minutes=2.0)
@@ -276,7 +237,6 @@ class TestRecoveryHandoffLayer:
         still needs wiring — addressing the v91 scenario where Agent 2
         re-derived work Agent 3 had already committed.
         """
-        branch = "marcus/agent-3"
         progress_note = (
             "Built NOAA solar algorithm in sunriseSunset.ts. "
             "SunriseSunsetTimes component ready. App.tsx wiring incomplete."
@@ -287,10 +247,8 @@ class TestRecoveryHandoffLayer:
             previous_progress=75,
             time_spent_minutes=30.0,
             recovery_reason="lease_expired",
-            previous_agent_branch=branch,
             instructions=(
                 f"⚠️ **RECOVERY ADDENDUM**\n\n"
-                f"```\ngit merge {branch} --no-edit\n```\n\n"
                 f"**Previous agent's last progress note:**\n"
                 f"> {progress_note}\n\n"
                 f"Use this note to understand what was built and "
@@ -298,7 +256,6 @@ class TestRecoveryHandoffLayer:
                 f"into the entry point if they are not yet reachable.\n\n"
                 f"**Recovery Context:**\n"
                 f"- Previous agent: agent-3\n"
-                f"- Previous branch: {branch}\n"
             ),
             recovery_expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
         )
@@ -320,28 +277,22 @@ class TestRecoveryHandoffLayer:
         """Test that recovery instructions warn when dead agent left no notes.
 
         When an agent dies before reporting any progress (e.g. v91 Agent 3
-        at 7 minutes), the handoff must tell the recovering agent to inspect
-        git diff rather than assuming nothing was done.
+        at 7 minutes), the handoff must tell the recovering agent to look at
+        the work itself rather than assume nothing was done.
         """
-        branch = "marcus/agent-3"
         recovery = RecoveryInfo(
             recovered_at=datetime.now(timezone.utc) - timedelta(minutes=5),
             recovered_from_agent="agent-3",
             previous_progress=0,
             time_spent_minutes=7.0,
             recovery_reason="lease_expired",
-            previous_agent_branch=branch,
             instructions=(
                 f"⚠️ **RECOVERY ADDENDUM**\n\n"
-                f"```\ngit merge {branch} --no-edit\n```\n\n"
                 f"**Previous agent left no progress notes.**\n"
-                f"Check `git log {branch}` and `git "
-                f"diff main {branch}` to discover what "
-                f"was committed. Do NOT re-implement files that "
-                f"already exist on the branch — read them first.\n\n"
+                f"Their work itself is the only record. Do NOT redo "
+                f"what already exists — read it first.\n\n"
                 f"**Recovery Context:**\n"
                 f"- Previous agent: agent-3\n"
-                f"- Previous branch: {branch}\n"
             ),
             recovery_expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
         )
@@ -356,5 +307,4 @@ class TestRecoveryHandoffLayer:
         )
 
         assert "no progress notes" in instructions
-        assert "git diff main" in instructions
-        assert "Do NOT re-implement" in instructions
+        assert "Do NOT redo what already exists" in instructions
