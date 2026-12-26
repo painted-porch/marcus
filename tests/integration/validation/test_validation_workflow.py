@@ -58,6 +58,8 @@ class TestValidationWorkflow:
         )
         # Mock code_analyzer
         state.code_analyzer = None  # Not used in validation tests
+        # A plain function, as on a real client: an awaitable is not a dict.
+        state.kanban_client._load_workspace_state = Mock(return_value=None)
         return state
 
     @pytest.fixture
@@ -218,7 +220,8 @@ VALIDATION RESULT: FAIL
 ✅ Form includes all required fields - VERIFIED in warranty-form.html
 ❌ Phone number validation not implemented
    SEVERITY: CRITICAL
-   EVIDENCE: Code has <input name='phone'> but no validatePhone()
+   EVIDENCE: src/validation.js:2 has no validatePhone()
+   QUOTE: `function validateEmail(email) {`
    REMEDIATION: Add validatePhone() to check format /^\\d{3}-\\d{3}-\\d{4}$/
    CRITERION: Fields are properly validated
 """)
@@ -269,7 +272,7 @@ VALIDATION RESULT: FAIL
 
 ❌ No validation functions implemented
    SEVERITY: CRITICAL
-   EVIDENCE: validation.js is empty (0 bytes)
+   EVIDENCE: src/validation.js:STRUCTURAL is empty (0 bytes)
    REMEDIATION: Add validateEmail() and validatePhone() functions
    CRITERION: Fields are properly validated
 """
@@ -340,7 +343,7 @@ VALIDATION RESULT: FAIL
 
 ❌ Email validation not implemented
    SEVERITY: CRITICAL
-   EVIDENCE: validation.js has no validateEmail() function
+   EVIDENCE: src/validation.js:STRUCTURAL has no validateEmail() function
    REMEDIATION: Add validateEmail() function
    CRITERION: Fields are properly validated
 """
@@ -351,7 +354,7 @@ VALIDATION RESULT: FAIL
 
 ❌ Phone validation not implemented
    SEVERITY: CRITICAL
-   EVIDENCE: validation.js has no validatePhone() function
+   EVIDENCE: src/validation.js:STRUCTURAL has no validatePhone() function
    REMEDIATION: Add validatePhone() function
    CRITERION: Fields are properly validated
 """

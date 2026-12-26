@@ -316,7 +316,7 @@ The implementation is complete and functional.
 
         with patch.object(analyzer, "gather_evidence", return_value=mock_evidence):
             with patch.object(
-                analyzer, "_validate_with_ai", return_value=mock_ai_response
+                analyzer, "_validate_with_ai", return_value=[mock_ai_response]
             ):
                 result = await analyzer.validate_implementation_task(
                     mock_task, mock_state
@@ -380,7 +380,7 @@ The implementation is complete and functional.
 
         with patch.object(analyzer, "gather_evidence", return_value=mock_evidence):
             with patch.object(
-                analyzer, "_validate_with_ai", return_value=mock_ai_response
+                analyzer, "_validate_with_ai", return_value=[mock_ai_response]
             ):
                 result = await analyzer.validate_implementation_task(
                     mock_task, mock_state
@@ -439,7 +439,7 @@ The implementation is complete and functional.
 
         with patch.object(analyzer, "gather_evidence", return_value=mock_evidence):
             with patch.object(
-                analyzer, "_validate_with_ai", return_value=mock_ai_response
+                analyzer, "_validate_with_ai", return_value=[mock_ai_response]
             ):
                 result = await analyzer.validate_implementation_task(
                     mock_task, mock_state
@@ -485,7 +485,7 @@ The implementation is complete and functional.
             with patch.object(
                 analyzer,
                 "_validate_with_ai",
-                return_value=mock_ai_response,
+                return_value=[mock_ai_response],
             ):
                 result = await analyzer.validate_implementation_task(
                     mock_task, mock_state
@@ -652,7 +652,7 @@ class TestNoSourceTreeRegistration:
 
         with patch.object(analyzer, "gather_evidence", return_value=mock_evidence):
             with patch.object(
-                analyzer, "_validate_with_ai", return_value=mock_ai_response
+                analyzer, "_validate_with_ai", return_value=[mock_ai_response]
             ):
                 result = await analyzer.validate_implementation_task(task, state)
 

@@ -6,6 +6,7 @@ Validates:
 3. nested dict with 'criteria' key extracted correctly
 4. empty / None criteria → empty list (triggers auto-pass)
 5. _validate_with_ai returns auto-pass JSON when criteria is empty
+6. a card with both lists is reviewed against both (#1167)
 """
 
 from datetime import datetime, timezone
@@ -115,6 +116,47 @@ class TestExtractCriteria:
         result = analyzer._extract_criteria(task)
         assert result == ["AC fallback"]
 
+    @pytest.mark.parametrize(
+        "completion", [["unit test A"], {"criteria": ["unit test A"]}]
+    )
+    def test_both_lists_are_returned_tests_first(
+        self, analyzer: WorkAnalyzer, completion: object
+    ) -> None:
+        """What a user should see was dropped when tests were listed (#1167)."""
+        task = _make_task(
+            completion_criteria=completion,
+            acceptance_criteria=["SUCCESS: the snake turns when a key is pressed"],
+        )
+
+        assert analyzer._extract_criteria(task) == [
+            "unit test A",
+            "SUCCESS: the snake turns when a key is pressed",
+        ]
+
+    def test_a_criterion_on_both_lists_is_returned_once(
+        self, analyzer: WorkAnalyzer
+    ) -> None:
+        """The same words on both lists are one thing to check."""
+        task = _make_task(
+            completion_criteria=["Saves the file", "Has a test"],
+            acceptance_criteria=["Saves the file", "Prints 3"],
+        )
+
+        assert analyzer._extract_criteria(task) == [
+            "Saves the file",
+            "Has a test",
+            "Prints 3",
+        ]
+
+    def test_criteria_that_differ_only_in_case_are_both_kept(
+        self, analyzer: WorkAnalyzer
+    ) -> None:
+        """The key ``a`` and the key ``A`` are two requirements."""
+        wanted = ["Accept the key `a`", "Accept the key `A`"]
+        task = _make_task(completion_criteria=None, acceptance_criteria=wanted)
+
+        assert analyzer._extract_criteria(task) == wanted
+
     def test_none_both_returns_empty_list(self, analyzer: WorkAnalyzer) -> None:
         """No criteria anywhere → empty list."""
         task = _make_task(completion_criteria=None, acceptance_criteria=[])
@@ -169,7 +211,7 @@ class TestValidateWithAIEmptyCriteria:
             side_effect=RuntimeError("LLM called")
         )
 
-        response = await analyzer._validate_with_ai(task, evidence)
+        [response] = await analyzer._validate_with_ai(task, evidence)
 
         import json
 
@@ -197,7 +239,104 @@ class TestValidateWithAIEmptyCriteria:
         analyzer._validation_llm = MagicMock()
         analyzer._validation_llm.analyze = AsyncMock(return_value=llm_response)
 
-        response = await analyzer._validate_with_ai(task, evidence)
+        [response] = await analyzer._validate_with_ai(task, evidence)
 
         analyzer._validation_llm.analyze.assert_called_once()
         assert response == llm_response
+
+
+class TestTheReviewerSeesTheWholeCard:
+    """What is sent to the model for a card with both lists (#1167)."""
+
+    async def _ask(
+        self, tests: list[str], outcomes: list[str], answers: list[str] | None = None
+    ) -> tuple[list[str], list[str]]:
+        """Return the prompts the model gets, and its answers."""
+        from src.ai.validation.validation_models import WorkEvidence
+
+        with patch("src.ai.validation.work_analyzer.LLMAbstraction"):
+            analyzer = WorkAnalyzer()
+        analyzer._validation_llm = MagicMock()
+        analyzer._validation_llm.analyze = AsyncMock(
+            side_effect=answers or ["VALIDATION RESULT: PASS"] * 50
+        )
+        evidence = WorkEvidence(
+            source_files=[], design_artifacts=[], decisions=[], project_root="/x"
+        )
+
+        answer = await analyzer._validate_with_ai(
+            _make_task(completion_criteria=tests, acceptance_criteria=outcomes),
+            evidence,
+        )
+
+        calls = analyzer._validation_llm.analyze.await_args_list
+        assert {call.kwargs["context"].max_tokens for call in calls} == {4000}
+        return [call.kwargs["prompt"] for call in calls], answer
+
+    @pytest.mark.asyncio
+    async def test_both_lists_are_in_the_prompt(self) -> None:
+        """Numbered as one list, since the model answers each by number."""
+        prompts, _ = await self._ask(["unit test A"], ["SUCCESS: the snake turns"])
+
+        assert "1. unit test A\n2. SUCCESS: the snake turns" in prompts[0]
+
+    @pytest.mark.asyncio
+    async def test_a_short_list_is_one_request(self) -> None:
+        """Most cards: ten criteria or fewer."""
+        prompts, _ = await self._ask(["unit test A"], [f"it {n}" for n in range(9)])
+
+        assert len(prompts) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_long_list_is_asked_ten_at_a_time(self) -> None:
+        """Each criterion once, under its own number.
+
+        Asked about 31 at once, a model passed faults it caught when it was
+        asked about 9.
+        """
+        wanted = [f"outcome-{n}." for n in range(1, 32)]
+
+        prompts, _ = await self._ask([], wanted)
+
+        asked = [
+            [n for n, w in enumerate(wanted, 1) if f"\n{n}. {w}" in prompt]
+            for prompt in prompts
+        ]
+        assert asked == [
+            list(range(1, 11)),
+            list(range(11, 21)),
+            list(range(21, 31)),
+            [31],
+        ]
+
+    @pytest.mark.parametrize(
+        "fault",
+        [
+            "❌ CRITERION 2: b\n   EVIDENCE: a.py:1\nVALIDATION RESULT: FAIL",
+            '{"passed": false, "issues": [{"issue": "CRITERION 2: b"}]}',
+        ],
+        ids=["text", "json"],
+    )
+    @pytest.mark.parametrize(
+        "clean", ["VALIDATION RESULT: PASS", '{"passed": true, "issues": []}']
+    )
+    def test_a_fault_in_one_part_is_not_lost(self, fault: str, clean: str) -> None:
+        """A part that passed does not cover a fault in another."""
+        with patch("src.ai.validation.work_analyzer.LLMAbstraction"):
+            result = WorkAnalyzer()._read_answers([fault, clean])
+
+        assert (result.passed, [issue.issue for issue in result.issues]) == (
+            False,
+            ["CRITERION 2: b"],
+        )
+
+    @pytest.mark.asyncio
+    async def test_only_the_request_that_failed_is_repeated(self) -> None:
+        """What was already answered is not paid for twice."""
+        first, second = "VALIDATION RESULT: PASS #1", "VALIDATION RESULT: PASS #2"
+        with patch("asyncio.sleep", AsyncMock()):
+            prompts, answers = await self._ask(
+                [], [f"o{n}" for n in range(11)], [first, OSError("net"), second]
+            )
+
+        assert (len(prompts), answers) == (3, [first, second])

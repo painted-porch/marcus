@@ -32,6 +32,21 @@ from src.marcus_mcp.tools.context import get_task_context
 
 logger = logging.getLogger(__name__)
 
+#: Criteria put to the reviewer in one request. A card can carry 38; asked
+#: about 31 at once, a model passed faults it caught when asked about 9 (#1167).
+CRITERIA_PER_REVIEW = 10
+#: Tokens the answer about that many criteria may take.
+ANSWER_TOKENS = 4000
+
+#: The overall result, wherever it stands in the answer; the last one counts.
+_RESULT_LINE = re.compile(r"VALIDATION RESULT:\W*(PASS|FAIL)", re.IGNORECASE)
+#: A line that starts another criterion, so it ends the fault before it.
+_NEXT_CRITERION = re.compile(r"[#*\s]*(✅|criterion \d+\b|validation result)", re.I)
+#: A line of a quote that holds no code: a fence, or something left out.
+_NO_CODE = re.compile(r"`{3}\w*|\W*(\.\.\.|…)\W*")
+#: The line number the prompt prints before each line of a file.
+_LINE_NUMBER = re.compile(r"^\s*\d+:\s")
+
 
 class WorkAnalyzer:
     """Core validation engine with isolated LLM instance.
@@ -312,8 +327,7 @@ class WorkAnalyzer:
         runtime_result = await self._validate_runtime(task, evidence)
 
         logger.debug(f"Calling AI validator for task {task.id}")
-        ai_response = await self._validate_with_ai(task, evidence)
-        llm_result = self._parse_validation_response(ai_response)
+        llm_result = self._read_answers(await self._validate_with_ai(task, evidence))
 
         # If LLM says "fail" but provides zero issues, treat as pass
         # (the LLM couldn't articulate what's wrong, so nothing is wrong)
@@ -1288,8 +1302,7 @@ class WorkAnalyzer:
 
         return issues
 
-    @with_retry(RetryConfig(max_attempts=3, base_delay=1.0))
-    async def _validate_with_ai(self, task: Any, evidence: WorkEvidence) -> str:
+    async def _validate_with_ai(self, task: Any, evidence: WorkEvidence) -> List[str]:
         """Validate implementation using AI analysis with retry logic.
 
         Parameters
@@ -1301,13 +1314,13 @@ class WorkAnalyzer:
 
         Returns
         -------
-        str
-            AI's validation analysis
+        List[str]
+            The model's answers, one for each request.
 
         Notes
         -----
-        Uses retry logic (3 attempts, 1s base delay) to handle transient
-        network failures when calling the AI provider.
+        A long list is reviewed ``CRITERIA_PER_REVIEW`` at a time, one request
+        after another.
         """
         # Early pass: no specific criteria → LLM has nothing to check and
         # will hallucinate issues.  Returning a canned PASS response avoids
@@ -1318,13 +1331,14 @@ class WorkAnalyzer:
                 f"VALIDATION: task {task.id} has no acceptance criteria — "
                 "skipping AI validation (auto-pass, nothing to check)"
             )
-            return '{"passed": true, "issues": [], "reasoning": "No acceptance criteria defined — auto-pass"}'  # noqa: E501
-
-        # Build validation prompt
-        task_prompt = self._build_validation_prompt(task, evidence)
+            return [
+                '{"passed": true, "issues": [], "reasoning": '
+                '"No acceptance criteria defined — auto-pass"}'
+            ]
 
         # System instructions for validation
-        system_instructions = """You are a code validation expert analyzing implementation completeness.  # noqa: E501
+        system_instructions = """\
+You are a code validation expert analyzing implementation completeness.
 Your job is to verify that source code fully implements acceptance criteria.
 You do NOT make task assignment decisions or coordinate agents.
 Focus purely on: Does the code work? Are features complete?
@@ -1334,7 +1348,8 @@ CRITICAL RULES:
 2. FAIL if ANY criterion lacks implementation
 3. FAIL if source code contains placeholder/TODO comments for required features
 4. FAIL if source files are empty (0 bytes) when they should have implementation
-5. FAIL if obvious integrations missing (e.g., form has inputs but validation.js has no functions)  # noqa: E501
+5. FAIL if obvious integrations missing (e.g., form has inputs but \
+validation.js has no functions)
 6. PASS only if ALL criteria have working implementation
 
 Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
@@ -1343,65 +1358,98 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
 
 """
 
-        # Combine system instructions with task prompt
-        full_prompt = system_instructions + task_prompt
+        return [
+            await self._ask_reviewer(
+                system_instructions
+                + self._build_validation_prompt(
+                    task, evidence, criteria[start : start + CRITERIA_PER_REVIEW], start
+                )
+            )
+            for start in range(0, len(criteria), CRITERIA_PER_REVIEW)
+        ]
 
-        # Create simple context object
-        context = type("ValidationContext", (), {"max_tokens": 4000})()
+    @with_retry(RetryConfig(max_attempts=3, base_delay=1.0))
+    async def _ask_reviewer(self, prompt: str) -> str:
+        """Send one request to the reviewing model.
 
-        # Call dedicated validation LLM with retry support
+        Parameters
+        ----------
+        prompt : str
+            The whole prompt.
+
+        Returns
+        -------
+        str
+            The model's answer.
+
+        Notes
+        -----
+        Tries 3 times, starting 1 second apart, because a network can fail
+        for a moment. Only this request is repeated, not those before it.
+        """
+        context = type("ValidationContext", (), {"max_tokens": ANSWER_TOKENS})()
         logger.debug("Calling AI provider for validation analysis")
-        response: str = await self._validation_llm.analyze(
-            prompt=full_prompt, context=context, operation="validate_work"
+        answer: str = await self._validation_llm.analyze(
+            prompt=prompt, context=context, operation="validate_work"
         )
         logger.debug("Received AI validation response")
-
-        return response
+        return answer
 
     def _extract_criteria(self, task: Any) -> List[str]:
-        """Extract acceptance criteria from task, handling dict and list forms.
+        """Return everything a card asks for, as one flat list.
+
+        A card can carry two lists: the tests to write
+        (``completion_criteria``) and what must be true when it works
+        (``acceptance_criteria``, where the decomposer also writes the signs
+        of success a user sees and the ways the feature tends to break).
+        The review reads both (#1167); it used to stop at the first.
 
         Parameters
         ----------
         task : Any
-            Task object. ``completion_criteria`` is ``Optional[Dict[str, Any]]``;
-            ``acceptance_criteria`` is ``List[str]``.
+            Task object. ``completion_criteria`` is a list of strings, or on
+            older boards a JSON dict holding one; ``acceptance_criteria`` is
+            ``List[str]``.
 
         Returns
         -------
         List[str]
-            Flat list of criterion strings, empty if none found.
+            The tests, then the rest, each criterion once; empty if none.
 
         Notes
         -----
-        ``completion_criteria`` is stored as a JSON dict whose shape varies
-        by decomposer strategy.  Iterating the dict directly yields keys,
-        not criteria.  We look for list values inside the dict instead.
+        The dict's shape varies by decomposer strategy.  Iterating it
+        directly yields keys, not criteria.  We look for list values inside
+        the dict instead.
         """
-        # 1. Try completion_criteria (dict form)
+        found: List[Any] = []
         cc = getattr(task, "completion_criteria", None)
-        if isinstance(cc, dict) and cc:
-            # Look for a list value — common keys: 'criteria', 'items',
-            # 'acceptance_criteria', or any list-typed value.
-            for key in ("criteria", "items", "acceptance_criteria", "checklist"):
-                val = cc.get(key)
-                if isinstance(val, list) and val:
-                    return [str(v) for v in val]
-            # Fallback: first list value found
-            for val in cc.values():
-                if isinstance(val, list) and val:
-                    return [str(v) for v in val]
-        elif isinstance(cc, list) and cc:
-            return [str(v) for v in cc]
+        if isinstance(cc, dict):
+            # Look for a list value — common keys first, then any.
+            named = [
+                cc.get(key)
+                for key in ("criteria", "items", "acceptance_criteria", "checklist")
+            ]
+            found += next(
+                (v for v in [*named, *cc.values()] if isinstance(v, list) and v), []
+            )
+        elif isinstance(cc, list):
+            found += cc
 
-        # 2. Fallback to acceptance_criteria (list form from PRD parser)
         ac = getattr(task, "acceptance_criteria", None)
-        if isinstance(ac, list) and ac:
-            return [str(v) for v in ac]
+        if isinstance(ac, list):
+            found += ac
 
-        return []
+        # Only exact repeats go: a letter's case can be the whole requirement.
+        return list(dict.fromkeys(str(criterion) for criterion in found))
 
-    def _build_validation_prompt(self, task: Any, evidence: WorkEvidence) -> str:
+    def _build_validation_prompt(
+        self,
+        task: Any,
+        evidence: WorkEvidence,
+        criteria: Optional[List[str]] = None,
+        already_asked: int = 0,
+    ) -> str:
         """Build AI prompt for validation.
 
         Parameters
@@ -1410,6 +1458,11 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
             Task with completion_criteria
         evidence : WorkEvidence
             Evidence bundle
+        criteria : Optional[List[str]]
+            The criteria to ask about; all of the card's by default.
+        already_asked : int
+            How many of the card's criteria earlier requests asked about, so
+            that each keeps its number.
 
         Returns
         -------
@@ -1422,11 +1475,9 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
             "\nACCEPTANCE CRITERIA (ALL must be met):",
         ]
 
-        # Add criteria — try completion_criteria first, fall back to
-        # acceptance_criteria (generated by PRD parser).
-        # completion_criteria is Optional[Dict[str, Any]]; iterate its
-        # values if it is a dict (iterating the dict itself gives keys).
-        criteria = self._extract_criteria(task)
+        # Everything the card asks for: its tests and its outcomes.
+        if criteria is None:
+            criteria = self._extract_criteria(task)
         if not criteria:
             # No actionable criteria — the LLM has nothing specific to
             # check and will hallucinate issues. Skip AI validation by
@@ -1443,7 +1494,7 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
                 "substantive validation.)"
             )
         else:
-            for i, criterion in enumerate(criteria, 1):
+            for i, criterion in enumerate(criteria, already_asked + 1):
                 prompt_parts.append(f"{i}. {criterion}")
 
         # Add file manifest — existence proof for every file in the project.
@@ -1510,74 +1561,93 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
 
         # Add validation instructions.
         #
-        # Citation requirement: every FAIL must include a verifiable
-        # ``file:line`` citation and a direct quote of the exact code
-        # text at that line. The post-validation checker will verify
-        # the quote matches actual file content; hallucinated
-        # citations auto-pass the criterion. This technique is how
-        # production LLM code reviewers stop hallucinating — you
-        # can't fabricate a line number the grader will check.
+        # The examination is asked for before the verdict, for each criterion
+        # and overall: asked for PASS or FAIL first, the reviewer opened all
+        # 21 answers of a paid test with PASS, and 15 of those programs had a
+        # planted fault (#1167).
+        #
+        # Every fault must quote the code it is about. ``_verify_citations``
+        # looks the quote up in the file and drops a fault whose quote is not
+        # there, which is what stops a model from inventing one.
         prompt_parts.append("""
 
-YOUR JOB: For EACH acceptance criterion, verify it is implemented in \
-the SOURCE CODE above.
+YOUR JOB: Take the acceptance criteria one at a time, in order. For each, \
+first find the code that would have to do it and say what that code really \
+does. Only then decide whether the criterion is met. Write no overall result \
+until you have been through all of them.
 
-You have the FULL source file contents with line numbers. Ground \
-every claim in specific evidence you can quote verbatim. Do NOT \
-guess about code you can't see — you can see everything.
+You have the FULL source file contents with line numbers. Do NOT guess about \
+code you can't see: you can see everything.
 
-OUTPUT FORMAT:
-VALIDATION RESULT: PASS or FAIL
+OUTPUT FORMAT, for every criterion:
 
-For each criterion, emit ONE verdict block:
+CRITERION N
+   CODE: [relative/path/to/file.ext:LINE] [what that code does, in one or two \
+sentences, and anything the criterion asks for that it does not do]
+✅ CRITERION N: met
 
-✅ CRITERION N: [criterion text]
-   VERIFIED in [relative/path/to/file.ext:LINE]
-   QUOTE: `exact code text at that line`
+OR, when it is not met:
 
-OR
-
+CRITERION N
+   CODE: [as above]
 ❌ CRITERION N: [criterion text]
    SEVERITY: CRITICAL/MAJOR/MINOR
    EVIDENCE: [relative/path/to/file.ext:LINE]
-   QUOTE: `exact code text at that line proving the violation`
+   QUOTE: `exact code text from there`
    EXPLANATION: [why this violates the criterion]
    REMEDIATION: [specific fix, ideally with a file:line to change]
 
-CITATION RULES (enforced by the grader):
-- EVERY verdict MUST cite EITHER `file:line` (with QUOTE) or \
-`file:STRUCTURAL` (without QUOTE).
-- For CODE-LEVEL issues (wrong logic, missing call, bad signature):
-  - Cite `path/to/file.ext:LINE`
-  - Include a QUOTE of the exact line content
-  - The QUOTE must match the line content verbatim (whitespace tolerant)
-- For FILE-LEVEL STRUCTURAL issues (empty file, file exists only as a \
-TODO stub, file is entirely whitespace):
-  - Cite `path/to/file.ext:STRUCTURAL`
-  - Omit the QUOTE line
-  - The grader will verify the file is actually empty/stub — do not \
-use STRUCTURAL for files that contain real code.
-- If you cannot cite file:line with a real quote AND the file is not \
-structurally empty, you DO NOT HAVE EVIDENCE. Do not emit that verdict.
-- Prefer PASS over FAIL when evidence is ambiguous. Test authors \
-(agents) are on your side — the runtime tests will catch actual \
-behavioral bugs. Your job is structural verification, not \
-speculation about edge cases you can't see.
+After the last criterion, on a line of its own:
 
-ANALYSIS RULES:
-✅ PASS if criterion has verifiable code evidence (file + line + quote)
-❌ FAIL only with a verifiable citation proving the violation
-❌ FAIL with `file:STRUCTURAL` if a required file is empty (0 bytes) \
-or contains only TODO/FIXME placeholders for the criterion
-⚠️  Do NOT FAIL on "the function looks incomplete" or "this might \
-not handle X" — that's speculation. If you can't point to a \
-specific line that violates the criterion, there is no violation \
-to report.
+VALIDATION RESULT: PASS or FAIL
 
-Focus on STRUCTURAL evidence you can cite. Runtime correctness is \
-verified separately by the test runner.""")
+It is FAIL if any criterion is marked ❌.
+
+HOW TO DECIDE:
+- Check every part. A criterion that asks for two things ("removes the item \
+and saves the list") is met only when the code does both.
+- Judge what runs. A name, a comment or a docstring that says something is \
+done does not show that it is done.
+- Something missing counts. Cite the function it should be in and quote a \
+line of that function.
+- A criterion that names a "known failure mode" says what must NOT happen. \
+It is met only when the code prevents it.
+- Do NOT mark ❌ for "looks incomplete" or "might not handle X". If you \
+cannot say which code is wrong, or where something is missing, there is no \
+violation to report.
+
+CITATION RULES (enforced by the grader, which drops a ❌ that breaks them):
+- For CODE-LEVEL issues (wrong logic, missing call, bad signature): cite \
+`path/to/file.ext:LINE` and include a QUOTE, copied from that file without \
+the line numbers. It may be several lines.
+- For FILE-LEVEL STRUCTURAL issues (a required file that is empty or holds \
+only TODO/FIXME placeholders): cite `path/to/file.ext:STRUCTURAL` and omit \
+the QUOTE. The grader checks that the file is actually empty or a stub, so do \
+not use STRUCTURAL for files that contain real code.""")
 
         return "\n".join(prompt_parts)
+
+    def _read_answers(self, answers: List[str]) -> ValidationResult:
+        """Read the answer to each request and put the results together.
+
+        Parameters
+        ----------
+        answers : List[str]
+            What the model said, one text for each part of the card's
+            criteria. Each is read by itself, since it may be JSON or text.
+
+        Returns
+        -------
+        ValidationResult
+            Every fault found; passed only when every part passed.
+        """
+        parts = [self._parse_validation_response(answer) for answer in answers]
+        return ValidationResult(
+            passed=all(part.passed for part in parts),
+            issues=[issue for part in parts for issue in part.issues],
+            ai_reasoning="\n\n".join(part.ai_reasoning for part in parts),
+            validation_time=datetime.utcnow(),
+        )
 
     def _parse_validation_response(self, ai_response: str) -> ValidationResult:
         """Parse AI validation response into ValidationResult.
@@ -1685,14 +1755,18 @@ verified separately by the test runner.""")
             see meaningful information instead of "No evidence
             provided".
         """
-        # Check if validation passed. Strict PASS requires the exact
-        # "VALIDATION RESULT: PASS" anchor; anything else is FAIL.
-        passed = "VALIDATION RESULT: PASS" in ai_response
+        # The result is asked for last, after the examination, so the last
+        # one written counts; a fault found counts whatever the result says.
+        # Without a PASS it is a FAIL.
+        results = _RESULT_LINE.findall(ai_response)
+        passed = bool(results) and results[-1].upper() == "PASS"
+        if not results:
+            logger.warning("The review's answer has no result line; was it cut off?")
 
         # ---- Pass 1: split into issue blocks ----
         # Each block begins with a line containing ``❌`` and ends
-        # at the next such line, the next ``### CRITERION`` header,
-        # or end-of-response. The preamble before the first ``❌``
+        # at the next such line, the next criterion, or
+        # end-of-response. The preamble before the first ``❌``
         # is discarded (it's the VALIDATION RESULT header or prose).
         lines = ai_response.split("\n")
         blocks: list[list[str]] = []
@@ -1702,13 +1776,11 @@ verified separately by the test runner.""")
         for line in lines:
             stripped = line.strip()
             is_new_issue = "❌" in stripped
-            # Only terminate a block on ``### CRITERION`` headers.
-            # Generic ``### `` subheadings like ``### Evidence`` or
+            # A block ends where the next criterion, or the overall result,
+            # begins. Subheadings like ``### Evidence`` or
             # ``### Remediation`` are legitimate metadata *inside* an
             # issue block and must NOT close it (Codex P1 on #331).
-            is_criterion_header = (
-                stripped.lower().startswith("### criterion") and in_block
-            )
+            is_criterion_header = in_block and bool(_NEXT_CRITERION.match(stripped))
 
             if is_new_issue:
                 if current_block:
@@ -1763,7 +1835,8 @@ verified separately by the test runner.""")
         -------
         Optional[dict[str, str]]
             Dict with ``issue``/``severity``/``evidence``/
-            ``remediation``/``criterion`` keys. Returns ``None`` if
+            ``remediation``/``criterion`` keys; the evidence ends with the
+            quoted code and the explanation, when given. Returns ``None`` if
             the block doesn't contain a ``❌`` marker (defensive —
             callers should only pass valid issue blocks).
         """
@@ -1789,7 +1862,14 @@ verified separately by the test runner.""")
         issue_data: dict[str, str] = {"issue": issue_text}
 
         # Field names we extract from the block
-        field_names = ("severity", "evidence", "remediation", "criterion")
+        field_names = (
+            "severity",
+            "evidence",
+            "quote",
+            "explanation",
+            "remediation",
+            "criterion",
+        )
 
         # Lines accumulated per field via markdown subheading
         # sections (e.g. ``### Evidence`` followed by prose). Inline
@@ -1817,11 +1897,12 @@ verified separately by the test runner.""")
             #    was already handled in pass 1 as a block delimiter,
             #    so any ``### CRITERION`` we see here is a subheading
             #    inside a single issue that we should ignore.
-            if line.startswith("#"):
-                header_text = line.lstrip("#").strip().lower()
-                if header_text.endswith(":"):
-                    header_text = header_text[:-1].strip()
-                if header_text in field_names:
+            header_text = line.lstrip("#").strip().lower().removesuffix(":").strip()
+            names_a_field = header_text in field_names
+            # In quoted code, a line that starts with ``#`` is a comment
+            # unless it names a field.
+            if line.startswith("#") and (names_a_field or current_section != "quote"):
+                if names_a_field:
                     current_section = header_text
                 else:
                     # Unknown subheading — stop routing prose into
@@ -1838,7 +1919,11 @@ verified separately by the test runner.""")
 
             if matched_keyword:
                 value = line[len(matched_keyword) + 1 :].strip()
-                if value:
+                if matched_keyword == "quote":
+                    # Quoted code can go on over the next lines.
+                    current_section = "quote"
+                    sections["quote"].append(value)
+                elif value:
                     # Value on same line as keyword — set directly.
                     if matched_keyword == "severity":
                         value = value.lower()
@@ -1864,7 +1949,7 @@ verified separately by the test runner.""")
         # (first explicit value wins).
         for field_name, lines in sections.items():
             if lines and field_name not in issue_data:
-                joined = " ".join(lines).strip()
+                joined = ("\n" if field_name == "quote" else " ").join(lines).strip()
                 if field_name == "severity":
                     joined = joined.lower()
                 issue_data[field_name] = joined
@@ -1875,6 +1960,13 @@ verified separately by the test runner.""")
         # being silently dropped.
         if "evidence" not in issue_data and prose_fallback:
             issue_data["evidence"] = " ".join(prose_fallback).strip()
+
+        # The builder gets the evidence, so the code and the reason go with it.
+        for field_name, label in (("quote", "QUOTE"), ("explanation", "WHY")):
+            if text := issue_data.pop(field_name, ""):
+                issue_data["evidence"] = (
+                    f"{issue_data.get('evidence', '')}\n{label}: {text}".strip()
+                )
 
         return issue_data
 
@@ -2040,41 +2132,28 @@ verified separately by the test runner.""")
                 )
                 continue
 
-            line_map = file_lines[matched_path]
-            if cited_line not in line_map:
+            quote = self._quoted_code(issue.evidence or "")
+            if quote:
+                # What counts is that the file says so. Which line of a
+                # range the words stand on, a model often gets wrong, and
+                # comparing with the first line cited alone threw away
+                # faults that were real (#1167).
+                if not self._is_in_file(quote, file_content[matched_path]):
+                    dropped_count += 1
+                    logger.info(
+                        f"{task_prefix}Dropping issue with a quote that is not "
+                        f"in {matched_path}: {quote[:80]!r}"
+                    )
+                    continue
+            elif cited_line not in file_lines[matched_path]:
                 dropped_count += 1
                 logger.info(
                     f"{task_prefix}Dropping issue with out-of-range "
                     f"line citation {matched_path}:{cited_line} "
-                    f"(file has {len(line_map)} lines): "
+                    f"(file has {len(file_lines[matched_path])} lines): "
                     f"{issue.issue[:80]!r}"
                 )
                 continue
-
-            # Extract a quote candidate from the evidence string.
-            # The prompt asks for "QUOTE: `exact code text`", so
-            # look for backtick-wrapped content first. Fall back to
-            # any significant token overlap with the cited line.
-            actual_line = line_map[cited_line].strip()
-            quote_match = re.search(r"`([^`]+)`", blob)
-
-            if quote_match:
-                quoted = quote_match.group(1).strip()
-                # Whitespace-tolerant comparison. The LLM may
-                # re-indent or normalize whitespace when quoting.
-                actual_normalized = " ".join(actual_line.split())
-                quoted_normalized = " ".join(quoted.split())
-                if quoted_normalized and quoted_normalized not in actual_normalized:
-                    # Quote doesn't appear on the cited line —
-                    # hallucinated citation.
-                    dropped_count += 1
-                    logger.info(
-                        f"{task_prefix}Dropping issue with mismatched "
-                        f"quote at {matched_path}:{cited_line}. "
-                        f"Quoted: {quoted_normalized[:60]!r} "
-                        f"Actual: {actual_normalized[:60]!r}"
-                    )
-                    continue
 
             # Citation verified — keep the issue.
             verified_issues.append(issue)
@@ -2100,6 +2179,60 @@ verified separately by the test runner.""")
             validation_time=result.validation_time,
             executed=result.executed,
         )
+
+    @staticmethod
+    def _quoted_code(evidence: str) -> str:
+        """Return the code a fault quotes, or an empty string.
+
+        Parameters
+        ----------
+        evidence : str
+            The evidence of one fault, as ``_extract_issue_from_block`` built
+            it, or as a model gave it in JSON.
+
+        Returns
+        -------
+        str
+            The text after ``QUOTE:``, else the first text in backticks. The
+            explanation is left out: code named there need not be in the file.
+        """
+        shown = evidence.split("\nWHY:")[0]
+        _, marked, quote = shown.partition("QUOTE:")
+        if marked:
+            return quote.strip()
+        found = re.search(r"`([^`]+)`", shown)
+        return found.group(1) if found else ""
+
+    @staticmethod
+    def _is_in_file(quote: str, content: str) -> bool:
+        """Say whether every line of a quote is in the file.
+
+        Parameters
+        ----------
+        quote : str
+            Code as a model quoted it: perhaps indented another way, with
+            line numbers, in backticks, or with lines left out (``...``).
+        content : str
+            The file.
+
+        Returns
+        -------
+        bool
+            True when each line of code quoted stands in the file, spaces
+            aside. False when one does not, or none is left to look for.
+        """
+        text = " ".join(content.split())
+        # Whole fence lines go before the backticks around a quote do, or
+        # the language a fence names would be left behind as code.
+        code = "\n".join(
+            line for line in quote.splitlines() if not _NO_CODE.fullmatch(line.strip())
+        )
+        lines = [
+            " ".join(_LINE_NUMBER.sub("", line).split())
+            for line in code.strip().strip("`").splitlines()
+        ]
+        wanted = [line for line in lines if line]
+        return bool(wanted) and all(line in text for line in wanted)
 
     @staticmethod
     def _resolve_cited_path(
