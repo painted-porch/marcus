@@ -105,15 +105,11 @@ The permanent record is read with `query_project_history`.
 ## What a verify card is not shown
 
 A verify card is one whose declared type checks another type.
-It exists to give an independent judgement, so `get_task_context` answers it with its `inputs` and task type, and nothing else.
-It leaves out the checked card's decisions, its artifacts and its reasoning.
+It exists to give an independent judgement, so both places an agent gets context from hold back: `get_task_context` answers with the card's `inputs` and task type, and the reply of `request_next_task` that hands the card out has empty `dependency_artifacts`, `transitive_context` and `project_contract` and no `full_context`.
+They leave out the checked card's decisions, its artifacts and its reasoning.
 The dropped `raw` field serves the same purpose.
 
-**The reply that hands out the card does not follow this rule yet.**
-In `request_next_task`, `full_context` and `dependency_artifacts` still carry the checked card's decisions and the names of its artifacts.
-Until that is fixed, a verifier that must judge independently should read only `inputs` and `description`.
-
-The check is at the top of `get_task_context`, before any other context is collected, and uses `verified_task_type` in `src/marcus_mcp/coordinator/task_type_registration.py`.
+Both ask `is_verify_card` in `src/marcus_mcp/tools/context.py`, before any other context is collected.
 If you add something to an agent's context, make sure it cannot reach a verify card.
 Who may take a verify card at all is a separate rule, in `src/marcus_mcp/coordinator/eligibility.py`.
 

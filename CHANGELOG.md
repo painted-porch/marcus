@@ -180,6 +180,12 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   A fault now stands when every line it quotes is in the file it cites, and the builder is told the quote and the reason too.
   The reviewer is also asked to say what the code does before it decides on each criterion, and for its overall result last; asked for the result first, it opened every answer with PASS.
 
+- **An agent that checks a card is no longer shown the reasoning of the agent that did it** (#1162, kernel contract 2.18.0, MINOR).
+  Marcus promises that a checker sees the work and not the explanation, so that it judges for itself.
+  `get_task_context` kept that promise, and the reply that hands the card out did not: it carried the author's decisions and the names of its documents.
+  Both now ask the same function, `is_verify_card` in `src/marcus_mcp/tools/context.py`.
+  Ordinary cards still get all of it.
+
 ## [0.4.3] - 2026-12-20
 
 Agents' reasons reach the board, and what a run spends can be trusted.

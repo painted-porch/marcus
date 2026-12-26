@@ -3963,9 +3963,19 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                         "retry_reason": "sent_back_for_recheck",
                     }
 
+                # A card that checks another's work comes with its inputs
+                # alone: no context is collected for it (#1162).
+                from src.marcus_mcp.tools.context import is_verify_card
+
+                checks_a_card = is_verify_card(optimal_task, state)
+
                 # Get implementation context if using GitHub
                 previous_implementations = None
-                if state.provider == "github" and state.code_analyzer:
+                if (
+                    not checks_a_card
+                    and state.provider == "github"
+                    and state.code_analyzer
+                ):
                     owner = os.getenv("GITHUB_OWNER")
                     repo = os.getenv("GITHUB_REPO")
                     impl_details = await state.code_analyzer.get_implementation_details(
@@ -3982,7 +3992,9 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 # must never be skipped. The old ">5 TODO tasks" guard
                 # dropped context exactly when a large backlog made
                 # coordination matter most — it has been removed.
-                build_context = hasattr(state, "context") and state.context
+                build_context = (
+                    not checks_a_card and hasattr(state, "context") and state.context
+                )
 
                 if build_context:
                     # Add any GitHub implementations to context first
