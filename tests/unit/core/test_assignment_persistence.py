@@ -8,7 +8,7 @@ hid a real defect: ``save_assignment`` replaced a worker's cached record
 wholesale on every call, so everything
 ``AssignmentLeaseManager._persist_lease`` wrote onto the record --
 ``lease_expires``, ``lease_renewed_at``, ``renewal_count``,
-``progress_percentage``, ``update_timestamps``, ``merge_conflict_extensions``
+``progress_percentage``, ``update_timestamps``
 -- was discarded before it reached disk, and ``assigned_at`` was reset to *now*
 on every progress report.
 
@@ -382,7 +382,6 @@ class TestLeaseRoundTrip:
             last_renewed=datetime.now(timezone.utc),
             renewal_count=3,
             progress_percentage=60,
-            merge_conflict_extensions=1,
         )
         # Mirror create_lease: the lease is live before it is persisted.
         # _persist_lease refuses to create a record for a lease that is
@@ -396,7 +395,6 @@ class TestLeaseRoundTrip:
         rehydrated = reader.active_leases["task-1"]
         assert rehydrated.renewal_count == 3
         assert rehydrated.progress_percentage == 60
-        assert rehydrated.merge_conflict_extensions == 1
         assert not rehydrated.is_expired
         assert abs((rehydrated.lease_expires - expires_at).total_seconds()) < 1
 

@@ -153,7 +153,7 @@ def test_closing_a_card_with_no_check_leaves_main_where_it_was(
 def test_a_builder_redoing_rejected_work_is_told_where_the_attempt_is(
     caller: McpCaller, tmp_path: Path
 ) -> None:
-    """The attempt never reached main, so it must not be told that it did."""
+    """The attempt never reached main; its own report says where it is."""
     run = Run(caller, tmp_path, "redo")
     run.create(
         tasks=[{"id": "rd-x", "name": "Build it", "task_type": "implement"}],
@@ -181,7 +181,7 @@ def test_a_builder_redoing_rejected_work_is_told_where_the_attempt_is(
     assert (
         again["id"],
         "already on main" in told,
-        attempt[:12] in told,
+        f'"commit": "{attempt}"' in str(again["instructions"]),
         run.git("rev-parse", "main"),
     ) == ("rd-x", False, True, run.start)
 
@@ -217,7 +217,7 @@ def test_choosing_between_two_completions_waits_for_the_check(
         "the verifier's card": check["name"],
         "offered to the verifier": for_the_verifier,
         "offered after it": settle["name"],
-        "names the late attempt": late_attempt[:12] in settle["description"],
+        "names the late attempt": late_attempt in settle["description"],
         "closed": settled["success"],
     } == {
         "the late completion": False,

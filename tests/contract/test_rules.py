@@ -340,6 +340,19 @@ class TestRedoBudget:
 
         assert counts == [1, 2, 3]
 
+    def test_a_redo_quotes_the_attempt_and_names_no_place(self, record: Record) -> None:
+        """2.17.0 (#972): what the agent reported, and nothing about git."""
+        infos = [reply["recovery_info"] for reply in record.facts["redos"][:3]]
+
+        assert [info["previous_evidence"] for info in infos] == [
+            {"answer": "wrong"},
+            {"answer": "try 2"},
+            {"answer": "try 3"},
+        ]
+        assert not any(
+            word in json.dumps(info) for info in infos for word in ("git ", "marcus/")
+        )
+
     def test_the_fourth_redo_is_refused(self, record: Record) -> None:
         """The fourth request names the exceeded budget."""
         assert record.facts["redos"][3]["error"] == "max_redo_count_exceeded"

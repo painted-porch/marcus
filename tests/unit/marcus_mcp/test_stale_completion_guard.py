@@ -65,10 +65,6 @@ def _make_state_with_assignment(agent_id: str, task_id: str | None) -> Mock:
     cards_by_id(state.kanban_client)
     state.kanban_client.update_task = AsyncMock()
     state.kanban_client.update_task_progress = AsyncMock()
-    # _load_workspace_state is consulted by _merge_agent_branch_to_main
-    # via ``if ws_state and "project_root" in ws_state``. Returning None
-    # short-circuits the merge path so the test stays focused on the
-    # guard rather than git worktree behavior.
     state.kanban_client._load_workspace_state = Mock(return_value=None)
     state.agent_tasks = {}
     if task_id is not None:
@@ -119,7 +115,7 @@ class TestStaleCompletionGuard:
         assert result["status"] == "stale_completion"
         assert result["error"] == "task_recovered"
         assert "task-343" in result["message"]
-        assert "marcus/agent-001" in result["message"]
+        assert "Nothing of yours was deleted" in result["message"]
         # Kanban must NOT have been written — the whole point of
         # the guard is to prevent the double-completion side
         # effects. The completion path never runs.

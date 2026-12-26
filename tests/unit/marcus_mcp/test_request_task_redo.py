@@ -53,9 +53,6 @@ def _make_state(task: Task, caller_id: str = "agent_integration") -> Mock:
     state.kanban_client = Mock()
     state.kanban_client.update_task = AsyncMock()
     state.kanban_client.add_comment = AsyncMock()
-    state.kanban_client._load_workspace_state = MagicMock(
-        return_value={"project_root": "/srv/marcus/proj/repo"}
-    )
     return state
 
 
@@ -117,37 +114,12 @@ class TestRequestTaskRedoHappyPath:
         state.kanban_client.add_comment.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_redo_resolves_previous_worktree_and_branch(self) -> None:
-        """RecoveryInfo points at the previous attempt's branch and worktree."""
-        task = _make_task(assigned_to="agent_unicorn_1_3")
-        state = _make_state(task)
+    async def test_redo_note_says_nothing_about_git(self) -> None:
+        """Where the previous work is belongs to each kind of worker (#972).
 
-        with patch("src.marcus_mcp.tools.task.log_agent_event"):
-            await request_task_redo(
-                agent_id="agent_integration",
-                task_id="task-impl-1",
-                reason="wrong shape",
-                state=state,
-            )
-
-        info = task.recovery_info
-        assert info is not None
-        assert info.previous_agent_branch == "marcus/agent_unicorn_1_3"
-        assert (
-            info.previous_worktree_path
-            == "/srv/marcus/proj/worktrees/agent_unicorn_1_3"
-        )
-
-    @pytest.mark.asyncio
-    async def test_redo_does_not_tell_the_claimant_to_merge_the_branch(
-        self,
-    ) -> None:
-        """The redo note does not say to merge the previous session's branch.
-
-        A branch spans a session and can hold several cards, so merging it
-        would bring in other cards' work (issue #730, ADR-0012 D1). The note
-        must also not claim the previous attempt is on main: the kernel puts
-        nothing there, and a rejected attempt never lands (issue #969).
+        The note names the agent and quotes what it reported. It must not
+        claim the attempt is in use either: a rejected one never lands
+        (issue #969).
         """
         task = _make_task(assigned_to="agent_unicorn_1_3")
         state = _make_state(task)
@@ -160,10 +132,13 @@ class TestRequestTaskRedoHappyPath:
                 state=state,
             )
 
-        info = task.recovery_info
-        assert info is not None
-        assert "git merge marcus/agent_unicorn_1_3" not in info.instructions
-        assert "already on main" not in info.instructions
+        assert task.recovery_info is not None
+        note = task.recovery_info.instructions
+        words = ("git ", "branch", "commit", "worktree", "marcus/", "already on main")
+        assert ([w for w in words if w in note], "agent_unicorn_1_3" in note) == (
+            [],
+            True,
+        )
 
     @pytest.mark.asyncio
     async def test_redo_names_the_attempt_the_board_holds(self) -> None:
@@ -189,10 +164,8 @@ class TestRequestTaskRedoHappyPath:
 
         assert task.recovery_info is not None
         instructions = task.recovery_info.instructions
-        assert (
-            f"git diff --binary main...{'2' * 12} | git apply --3way" in instructions,
-            "1" * 12 in instructions,
-        ) == (True, False)
+        assert task.recovery_info.previous_evidence == {"commit": "2" * 40}
+        assert ("2" * 40 in instructions, "1" * 40 in instructions) == (True, False)
 
     @pytest.mark.asyncio
     async def test_redo_emits_task_redo_requested_event(self) -> None:
@@ -214,28 +187,6 @@ class TestRequestTaskRedoHappyPath:
         assert payload["task_id"] == "task-impl-1"
         assert payload["requested_by"] == "agent_integration"
         assert payload["redo_count"] == 1
-
-    @pytest.mark.asyncio
-    async def test_redo_survives_workspace_state_failure(self) -> None:
-        """Worktree resolution is best-effort; a workspace-state error
-        leaves previous_worktree_path unset without failing the redo."""
-        task = _make_task()
-        state = _make_state(task)
-        state.kanban_client._load_workspace_state = MagicMock(
-            side_effect=RuntimeError("no workspace state")
-        )
-
-        with patch("src.marcus_mcp.tools.task.log_agent_event"):
-            result = await request_task_redo(
-                agent_id="agent_integration",
-                task_id="task-impl-1",
-                reason="wrong shape",
-                state=state,
-            )
-
-        assert result["success"] is True
-        assert task.recovery_info is not None
-        assert task.recovery_info.previous_worktree_path is None
 
     @pytest.mark.asyncio
     async def test_redo_survives_kanban_failure(self) -> None:
