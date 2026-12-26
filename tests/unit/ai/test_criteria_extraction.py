@@ -211,7 +211,7 @@ class TestValidateWithAIEmptyCriteria:
             side_effect=RuntimeError("LLM called")
         )
 
-        response = await analyzer._validate_with_ai(task, evidence)
+        [response] = await analyzer._validate_with_ai(task, evidence)
 
         import json
 
@@ -239,7 +239,7 @@ class TestValidateWithAIEmptyCriteria:
         analyzer._validation_llm = MagicMock()
         analyzer._validation_llm.analyze = AsyncMock(return_value=llm_response)
 
-        response = await analyzer._validate_with_ai(task, evidence)
+        [response] = await analyzer._validate_with_ai(task, evidence)
 
         analyzer._validation_llm.analyze.assert_called_once()
         assert response == llm_response
@@ -250,8 +250,8 @@ class TestTheReviewerSeesTheWholeCard:
 
     async def _ask(
         self, tests: list[str], outcomes: list[str], answers: list[str] | None = None
-    ) -> tuple[list[str], str]:
-        """Return the prompts the model gets, and its answers as one text."""
+    ) -> tuple[list[str], list[str]]:
+        """Return the prompts the model gets, and its answers."""
         from src.ai.validation.validation_models import WorkEvidence
 
         with patch("src.ai.validation.work_analyzer.LLMAbstraction"):
@@ -309,25 +309,34 @@ class TestTheReviewerSeesTheWholeCard:
             [31],
         ]
 
-    @pytest.mark.asyncio
-    async def test_a_fault_in_the_first_part_is_not_lost(self) -> None:
-        """A PASS for the last part does not cover a fault in the first."""
-        fault = "❌ CRITERION 2: b\n   EVIDENCE: a.py:1\nVALIDATION RESULT: FAIL"
-        _, answer = await self._ask(
-            [], [f"o{n}" for n in range(11)], [fault, "VALIDATION RESULT: PASS"]
-        )
+    @pytest.mark.parametrize(
+        "fault",
+        [
+            "❌ CRITERION 2: b\n   EVIDENCE: a.py:1\nVALIDATION RESULT: FAIL",
+            '{"passed": false, "issues": [{"issue": "CRITERION 2: b"}]}',
+        ],
+        ids=["text", "json"],
+    )
+    @pytest.mark.parametrize(
+        "clean", ["VALIDATION RESULT: PASS", '{"passed": true, "issues": []}']
+    )
+    def test_a_fault_in_one_part_is_not_lost(self, fault: str, clean: str) -> None:
+        """A part that passed does not cover a fault in another."""
         with patch("src.ai.validation.work_analyzer.LLMAbstraction"):
-            result = WorkAnalyzer()._parse_validation_response(answer)
+            result = WorkAnalyzer()._read_answers([fault, clean])
 
-        assert [issue.issue for issue in result.issues] == ["CRITERION 2: b"]
+        assert (result.passed, [issue.issue for issue in result.issues]) == (
+            False,
+            ["CRITERION 2: b"],
+        )
 
     @pytest.mark.asyncio
     async def test_only_the_request_that_failed_is_repeated(self) -> None:
         """What was already answered is not paid for twice."""
         first, second = "VALIDATION RESULT: PASS #1", "VALIDATION RESULT: PASS #2"
         with patch("asyncio.sleep", AsyncMock()):
-            prompts, answer = await self._ask(
+            prompts, answers = await self._ask(
                 [], [f"o{n}" for n in range(11)], [first, OSError("net"), second]
             )
 
-        assert (len(prompts), answer) == (3, f"{first}\n\n{second}")
+        assert (len(prompts), answers) == (3, [first, second])

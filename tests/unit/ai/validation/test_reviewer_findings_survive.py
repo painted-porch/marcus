@@ -44,7 +44,7 @@ def _answer(quote: str, where: str = "todo.py:2-9") -> str:
 ❌ CRITERION 1: Marking an item complete updates updated_at.
    SEVERITY: CRITICAL
    EVIDENCE: {where}
-   QUOTE: `{quote}`
+   QUOTE: {quote if "```" in quote else f"`{quote}`"}
    EXPLANATION: The code keeps the old updated_at value.
    REMEDIATION: Change line 7 to: {FIX}
 
@@ -96,6 +96,8 @@ class TestAFoundFaultSurvives:
             " self.items])",
             # The whole function, with lines left out.
             "def complete(self, item_id):\n        ...\n        return done, True",
+            # In a fence that names its language.
+            "\n```python\nreturn done, True\n```\n",
             # Copied with the line numbers the prompt shows.
             '      7:         done = {**item, "completed": True}',
         ],

@@ -327,8 +327,7 @@ class WorkAnalyzer:
         runtime_result = await self._validate_runtime(task, evidence)
 
         logger.debug(f"Calling AI validator for task {task.id}")
-        ai_response = await self._validate_with_ai(task, evidence)
-        llm_result = self._parse_validation_response(ai_response)
+        llm_result = self._read_answers(await self._validate_with_ai(task, evidence))
 
         # If LLM says "fail" but provides zero issues, treat as pass
         # (the LLM couldn't articulate what's wrong, so nothing is wrong)
@@ -1303,7 +1302,7 @@ class WorkAnalyzer:
 
         return issues
 
-    async def _validate_with_ai(self, task: Any, evidence: WorkEvidence) -> str:
+    async def _validate_with_ai(self, task: Any, evidence: WorkEvidence) -> List[str]:
         """Validate implementation using AI analysis with retry logic.
 
         Parameters
@@ -1315,13 +1314,13 @@ class WorkAnalyzer:
 
         Returns
         -------
-        str
-            AI's validation analysis
+        List[str]
+            The model's answers, one for each request.
 
         Notes
         -----
         A long list is reviewed ``CRITERIA_PER_REVIEW`` at a time, one request
-        after another, and the answers are joined.
+        after another.
         """
         # Early pass: no specific criteria → LLM has nothing to check and
         # will hallucinate issues.  Returning a canned PASS response avoids
@@ -1332,7 +1331,10 @@ class WorkAnalyzer:
                 f"VALIDATION: task {task.id} has no acceptance criteria — "
                 "skipping AI validation (auto-pass, nothing to check)"
             )
-            return '{"passed": true, "issues": [], "reasoning": "No acceptance criteria defined — auto-pass"}'  # noqa: E501
+            return [
+                '{"passed": true, "issues": [], "reasoning": '
+                '"No acceptance criteria defined — auto-pass"}'
+            ]
 
         # System instructions for validation
         system_instructions = """\
@@ -1356,7 +1358,7 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
 
 """
 
-        answers = [
+        return [
             await self._ask_reviewer(
                 system_instructions
                 + self._build_validation_prompt(
@@ -1365,7 +1367,6 @@ Focus on FUNCTIONALITY, not understanding. Code must WORK, not just exist.
             )
             for start in range(0, len(criteria), CRITERIA_PER_REVIEW)
         ]
-        return "\n\n".join(answers)
 
     @with_retry(RetryConfig(max_attempts=3, base_delay=1.0))
     async def _ask_reviewer(self, prompt: str) -> str:
@@ -1625,6 +1626,28 @@ the QUOTE. The grader checks that the file is actually empty or a stub, so do \
 not use STRUCTURAL for files that contain real code.""")
 
         return "\n".join(prompt_parts)
+
+    def _read_answers(self, answers: List[str]) -> ValidationResult:
+        """Read the answer to each request and put the results together.
+
+        Parameters
+        ----------
+        answers : List[str]
+            What the model said, one text for each part of the card's
+            criteria. Each is read by itself, since it may be JSON or text.
+
+        Returns
+        -------
+        ValidationResult
+            Every fault found; passed only when every part passed.
+        """
+        parts = [self._parse_validation_response(answer) for answer in answers]
+        return ValidationResult(
+            passed=all(part.passed for part in parts),
+            issues=[issue for part in parts for issue in part.issues],
+            ai_reasoning="\n\n".join(part.ai_reasoning for part in parts),
+            validation_time=datetime.utcnow(),
+        )
 
     def _parse_validation_response(self, ai_response: str) -> ValidationResult:
         """Parse AI validation response into ValidationResult.
@@ -2198,10 +2221,14 @@ not use STRUCTURAL for files that contain real code.""")
             aside. False when one does not, or none is left to look for.
         """
         text = " ".join(content.split())
+        # Whole fence lines go before the backticks around a quote do, or
+        # the language a fence names would be left behind as code.
+        code = "\n".join(
+            line for line in quote.splitlines() if not _NO_CODE.fullmatch(line.strip())
+        )
         lines = [
             " ".join(_LINE_NUMBER.sub("", line).split())
-            for line in quote.strip().strip("`").splitlines()
-            if not _NO_CODE.fullmatch(line.strip())
+            for line in code.strip().strip("`").splitlines()
         ]
         wanted = [line for line in lines if line]
         return bool(wanted) and all(line in text for line in wanted)
