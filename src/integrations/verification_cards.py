@@ -456,7 +456,7 @@ def _kind_of(card: Task) -> Optional[str]:
 
 
 def add_verification_cards(
-    tasks: Sequence[Task], config: VerificationConfig
+    tasks: Sequence[Task], config: VerificationConfig, board: Sequence[Task] = ()
 ) -> List[Task]:
     """
     Type the decomposer's cards and add a check after every builder's card.
@@ -468,6 +468,8 @@ def add_verification_cards(
         list and its cards are not edited; copies are returned.
     config : VerificationConfig
         The option.
+    board : Sequence[Task]
+        The cards already on the board, whose ids and names are taken.
 
     Returns
     -------
@@ -483,8 +485,8 @@ def add_verification_cards(
         card.inputs = dict(card.inputs or {})
     checks: List[Task] = []
     check_of: Dict[str, str] = {}
-    taken = {card.id for card in cards}
-    names = {card.name for card in cards}
+    taken = {card.id for card in (*cards, *board)}
+    names = {card.name for card in (*cards, *board)}
     commands = {IMPLEMENT: config.commands, INTEGRATION: config.product_commands}
     for card in cards:
         kind = _kind_of(card)
@@ -535,6 +537,79 @@ def apply_option(tasks: List[Task], options: Optional[Mapping[str, Any]]) -> Lis
     if config is None:
         return tasks
     return add_verification_cards(tasks, config)
+
+
+def option_of_board(board: Sequence[Task]) -> Optional[Dict[str, Any]]:
+    """
+    Return the option a board was made with, as its check cards tell it.
+
+    Parameters
+    ----------
+    board : Sequence[Task]
+        One project's cards.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        ``commands``, and ``product_commands`` when a card carries them; None
+        when the project was made without the option.
+    """
+    ours = [card for card in board if under_verification_contract(card)]
+    if not ours:
+        return None
+
+    def commands_of(check_type: str) -> Optional[List[str]]:
+        for card in ours:
+            commands = (card.inputs or {}).get(COMMANDS_KEY)
+            if card.task_type == check_type and isinstance(commands, list):
+                return list(commands)
+        return None
+
+    product = commands_of(VERIFY_PRODUCT)
+    commands = commands_of(VERIFY)
+    option: Dict[str, Any] = {
+        "commands": commands if commands is not None else product or []
+    }
+    if product is not None:
+        option["product_commands"] = product
+    return option
+
+
+def add_checks_to_added(tasks: List[Task], board: Sequence[Task]) -> List[Task]:
+    """
+    Add checks for cards that join a board whose cards are checked (#1202).
+
+    Without one, a card's work would never reach ``main``: only the verifier
+    puts it there, and it works from check cards.
+
+    Parameters
+    ----------
+    tasks : List[Task]
+        The new cards, before the board write.
+    board : Sequence[Task]
+        The project's cards so far.
+
+    Returns
+    -------
+    List[Task]
+        ``tasks`` itself when the project has no checks; else the cards with
+        their checks. A new card that depends on an earlier builder's card
+        also depends on that card's check.
+    """
+    config = parse_option(option_of_board(board))
+    if config is None:
+        return tasks
+    cards = add_verification_cards(tasks, config, board)
+    earlier: Dict[str, str] = {}
+    for check in board:
+        for check_type, key in CHECK_OF.values():
+            if check.task_type == check_type:
+                # The handoff carries the other checks' keys down as well.
+                earlier[str((check.inputs or {}).get(key))] = check.id
+    for card in cards:
+        extra = [earlier[dep] for dep in card.dependencies if dep in earlier]
+        card.dependencies.extend(c for c in extra if c not in card.dependencies)
+    return cards
 
 
 def option_on(options: Optional[Mapping[str, Any]]) -> bool:
@@ -699,8 +774,10 @@ async def remap_card_inputs(
 __all__ = [
     "OPTION",
     "VerificationConfig",
+    "add_checks_to_added",
     "add_verification_cards",
     "apply_option",
+    "option_of_board",
     "option_on",
     "under_verification_contract",
     "parse_option",

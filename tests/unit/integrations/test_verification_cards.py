@@ -866,3 +866,53 @@ class TestNobodyWillCheck:
     ) -> None:
         """The option's checks, or the project's own."""
         assert vc.no_checks_warning(_board(), options) == ""
+
+
+class TestCardsAddedLater:
+    """A card added to a board whose cards are checked is checked too (#1202)."""
+
+    def _board_with_checks(self) -> List[Task]:
+        """A board made with the option, as it reads back."""
+        return vc.add_verification_cards(_board(), _config())
+
+    def test_the_boards_own_commands_are_used(self) -> None:
+        """The option is not stored; the check cards say what it was."""
+        assert vc.option_of_board(self._board_with_checks()) == {
+            "commands": ["pytest -q"],
+            "product_commands": ["python -m app --smoke"],
+        }
+
+    def test_an_added_card_gets_its_check(self) -> None:
+        """With the commands every other card is checked with."""
+        added = vc.add_checks_to_added(
+            [_seeded("n", "Export")], self._board_with_checks()
+        )
+
+        cards = _by_id(added)
+        assert (cards["n"].task_type, cards["n-verify"].inputs[vc.COMMANDS_KEY]) == (
+            "implement",
+            ["pytest -q"],
+        )
+
+    def test_it_waits_for_the_check_of_the_card_it_builds_on(self) -> None:
+        """``a`` can be done and its work not on main yet."""
+        new = _seeded("n", "Export", deps=["a"])
+
+        cards = _by_id(vc.add_checks_to_added([new], self._board_with_checks()))
+
+        assert cards["n"].dependencies == ["a", "a-verify"]
+
+    def test_names_already_on_the_board_are_not_taken_again(self) -> None:
+        """A second card of one name is legal; its check needs a name of its own."""
+        added = vc.add_checks_to_added(
+            [_seeded("n", "Build the lexer")], self._board_with_checks()
+        )
+
+        assert [c.name for c in added][-1] == "Verify: Build the lexer (2)"
+
+    def test_a_board_without_checks_is_left_alone(self) -> None:
+        """Its creator turned them off, or it is not software."""
+        cards = [_seeded("n", "Export")]
+
+        assert vc.add_checks_to_added(cards, _board()) is cards
+        assert vc.option_of_board(_board()) is None

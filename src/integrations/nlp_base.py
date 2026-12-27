@@ -6,7 +6,7 @@ Provides shared functionality for create_project and add_feature tools.
 import logging
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional
 
 from src.core.models import Task
 from src.core.paths import marcus_db_path
@@ -31,6 +31,10 @@ class NaturalLanguageTaskCreator(ABC):
     - Task classification
     - Error handling
     """
+
+    #: Ids of the project's cards that new ones may depend on, when a creator
+    #: adds to a board that has some.
+    cards_on_the_board: FrozenSet[str] = frozenset()
 
     def __init__(
         self,
@@ -571,7 +575,9 @@ class NaturalLanguageTaskCreator(ABC):
                     dropped.append(
                         {"task": task_name, "missing_dependency": missing_name}
                     )
-                elif is_seeded:
+                elif is_seeded or dep_id in self.cards_on_the_board:
+                    # Issue #1202: a feature's card can build on one that is
+                    # there already; its link used to be dropped as unknown.
                     # Issue #841: a seeded task's depends_on may
                     # already be a real, pre-existing board task's
                     # id -- validated and resolved by

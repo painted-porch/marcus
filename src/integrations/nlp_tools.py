@@ -44,6 +44,9 @@ from src.integrations.enhanced_task_classifier import (  # noqa: E402
 from src.integrations.nlp_base import NaturalLanguageTaskCreator  # noqa: E402
 from src.integrations.nlp_task_utils import TaskType  # noqa: E402
 from src.integrations.verification_cards import (  # noqa: E402
+    add_checks_to_added,
+)
+from src.integrations.verification_cards import (  # noqa: E402
     apply_option as apply_verification_option,
 )
 from src.integrations.verification_cards import (  # noqa: E402
@@ -2574,8 +2577,14 @@ class NaturalLanguageFeatureAdder(NaturalLanguageTaskCreator):
             # Apply safety checks using base class
             safe_tasks = await self.apply_safety_checks(tasks)
 
-            # Create tasks on board using base class
-            created_tasks = await self.create_tasks_on_board(safe_tasks)
+            # Its cards are checked if the project's are, or nothing would put
+            # their work on main (#1202).
+            board = list(self.project_tasks or [])
+            self.cards_on_the_board = frozenset(str(card.id) for card in board)
+            cards = add_checks_to_added(safe_tasks, board)
+            created_tasks = await self.create_tasks_on_board(cards)
+            if cards is not safe_tasks:
+                await remap_card_inputs(self.kanban_client, cards, created_tasks)
 
             # Skip classification for dictionaries - just count them
             # created_tasks are dictionaries from kanban API, not Task objects
@@ -2598,6 +2607,10 @@ class NaturalLanguageFeatureAdder(NaturalLanguageTaskCreator):
                 "feature_phase": self._integration_info.get("phase", "current"),
                 "complexity": self._calculate_complexity(created_tasks),
             }
+
+            if cards is safe_tasks and (warning := no_checks_warning(cards, {})):
+                logger.warning("Feature added without checks: %s", warning)
+                result["warnings"] = [warning]
 
             logger.info(f"Successfully added feature with {len(created_tasks)} tasks")
             return result
