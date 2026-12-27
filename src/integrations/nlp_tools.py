@@ -44,6 +44,12 @@ from src.integrations.enhanced_task_classifier import (  # noqa: E402
 from src.integrations.nlp_base import NaturalLanguageTaskCreator  # noqa: E402
 from src.integrations.nlp_task_utils import TaskType  # noqa: E402
 from src.integrations.verification_cards import (  # noqa: E402
+    KEPT_OPTION_KEY,
+)
+from src.integrations.verification_cards import (  # noqa: E402
+    OPTION as VERIFICATION_OPTION,
+)
+from src.integrations.verification_cards import (  # noqa: E402
     add_checks_to_added,
 )
 from src.integrations.verification_cards import (  # noqa: E402
@@ -1916,6 +1922,13 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 about_task = self._create_about_task(
                     description, project_name, tasks_with_real_ids
                 )
+
+                if verification_option_on(options):
+                    # Where cards added later learn how to be checked (#1202).
+                    about_task.source_context = {
+                        **(about_task.source_context or {}),
+                        KEPT_OPTION_KEY: (options or {})[VERIFICATION_OPTION],
+                    }
 
                 # Add About task to board at the beginning
                 about_task_data = self.task_builder.build_task_data(about_task)

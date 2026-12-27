@@ -138,7 +138,7 @@ Where there is no recorded start, the verifier measures from the last commit the
 An agent's branch may also hold work that was refused, and that stays behind.
 The code is `marcus_software/verifier.py`, `marcus_software/review.py` and `marcus_software/landing.py` in the marcus-software repository.
 
-Cards added later, with `create_tasks` or `add_feature`, get their checks too, with the commands the others have (`add_checks_to_added` in the same file as `add_verification_cards`).
+Cards added later, with `create_tasks` or `add_feature`, get their checks too, with the commands the project was created with (`add_checks_to_added` in the same file as `add_verification_cards`).
 
 ## Without the launcher
 

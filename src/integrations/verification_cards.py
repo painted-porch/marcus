@@ -111,6 +111,9 @@ _OPTION_KEYS = ("commands", "product_commands", "builder_roles")
 #: card is never decomposed into subtasks, whose completion would close it
 #: with neither evidence nor verdict (Codex P1 on #1147).
 CONTRACT_KEY = "verification_contract"
+#: The ``source_context`` key of a project's About card under which the option
+#: is kept, for the checks of cards added later (#1202).
+KEPT_OPTION_KEY = "verification_option"
 
 
 @dataclass(frozen=True)
@@ -541,7 +544,7 @@ def apply_option(tasks: List[Task], options: Optional[Mapping[str, Any]]) -> Lis
 
 def option_of_board(board: Sequence[Task]) -> Optional[Dict[str, Any]]:
     """
-    Return the option a board was made with, as its check cards tell it.
+    Return the option a project was made with, as its About card keeps it.
 
     Parameters
     ----------
@@ -551,28 +554,14 @@ def option_of_board(board: Sequence[Task]) -> Optional[Dict[str, Any]]:
     Returns
     -------
     Optional[Dict[str, Any]]
-        ``commands``, and ``product_commands`` when a card carries them; None
-        when the project was made without the option.
+        ``create_project``'s ``options.verification_cards``; None when the
+        project was made without it.
     """
-    ours = [card for card in board if under_verification_contract(card)]
-    if not ours:
-        return None
-
-    def commands_of(check_type: str) -> Optional[List[str]]:
-        for card in ours:
-            commands = (card.inputs or {}).get(COMMANDS_KEY)
-            if card.task_type == check_type and isinstance(commands, list):
-                return list(commands)
-        return None
-
-    product = commands_of(VERIFY_PRODUCT)
-    commands = commands_of(VERIFY)
-    option: Dict[str, Any] = {
-        "commands": commands if commands is not None else product or []
-    }
-    if product is not None:
-        option["product_commands"] = product
-    return option
+    for card in board:
+        option = (card.source_context or {}).get(KEPT_OPTION_KEY)
+        if isinstance(option, dict):
+            return dict(option)
+    return None
 
 
 def add_checks_to_added(tasks: List[Task], board: Sequence[Task]) -> List[Task]:

@@ -342,7 +342,11 @@ def test_cards_added_to_a_checked_project_are_checked_too(
                 "labels": ["testing"],
             }
         ],
-        verification_cards={"commands": ["true"], "builder_roles": ["worker"]},
+        verification_cards={
+            "commands": ["true"],
+            "product_commands": ["test -d ."],
+            "builder_roles": ["worker"],
+        },
     )
 
     seeded = caller.call(
@@ -356,7 +360,8 @@ def test_cards_added_to_a_checked_project_are_checked_too(
                         "name": "Export it",
                         "labels": ["implement"],
                         "depends_on": ["Build it"],
-                    }
+                    },
+                    {"name": "Join it", "task_type": "integration"},
                 ]
             },
         },
@@ -377,6 +382,9 @@ def test_cards_added_to_a_checked_project_are_checked_too(
     built = [c["id"] for c in builders if not c["name"].startswith("About")]
     assert len(built) > 2 and checks == {card: ["true"] for card in built}
     assert cards["Export it"]["waits_for"] == {"Build it", "Verify: Build it"}
+    # No card of the first board was checked as a product.
+    joined = cards["Verify: Join it"]
+    assert joined["inputs"]["verification_commands"] == ["test -d ."]
     # The feature's cards too: the graph check used to take links to earlier
     # cards for mistakes, and removed them.
     linked = [

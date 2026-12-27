@@ -868,19 +868,40 @@ class TestNobodyWillCheck:
         assert vc.no_checks_warning(_board(), options) == ""
 
 
+def _about() -> Task:
+    """The card every project has, of a project made with the option."""
+    card = _card("about", "About: it")
+    card.source_context = {vc.KEPT_OPTION_KEY: OPTION}
+    return card
+
+
 class TestCardsAddedLater:
     """A card added to a board whose cards are checked is checked too (#1202)."""
 
     def _board_with_checks(self) -> List[Task]:
         """A board made with the option, as it reads back."""
-        return vc.add_verification_cards(_board(), _config())
+        return [_about(), *vc.add_verification_cards(_board(), _config())]
 
     def test_the_boards_own_commands_are_used(self) -> None:
-        """The option is not stored; the check cards say what it was."""
+        """The About card keeps them."""
         assert vc.option_of_board(self._board_with_checks()) == {
             "commands": ["pytest -q"],
             "product_commands": ["python -m app --smoke"],
         }
+
+    def test_commands_no_card_has_used_yet_are_not_lost(self) -> None:
+        """The first integration card of a project gets the product's commands."""
+        first = _seeded("a", "Look at it", task_type="work")
+
+        cards = _by_id(
+            vc.add_checks_to_added(
+                [_seeded("i", "Join", task_type="integration")], [_about(), first]
+            )
+        )
+
+        assert cards["i-verify-product"].inputs[vc.COMMANDS_KEY] == [
+            "python -m app --smoke"
+        ]
 
     def test_an_added_card_gets_its_check(self) -> None:
         """With the commands every other card is checked with."""
