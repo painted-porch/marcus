@@ -220,7 +220,7 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
 
 - **A real project with a test command can start again** (#1194).
   Marcus replies to `create_project` when the cards are on the board, and then has a model write the project's first files, which takes a few seconds.
-  The launcher took two quiet seconds for the end of that, in every one of seven recorded runs, and since 0.4.3 it then tried the test command on a project without its files, called the command wrong and stopped.
+  The launcher took two quiet seconds for the end of that, in every one of seven recorded runs. That did no harm until the launcher began to try the test command first (#1149): it then tried it on a project without its files, called the command wrong and stopped.
   Marcus now says in the reply that files are still to come (`starting_files_pending`) and writes `starting_files.json` beside `project_info.json` when it has finished, and the launcher waits for that.
   Only a run with a real model could show it: the free rehearsals bring their own cards, and no files are written for them.
 

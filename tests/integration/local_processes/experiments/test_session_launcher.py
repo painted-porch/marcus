@@ -13,6 +13,7 @@ chore at a time until the worker leaves the drained marker, never restarts
 a dead worker, waits for all of them to go home, and tears tmux down.
 """
 
+import subprocess  # nosec B404 - the test's own git fixture
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
