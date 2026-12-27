@@ -264,13 +264,17 @@ def nobody_may_check(work: Task, author_id: str, check: Task, state: Any) -> boo
     where = getattr(state, "agent_project_map", None) or {}
     closed = copy.copy(work)
     closed.status, closed.assigned_to = TaskStatus.DONE, author_id
+    # The board's cards with this one closed: a check of several cards may not
+    # be taken by the author of any of them (Codex P2 on PR #1192).
+    cards = [c for c in getattr(state, "project_tasks", None) or [] if c.id != work.id]
+    cards.append(closed)
     for agent_id, agent in (getattr(state, "agent_status", None) or {}).items():
         if project_id and where.get(agent_id, project_id) != project_id:
             continue
         if (
             agent.principal == "agent"
             and not _role_and_skill_refusal(agent, check, state)
-            and not self_check_refusal(agent_id, agent.vendor, check, state, [closed])
+            and not self_check_refusal(agent_id, agent.vendor, check, state, cards)
         ):
             return False
     return True

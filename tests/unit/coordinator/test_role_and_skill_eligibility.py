@@ -314,6 +314,19 @@ class TestNobodyMayCheck:
 
         assert nobody_may_check(_card("x", "implement", "proj-1"), "w1", check, state)
 
+    def test_the_authors_of_the_other_checked_cards_may_not_either(self) -> None:
+        """A check of two cards is closed to both of their authors."""
+        state = _state(declaring_registry(CHECKED))
+        state.agent_project_map = {}
+        state.agent_status = {a: _agent(a, role="verifier") for a in ("w1", "w2")}
+        work, other = (_card(c, "implement", "proj-1") for c in ("x", "x2"))
+        other.status, other.assigned_to = TaskStatus.DONE, "w2"
+        check = _card("y", "verify", "proj-1")
+        check.dependencies = ["x", "x2"]
+        state.project_tasks = [work, other, check]
+
+        assert nobody_may_check(work, "w1", check, state)
+
     def test_the_operator_is_told_once(self) -> None:
         """The first close says it; the second does not repeat it."""
         from src.marcus_mcp.tools import task as task_module
