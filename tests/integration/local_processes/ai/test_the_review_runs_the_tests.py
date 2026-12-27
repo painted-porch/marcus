@@ -5,6 +5,7 @@ Each case here passed the review, or was wrongly turned down, until the fixes
 of painted-porch/marcus-software#14 were carried over.
 """
 
+import asyncio
 import subprocess
 import time
 from datetime import datetime
@@ -92,6 +93,24 @@ async def test_the_tests_decide(
 
     assert (result.executed, result.passed) == (True, passed), result.ai_reasoning
     assert passed or "1 failed" in result.ai_reasoning
+
+
+@pytest.mark.asyncio
+async def test_a_noisy_test_that_never_ends_is_stopped_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its output fills the pipe, and nobody may wait for it to empty."""
+    monkeypatch.setattr(work_analyzer, "TEST_TIMEOUT", 3.0)
+    files = {
+        "calc.py": "",
+        "pytest.ini": "[pytest]\naddopts = -s\n",
+        "test_calc.py": "def test_noise():\n    while True:\n"
+        "        print('x' * 10_000)\n",
+    }
+
+    result = await asyncio.wait_for(review(tmp_path, files, "calc.py"), timeout=30)
+
+    assert "timed out" in result.issues[0].issue
 
 
 @pytest.mark.asyncio

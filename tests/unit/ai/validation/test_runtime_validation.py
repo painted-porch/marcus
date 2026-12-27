@@ -383,6 +383,8 @@ class TestRuntimeValidation:
             ("calc.py", "tests/calc.test.js", False),
             ("calc.py", "node_modules/x/test_calc.py", False),
             ("calc.py", "tests/test_calculator.py", False),
+            ("src/test_client.ts", "src/test_client.test.ts", True),
+            ("src/client.ts", "src/test_client.test.ts", False),
         ],
     )
     def test_which_tests_go_with_a_file(

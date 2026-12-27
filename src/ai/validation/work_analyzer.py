@@ -53,8 +53,6 @@ _TEST_FILE = re.compile(
     r"(^|/)(test_[^/]*|[^/]*_test)\.py$|\.(test|spec)\.[jt]sx?$"
     r"|(^|/)__tests__/.*\.[jt]sx?$"
 )
-#: What makes the name of a test out of the name of what it tests.
-_TEST_NAME = re.compile(r"^test_|_test$|\.(test|spec)$")
 #: Folders that say "tests here" and nothing about the source.
 _TEST_FOLDERS = frozenset(
     {"tests", "test", "__tests__", "spec", "unit", "implementation"}
@@ -85,7 +83,14 @@ def _goes_with(test: Path, source: Path) -> bool:
         return True
     if (test.suffix == ".py") != (source.suffix == ".py"):
         return False
-    if _TEST_NAME.sub("", test.stem) != source.stem:
+    name = source.stem
+    if source.suffix == ".py":
+        named_after = {f"test_{name}", f"{name}_test"}
+    else:
+        named_after = {f"{name}.test", f"{name}.spec"}
+        if "__tests__" in test.parts:
+            named_after.add(name)
+    if test.stem not in named_after:
         return False
     place = [part for part in test.parent.parts if part not in _TEST_FOLDERS]
     home = [part for part in source.parent.parts if part not in _TEST_FOLDERS]
@@ -995,7 +1000,10 @@ class WorkAnalyzer:
             # may outlive it.
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGKILL)
-            await process.wait()
+            # Read what is left, or a full pipe keeps the process from ending.
+            # Something that left the group can still hold it: do not wait long.
+            with contextlib.suppress(asyncio.TimeoutError, ValueError):
+                await asyncio.wait_for(process.communicate(), timeout=10)
         return process.returncode, (printed or b"").decode(errors="replace")
 
     def _discover_task_tests(
