@@ -140,9 +140,16 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   **This uses the Claude subscription of whoever runs Marcus**: a long list of criteria takes a minute or two and was worth about 20 cents at list price in our test.
   `verification.review: false` in `config.yaml` turns it off, and `verification.review_model` chooses the model.
   Without the `claude` program there is no review, and the launcher says so.
-  **Until step 43 the code is reviewed twice**, by Marcus when the builder closes its card and by the verifier after it.
   **Update marcus-software before the next launched run**; the launcher stops and says how when it is too old.
   The free verification rehearsal covers the review, with a stand-in for the model.
+
+- **Marcus itself no longer reviews a builder's code** (#976, step 43 of the modularization program, kernel contract 2.20.0, MINOR).
+  It used to run the card's tests and ask a model about the code before it accepted a finished card.
+  Now it accepts the card, and the check card that follows finds out (the entry above).
+  **Without a verifier nobody reviews the code**: if you start agents yourself, without the launcher, turn `verification_cards` on and run marcus-software's verifier, or a card closes on its agent's word.
+  A card closes without waiting for a model, and Marcus spends nothing on it.
+  The replies `validation_failed`, `validation_escalated` and `validation_unavailable` are gone; how often a card can be sent back is now only the limit of `request_task_redo`, three times.
+  About 600 lines leave the kernel; the review's own folder, `src/ai/validation/`, goes with #977.
 
 ### Fixed
 

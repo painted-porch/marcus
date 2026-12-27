@@ -11,19 +11,10 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from src.core.models import Priority, Task, TaskStatus
-from src.marcus_mcp.tools.task import _validate_task_completion
 
 
 class TestValidationWorkflow:
-    """Test validation workflow integration with report_task_progress."""
-
-    @pytest.fixture(autouse=True)
-    def reset_singletons(self) -> None:
-        """Reset module-level singletons before each test."""
-        import src.marcus_mcp.tools.task as task_module
-
-        task_module._work_analyzer = None
-        task_module._retry_tracker = None
+    """The review as a whole; nothing in the kernel calls it since #976."""
 
     @pytest.fixture
     def mock_state(self) -> Mock:
@@ -167,9 +158,11 @@ VALIDATION RESULT: PASS
 All acceptance criteria have been met with working code.
 """)
 
-                # Test the validation helper directly
-                validation_result = await _validate_task_completion(
-                    implementation_task, "agent-1", mock_state
+                from src.ai.validation.work_analyzer import WorkAnalyzer
+
+                analyzer = WorkAnalyzer()
+                validation_result = await analyzer.validate_implementation_task(
+                    implementation_task, mock_state
                 )
 
                 # Should pass validation

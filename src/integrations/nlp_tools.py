@@ -1417,8 +1417,8 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 hours = 2.0
 
             # #557: foundation tasks must carry acceptance_criteria so
-            # their subtasks can be grounded against them (and so the
-            # foundation task itself is not auto-passed by WorkAnalyzer).
+            # their subtasks can be grounded against them, and so their own
+            # work can be reviewed.
             raw_criteria = item.get("acceptance_criteria", [])
             acceptance_criteria = (
                 [str(c) for c in raw_criteria if str(c).strip()]
@@ -1441,13 +1441,10 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 acceptance_criteria=acceptance_criteria,
                 # Foundation tasks are real implementation work done by
                 # agents — not Marcus design ghosts. The "implementation"
-                # label makes should_validate_task recognize them (and
-                # their subtasks, which decide via the parent's labels)
-                # as validatable. Without it the validation gate skips
-                # foundation work entirely despite its acceptance_criteria
-                # being populated — pre-fork alone is neither an
-                # implementation nor exclusion label, so the filter
-                # defaults to "skip" (#557 / Codex P2 on PR #559).
+                # label is what the review of code goes by (marcus-software's
+                # verifier): without it foundation work is not reviewed,
+                # whatever its acceptance_criteria say (#557 / Codex P2 on
+                # PR #559).
                 # "pre-fork" stays so Cato can surface the pre-domain
                 # distinction; no "design"/"foundation" label.
                 labels=["pre-fork", "implementation"],

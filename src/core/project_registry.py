@@ -51,12 +51,9 @@ class ProjectConfig:
         issue #798): an optional ``bool`` on a registered task type's
         entry. ``False`` declares that this task type's completion is
         not code-producing and has no source tree by design (a
-        Minecraft build, an ops runbook) -- the validation gate skips
-        its source-file check for that type rather than treating "no
-        source files" as "the agent wrote nothing." Absent (the
-        default for every existing registration and every
-        unregistered project) behaves exactly as before K3: the gate
-        still requires source files for a task that reaches it.
+        Minecraft build, an ops runbook). The kernel keeps it for an
+        extension's checker and does not read it itself: it reviews no
+        code since #976.
     has_commit_based_recovery : bool
         ADR-0013 K8 consequence 2 (Accepted 2026-11-06, issue #868):
         whether this project's agents checkpoint by committing to a

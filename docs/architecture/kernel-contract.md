@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.19.0**
+**Contract version: 2.20.0**
 
 ## What this is, briefly
 
@@ -44,6 +44,7 @@ Version 2.16.0 (issue #971) says that the kernel no longer records the commit a 
 Version 2.17.0 (issue #972) makes the notes about another agent's work quote what that agent reported, instead of naming a git branch and git commands (sections 3 and 6).
 Version 2.18.0 (issue #1162) makes the reply that hands out a check follow the rule `get_task_context` already followed: a checker gets the card's `inputs` and nothing its author said (sections 3 and 6).
 Version 2.19.0 (issue #975) writes on each `verify` card, as `checked_card`, what the card it checks asks for, so that a verifier can review the code against it (section 3).
+Version 2.20.0 (issue #976) says that the kernel reviews no code when a card closes: a `completed` report is refused only for the reasons this document names (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -104,6 +105,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.20.0 | #976 | MINOR. The kernel no longer runs a builder's tests or asks a model about its code when an `implement` card closes. That review was never in this document, although it could refuse a report; with it go the replies `validation_failed`, `validation_escalated` and `validation_unavailable`, which were not in it either. A project that wants code reviewed has a card for it: with `verification_cards` on, the `verify` card, whose verifier (marcus-software from its #15) does it. **Without a verifier nobody reviews the code.** `requires_source_tree` is still accepted and kept with the type, and the kernel no longer has a use for it (section 5). |
 | 2.19.0 | #975 | MINOR. With `verification_cards` on, every `verify` card's inputs also carry `checked_card`: the name, description, labels, `completion_criteria` and `acceptance_criteria` of the card it checks, as setup wrote them (section 3). A verifier sees its own `inputs` and nothing else, and a check has no criteria of its own, so it had nothing to review the code against. marcus-software's verifier reads it from its #15. The handoff (section 6) carries the key on to the cards after the check, where it describes a card further up. No other card type gets it. |
 | 2.18.0 | #1162 | MINOR. `request_next_task` no longer sends a card whose type verifies another the decisions, artifacts and implementations of the cards before it. Section 3 promised that the checked work reaches a verifier "only through what the handoff wrote", and `get_task_context` kept to it, but the reply that hands out the card did not. The fields that carried them were never in this document; `dependency_artifacts`, `transitive_context` and `project_contract` stay in the reply, empty, and `full_context` is left out. Ordinary cards are unchanged. |
 | 2.17.0 | #972 | MINOR. Marcus no longer names the branch `marcus/<agent_id>` or a git command in anything it tells an agent. A card that is recovered, sent back or finished twice comes with the earlier agent's id and what it reported; how to find that work is in each worker's own instructions, and an extension whose workers relied on the git commands must give them there (software building's are in `prompts/Agent_prompt.md`). `recovery_info`, whose fields are written down in section 3 for the first time, carries `previous_evidence` and no longer `previous_agent_branch` or `previous_worktree_path`. Neither was ever part of this door, so this is MINOR, and a search of the toolkit, the extensions and Cato found no reader of either. The claim is also no longer lengthened for an agent whose git worktree holds a merge conflict: like any other, it keeps its card by reporting. |
@@ -257,6 +259,7 @@ An eligibility refusal is indistinguishable from an empty board, by design (sect
 **Rules.**
 `status` is `"in_progress"`, `"completed"` or `"blocked"`.
 A `completed` report on a card of a declared type must carry `evidence` with every field the type requires (section 5); otherwise it is refused and the card stays with the agent.
+The kernel does not judge the work itself: no test is run and no model is asked, except for the software-building checks named below.
 A `completed` report is accepted from the agent that holds the card, or, while nobody else holds it, from an agent that was given it earlier and holds no other card; section 6 says who is refused.
 `subject` turns the report into a counted opinion marker on that subject as well, with `observation` (or `message`) as its text and `why` as its reason; a refused report records no marker.
 `cost` is specified in section 7.
@@ -667,7 +670,7 @@ It is validated before anything is written, by `validate_task_type_registrations
 | `verifies_task_type` | string | this type checks cards of the named type; it turns on offer-time eligibility (section 6) |
 | `checks_injectable` | boolean | whether a verification extension may inject checks into this type (ADR-0013 K4) |
 | `injected_checks` | list of `{name, description}` | the injected checks; allowed only when `checks_injectable` is `true` |
-| `requires_source_tree` | boolean | `false` says the type's work produces no source files (ADR-0013 K3) |
+| `requires_source_tree` | boolean | `false` says the type's work produces no source files (ADR-0013 K3); kept for the project's own checkers, and not read by the kernel since 2.20.0 |
 | `offered_to_roles` | list of strings | a card of this type is offered only to an agent whose registered `role` is one of these (section 6) |
 | `required_skills` | list of strings | a card of this type is offered only to an agent whose registered `skills` include all of these (section 6) |
 

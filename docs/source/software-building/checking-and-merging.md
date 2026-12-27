@@ -5,14 +5,14 @@ This page says what happens to code between an agent's commit and the `main` bra
 ## Who does what today
 
 The kernel is the board and its rules; the launcher is the script that starts agents.
-The **verifier** is a separate agent, from [marcus-software](https://github.com/painted-porch/marcus-software), that checks finished cards and calls no AI model.
+The **verifier** is a separate agent, from [marcus-software](https://github.com/painted-porch/marcus-software), that checks finished cards. It runs commands and tests, and asks an AI model one thing: whether the code does what its card asks for.
 
 | Step | Runs in | Leaving the kernel with |
 | --- | --- | --- |
 | Give each agent its own working folder and branch | the launcher | never in the kernel |
 | Write the starting files | the kernel, in the decomposer | [#992](https://github.com/painted-porch/marcus/issues/992) |
 | Compare the interface documents | the kernel, before the cards are written | [#992](https://github.com/painted-porch/marcus/issues/992) |
-| Review a builder's code: the validation gate | the kernel, and the verifier too | [#976](https://github.com/painted-porch/marcus/issues/976) |
+| Review a builder's code | the verifier | already out, since [#976](https://github.com/painted-porch/marcus/issues/976) |
 | Check a finished product: the smoke gate | the kernel | [#981](https://github.com/painted-porch/marcus/issues/981) |
 | Reject a card whose builder committed nothing | the verifier | already out, since [#970](https://github.com/painted-porch/marcus/issues/970) |
 | Run the check commands | the verifier | already out |
@@ -61,40 +61,14 @@ The general checks, such as whether the agent still holds the card, come first a
 | Step | Applies to | Where |
 | --- | --- | --- |
 | Typed evidence is complete | cards of a declared type | `_apply_typed_evidence_gate` in `src/marcus_mcp/tools/task.py` |
-| The validation gate | builders' cards | `_validate_task_completion` in `src/marcus_mcp/tools/task.py` |
 | The smoke gate | the integration card | `_run_product_smoke_gate` in `src/marcus_mcp/tools/task.py` |
 
 **The kernel does not check that anything was committed.**
 A report with no commits is accepted, and the verifier rejects the card afterwards.
-A project with no verifier gets no such warning.
 
-### The validation gate
-
-`should_validate_task` in `src/ai/validation/task_filter.py` picks the cards by label, and the card's type must also be `implement`.
-A subtask is judged by its parent card's labels.
-Composition cards, and cards the description check added, carry no builder label and are not reviewed.
-
-`WorkAnalyzer` in `src/ai/validation/work_analyzer.py` then looks at the agent's worktree and does two things:
-
-1. It runs the Python and JavaScript tests the builder changed, and those with the name and place of a changed file, with a limit of 30 seconds for each language. All of them have to pass.
-2. It asks a model whether the code meets the card's criteria.
-
-| Tests | Model's review | Result |
-| --- | --- | --- |
-| passed | anything | accepted; the review is only logged |
-| failed, or took too long | anything | refused |
-| none matched, or no test runner found | decides | the review's answer |
-
-If there are no source files to review, the report is refused without either step.
-
-The model has to quote the code it finds fault with.
-A complaint that cites a file or line that does not exist, or quotes code that is not in that file, is thrown away before the answer is used (`_verify_citations`).
-
-**The gate does not hold a card forever.**
-A refusal goes back to the agent to fix.
-If the next report draws the same complaints, or the card has already been refused three times, Marcus accepts it and marks the reply `validation_escalated`.
-If the gate itself crashes, the card is accepted, the reply says `validation_unavailable`, and an `operator_needed` event is logged.
-So a finished card is not proof that its review passed; look for those two values.
+**The kernel does not look at the code either.**
+It runs none of the builder's tests and asks no model about them; the review below is the verifier's.
+**In a project with no verifier nobody does**: a card closes on its agent's word.
 
 ### The smoke gate
 
@@ -142,7 +116,7 @@ The verifier then confirms that the builder committed something and reviews the 
 4. If that passes too, it puts that card's changes on `main` and closes the check. Cards waiting on the check can now start.
 5. If nothing was committed, a command fails, the review sends the work back, or the changes conflict with `main`, nothing reaches `main`. The verifier sends the builder's card back with `request_task_redo` in `src/marcus_mcp/tools/task.py`, which also resets the check.
 
-**The review** runs the tests that belong to the card, and asks a model through Claude Code whether the code does what the card asks for.
+**The review** runs the Python and JavaScript tests the builder changed, and those with the name and place of a changed file, and asks a model through Claude Code whether the code does what the card asks for.
 What the card asks for is on the check card, as `checked_card`.
 
 | The card's own tests | The model | The work |
@@ -154,9 +128,9 @@ What the card asks for is on the check card, as `checked_card`.
 
 Work in files the review cannot read (SQL, shell scripts, settings) passes as if the model could not be asked.
 A model's word alone never uses up a card: when no redo is left and only the model objects, the work passes.
+The model has to quote the code it finds fault with, and a fault whose quote is not in the file it names is thrown away.
 It uses the Claude subscription of whoever runs Marcus.
 `verification.review: false` in `config.yaml` turns it off.
-Until [#976](https://github.com/painted-porch/marcus/issues/976) the kernel's own review still runs as well, when the builder closes its card.
 
 Only the files changed since the card's start are put on `main`.
 Where there is no recorded start, the verifier measures from the last commit the work shares with `main`.
@@ -169,9 +143,10 @@ A card added later with `create_tasks` gets no check, so nothing puts its work o
 
 | You want to change | Start in |
 | --- | --- |
-| Which cards are reviewed | `should_validate_task` in `src/ai/validation/task_filter.py` |
-| How tests are found and run | `WorkAnalyzer` in `src/ai/validation/work_analyzer.py` |
-| How many refusals before a card is accepted | the constant `MAX_VALIDATION_RETRIES`, near the top of `src/marcus_mcp/tools/task.py` |
+| Which cards are reviewed | `marcus_software/validation/task_filter.py`, in the marcus-software repository |
+| How tests are found and run, and what the model is asked | `marcus_software/validation/work_analyzer.py`, there too |
+| When the review sends work back | `marcus_software/review.py`, there too |
+| How often a card can be sent back | the constant `MAX_TASK_REDO_COUNT`, near the top of `src/marcus_mcp/tools/task.py` |
 | What lands on `main` | `marcus_software/landing.py`, in the marcus-software repository |
 | Which cards get a check, and what it carries | `src/integrations/verification_cards.py` |
 

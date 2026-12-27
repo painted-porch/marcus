@@ -3,8 +3,8 @@
 # splitting. Use one to three tasks for a live check that takes minutes.
 #
 # Only `name` is required. `depends_on` names other tasks in this file.
-# Labels drive Marcus's gates: `implement` runs the validator and the TDD
-# standard; leave labels empty to skip both. Priorities: low, medium, high,
+# Labels say what a card is: `implement` has the verifier review its code and
+# adds the TDD standard; leave labels empty to skip both. Priorities: low, medium, high,
 # urgent.
 tasks:
   - name: Implement add_one_plus_one
