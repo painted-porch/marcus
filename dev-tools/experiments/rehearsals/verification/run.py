@@ -11,8 +11,11 @@ on purpose (``scripted_plan.json``): its check must fail, the card must come
 back, and its second attempt must pass. The README's builder forgets to commit
 the first time, so its check must send it back too, and the files must be
 kept. At the end every card's work must be on ``main``, and the broken attempt
-must never have been there: only the verifier puts work on ``main``. It costs
-nothing and takes a few minutes.
+must never have been there: only the verifier puts work on ``main``. The
+verifier also reviews the code (#975), with a stand-in for Claude Code
+(``claude_stand_in.py``) that finds a fault in the finished counter: its own
+test passes, so the fault must be in the evidence and the card must pass. It
+costs nothing and takes a few minutes.
 
 It needs ``tmux``, a kernel interpreter with ``marcus_toolkit`` and ``yaml``
 (the rehearsal environment), an interpreter with marcus-software installed for
@@ -24,13 +27,12 @@ Usage::
         --out <folder> --verifier-python <marcus-software python> \\
         --check-python <python with pytest> [--checks-always-pass | --no-commands]
 
-``--checks-always-pass`` replaces the check command with ``true``: the run
-must then FAIL its own check that the broken counter was caught, which shows
-the judge can tell a check that tests nothing. ``--no-commands`` names no
-check command at all, as a run with no ``verification`` commands does: the
-counter is then built once, and all work must still reach ``main``, the broken
-counter included, because nothing tested it. The README is sent back all the
-same: that nothing was committed needs no command to see.
+``--checks-always-pass`` replaces the check command with ``true`` and turns the
+review off: the run must then FAIL its own check that the broken counter was
+caught, which shows the judge can tell a check that tests nothing.
+``--no-commands`` names no check command at all, as a run with no
+``verification`` commands does: the review then runs the counter's own test,
+and that alone must catch the broken attempt.
 """
 
 from __future__ import annotations
@@ -73,6 +75,8 @@ CARD_KEY = {
 }
 #: What marks the counter's broken first attempt in its file.
 BROKEN_MARK = "broken on purpose"
+#: The folder, in the run's, where the stand-in keeps each question.
+QUESTIONS = "questions"
 RUN_TIMEOUT_SECONDS = 900
 
 
@@ -127,7 +131,11 @@ def missing_from_main(
 
 
 def _experiment(
-    out: Path, project: str, verifier_python: str, check_command: Optional[str]
+    out: Path,
+    project: str,
+    verifier_python: str,
+    check_command: Optional[str],
+    review: bool = True,
 ) -> Path:
     """Write the experiment folder and the project's starting repository."""
     import yaml
@@ -158,6 +166,7 @@ def _experiment(
                 "verification": {
                     **({"commands": [check_command]} if check_command else {}),
                     "python": verifier_python,
+                    "review": review,
                 },
             }
         )
@@ -178,17 +187,36 @@ def _experiment(
     return experiment
 
 
+def _stand_in(out: Path) -> Path:
+    """Put the stand-in for Claude Code in the run's folder; return its folder.
+
+    A tmux window does not get this process's environment, so the copy is told
+    in its own first lines where to keep the questions.
+    """
+    folder = out / "bin"
+    folder.mkdir()
+    program = folder / "claude"
+    real = shlex.join([sys.executable, str(HERE / "claude_stand_in.py")])
+    program.write_text(
+        "#!/bin/sh\n"
+        f"export REHEARSAL_QUESTIONS={shlex.quote(str(out / QUESTIONS))}\n"
+        f'exec {real} "$@"\n'
+    )
+    program.chmod(0o755)
+    return folder
+
+
 def _judge(
     experiment: Path,
     data: Path,
     server_log: Path,
     seconds: float,
-    tested: bool = True,
+    commands: bool = True,
 ) -> List[Dict[str, Any]]:
     """Score the run from its board, the verifier's log, the counts and ``main``.
 
-    ``tested`` is False for a run with no check command, in which nothing can
-    catch the broken counter.
+    ``commands`` is False for a run with no check command, in which the
+    counter's own test, run by the review, has to catch its broken attempt.
     """
     checks: List[Dict[str, Any]] = []
 
@@ -244,20 +272,14 @@ def _judge(
     )
     counter_check = checks_of.get(BROKEN_CARD)
     check(
-        (
-            "3. the counter's check rejected the broken work, then passed the fixed "
-            "work"
-            if tested
-            else "3. the counter's check passed, because no command tested it"
-        ),
+        "3. the counter's check rejected the broken work, then passed the fixed work",
         [o.get("status") for o in outcomes if o.get("card") == counter_check],
-        ["rejected", "passed"] if tested else ["passed"],
+        ["rejected", "passed"],
     )
     check(
-        f"4. the counter was built {'twice' if tested else 'once'}, the README "
-        "twice, the others once",
+        "4. the counter was built twice, the README twice, the others once",
         {k: counts.get(k) for k in CHECK_AFTER},
-        {"parser": 1, "counter": 2 if tested else 1, "app": 1, "readme": 2},
+        {"parser": 1, "counter": 2, "app": 1, "readme": 2},
     )
     check(
         "5. every check card was closed by the verifier and no builder",
@@ -290,12 +312,12 @@ def _judge(
     )
     history = _git(repo, "log", "--format=%H", "main").split()
     check(
-        f"10. the broken counter was {'never' if tested else 'put'} on main",
+        "10. the broken counter was never on main",
         any(
             BROKEN_MARK in (_file_at(repo, commit, "counter.py") or "")
             for commit in history
         ),
-        not tested,
+        False,
     )
     readme_check = [
         o for o in outcomes if o.get("card") == checks_of.get(FORGETFUL_CARD)
@@ -338,9 +360,33 @@ def _judge(
     said = experiment / "logs" / "runner.log"
     check(
         "14. the launcher said the new project has no tests"
-        + ("" if tested else ", or had no command to try"),
+        + ("" if commands else ", or had no command to try"),
         "found no tests on main" in (said.read_text() if said.exists() else ""),
-        tested,
+        commands,
+    )
+    passed = {
+        o.get("card"): (o.get("detail") or {}).get("review") or {}
+        for o in outcomes
+        if o.get("status") == "passed"
+    }
+    check(
+        "15. the parser and the counter were reviewed; the fault found in the counter "
+        "is kept, and its passing test decided",
+        {
+            card: (
+                passed.get(checks_of.get(card), {}).get("result"),
+                passed.get(checks_of.get(card), {}).get("tests"),
+                len(passed.get(checks_of.get(card), {}).get("faults", [])),
+            )
+            for card in ("parser", BROKEN_CARD)
+        },
+        {"parser": ("clear", "passed", 0), BROKEN_CARD: ("objected", "passed", 1)},
+    )
+    questions = experiment.parent / QUESTIONS
+    check(
+        "16. the stand-in for the model was asked twice, and nobody else",
+        len(list(questions.glob("*.txt"))),
+        2,
     )
     return checks
 
@@ -404,7 +450,13 @@ def main() -> int:
         command = "true"
     elif args.no_commands:
         command = None
-    experiment = _experiment(out, project, args.verifier_python, command)
+    experiment = _experiment(
+        out,
+        project,
+        args.verifier_python,
+        command,
+        review=not args.checks_always_pass,
+    )
     data = out / "data"
     config = out / "config_marcus.json"
     port = kernel_server.free_port()
@@ -423,6 +475,9 @@ def main() -> int:
             if k not in PROVIDER_KEYS and k != "PYTHONPATH"
         }
         env["MARCUS_URL"] = server.url.rstrip("/")
+        # The stand-in for Claude Code comes first on the PATH, which the
+        # launcher hands to the verifier.
+        env["PATH"] = os.pathsep.join([str(_stand_in(out)), env["PATH"]])
         with open(out / "launcher.out", "w") as launcher_out:
             launcher = subprocess.Popen(  # nosec B603
                 [
@@ -453,7 +508,7 @@ def main() -> int:
         )
         server.stop()
     checks = _judge(
-        experiment, data, out / "server.log", seconds, tested=not args.no_commands
+        experiment, data, out / "server.log", seconds, commands=not args.no_commands
     )
     for c in checks:
         print(

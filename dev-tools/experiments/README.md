@@ -112,14 +112,21 @@ The builder sessions are played by the `scripted` harness, which writes the file
 One card's first attempt is broken on purpose, so its check must reject it, send it back, and pass the second attempt.
 Another card's builder forgets to commit the first time, so its check must send it back too, and its files must be kept under `refs/marcus/leftover/`.
 At the end every card's work must be on `main`, and the broken attempt must never have been there.
+The verifier's review runs too, with a stand-in for Claude Code (`rehearsals/verification/claude_stand_in.py`), so no subscription is used.
 
 ```bash
 python rehearsals/verification/run.py --out <folder> \
   --verifier-python <python with marcus-software> --check-python <python with pytest>
 ```
 
-Add `--checks-always-pass` to replace the check with one that cannot fail: the rehearsal must then fail, which shows it can tell a check that tests nothing.
-Add `--no-commands` instead to run with no check command at all: every card's work must still reach `main`.
+Add `--checks-always-pass` to replace the check with one that cannot fail and turn the review off: the rehearsal must then fail, which shows it can tell a check that tests nothing.
+Add `--no-commands` instead to run with no check command at all: the review runs the card's own test, and that alone must catch the broken attempt.
+
+**The code review (#975).** Once the check commands have passed, the verifier runs the tests that belong to an implementation card and asks a model, through Claude Code, whether the code does what the card asks for.
+A failing test sends the card back; the model's word decides only where there is no test.
+It uses your Claude subscription.
+Set `review: false` in the `verification` block of `config.yaml` to turn it off, or `review_model` to choose the model.
+Without the `claude` program there is no review, and `logs/runner.log` says so.
 
 **Files a builder left uncommitted.** Marcus accepts a completion without looking at git; the check after the card sends it back when nothing was committed (#970).
 Before the session starts its next card, its script keeps such files as a commit: `git for-each-ref --sort=-creatordate refs/marcus/leftover` in `implementation/` lists them, and `git cherry-pick <ref>` brings one back.

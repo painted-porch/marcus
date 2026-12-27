@@ -256,6 +256,37 @@ class TestTheCards:
             cards["r"].task_type,
         ) == ("implement", "implement", "integration", "design", "documentation")
 
+    def test_a_verify_card_says_what_its_card_asks_for(self) -> None:
+        """The verifier reviews against it, and sees nothing else of the card.
+
+        The description is the card's own, without the sentence about evidence
+        that is added for its builder (#975).
+        """
+        card = _card("a", "Build the lexer")
+        card.description = "Split it."
+        card.labels = ["implement"]
+        card.completion_criteria = ["unit test A"]
+        card.acceptance_criteria = ["it splits"]
+
+        built, check = vc.add_verification_cards([card], _config())
+
+        assert check.inputs["checked_card"] == {
+            "name": "Build the lexer",
+            "description": "Split it.",
+            "labels": ["implement"],
+            "completion_criteria": ["unit test A"],
+            "acceptance_criteria": ["it splits"],
+        }
+        assert "report evidence" in built.description
+
+    def test_only_implement_cards_are_described_to_their_check(self) -> None:
+        """The other checks do not review code."""
+        cards = vc.add_verification_cards(_board(), _config())
+
+        assert {c.task_type for c in cards if "checked_card" in (c.inputs or {})} == {
+            "verify"
+        }
+
     def test_every_implement_card_has_a_verify_card_after_it(self) -> None:
         """Each verify card depends on exactly the card it checks."""
         cards = vc.add_verification_cards(_board(), _config())
@@ -414,6 +445,7 @@ class TestTheBoardWrite:
                 "inputs": {
                     "verification_commands": ["pytest -q"],
                     "implement_card": "uuid-0",
+                    "checked_card": originals[1].inputs["checked_card"],
                 }
             },
         )

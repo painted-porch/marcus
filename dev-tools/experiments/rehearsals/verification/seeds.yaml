@@ -1,11 +1,16 @@
 # The board for the verification rehearsal (#1151, #969). The kernel adds a
 # verify card after "parser" and "counter", a verify-product card after "app"
-# and a verify-documentation card after "readme", which waits on all of it.
+# and a verify-documentation card after "readme", which waits on all of it. The
+# labels and criteria are what the verifier's review goes by (#975).
 tasks:
   - id: parser
     name: Build the parser
+    labels: [implement]
+    completion_criteria: ["parse('a,b') gives two parts"]
   - id: counter
     name: Build the counter
+    labels: [implement]
+    completion_criteria: ["count('a,b,c') is 3"]
     depends_on: [parser]
   - id: app
     name: Integrate the app

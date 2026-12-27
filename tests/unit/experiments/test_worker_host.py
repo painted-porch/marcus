@@ -293,6 +293,7 @@ class TestExperimentConfig:
         assert config.verification == {
             "commands": ["pytest -q"],
             "python": "/sw/bin/python",
+            "review": True,
         }
 
     def test_a_malformed_verification_block_fails_at_load(self, tmp_path: Path) -> None:

@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.18.0**
+**Contract version: 2.19.0**
 
 ## What this is, briefly
 
@@ -43,6 +43,7 @@ Version 2.15.0 (issue #1163) says which card is offered first: the most urgent, 
 Version 2.16.0 (issue #971) says that the kernel no longer records the commit a claim starts from, so the handoff no longer carries `baseline_commit.<card id>` (section 6).
 Version 2.17.0 (issue #972) makes the notes about another agent's work quote what that agent reported, instead of naming a git branch and git commands (sections 3 and 6).
 Version 2.18.0 (issue #1162) makes the reply that hands out a check follow the rule `get_task_context` already followed: a checker gets the card's `inputs` and nothing its author said (sections 3 and 6).
+Version 2.19.0 (issue #975) writes on each `verify` card, as `checked_card`, what the card it checks asks for, so that a verifier can review the code against it (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -103,6 +104,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.19.0 | #975 | MINOR. With `verification_cards` on, every `verify` card's inputs also carry `checked_card`: the name, description, labels, `completion_criteria` and `acceptance_criteria` of the card it checks, as setup wrote them (section 3). A verifier sees its own `inputs` and nothing else, and a check has no criteria of its own, so it had nothing to review the code against. marcus-software's verifier reads it from its #15. The handoff (section 6) carries the key on to the cards after the check, where it describes a card further up. No other card type gets it. |
 | 2.18.0 | #1162 | MINOR. `request_next_task` no longer sends a card whose type verifies another the decisions, artifacts and implementations of the cards before it. Section 3 promised that the checked work reaches a verifier "only through what the handoff wrote", and `get_task_context` kept to it, but the reply that hands out the card did not. The fields that carried them were never in this document; `dependency_artifacts`, `transitive_context` and `project_contract` stay in the reply, empty, and `full_context` is left out. Ordinary cards are unchanged. |
 | 2.17.0 | #972 | MINOR. Marcus no longer names the branch `marcus/<agent_id>` or a git command in anything it tells an agent. A card that is recovered, sent back or finished twice comes with the earlier agent's id and what it reported; how to find that work is in each worker's own instructions, and an extension whose workers relied on the git commands must give them there (software building's are in `prompts/Agent_prompt.md`). `recovery_info`, whose fields are written down in section 3 for the first time, carries `previous_evidence` and no longer `previous_agent_branch` or `previous_worktree_path`. Neither was ever part of this door, so this is MINOR, and a search of the toolkit, the extensions and Cato found no reader of either. The claim is also no longer lengthened for an agent whose git worktree holds a merge conflict: like any other, it keeps its card by reporting. |
 | 2.16.0 | #971 | MINOR. The handoff (section 6) no longer writes `baseline_commit.<closing card id>`, and the kernel no longer runs git when a card is claimed. Where a card's work starts belongs to the extension whose work is commits: marcus-software's verifier finds it in git from its #12, from a name the session script gives each card's first commit. Removing something from the door is MAJOR by the table in section 1; this is numbered MINOR because the key was in no release before this version (2.8.0 added it, and v0.4.3 implements 2.6.0), so no released caller changes, and its one reader does not need it. An agent's evidence may still not write a key beginning `baseline_commit.`. |
@@ -432,6 +434,7 @@ The other options (`complexity`, `deployment`, `team_size`, `tech_stack`, `deadl
 So does `verification_cards` (#966), off by default: an object with `commands`, a list of shell commands, and optionally `product_commands` and `builder_roles`.
 From 2.13.0 either list of commands may be empty, which says there is nothing to run; `commands` itself is required.
 When it is on, the decomposer declares the types `implement`, `verify`, `integration` and `verify-product` on the project (merged into `task_type_registrations`, a type the caller declares itself winning), and, from 2.11.0, `design` and `documentation`, whose close carries `files_changed`, `branch` and `commit`; with `builder_roles` named, every type but the check types is offered to those roles alone, writes a `verify` card after every `implement` card and a `verify-product` card after every `integration` card, each carrying the commands as `verification_commands` and the card it checks as `implement_card` or `integration_card`, and makes every card that depended on a builder's card also depend on its check.
+From 2.19.0 each `verify` card also carries `checked_card`, an object with the `name`, `description`, `labels`, `completion_criteria` and `acceptance_criteria` of the card it checks, as they were when the project was created.
 The cards the option types are never split into subtasks, since each is closed once, by the agent that claimed it, with its evidence, and the check types are declared with `requires_source_tree: false`, since a verifier commits nothing to a branch of its own.
 From 2.13.0 every `documentation` card is followed by a `verify-documentation` card and every `design` card by a `verify-design` card, naming it as `documentation_card` or `design_card`, with an empty `verification_commands`: there is nothing to run, but the verifier still has to put the work on `main` (section 6).
 A design card the kernel finishes itself while creating the project gets none, since no builder works on it.

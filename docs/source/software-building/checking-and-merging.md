@@ -12,7 +12,7 @@ The **verifier** is a separate agent, from [marcus-software](https://github.com/
 | Give each agent its own working folder and branch | the launcher | never in the kernel |
 | Write the starting files | the kernel, in the decomposer | [#992](https://github.com/painted-porch/marcus/issues/992) |
 | Compare the interface documents | the kernel, before the cards are written | [#992](https://github.com/painted-porch/marcus/issues/992) |
-| Review a builder's code: the validation gate | the kernel | [#976](https://github.com/painted-porch/marcus/issues/976) |
+| Review a builder's code: the validation gate | the kernel, and the verifier too | [#976](https://github.com/painted-porch/marcus/issues/976) |
 | Check a finished product: the smoke gate | the kernel | [#981](https://github.com/painted-porch/marcus/issues/981) |
 | Reject a card whose builder committed nothing | the verifier | already out, since [#970](https://github.com/painted-porch/marcus/issues/970) |
 | Run the check commands | the verifier | already out |
@@ -131,20 +131,37 @@ A new app has no tests yet, so a test runner that finds none is accepted at that
 `no_tests_yet` in `dev-tools/experiments/runners/verification.py` decides this for pytest, unittest, Jest and Vitest.
 After that, a finished card on which the runner finds no tests is sent back.
 
-**With no commands, work reaches `main` untested.**
-The verifier then only confirms that the builder committed something, and the launcher says so at the start.
+**With no commands, only the review looks at the work.**
+The verifier then confirms that the builder committed something and reviews the code (below), and the launcher says so at the start.
 
 ### What the verifier does
 
 1. The builder closes its card with evidence that names its branch and commit.
 2. The verifier takes the check card, finds the card's recorded start in git, and looks for work of the builder's own since then. Taking in `main` does not count. It then runs the commands at that commit, in a working folder of its own.
-3. If they pass, it puts that card's changes on `main` and closes the check. Cards waiting on the check can now start.
-4. If nothing was committed, a command fails, or the changes conflict with `main`, nothing reaches `main`. The verifier sends the builder's card back with `request_task_redo` in `src/marcus_mcp/tools/task.py`, which also resets the check.
+3. If they pass and the card is an implementation card, it reviews the code.
+4. If that passes too, it puts that card's changes on `main` and closes the check. Cards waiting on the check can now start.
+5. If nothing was committed, a command fails, the review sends the work back, or the changes conflict with `main`, nothing reaches `main`. The verifier sends the builder's card back with `request_task_redo` in `src/marcus_mcp/tools/task.py`, which also resets the check.
+
+**The review** runs the tests that belong to the card, and asks a model through Claude Code whether the code does what the card asks for.
+What the card asks for is on the check card, as `checked_card`.
+
+| The card's own tests | The model | The work |
+| --- | --- | --- |
+| fail | is not asked | goes back |
+| pass | finds a fault | passes, and the fault is in the check's evidence |
+| there are none | finds a fault | goes back, at most twice, and not twice for the same fault |
+| pass, or there are none | cannot be asked | passes, and the evidence says that nobody reviewed it |
+
+Work in files the review cannot read (SQL, shell scripts, settings) passes as if the model could not be asked.
+A model's word alone never uses up a card: when no redo is left and only the model objects, the work passes.
+It uses the Claude subscription of whoever runs Marcus.
+`verification.review: false` in `config.yaml` turns it off.
+Until [#976](https://github.com/painted-porch/marcus/issues/976) the kernel's own review still runs as well, when the builder closes its card.
 
 Only the files changed since the card's start are put on `main`.
 Where there is no recorded start, the verifier measures from the last commit the work shares with `main`.
 An agent's branch may also hold work that was refused, and that stays behind.
-The code is `marcus_software/verifier.py` and `marcus_software/landing.py` in the marcus-software repository.
+The code is `marcus_software/verifier.py`, `marcus_software/review.py` and `marcus_software/landing.py` in the marcus-software repository.
 
 A card added later with `create_tasks` gets no check, so nothing puts its work on `main`.
 

@@ -132,6 +132,18 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   An agent resolving a merge conflict no longer gets extra time by itself: it keeps its card by reporting progress, as the prompt now says.
   The merge code that nothing has called since #969, about 1,000 lines, is deleted.
 
+- **In a launched run the verifier reviews the code too, through Claude Code** (#975, step 42 of the modularization program, kernel contract 2.19.0, MINOR).
+  Once a card's check commands have passed, the verifier from painted-porch/marcus-software (from its #15) runs the tests that belong to the card and asks a model whether the code does what the card asks for.
+  A failing test sends the card back.
+  A fault that only the model finds sends it back when the card has no test, and otherwise goes into the check's evidence.
+  For this every `verify` card now says what its card asks for (`checked_card`).
+  **This uses the Claude subscription of whoever runs Marcus**: a long list of criteria takes a minute or two and was worth about 20 cents at list price in our test.
+  `verification.review: false` in `config.yaml` turns it off, and `verification.review_model` chooses the model.
+  Without the `claude` program there is no review, and the launcher says so.
+  **Until step 43 the code is reviewed twice**, by Marcus when the builder closes its card and by the verifier after it.
+  **Update marcus-software before the next launched run**; the launcher stops and says how when it is too old.
+  The free verification rehearsal covers the review, with a stand-in for the model.
+
 ### Fixed
 
 - **A session that waited for a card starts its next card on current code** (#1151).
