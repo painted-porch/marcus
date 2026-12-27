@@ -16,10 +16,18 @@ commands the check cards run::
       commands: ["python -m pytest -q"]          # every verify card
       product_commands: ["python -m app --help"]  # every verify-product card
       python: /path/to/marcus-software/.venv/bin/python
+      review: true                                # the default
+      review_model: claude-haiku-4-5              # marcus-software's default
 
 Without commands the verifier still checks that the builder committed
-something, and puts it on ``main``; nothing tests it, and the launcher says
-so at the start of the run.
+something, and puts it on ``main``; only the review below looks at it, and the
+launcher says so at the start of the run.
+
+**The review** (#975): once the commands have passed, the verifier runs an
+``implement`` card's own tests and asks a model, through Claude Code, whether
+the code does what the card asks for. It uses the Claude subscription of
+whoever runs Marcus; ``review: false`` turns it off. Without the ``claude``
+program there is no review, and the launcher says that too.
 
 The commands come from the run's config, not from the builders and not from
 a model: Larry decided this on 2026-12-22 (option 1 of the step 34 decision;
@@ -66,9 +74,14 @@ VERIFIER_MODULE = "marcus_software.verifier"
 #: What pip installs it from; marcus-software has no PyPI release yet.
 MARCUS_SOFTWARE_SOURCE = "git+https://github.com/painted-porch/marcus-software"
 #: Keys the ``verification`` block may carry.
-KNOWN_KEYS = ("commands", "product_commands", "python")
-#: Provider keys the verifier's environment never holds: it makes no model
-#: calls, so a key there could only be spent by mistake.
+KNOWN_KEYS = ("commands", "product_commands", "python", "review", "review_model")
+#: The program the review asks its model through.
+REVIEW_PROGRAM = "claude"
+#: What marcus-software has from the version that can review.
+REVIEW_MODULE = "marcus_software.review"
+#: Provider keys the verifier's environment never holds: its one use of a
+#: model is Claude Code, which would spend a key it finds instead of using the
+#: subscription it is signed in to.
 PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY")
 #: Seconds each check command may take when the launcher checks it on main.
 CHECK_TIMEOUT_SECONDS = 600
@@ -110,14 +123,15 @@ def parse_verification(raw: Any) -> Dict[str, Any]:
     -------
     Dict[str, Any]
         ``commands`` (empty when the config names none), maybe
-        ``product_commands``, and ``python``, the interpreter that runs the
-        verifier (the launcher's own when the block names none).
+        ``product_commands``, ``python``, the interpreter that runs the
+        verifier (the launcher's own when the block names none), ``review``
+        (True unless the block says false), and maybe ``review_model``.
 
     Raises
     ------
     ValueError
-        When the block is not a mapping, names an unknown key, or a command
-        list is not a list of commands.
+        When the block is not a mapping, names an unknown key, or a value is
+        not of its kind.
     """
     if raw is None:
         raw = {}
@@ -143,6 +157,20 @@ def parse_verification(raw: Any) -> Dict[str, Any]:
             f"marcus-software installed (got {python!r})"
         )
     parsed["python"] = python.strip()
+    review = raw.get("review", True)
+    if not isinstance(review, bool):
+        raise ValueError(
+            f"verification.review in config.yaml must be true or false (got {review!r})"
+        )
+    parsed["review"] = review
+    if "review_model" in raw:
+        model = raw["review_model"]
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(
+                "verification.review_model in config.yaml must name a model that "
+                f"Claude Code knows (got {model!r})"
+            )
+        parsed["review_model"] = model.strip()
     return parsed
 
 
@@ -236,6 +264,8 @@ def build_verifier_script(
     repo: Path,
     log_file: Path,
     agent_id: Optional[str] = None,
+    review: bool = False,
+    review_model: Optional[str] = None,
 ) -> str:
     """
     Return the bash script the verifier's tmux window runs.
@@ -258,13 +288,22 @@ def build_verifier_script(
     agent_id : Optional[str]
         The verifier's agent id; :func:`verifier_agent_id` of the project
         when None.
+    review : bool
+        Whether the verifier reviews code as well (#975).
+    review_model : Optional[str]
+        The model that reviews; marcus-software's default when None.
 
     Returns
     -------
     str
-        The script text.
+        The script text. It carries this process's ``PATH``: a tmux server can
+        have been started long ago with another, and the launcher has looked
+        for ``claude`` on this one.
     """
     agent_id = agent_id or verifier_agent_id(project_id)
+    reviewing = ["--review"] if review else []
+    if review and review_model:
+        reviewing += ["--review-model", review_model]
     command = " ".join(
         shlex.quote(part)
         for part in (
@@ -279,13 +318,16 @@ def build_verifier_script(
             str(repo),
             "--agent-id",
             agent_id,
+            *reviewing,
         )
     )
     log = shlex.quote(str(log_file))
     return f"""#!/bin/bash
 # The verifier for this run (issue #967): it takes the check cards, runs the
 # commands written on them at the builder's commit, and closes each card
-# passed or sends the work back. It makes no model calls.
+# passed or sends the work back. Started with --review, it also reviews code
+# through Claude Code, on the subscription that is signed in to (issue #975).
+export PATH={shlex.quote(os.environ.get("PATH", ""))}
 unset {" ".join(PROVIDER_KEYS)}
 set -o pipefail
 mkdir -p {shlex.quote(str(log_file.parent))}
@@ -337,10 +379,13 @@ def untested_work(verification: Dict[str, Any]) -> List[str]:
     commands = verification["commands"]
     gaps: List[str] = []
     if not commands:
-        gaps.append(
-            "no check command is set for the builders' cards: the verifier "
-            "puts their work on main without testing it"
+        looked_at = (
+            "only the review looks at it, which runs a card's own tests and asks "
+            "a model"
+            if verification["review"]
+            else "the verifier puts their work on main without testing it"
         )
+        gaps.append(f"no check command is set for the builders' cards: {looked_at}")
     if not verification.get("product_commands", commands):
         gaps.append(
             "no product command is set: nothing tests the whole product at the end"

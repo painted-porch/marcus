@@ -97,6 +97,9 @@ CHECK_OF: Dict[str, Tuple[str, str]] = {
     DESIGN: (VERIFY_DESIGN, DESIGN_CARD_KEY),
 }
 COMMANDS_KEY = "verification_commands"
+#: The verify card's input that says what the card it checks asks for, so that
+#: the verifier can review the code against it (#975).
+ASKED_FOR_KEY = "checked_card"
 
 _OPTION_KEYS = ("commands", "product_commands", "builder_roles")
 
@@ -352,6 +355,33 @@ def _unused_name(wanted: str, taken: Set[str]) -> str:
     return candidate
 
 
+def _asked_for(card: Task) -> Dict[str, Any]:
+    """Return what a card asks for, as setup wrote it.
+
+    A checker sees its own ``inputs`` and nothing the builder logged (#1162),
+    and a check has no criteria of its own, so what it checks against has to
+    be written here. Setup is the author, as it is of the commands: how work is
+    judged is part of the task contract (Multi-Agency Proclamation, v2).
+
+    Parameters
+    ----------
+    card : Task
+        The builder's card, before the sentence about evidence is added.
+
+    Returns
+    -------
+    Dict[str, Any]
+        Its name, description, labels and both lists of criteria.
+    """
+    return {
+        "name": card.name,
+        "description": card.description or "",
+        "labels": list(card.labels or []),
+        "completion_criteria": copy.deepcopy(card.completion_criteria),
+        "acceptance_criteria": list(card.acceptance_criteria or []),
+    }
+
+
 def _check_card(
     builder: Task,
     check_type: str,
@@ -458,6 +488,7 @@ def add_verification_cards(
         if kind is None:
             continue
         card.task_type = kind
+        asked_for = _asked_for(card)
         card.description = (card.description or "") + _SENTENCES[kind]
         _mark(card)
         if kind == DESIGN and card.assigned_to == COORDINATOR_ASSIGNEE:
@@ -467,6 +498,9 @@ def add_verification_cards(
             continue
         check_type, key = CHECK_OF[kind]
         check = _check_card(card, check_type, key, commands.get(kind, ()), taken, names)
+        if kind == IMPLEMENT:
+            # The only kind whose code is reviewed.
+            check.inputs[ASKED_FOR_KEY] = asked_for
         checks.append(check)
         check_of[card.id] = check.id
     for card in cards:

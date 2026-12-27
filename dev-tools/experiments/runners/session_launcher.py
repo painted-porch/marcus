@@ -46,6 +46,8 @@ from runners.harness import HARNESSES
 from runners.marcus_client import MarcusMCPClient
 from runners.verification import (
     MARCUS_SOFTWARE_SOURCE,
+    REVIEW_MODULE,
+    REVIEW_PROGRAM,
     VERIFIER_LOG_NAME,
     VERIFIER_MODULE,
     build_verifier_script,
@@ -823,9 +825,12 @@ class SessionLauncher:
             print(f"Error: Marcus MCP is not reachable at {self.host.marcus_mcp_url}")
             return False
         python = self.verification["python"]
+        # The review came with a later version, and an older verifier would
+        # stop at an option it does not know.
+        needed = REVIEW_MODULE if self.verification["review"] else VERIFIER_MODULE
         try:
             found = subprocess.run(
-                [python, "-c", f"import {VERIFIER_MODULE}"],
+                [python, "-c", f"import {needed}"],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -840,12 +845,20 @@ class SessionLauncher:
             print(
                 "Error: a run needs marcus-software, whose verifier puts the "
                 f"finished work on main, and {python} cannot import "
-                f"{VERIFIER_MODULE} ({why}). Install it with:\n"
-                f"  {python} -m pip install {MARCUS_SOFTWARE_SOURCE}\n"
+                f"{needed} ({why}). Install its newest version with:\n"
+                f"  {python} -m pip install --upgrade {MARCUS_SOFTWARE_SOURCE}\n"
                 "or set verification.python in config.yaml to an interpreter "
                 "that has it."
             )
             return False
+        if self.verification["review"] and shutil.which(REVIEW_PROGRAM) is None:
+            self.say(
+                f"The code will not be reviewed: the review asks a model through "
+                f"Claude Code, and there is no {REVIEW_PROGRAM!r} program on PATH. "
+                "The check commands still run. Set verification.review to false "
+                "in config.yaml to say so on purpose."
+            )
+            self.verification["review"] = False
         return True
 
     def init_git(self) -> None:
@@ -1185,6 +1198,8 @@ class SessionLauncher:
             project_id=str(self.project_info.get("project_id", "")),
             repo=Path(self.config.implementation_dir),
             log_file=Path(self.config.experiment_dir) / "logs" / VERIFIER_LOG_NAME,
+            review=self.verification["review"],
+            review_model=self.verification.get("review_model"),
         )
         # Its own folder: sessions write prompts/<agent id>.sh, so a builder
         # with the id "verifier" would overwrite a script kept there (Codex P2

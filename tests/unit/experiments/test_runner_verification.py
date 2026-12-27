@@ -45,13 +45,18 @@ class TestParseVerification:
     @pytest.mark.parametrize("raw", [None, {}, {"commands": []}])
     def test_no_command_is_a_verifier_that_only_lands_work(self, raw: Any) -> None:
         """Every run has a verifier, because only it puts work on main (#969)."""
-        assert parse_verification(raw) == {"commands": [], "python": sys.executable}
+        assert parse_verification(raw) == {
+            "commands": [],
+            "python": sys.executable,
+            "review": True,
+        }
 
     def test_the_interpreter_alone_is_enough(self) -> None:
         """A run may name where marcus-software is and set no check command."""
         assert parse_verification({"python": "/venvs/sw/bin/python"}) == {
             "commands": [],
             "python": "/venvs/sw/bin/python",
+            "review": True,
         }
 
     def test_the_product_check_may_be_told_to_run_nothing(self) -> None:
@@ -64,7 +69,11 @@ class TestParseVerification:
         """The verifier's interpreter defaults to the launcher's own."""
         parsed = parse_verification({"commands": ["pytest -q"]})
 
-        assert parsed == {"commands": ["pytest -q"], "python": sys.executable}
+        assert parsed == {
+            "commands": ["pytest -q"],
+            "python": sys.executable,
+            "review": True,
+        }
 
     def test_product_commands_and_python_are_kept(self) -> None:
         """Both optional keys pass through as written."""
@@ -80,7 +89,18 @@ class TestParseVerification:
             "commands": ["pytest -q"],
             "product_commands": ["python -m app --smoke"],
             "python": "/venvs/sw/bin/python",
+            "review": True,
         }
+
+    def test_the_review_can_be_turned_off_or_given_a_model(self) -> None:
+        """It is on by default, as the kernel's own review is (#975)."""
+        assert [
+            (block["review"], block.get("review_model"))
+            for block in map(
+                parse_verification,
+                [{}, {"review": False}, {"review_model": " claude-sonnet-5-5 "}],
+            )
+        ] == [(True, None), (False, None), (True, "claude-sonnet-5-5")]
 
     @pytest.mark.parametrize(
         "raw",
@@ -90,6 +110,8 @@ class TestParseVerification:
             {"commands": ["pytest -q", "  "]},
             {"commands": ["pytest -q"], "product_commands": None},
             {"commands": ["pytest -q"], "python": ""},
+            {"review": "yes"},
+            {"review_model": ""},
             {"commands": ["pytest -q"], "comands": ["typo"]},
             ["pytest -q"],
         ],
@@ -183,6 +205,50 @@ class TestVerifierScript:
     def test_each_project_gets_a_verifier_id_of_its_own(self) -> None:
         """Agent ids are global on one server; two runs must not share a verifier."""
         assert verifier_agent_id("p-1") != verifier_agent_id("p-2")
+
+    @pytest.mark.parametrize(
+        ("settings", "words"),
+        [
+            ({}, []),
+            ({"review": True}, ["--review"]),
+            (
+                {"review": True, "review_model": "m"},
+                ["--review", "--review-model", "m"],
+            ),
+            ({"review": False, "review_model": "m"}, []),
+        ],
+    )
+    def test_the_review_is_asked_for_on_the_command_line(
+        self, tmp_path: Path, settings: Dict[str, Any], words: List[str]
+    ) -> None:
+        """The verifier reviews only when it is told to."""
+        script = build_verifier_script(
+            python="py",
+            marcus_mcp_url="u",
+            project_id="p1",
+            repo=tmp_path,
+            log_file=tmp_path / "v.log",
+            **settings,
+        )
+
+        [command] = [x for x in script.splitlines() if "marcus_software" in x]
+        assert command.split(" 2>&1")[0].split("verifier-p1")[1].split() == words
+
+    def test_it_looks_for_programs_where_the_launcher_did(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A tmux server started long ago can have another PATH."""
+        monkeypatch.setenv("PATH", "/with space/bin:/bin")
+
+        script = build_verifier_script(
+            python="py",
+            marcus_mcp_url="u",
+            project_id="p1",
+            repo=tmp_path,
+            log_file=tmp_path / "v.log",
+        )
+
+        assert "export PATH='/with space/bin:/bin'\n" in script
 
     def test_it_keeps_a_log_and_says_how_it_ended(self, tmp_path: Path) -> None:
         """The verifier's lines go to logs/verifier.log; its exit status is printed."""

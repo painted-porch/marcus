@@ -1109,7 +1109,11 @@ class TestCreateProjectOptionsWithVerification:
         )
 
 
-VERIFICATION = {"commands": ["pytest -q"], "python": "/venvs/sw/bin/python"}
+VERIFICATION = {
+    "commands": ["pytest -q"],
+    "python": "/venvs/sw/bin/python",
+    "review": True,
+}
 
 
 class TestLauncherStartsTheVerifier:
@@ -1121,6 +1125,7 @@ class TestLauncherStartsTheVerifier:
         verification: Any = VERIFICATION,
         live: Any = None,
         import_rc: int = 0,
+        programs: Any = lambda name: "/x",
     ) -> tuple[SessionLauncher, Mock, Mock, bool]:
         config = _config(tmp_path)
         config.verification = verification
@@ -1142,7 +1147,7 @@ class TestLauncherStartsTheVerifier:
             return Mock(returncode=0, stdout="")
 
         with (
-            patch("runners.session_launcher.shutil.which", return_value="/x"),
+            patch("runners.session_launcher.shutil.which", side_effect=programs),
             patch("runners.session_launcher.check_mcp_health", return_value=True),
             patch("runners.session_launcher.subprocess.run", side_effect=_run_cmd),
             patch("runners.session_launcher.check_commands", return_value=[]),
@@ -1230,6 +1235,47 @@ class TestLauncherStartsTheVerifier:
 
         log = launcher.runner_log.read_text()
         assert log.count("[Verifier] the verifier has stopped") == 1
+
+    @pytest.mark.parametrize(
+        ("wanted", "installed", "reviewed", "said"),
+        [
+            (True, True, True, False),
+            (True, False, False, True),
+            (False, False, False, False),
+        ],
+        ids=["claude is there", "claude is missing", "turned off"],
+    )
+    def test_the_verifier_reviews_when_it_can(
+        self,
+        tmp_path: Path,
+        wanted: bool,
+        installed: bool,
+        reviewed: bool,
+        said: bool,
+    ) -> None:
+        """Without the program the run goes on, and says what is missing (#975)."""
+        looked_for: List[str] = []
+
+        def programs(name: str) -> Any:
+            """Find the sessions' own program, which is ``claude`` here too."""
+            looked_for.append(name)
+            return "/x" if installed or len(looked_for) == 1 else None
+
+        launcher, _, _, ok = self._run(
+            tmp_path,
+            verification=dict(VERIFICATION, review=wanted),
+            programs=programs,
+        )
+
+        script = (
+            launcher.config.experiment_dir / "verifier" / "verifier.sh"
+        ).read_text()
+        log = launcher.runner_log.read_text()
+        assert (ok, " --review 2>&1" in script, "will not be reviewed" in log) == (
+            True,
+            reviewed,
+            said,
+        )
 
     def test_no_marcus_software_stops_the_run_before_anything_is_made(
         self, tmp_path: Path
@@ -1442,7 +1488,7 @@ class TestTheChecksAreCheckedFirst:
     ) -> None:
         """No command to try on main; the operator is told what that means (#969)."""
         launcher, host, _, ok = self._run(
-            tmp_path, [], verification=dict(VERIFICATION, commands=[])
+            tmp_path, [], verification=dict(VERIFICATION, commands=[], review=False)
         )
 
         log = launcher.runner_log.read_text()
