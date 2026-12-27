@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.core.models import Priority, Task, TaskAssignment, TaskStatus
+from src.integrations.verification_cards import CONTRACT_KEY
 from src.marcus_mcp.tools import task as task_module
 from src.marcus_mcp.tools.task import report_task_progress
 from tests.utils.board_mocks import cards_by_id
@@ -138,6 +139,7 @@ class TestACloseReviewsNoCode:
         check.id, check.task_type, check.project_id = "check", "verify", "proj-1"
         check.status, check.assigned_to = TaskStatus.TODO, None
         check.dependencies = [TASK_ID]
+        check.source_context = {CONTRACT_KEY: True}
         state = _make_state([work, check])
         state.project_registry = declaring_registry(
             {

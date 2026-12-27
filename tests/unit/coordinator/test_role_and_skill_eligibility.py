@@ -28,6 +28,7 @@ from src.core.project_registry import (
     ProjectRegistry,
     validate_task_type_registrations,
 )
+from src.integrations.verification_cards import CONTRACT_KEY
 from src.marcus_mcp.coordinator.eligibility import (
     filter_eligible_tasks,
     is_eligible,
@@ -327,8 +328,11 @@ class TestNobodyMayCheck:
 
         assert nobody_may_check(work, "w1", check, state)
 
-    def test_the_operator_is_told_once(self) -> None:
-        """The first close says it; the second does not repeat it."""
+    @pytest.mark.parametrize("software", [True, False])
+    def test_the_operator_is_told_once_and_only_of_software(
+        self, software: bool
+    ) -> None:
+        """Another extension's checker may well sign in after the first close."""
         from src.marcus_mcp.tools import task as task_module
 
         state = _state(declaring_registry(CHECKED))
@@ -336,6 +340,7 @@ class TestNobodyMayCheck:
         state.agent_status = {"w1": _agent("w1", role="developer")}
         work, check = _card("x", "implement", "proj-1"), _card("y", "verify", "proj-1")
         check.dependencies = ["x"]
+        check.source_context = {CONTRACT_KEY: True} if software else {}
         state.project_tasks = [work, check]
         task_module._told_nobody_may_check.discard("proj-1")
 
@@ -344,6 +349,6 @@ class TestNobodyMayCheck:
         task_module._told_nobody_may_check.discard("proj-1")
 
         told = [call.args for call in state.log_event.call_args_list]
-        assert [(name, said["source"], said["task_id"]) for name, said in told] == [
-            ("operator_needed", "no_verifier", "y")
-        ]
+        assert [(name, said["source"], said["task_id"]) for name, said in told] == (
+            [("operator_needed", "no_verifier", "y")] if software else []
+        )

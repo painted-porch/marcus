@@ -7734,11 +7734,15 @@ def _verifier_ids_of(task: Task, state: Any) -> List[str]:
 
 
 def _warn_if_nobody_may_check(work: Optional[Task], agent_id: str, state: Any) -> None:
-    """Tell the operator when finished work waits for a check nobody may take.
+    """Tell the operator when finished code waits for a check nobody may take.
 
     The kernel reviews no code (issue #976), and what waits for a check waits
     until it is closed. Said once for each project, in the server log and as an
     ``operator_needed`` event. It never fails the report that caused it.
+
+    Only for the checks of ``options.verification_cards``: another extension
+    may sign its checker in after the first card is closed, as the citation
+    verifier does, and is not in trouble then.
 
     Parameters
     ----------
@@ -7751,13 +7755,16 @@ def _warn_if_nobody_may_check(work: Optional[Task], agent_id: str, state: Any) -
     """
     if work is None:
         return
+    from src.integrations.verification_cards import under_verification_contract
+
     try:
         cards = {card.id: card for card in _card_list(state)}
         checks = [cards[card_id] for card_id in _verifier_ids_of(work, state)]
         waiting = [
             check
             for check in checks
-            if check.status == TaskStatus.TODO
+            if under_verification_contract(check)
+            and check.status == TaskStatus.TODO
             and nobody_may_check(work, agent_id, check, state)
         ]
         project_id = str(getattr(work, "project_id", None) or "")
@@ -7770,8 +7777,7 @@ def _warn_if_nobody_may_check(work: Optional[Task], agent_id: str, state: Any) -
             "one does."
         )
         action = (
-            "Start the agent that takes this project's checks. For software it is "
-            "marcus-software's verifier; see 'Without the launcher' in "
+            "Start marcus-software's verifier; see 'Without the launcher' in "
             "docs/source/software-building/checking-and-merging.md."
         )
         logger.warning("OPERATOR NEEDED: %s %s", reason, action)
