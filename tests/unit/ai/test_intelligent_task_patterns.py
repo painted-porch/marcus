@@ -737,7 +737,7 @@ class TestImplementTaskCompletionCriteriaIntegration:
         ), "implement tasks must carry completion_criteria after #607 step 3"
         assert isinstance(task.completion_criteria, list)
         assert len(task.completion_criteria) >= 1
-        # Live shape is list-of-strings, honored by WorkAnalyzer._extract_criteria
+        # Live shape is list-of-strings, honored by the verifier's review
         # and by sqlite_kanban JSON serialization.
         assert all(isinstance(c, str) for c in task.completion_criteria)
         # The criteria reference the feature being implemented.

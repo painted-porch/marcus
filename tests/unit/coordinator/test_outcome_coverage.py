@@ -1424,12 +1424,10 @@ class TestEnrichAcceptanceCriteriaWithSignals:
     in-scope outcome's ``success_signal`` into the ``acceptance_criteria``
     of every task the coverage mapping says addresses it.
 
-    Issue #523 Slice A.  This is the static-layer wire: the existing
-    :class:`~src.ai.validation.work_analyzer.WorkAnalyzer` LLM gate
-    validates source code against ``acceptance_criteria`` at task
-    completion, so adding the user's success_signal to that field
+    Issue #523 Slice A.  This is the static-layer wire: the verifier
+    reviews code against ``acceptance_criteria``, so adding the user's success_signal to that field
     teaches the validator what user-observable outcome the task must
-    satisfy without changing WorkAnalyzer itself.
+    satisfy.
     """
 
     def _signal_criteria(self, task: Task) -> list[str]:

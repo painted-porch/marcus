@@ -244,7 +244,7 @@ class TestApplyOutcomeCoverageToFeatureGraph:
         # No gap-fill tasks synthesized — task graph cardinality is
         # unchanged.  Task identity may not match (issue #523 Slice A
         # enriches mapped tasks' acceptance_criteria with the
-        # success_signal so the WorkAnalyzer static gate has the
+        # success_signal so the verifier's review has the
         # user-observable signal to validate against), so compare the
         # task id rather than the whole object.
         assert len(result.augmented_tasks) == 1

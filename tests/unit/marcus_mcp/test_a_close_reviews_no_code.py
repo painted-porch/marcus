@@ -170,13 +170,12 @@ class TestACloseReviewsNoCode:
         told = [call.args[0] for call in state.log_event.call_args_list if call.args]
         assert ("stub_warnings" in result, told.count("operator_needed")) == (True, 1)
 
-    def test_nothing_in_the_kernel_imports_the_reviewer(self) -> None:
-        """Its own folder, which step 44 deletes, is the only place left."""
+    def test_the_reviewer_is_gone(self) -> None:
+        """Its folder is deleted (#977), and nothing still imports it."""
         importers = [
             str(module.relative_to(SRC))
             for module in sorted(SRC.rglob("*.py"))
-            if SRC / "ai" / "validation" not in module.parents
-            and any(name.startswith(REVIEWER) for name in _imported_by(module))
+            if any(name.startswith(REVIEWER) for name in _imported_by(module))
         ]
 
-        assert importers == []
+        assert (list((SRC / "ai").glob("validation/*.py")), importers) == ([], [])

@@ -3,7 +3,6 @@
 Four events:
 
 - ``fire_lease_expired``       — task lease expired without completion
-- ``fire_validator_retry``     — planner validation retry
 - ``fire_structured_llm_retry``— planner truncation retry (PR #542)
 - ``fire_error_occurred``      — Marcus error monitoring
 
@@ -67,36 +66,6 @@ class TestFireLeaseExpired:
             task_held_minutes=1,
             progress_pct_at_expiry=0,
             recovery_attempted=False,
-        )  # Must not raise.
-
-
-class TestFireValidatorRetry:
-    def test_event_name_and_keys(self, isolated_home: Path, mock_client: Any) -> None:
-        from src.telemetry.events import fire_validator_retry
-
-        fire_validator_retry(
-            retry_count=2,
-            final_result="pass",
-            validation_type="task_completeness",
-        )
-        args, _ = mock_client.capture.call_args
-        assert args[0] == "validator_retry"
-        assert args[1] == {
-            "retry_count": 2,
-            "final_result": "pass",
-            "validation_type": "task_completeness",
-        }
-
-    def test_swallows_exceptions(
-        self, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from src.telemetry.events import fire_validator_retry
-
-        broken = MagicMock()
-        broken.capture.side_effect = RuntimeError("simulated")
-        monkeypatch.setattr("src.telemetry.events.get_telemetry_client", lambda: broken)
-        fire_validator_retry(
-            retry_count=1, final_result="fail", validation_type="x"
         )  # Must not raise.
 
 

@@ -50,7 +50,6 @@ They are leaving the kernel, so do not build new kernel features on them.
 | --- | --- |
 | Breaking a description into cards | `src/ai/advanced/prd/advanced_parser.py`, `src/integrations/nlp_tools.py`, `src/marcus_mcp/coordinator/decomposer.py` |
 | Checking a finished product | `src/integrations/product_smoke.py` |
-| Reviewing an agent's code; nothing calls it any more, and [#977](https://github.com/painted-porch/marcus/issues/977) deletes it | `src/ai/validation/work_analyzer.py` |
 | AI model providers | `src/ai/providers/llm_abstraction.py` |
 
 `src/marcus_mcp/tools/task.py` is the hardest file to read, because both halves still meet there.
