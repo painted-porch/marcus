@@ -2184,6 +2184,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 _aio.ensure_future(
                     _write_the_starting_files(
                         marker,
+                        result,
                         state=self.state,
                         kanban_client=self.kanban_client,
                         safe_tasks=safe_tasks,
@@ -4644,7 +4645,9 @@ async def _run_design_phase(
         )
 
 
-async def _write_the_starting_files(marker: Optional[Path], **phase: Any) -> None:
+async def _write_the_starting_files(
+    marker: Optional[Path], reply: Dict[str, Any], **phase: Any
+) -> None:
     """Run the background design phase, and say when it is over.
 
     ``create_project`` has replied by then, with ``starting_files_pending``. A
@@ -4657,6 +4660,10 @@ async def _write_the_starting_files(marker: Optional[Path], **phase: Any) -> Non
     marker : Optional[Path]
         The file to write when the phase is over, whether it wrote any files
         or failed; None when nobody asked.
+    reply : Dict[str, Any]
+        ``create_project``'s reply. The server keeps this very object and gives
+        it to a repeated call for ten minutes, so ``starting_files_pending`` is
+        taken out of it when the phase is over (Codex P2 on PR #1195).
     **phase : Any
         The arguments of :func:`_run_design_phase`.
     """
@@ -4665,6 +4672,7 @@ async def _write_the_starting_files(marker: Optional[Path], **phase: Any) -> Non
     except Exception as error:  # noqa: BLE001 - background work, never fatal
         logger.error("The background design phase failed: %s", error)
     finally:
+        reply.pop("starting_files_pending", None)
         if marker is not None:
             try:
                 marker.parent.mkdir(parents=True, exist_ok=True)

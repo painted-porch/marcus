@@ -471,13 +471,15 @@ class TestTheStartingFilesAreAnnounced:
             "src.integrations.nlp_tools._run_design_phase",
             new=AsyncMock(side_effect=RuntimeError("no model") if fails else None),
         ):
+            pending = dict(reply).get("starting_files_pending")
             await job
 
-        assert (reply["starting_files_pending"], before, marker.exists()) == (
-            True,
-            False,
-            True,
-        )
+        # The reply is what a repeated create_project gets for ten minutes; it
+        # must not send a restarted launcher waiting for work that is over.
+        assert (
+            (pending, before),
+            ("starting_files_pending" in reply, marker.exists()),
+        ) == ((True, False), (False, True))
 
     async def test_nobody_is_told_who_did_not_ask(self, tmp_path: Path) -> None:
         """Without a place for project_info.json no file is left lying about."""
