@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from src.config.hybrid_inference_config import HybridInferenceConfig
 from src.core.context import Context
 from src.core.models import Priority, Task, TaskStatus, board_is_seeded
 
@@ -124,3 +125,18 @@ class TestDependentsOnASeededBoard:
         await context._compute_dependencies(tasks, infer_implicit=True)
 
         context.hybrid_inferer.infer_dependencies.assert_awaited_once()
+
+
+class TestNoModelIsAskedForDependencies:
+    """The kernel's inference goes by its patterns alone (#1198)."""
+
+    def test_the_inferer_gets_no_leave_to_ask(self) -> None:
+        """Its answers never arrived whole in eight months; #1059 moves it out."""
+        config = HybridInferenceConfig(enable_ai_inference=True)
+
+        context = Context(
+            use_hybrid_inference=True, ai_engine=Mock(), hybrid_inference_config=config
+        )
+
+        assert context.hybrid_inferer is not None
+        assert context.hybrid_inferer.ai_enabled is False

@@ -42,6 +42,37 @@ from src.core.models import (
 logger = logging.getLogger(__name__)
 
 
+def _json_part(text: str) -> str:
+    """Return the JSON in a model's answer, without fences and prose.
+
+    Parameters
+    ----------
+    text : str
+        The answer.
+
+    Returns
+    -------
+    str
+        The first object or list that is whole; else everything between the
+        first opening bracket and the last closing one, for the caller's own
+        parser to judge; else the text. Looking for an object first cut the
+        brackets off every list of objects (#1198).
+    """
+    starts = sorted(at for at in (text.find("{"), text.find("[")) if at != -1)
+    for start in starts:
+        try:
+            _, end = json.JSONDecoder().raw_decode(text, start)
+        except ValueError:
+            continue
+        return text[start:end]
+    if starts:
+        close = "}" if "{" in text else "]"
+        start, end = text.find("{" if "{" in text else "["), text.rfind(close)
+        if end != -1:
+            return text[start : end + 1]
+    return text
+
+
 class AIAnalysisEngine:
     """
     AI-powered analysis and decision engine using Claude API.
@@ -563,7 +594,7 @@ Identify risks and provide JSON:
 
         try:
             instructions = await self._call_claude(
-                prompt, operation="generate_instructions", record_cost=True
+                prompt, operation="generate_instructions", expects_json=False
             )
             return instructions
         except Exception as e:
@@ -776,9 +807,7 @@ Task Details:
         # response are distinct problems; both fall back, but the cause
         # should be visible. Behavior is unchanged (always falls back).
         try:
-            response = await self._call_claude(
-                prompt, operation="analyze_blocker", record_cost=True
-            )
+            response = await self._call_claude(prompt, operation="analyze_blocker")
         except Exception as e:
             print(f"AI blocker analysis: LLM call failed: {e}", file=sys.stderr)
             return self._generate_fallback_blocker_analysis(
@@ -911,7 +940,7 @@ Context: {context}
 Provide a helpful clarification that guides the developer."""
 
         try:
-            return await self._call_claude(prompt)
+            return await self._call_claude(prompt, expects_json=False)
         except Exception as e:
             print(f"AI clarification failed: {e}", file=sys.stderr)
             return (
@@ -1604,7 +1633,7 @@ Return JSON with this format:
         }
 
     async def _call_claude(
-        self, prompt: str, *, operation: str = "analyze", record_cost: bool = False
+        self, prompt: str, *, operation: str = "analyze", expects_json: bool = True
     ) -> str:
         """
         Call Claude API with error handling and cost recording.
@@ -1614,12 +1643,9 @@ Return JSON with this format:
         and other single-shot analysis helpers). Unlike the decomposition
         path, it talks to the Anthropic SDK client directly rather than
         through :class:`~src.ai.providers.llm_abstraction.LLMAbstraction`.
-        To keep Cato's cost view complete, a successful call records a
-        ``token_events`` row via the shared cost recorder when the caller
-        opts in with ``record_cost=True`` (the run-time planner operations,
-        which also wrap their call in ``_planner_cost_context``). Every other
-        caller leaves ``record_cost`` at its default and records nothing, so
-        this path is unchanged for them (#768).
+        Every successful call records a ``token_events`` row via the shared
+        cost recorder (#768, #1198), so that the spend a stop line watches is
+        all of it.
 
         Parameters
         ----------
@@ -1628,13 +1654,12 @@ Return JSON with this format:
         operation : str, optional
             Cost-tracking operation label stamped onto the recorded
             ``token_events`` row (for example ``"generate_instructions"``
-            or ``"analyze_blocker"``). Defaults to ``"analyze"``. Only used
-            when ``record_cost`` is set; an ``operation_override`` on the
-            active context still wins over this value.
-        record_cost : bool, optional
-            When ``True`` (the run-time planner operations), a successful call
-            records a ``token_events`` row. Defaults to ``False`` so every
-            other caller of this method records nothing.
+            or ``"analyze_blocker"``). Defaults to ``"analyze"``. An
+            ``operation_override`` on the active context wins over it.
+        expects_json : bool, optional
+            Whether the answer is JSON, which is then freed of the prose and
+            fences around it. False for text that somebody reads: a checklist
+            or a line of code in it is not a JSON answer (#1198).
 
         Returns
         -------
@@ -1659,21 +1684,13 @@ Return JSON with this format:
             )
             _latency_ms = int((time.monotonic() - _start) * 1000)
 
-            # Record a cost-store ``token_events`` row for this call so the
-            # Cato dashboard sees run-time planner spend, not just setup /
-            # decomposition spend (#768). Only when the caller opts in:
-            # the run-time planner operations pass ``record_cost=True``; the
-            # other callers of ``_call_claude`` (including ones that run
-            # inside create_project's PlannerContext, such as dependency
-            # inference and completeness validation) leave it False and are
-            # left exactly as before. Best-effort and fully guarded: the
-            # recorder never raises, and a provider response whose usage
-            # fields are not plain integers must not break the call path, so
-            # token extraction is coerced defensively.
-            if record_cost:
-                self._record_cost_event(
-                    response, operation=operation, latency_ms=_latency_ms
-                )
+            # Best-effort and fully guarded: the recorder never raises, and a
+            # provider response whose usage fields are not plain integers must
+            # not break the call path, so token extraction is coerced
+            # defensively.
+            self._record_cost_event(
+                response, operation=operation, latency_ms=_latency_ms
+            )
 
             # Handle different response block types
             content = response.content[0]
@@ -1682,14 +1699,7 @@ Return JSON with this format:
             else:
                 text = str(content).strip()
 
-            # Extract JSON from response (LLMs often wrap in fences or add prose)
-            start = text.find("{") if "{" in text else text.find("[")
-            if start != -1:
-                end = text.rfind("}") if "{" in text else text.rfind("]")
-                if end != -1:
-                    text = text[start : end + 1]
-
-            return text
+            return _json_part(text) if expects_json else text
 
         except Exception as e:
             print(f"Error calling Claude: {e}", file=sys.stderr)
@@ -1708,9 +1718,8 @@ Return JSON with this format:
         run-time planner spend reaches the Cato cost dashboard. The row is
         attributed to whichever
         :class:`~src.cost_tracking.cost_recorder.PlannerContext` the call
-        site pushed. A call made with no active context is skipped, so the
-        unrelated callers of ``_call_claude`` never write an ``'unassigned'``
-        row (#768).
+        site pushed. A call made with no active context goes under
+        ``'unassigned'``: it was paid for all the same (#1198).
 
         This helper is strictly best-effort: it never raises into the
         caller. Token counts are coerced defensively because a mocked or
@@ -1743,15 +1752,6 @@ Return JSON with this format:
             from src.cost_tracking.cost_recorder import get_recorder
 
             recorder = get_recorder()
-            # Record only when the call site set up attribution (an active
-            # PlannerContext). The run-time planner operations wrap their call
-            # in ``_planner_cost_context`` (instructions, blocker analysis);
-            # the other, unrelated callers of ``_call_claude`` (for example
-            # ``analyze_task``) run without a context and must not manufacture
-            # an 'unassigned' row (#768).
-            if recorder.current() is None:
-                return
-
             request_id = getattr(response, "id", None)
             recorder.record_planner_call(
                 operation=operation,

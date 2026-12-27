@@ -2642,6 +2642,41 @@ def _build_checkpoint_duty_prompt(
     )
 
 
+async def _write_base_instructions(
+    state: Any, task: Task, agent_id: str, checks_a_card: bool
+) -> str:
+    """Have a model write a card's instructions, where somebody will read them.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task : Task
+        The card being handed out.
+    agent_id : str
+        Who gets it.
+    checks_a_card : bool
+        Whether the card checks another's work.
+
+    Returns
+    -------
+    str
+        The instructions; the card's own description for a check that
+        ``options.verification_cards`` wrote, which a program takes and works
+        by its inputs (#1198).
+    """
+    from src.integrations.verification_cards import under_verification_contract
+
+    if checks_a_card and under_verification_contract(task):
+        return str(task.description or "")
+    with await _planner_cost_context(state, task=task, agent_id=agent_id):
+        return str(
+            await state.ai_engine.generate_task_instructions(
+                task, state.agent_status.get(agent_id)
+            )
+        )
+
+
 def build_tiered_instructions(
     base_instructions: str,
     task: Task,
@@ -4097,15 +4132,9 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 # planner LLM cost to the task's project and open run so it
                 # reaches Cato instead of 'unassigned' (#768).
                 try:
-                    _instr_cost_ctx = await _planner_cost_context(
-                        state, task=optimal_task, agent_id=agent_id
+                    base_instructions = await _write_base_instructions(
+                        state, optimal_task, agent_id, checks_a_card
                     )
-                    with _instr_cost_ctx:
-                        base_instructions = (
-                            await state.ai_engine.generate_task_instructions(
-                                optimal_task, state.agent_status.get(agent_id)
-                            )
-                        )
 
                     # Build tiered instructions based on context
                     instructions = build_tiered_instructions(
