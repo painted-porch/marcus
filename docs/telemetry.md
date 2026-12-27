@@ -169,14 +169,6 @@ board for another agent to claim.  Whether the next agent actually
 completed it is observed separately via `task_completed` — the lease-
 expiry code path cannot see downstream completion.
 
-**`validator_retry`** — no longer sent. It counted how often Marcus's own
-review of an agent's code was repeated, and Marcus does no such review
-since #976.
-
-```json
-{ "retry_count": 2, "final_result": "pass", "validation_type": "task_completeness" }
-```
-
 ### Quality and error events
 
 **`planning_intent_fidelity`** — fired after planning, measures how well

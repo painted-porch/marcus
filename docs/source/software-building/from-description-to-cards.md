@@ -146,5 +146,5 @@ Last, `_generate_project_scaffold` in `src/integrations/nlp_tools.py` writes sha
 | When a card is split | `should_decompose` in `src/marcus_mcp/coordinator/decomposer.py` |
 | What the integration card asks for | `IntegrationTaskGenerator` in `src/integrations/integration_verification.py` |
 
-Some code in these files has no caller, including `_enhance_task_with_ai` in `src/ai/advanced/prd/advanced_parser.py` and `TaskCompletenessValidator` in `src/ai/validation/task_completeness_validator.py`.
+Some code in these files has no caller, including `_enhance_task_with_ai` in `src/ai/advanced/prd/advanced_parser.py`.
 Search for a caller before you change a function to alter behaviour.

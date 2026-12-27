@@ -39,7 +39,7 @@ These are the ones the code raises today.
 | `ValidationError` | One value breaks a rule | `src/integrations/providers/sqlite_kanban.py` |
 | `KanbanIntegrationError` | The board could not be read or written | `src/marcus_mcp/tools/task.py` |
 | `DatabaseError` | A read of the records failed | `src/core/project_history.py` |
-| `AIProviderError`, `BusinessLogicError`, `ProjectRootNotFoundError` | Software building only | `src/ai/advanced/prd/advanced_parser.py`, `src/integrations/nlp_tools.py`, `src/ai/validation/work_analyzer.py` |
+| `AIProviderError`, `BusinessLogicError` | Software building only | `src/ai/advanced/prd/advanced_parser.py`, `src/integrations/nlp_tools.py` |
 
 For a mistake in the code itself, such as a wrong argument, raise `ValueError` or `TypeError`.
 Those are by far the most common in `src/`.
@@ -104,7 +104,7 @@ These helpers are in `src/core/resilience.py`.
 | Helper | Used in `src/`? | Where |
 | --- | --- | --- |
 | `with_fallback` | Yes, so that a failed write to the records does not stop the work | `src/core/events.py`, `src/core/context.py` |
-| `with_retry` | Only around calls to an AI model | `src/integrations/nlp_tools.py`, `src/ai/validation/work_analyzer.py`, `src/intelligence/dependency_inferer_hybrid.py` |
+| `with_retry` | Only around calls to an AI model | `src/integrations/nlp_tools.py`, `src/intelligence/dependency_inferer_hybrid.py` |
 | `with_circuit_breaker` | No | |
 | `GracefulDegradation` | No | |
 | `resilient_persistence`, `resilient_external_call`, `resilient_ai_call` | No | |

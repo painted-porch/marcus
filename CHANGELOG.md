@@ -151,7 +151,11 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   "Without the launcher" in `docs/source/software-building/checking-and-merging.md` shows how to start a verifier.
   A card closes without waiting for a model, and Marcus spends nothing on it.
   The replies `validation_failed`, `validation_escalated` and `validation_unavailable` are gone; how often a card can be sent back is now only the limit of `request_task_redo`, three times.
-  About 600 lines leave the kernel; the review's own folder, `src/ai/validation/`, goes with #977.
+
+- **The old review of a builder's code is deleted** (#977, step 44 of the modularization program).
+  `src/ai/validation/` was called by nothing since the change above; about 3,300 lines of code and 4,800 of tests go, with two error types only it raised, `ProjectRootNotFoundError` and `TaskValidationError`, and the telemetry event `validator_retry`.
+  The review lives on in painted-porch/marcus-software, with its tests.
+  Nothing behaves differently.
 
 ### Fixed
 

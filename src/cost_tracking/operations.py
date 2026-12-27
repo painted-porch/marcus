@@ -276,19 +276,17 @@ OPERATIONS: Dict[str, Operation] = {
     "validate_work": {
         "label": "Validate agent work",
         "description": (
-            "Validates that an agent's submitted artifacts satisfy the "
-            "task's acceptance criteria. Runs on ``report_task_progress`` "
-            "completion events."
+            "Older ledgers only: Marcus's own review of an agent's code when "
+            "it closed a card. Since #976 the software extension's verifier "
+            "reviews code, and reports what that cost with ``report_cost``."
         ),
         "category": "monitoring",
     },
     "validate_task_completeness": {
         "label": "Validate task completeness",
         "description": (
-            "Pre-board validation that a generated task is well-formed: "
-            "has acceptance criteria, file artifacts, and a coherent "
-            "description. Catches malformed LLM output before it reaches "
-            "agents."
+            "Older ledgers only: a check that a generated task was "
+            "well-formed, which was deleted in #977."
         ),
         "category": "decomposition",
     },
