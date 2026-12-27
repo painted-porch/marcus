@@ -222,9 +222,8 @@ class MarcusServer:
         self.project_state: Optional[ProjectState] = None
         self.project_tasks: List[Any] = []
         # Artifacts logged per task (log_artifact). Created here rather
-        # than lazily by the first log_artifact call, because the
-        # validation gate reads it on every implementation completion
-        # and crashed on a process that had not logged one yet (#795).
+        # than lazily by the first log_artifact call, so that no reader
+        # meets a process that has not logged one yet (#795).
         self.task_artifacts: Dict[str, List[Dict[str, Any]]] = {}
 
         # Assignment persistence and locking
@@ -1009,11 +1008,11 @@ class MarcusServer:
             )
 
         self.tasks_being_assigned.discard(task_id)
-        # Reset validation retry counter so the new agent is not
-        # penalised for the previous agent's failures (issue #400).
-        from src.marcus_mcp.tools.task import clear_validation_retry
+        # The new agent is not penalised for the previous agent's failures
+        # (issue #400).
+        from src.marcus_mcp.tools.task import clear_attempt_counts
 
-        clear_validation_retry(task_id)
+        clear_attempt_counts(task_id)
 
         # #206 MVP (Codex P1 review fix): release file locks held by
         # the recovered task. Lease recovery bypasses

@@ -2802,7 +2802,7 @@ Create design artifacts such as:
         # the test-coverage criteria that previously lived on a separate
         # ``Test {feature}`` task. Surfaced to the agent via
         # ``request_next_task`` (see ``src/marcus_mcp/tools/task.py``) and
-        # consumed by ``WorkAnalyzer._extract_criteria``, which reads the
+        # consumed by the verifier's review, which reads the
         # list-of-strings shape declared on the ``Task`` dataclass.
         #
         # Codex P1 (PR #608 review): _extract_task_type defaults unknown
@@ -3662,9 +3662,8 @@ explanation."""
         # that must be tested are instead populated as ``completion_criteria``
         # on the implement task itself, and the worker prompt makes TDD a
         # project-wide standard ("write tests first against the criteria,
-        # watch them fail, then make them pass"). The runtime validator
-        # (``_validate_runtime``) remains the enforcement gate that tests
-        # exist and pass. Net effect: one less task per feature per implement,
+        # watch them fail, then make them pass"). The verifier runs them.
+        # Net effect: one less task per feature per implement,
         # without losing the testing contract.
         if complexity_mode == "prototype":
             # Prototype: Speed over structure - skip design tasks.
@@ -4965,8 +4964,7 @@ explanation."""
         The criteria name *behaviors that must be tested*, not test
         framework or structure: the agent picks pytest / unittest / jest
         / whatever, decides assertion style, and writes the actual tests.
-        The runtime validator (``_validate_runtime``) is the enforcement
-        gate that tests exist and pass.
+        The verifier runs them after the card closes.
 
         Parameters
         ----------

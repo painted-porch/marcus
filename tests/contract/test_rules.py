@@ -91,6 +91,13 @@ class TestVerificationCardsOption:
 
         assert (reply.get("success"), reply.get("tasks_created")) == (True, 3)
 
+    def test_code_without_checks_comes_with_a_warning(self, record: Record) -> None:
+        """2.20.0 (#976): whoever creates the project hears it in the reply."""
+        warned = record.facts["code_without_checks"]
+        checked = record.facts["verification_cards_seeded"]
+
+        assert (len(warned["warnings"]), "warnings" in checked) == (1, False)
+
     def test_a_malformed_option_is_refused(self, record: Record) -> None:
         """``true`` alone names no commands for the verify cards to run."""
         reply = record.facts["verification_cards_malformed"]

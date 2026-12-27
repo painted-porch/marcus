@@ -69,7 +69,10 @@ from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
 from src.marcus_mcp.coordinator.drain import compute_board_drain
-from src.marcus_mcp.coordinator.eligibility import self_check_refusal
+from src.marcus_mcp.coordinator.eligibility import (
+    nobody_may_check,
+    self_check_refusal,
+)
 from src.marcus_mcp.coordinator.task_type_registration import (
     injected_checks_for_task_type,
     project_has_commit_based_recovery,
@@ -81,29 +84,11 @@ from src.marcus_mcp.utils import safe_serialize_task, serialize_for_mcp
 
 logger = logging.getLogger(__name__)
 
-# Module-level singletons for validation system (initialized lazily)
-_work_analyzer: Optional[Any] = None
-_retry_tracker: Optional[Any] = None
-
-
-# Retry ceiling: after this many validation failures on the same
-# task, stop blocking and route the task through the normal
-# completion path with an escalation annotation. See
-# ``report_task_progress`` for the inline check — the ceiling must
-# be evaluated BEFORE calling ``_handle_validation_failure`` so the
-# escalated task still goes through the kanban-completion, memory
-# recording, and branch-merge steps. Codex P1 on PR #337: returning
-# a success response from the failure path left tasks incomplete
-# in kanban and reintroduced the workflow stall the ceiling was
-# meant to prevent.
-MAX_VALIDATION_RETRIES = 3
-
 # Seconds an agent waits before re-reporting a completion that the smoke
 # gate could not evaluate because of a Marcus-side misconfiguration (the
 # task is parked, not rejected). Long enough for an operator to act, short
 # enough that every re-report keeps the lease alive under ADR-0012 D3.
 GATE_UNAVAILABLE_RETRY_SECONDS = 300
-_singleton_lock = threading.Lock()  # Thread-safe initialization
 
 
 # Smoke-gate missing-verifications retry ceiling (issue #676). The product
@@ -169,7 +154,7 @@ ADVISORY_SEVERITIES = frozenset({"low", "medium"})
 # agents have given up is the lane declared genuinely dead — two agents
 # agreeing is evidence; one agent's bad afternoon is not.
 #
-# This counter is deliberately NOT cleared by ``clear_validation_retry``
+# This counter is deliberately NOT cleared by ``clear_attempt_counts``
 # (which recovery calls): it is the loop guard. Clearing it on requeue
 # would let a task ping-pong between TODO and blocked forever.
 MAX_BLOCKER_REPAIR_ATTEMPTS = 2
@@ -193,15 +178,18 @@ _blocker_repair_requeues: Dict[str, int] = {}
 # real give-up (Codex P2 on PR #770).
 _blocker_repair_consumed_epoch: Dict[str, int] = {}
 
-# Tasks whose completed report is currently inside the validation gate.
+# Tasks whose completed report is being dealt with at this moment.
 # The MCP transport can re-send a slow report_task_progress(completed)
-# call after a reconnect, so two reports for the same task reach the gate
-# concurrently -- before the first marks the task DONE. The DONE guard in
-# the completed branch only catches duplicates that arrive AFTER
-# completion; this set catches the ones that OVERLAP an in-progress
-# validation. asyncio is single-threaded, so the check-and-add in
-# report_task_progress is atomic as long as no await separates them.
+# call after a reconnect, so two reports for the same task can be handled
+# at once -- before the first marks the task DONE. The DONE guard in the
+# completed branch only catches duplicates that arrive AFTER completion;
+# this set catches the ones that OVERLAP. asyncio is single-threaded, so
+# the check-and-add in report_task_progress is atomic as long as no await
+# separates them.
 _completion_in_flight: Set[str] = set()
+
+# Projects whose operator was told that nobody may take a check (issue #976).
+_told_nobody_may_check: Set[str] = set()
 
 
 def _record_repair_attempt(task_id: str, agent_id: str) -> int:
@@ -1421,29 +1409,20 @@ async def _terminalize_escalated_smoke_task(
         )
 
 
-def clear_validation_retry(task_id: str) -> None:
-    """Clear the validation retry history for a task.
+def clear_attempt_counts(task_id: str) -> None:
+    """Let a card's next agent start with none of the last one's refusals.
+
+    Called when a lease is recovered and when a card is sent back. It clears
+    the smoke gate's refusals (issue #676) and the requests for help
+    (issue #719). It does not clear ``_blocker_repair_agents``, the guard
+    against a card that goes round for ever.
 
     Parameters
     ----------
     task_id : str
-        The task whose retry counter should be reset.
-
-    Notes
-    -----
-    Called when a task lease is recovered and reassigned to a new agent
-    so the incoming agent is not penalised for the previous agent's
-    validation failures.  Safe to call before the validation system is
-    initialised (no-op in that case).
+        The card.
     """
-    if _retry_tracker is not None:
-        _retry_tracker.clear_task(task_id)
-        logger.debug("Cleared validation retry history for recovered task %s", task_id)
-    # Issue #676: also reset the smoke-gate missing-verifications counter so a
-    # recovered/reassigned task gets a fresh set of attempts.
     _clear_smoke_attempts(task_id)
-    # Issue #719: and the advisory-blocker budget — the incoming agent has
-    # not asked for help yet.
     clear_blocker_attempts(task_id)
 
 
@@ -1727,7 +1706,7 @@ Before starting work, you MUST write a todo list with these steps:
    - Does your code actually run without errors?
    - Do all the tests for this task pass?
 7. Report completion with implementation summary
-8. Be prepared for remediation work if validation fails and resubmit progress
+8. If the report is refused, fix what the reply names and report again
 9. Immediately request next task
 
 ⚠️ CRITICAL BEHAVIORS:
@@ -1736,7 +1715,7 @@ Before starting work, you MUST write a todo list with these steps:
 - Report progress at each milestone (not just at completion)
 - Log decisions as they're made (not after task completion)
 - VERIFY code runs and tests pass BEFORE reporting completed
-- Be ready to address validation feedback and resubmit
+- Be ready to do the card again: its check can send the work back
 
 This workflow ensures coordination with other agents and prevents
 incomplete implementations."""
@@ -4797,182 +4776,6 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
         return {"success": False, "error": str(e)}
 
 
-async def _validate_task_completion(task: Task, agent_id: str, state: Any) -> Any:
-    """Validate task completion using WorkAnalyzer.
-
-    Parameters
-    ----------
-    task : Task
-        Task to validate
-    agent_id : str
-        Agent ID for logging
-    state : Any
-        Marcus server state
-
-    Returns
-    -------
-    ValidationResult
-        Validation result with pass/fail and issues
-    """
-    global _work_analyzer, _retry_tracker
-
-    # Lazy imports to avoid circular dependency
-    from src.ai.validation.retry_tracker import RetryTracker
-    from src.ai.validation.work_analyzer import WorkAnalyzer
-
-    # Initialize singletons with double-checked locking pattern
-    if _work_analyzer is None or _retry_tracker is None:
-        with _singleton_lock:
-            if _work_analyzer is None:
-                _work_analyzer = WorkAnalyzer()
-            if _retry_tracker is None:
-                _retry_tracker = RetryTracker()
-
-    # Pass agent_id explicitly so worktree resolution uses the authoritative
-    # caller ID rather than task.assigned_to, which names the recovering agent
-    # after task recovery and would point to the wrong worktree.
-    #
-    # Attribute the validation LLM cost to the task's project and open run
-    # so it reaches Cato instead of 'unassigned' (#768). WorkAnalyzer calls
-    # the model through LLMAbstraction, which already records a
-    # token_events row; this context is what gives that row a project/run.
-    _validate_cost_ctx = await _planner_cost_context(
-        state, task=task, agent_id=agent_id
-    )
-    with _validate_cost_ctx:
-        validation_result = await _work_analyzer.validate_implementation_task(
-            task, state, agent_id=agent_id
-        )
-
-    return validation_result
-
-
-async def _handle_validation_failure(
-    task: Task, agent_id: str, validation_result: Any, state: Any
-) -> Dict[str, Any]:
-    """Handle validation failure with hybrid remediation.
-
-    First failure: Return response (task stays IN_PROGRESS, agent can retry)
-    Retry with same issues: Create blocker
-
-    The retry ceiling is evaluated by the caller BEFORE this function
-    is invoked — when the ceiling is hit, the caller routes the task
-    through the normal completion path with an escalation annotation
-    rather than calling this function. See Codex P1 on PR #337 for
-    the rationale.
-
-    Parameters
-    ----------
-    task : Task
-        Task that failed validation
-    agent_id : str
-        Agent ID
-    validation_result : ValidationResult
-        Validation result with issues
-    state : Any
-        Marcus server state
-
-    Returns
-    -------
-    Dict[str, Any]
-        Response indicating validation failure
-    """
-    current_attempts = (
-        _retry_tracker.get_attempt_count(task.id) if _retry_tracker is not None else 0
-    )
-
-    # Check if this is a retry with same issues BEFORE recording
-    is_retry_with_same_issues = False
-    if _retry_tracker is not None:
-        is_retry_with_same_issues = _retry_tracker.is_retry_with_same_issues(
-            task.id, validation_result
-        )
-
-    # Format issues for response
-    issues_list = [issue.to_dict() for issue in validation_result.issues]
-
-    if is_retry_with_same_issues:
-        # Validator is repeating the same issues — escalate instead of
-        # blocking.  Creating a BLOCKED task here produced 64 permanent
-        # deadlocks (health report 2026-04-26): BLOCKED tasks are never
-        # picked up by request_next_task (TODO-only) and never recovered
-        # by lease expiry (skips terminal status).  Escalation is the
-        # correct exit: let the task auto-pass and log the persistent
-        # issues for human review rather than parking the agent forever.
-        logger.warning(
-            f"VALIDATION ESCALATION (same-issue repeat): task "
-            f"{task.id} ({task.name}) — validator returned identical "
-            f"issues on retry. Escalating to auto-pass. Issues: "
-            f"{[i.issue[:80] for i in validation_result.issues]}"
-        )
-        if _retry_tracker is not None:
-            _retry_tracker.record_attempt(task.id, validation_result)
-
-        # Do NOT include "success" or "message" here — this dict
-        # becomes escalation_payload and is merged into the final
-        # completion response as **escalation_payload.  Including
-        # success=False would override the explicit "success": True
-        # in that response, making a finalized DONE task appear
-        # failed to the caller (Codex P1, PR #421).
-        return {
-            "status": "validation_escalated",
-            "escalated": True,
-            "issues": issues_list,
-            "attempt_count": current_attempts + 1,
-        }
-    else:
-        # First failure or different issues - record attempt and return response
-        if _retry_tracker is not None:
-            _retry_tracker.record_attempt(task.id, validation_result)
-
-        return {
-            "success": False,
-            "status": "validation_failed",
-            "issues": issues_list,
-            "attempt_count": current_attempts + 1,
-            "message": "Task did not pass validation. Fix issues and retry completion.",
-        }
-
-
-def _format_blocker_description(validation_result: Any) -> str:
-    """Format validation issues as blocker description.
-
-    Parameters
-    ----------
-    validation_result : ValidationResult
-        Validation result with issues
-
-    Returns
-    -------
-    str
-        Formatted blocker description
-    """
-    lines = [
-        "🚫 VALIDATION BLOCKER - REPEATED FAILURES",
-        "",
-        "You've attempted to complete this task multiple times with the same issues.",
-        "This suggests you may be stuck. Please carefully review the issues below:",
-        "",
-    ]
-
-    for i, issue in enumerate(validation_result.issues, 1):
-        lines.append(f"{i}. ❌ {issue.issue}")
-        lines.append(f"   SEVERITY: {issue.severity.value.upper()}")
-        lines.append(f"   EVIDENCE: {issue.evidence}")
-        lines.append(f"   REMEDIATION: {issue.remediation}")
-        lines.append(f"   CRITERION: {issue.criterion}")
-        lines.append("")
-
-    lines.append("IMPORTANT:")
-    lines.append("- READ the remediation carefully - it tells you EXACTLY what to fix")
-    lines.append("- Don't rebuild everything - fix the SPECIFIC issues listed above")
-    lines.append("- If you're unsure, ask for help understanding the requirements")
-    lines.append("")
-    lines.append("Once you've fixed the issues, report progress to unblock the task.")
-
-    return "\n".join(lines)
-
-
 def _resolve_completed_task(
     task_id: str,
     board_tasks: List[Task],
@@ -4983,8 +4786,8 @@ def _resolve_completed_task(
     The kanban board only stores parent tasks, so ``get_all_tasks()``
     misses subtasks. Subtask ``Task`` objects (``is_subtask=True``) live
     in ``state.project_tasks``. When the board lookup misses, fall back
-    there so a subtask completion is not silently dropped — leaving the
-    validation gate to skip every subtask.
+    there so a subtask completion is not silently dropped by every step
+    that needs the card.
 
     Parameters
     ----------
@@ -5010,69 +4813,6 @@ def _resolve_completed_task(
 def _as_board(card: Optional[Task]) -> List[Task]:
     """Return a one-card board, or an empty one, for the helpers that take a board."""
     return [card] if card is not None else []
-
-
-async def _parent_on_board(state: Any, task: Task) -> List[Task]:
-    """Read a subtask's parent from the board, as a board of at most one card.
-
-    ``_should_validate_completion`` looks a subtask's parent up on the board
-    to use the parent's labels. It needs that one card, not the board.
-
-    Parameters
-    ----------
-    state : Any
-        Marcus server state.
-    task : Task
-        The card being closed.
-
-    Returns
-    -------
-    List[Task]
-        The parent in a list when ``task`` is a subtask and its parent is on
-        the board; otherwise an empty list.
-    """
-    parent_id = getattr(task, "parent_task_id", None)
-    if not (getattr(task, "is_subtask", False) and parent_id):
-        return []
-    return _as_board(await _board_card(state, str(parent_id)))
-
-
-def _should_validate_completion(task: Task, board_tasks: List[Task]) -> bool:
-    """Decide whether a completed task needs validation (issue #557).
-
-    ``should_validate_task`` is label-based. Decomposed subtasks may not
-    carry implementation labels of their own, which would make every
-    subtask skip validation. A subtask of an implementation parent IS
-    implementation work, so the decision uses the parent task's labels.
-
-    Fail toward validating: when ``task`` is a subtask but its parent
-    cannot be resolved, return ``True``. A subtask exists only because
-    its parent was a decomposable implementation task (design tasks are
-    not decomposed), so it is implementation work — skipping validation
-    on a parent-lookup miss would silently reopen the #557 gap.
-
-    Parameters
-    ----------
-    task : Task
-        The resolved completed task (may be a subtask).
-    board_tasks : List[Task]
-        Parent tasks from the kanban board, used to find the parent.
-
-    Returns
-    -------
-    bool
-        True if the completed work should be validated.
-    """
-    # Lazy import to avoid a circular dependency.
-    from src.ai.validation.task_filter import should_validate_task
-
-    if getattr(task, "is_subtask", False) and getattr(task, "parent_task_id", None):
-        parent = next((t for t in board_tasks if t.id == task.parent_task_id), None)
-        if parent is None:
-            # Parent unresolved — validate anyway rather than skip.
-            return True
-        return should_validate_task(parent)
-    return should_validate_task(task)
 
 
 EPOCH_COLLISION_COLLECTION = "epoch_collisions"
@@ -5255,7 +4995,7 @@ async def _board_card(
     """Read one card from the board's own record, by its id.
 
     A close needs the board's current account of the card being closed in
-    three places: the completion fence, the validation gate, and the moment a
+    three places: the completion fence, the gates, and the moment a
     completion is accepted. Each used to read the whole board to find it, so
     a close on a 241-card board rebuilt 728 cards to change one (issue
     #1085). The board can be asked for the one card.
@@ -5714,9 +5454,7 @@ async def _open_reconciliation_card(
                     "priority": "urgent",
                     # No implementation label: the deliverable is a
                     # decision, and one permitted outcome is "keep what is
-                    # on main", which changes no files. Labelling it
-                    # implementation would put it in front of the validation
-                    # gate, which it cannot satisfy (Codex P2 on PR #794).
+                    # on main", which changes no files (Codex P2 on PR #794).
                     "labels": [_RECONCILIATION_LABEL],
                     "dependencies": (
                         _verifier_ids_of(task, state)
@@ -6458,32 +6196,14 @@ async def _record_progress(
         },
     )
 
-    # Escalation flag — set when the retry ceiling is hit during
-    # validation. The task is routed through the normal completion
-    # path (kanban update, lease cleanup, branch merge) but the
-    # final response surfaces the escalation so the caller and any
-    # downstream observers know the validator's complaints were
-    # overridden. See MAX_VALIDATION_RETRIES constant above.
-    validation_escalated: bool = False
-    escalation_payload: Optional[Dict[str, Any]] = None
-
-    # #795: set when the validation gate itself raised. The policy stays
-    # log-and-continue (a gate crash is Marcus's fault, not the agent's,
-    # and parking the task on a programmer error has no resolution path
-    # the agent can act on), but it is no longer silent: every reply the
-    # completion exits through carries the stamp, and an operator_needed
-    # event is logged, the way smoke_gate_unavailable is handled.
-    unavailable_payload: Optional[Dict[str, Any]] = None
-
     # #206 MVP Phase 4 (Kaia review fix): flag-driven release so EVERY
     # early-return path that puts the task in a terminal state (DONE or
     # BLOCKED in kanban) frees its file locks. The function has several
     # early returns inside the outer ``try:`` — gate-rejection paths
-    # (smoke / composer / validation failure) leave the task IN_PROGRESS
-    # and must NOT release; terminal-state paths (deferred merge
-    # failure, validation-escalated success, stub-warning success,
-    # normal success) MUST release. The ``finally:`` at the bottom of
-    # the function reads this flag and releases under ``asyncio`` safely.
+    # (evidence / smoke) leave the task IN_PROGRESS and must NOT release;
+    # terminal-state paths (stub-warning success, normal success) MUST
+    # release. The ``finally:`` at the bottom of the function reads this
+    # flag and releases under ``asyncio`` safely.
     _release_locks_on_exit: bool = False
 
     # True once THIS call has registered the task in _completion_in_flight,
@@ -6502,8 +6222,7 @@ async def _record_progress(
         # call, and every ownership check below runs under it. A redo
         # resetting the card therefore lands wholly before (the report then
         # finds the claim released or voided and writes nothing) or wholly
-        # after. A verifier's validation is its evidence check, with no model
-        # call. Other cards take the lock only once a close is validated.
+        # after. Other cards take the lock only once a close is validated.
         if _is_verifier_card(state, task_id):
             _report_lock = _close_lock(task_id)
             await _report_lock.acquire()
@@ -6757,7 +6476,7 @@ async def _record_progress(
         _timer.mark("stale_guard")
 
         # Issue #667 Fix 1: extend the lease into the validation
-        # window BEFORE the validation/smoke gates run. Codex P1 on
+        # window BEFORE the smoke gate runs. Codex P1 on
         # PR #668: if this fires after the gates, the smoke gate has
         # already run under the prior lease (which expires mid-gate
         # for slow integration tasks), and on a successful completion
@@ -6790,7 +6509,9 @@ async def _record_progress(
         # has actually succeeded, so the shared write isn't repeated.
         _blocked_board_write_done = False
 
-        # VALIDATION GATE: Check if implementation task needs validation
+        # What a completion has to pass before it is accepted. Whether the
+        # code is any good is not asked here: a check card follows the
+        # builder's, and the verifier that claims it finds out (#976).
         if status == "completed":
             # CRITICAL: Fetch fresh task from Kanban to get current labels
             # state.project_tasks has stale data from project initialization
@@ -6806,14 +6527,14 @@ async def _record_progress(
             )
 
             logger.info(
-                f"VALIDATION GATE: Task {task_id} completed, "
+                f"COMPLETION: Task {task_id} reported completed, "
                 f"found task object: {task is not None}"
             )
 
             # Guard: an already-DONE *parent* task is refused before the
-            # validation gate. A re-sent completion -- a duplicate report,
+            # gates. A re-sent completion -- a duplicate report,
             # or a second agent on a task that already closed -- must not
-            # re-run the typed-evidence, approval, LLM or smoke pipeline
+            # re-run the typed-evidence, approval or smoke pipeline
             # on work that was already accepted. Mirrors the ``blocked``
             # branch below and report_blocker, which short-circuit a DONE
             # task the same way.
@@ -6821,7 +6542,7 @@ async def _record_progress(
             # Subtasks are excluded: a subtask's status is set to DONE by
             # update_subtask_status() BEFORE the gates below accept the
             # completion, so a subtask can be DONE in memory while its
-            # completion was rejected (e.g. by the validation gate).
+            # completion was rejected (e.g. by the smoke gate).
             # Refusing here would permanently block the legitimate retry
             # after the agent fixes it (Codex P1 on PR #780). The in-flight
             # guard below still dedupes overlapping subtask retries; making
@@ -6841,7 +6562,7 @@ async def _record_progress(
                     f"report_task_progress(completed) rejected: agent "
                     f"{agent_id} reported completion on task {task_id} "
                     f"which is already {task.status!r}. DONE tasks are "
-                    "immutable; skipping the validation gate."
+                    "immutable; skipping the gates."
                 )
                 return {
                     "success": False,
@@ -6885,8 +6606,8 @@ async def _record_progress(
 
             # In-flight guard (transport-retry dedupe). The MCP transport
             # can re-send this slow completed call after a reconnect, so a
-            # second report for the same task can reach the gate while the
-            # first is still validating -- before the first marks the task
+            # second report for the same task can arrive while the
+            # first is still being checked -- before the first marks the task
             # DONE, so the DONE guard above does not catch it. Reject the
             # overlapping duplicate here. asyncio is single-threaded, so
             # this check-and-add is atomic (no await between them): only
@@ -6895,12 +6616,12 @@ async def _record_progress(
             if task_id in _completion_in_flight:
                 logger.warning(
                     f"report_task_progress(completed) deferred: a completion "
-                    f"for task {task_id} is already inside the validation "
-                    f"gate (agent {agent_id}). Duplicate from a transport "
+                    f"for task {task_id} is already being "
+                    f"checked (agent {agent_id}). Duplicate from a transport "
                     "retry; returning a pending, retryable response."
                 )
                 # Do NOT return task_already_complete here: the in-flight
-                # original may still REJECT (a validation failure), so telling
+                # original may still be REFUSED (the smoke gate), so telling
                 # this caller to move on would make it miss that rejection and
                 # its remediation, while request_next_task refuses a new task
                 # that is still active (Codex P2 on PR #780). Return an
@@ -6914,7 +6635,7 @@ async def _record_progress(
                     "retryable": True,
                     "message": (
                         f"A completion for task {task_id} is already being "
-                        "validated. Do not request a new task; re-send this "
+                        "checked. Do not request a new task; re-send this "
                         "same completion shortly to receive the final result "
                         "(it may still be accepted, or rejected with "
                         "remediation steps)."
@@ -6936,8 +6657,7 @@ async def _record_progress(
             # declared task type cannot close without the evidence its
             # schema requires; the rejection names the missing
             # fields and the #677 ceiling terminalizes a stuck agent.
-            # Runs BEFORE the LLM validation and smoke gates: those are
-            # the implement type's machinery and never see typed tasks.
+            # Runs BEFORE the smoke gate.
             if task is not None:
                 typed_gate_response = await _apply_typed_evidence_gate(
                     task, agent_id, evidence, state
@@ -6954,122 +6674,9 @@ async def _record_progress(
                 if approval_response is not None:
                     return approval_response
 
-            if task:
-                task_labels = task.labels if hasattr(task, "labels") else None
-                # #557: a subtask's validate/skip decision uses its
-                # parent's labels — see _should_validate_completion.
-                # #737: only the implement type goes through the LLM
-                # validator; typed tasks were judged by their schema
-                # in the typed-evidence gate above.
-                should_validate = task.task_type == "implement" and (
-                    _should_validate_completion(
-                        task, await _parent_on_board(state, task)
-                    )
-                )
-                logger.info(
-                    f"VALIDATION GATE: Task {task_id} ({task.name}) - "
-                    f"labels={task_labels}, should_validate={should_validate}"
-                )
-
-                if should_validate:
-                    try:
-                        logger.info(
-                            f"VALIDATION GATE: Starting validation for {task_id}"
-                        )
-                        # Touch lease before validation: LLM calls can take
-                        # 60-120s per retry and the agent goes silent here.
-                        # touch_lease extends without regressing progress %.
-                        if hasattr(state, "lease_manager") and state.lease_manager:
-                            await state.lease_manager.touch_lease(agent_id)
-                        # Run validation
-                        validation_result = await _validate_task_completion(
-                            task, agent_id, state
-                        )
-
-                        # Handle failure
-                        if not validation_result.passed:
-                            # Retry ceiling check (Codex P1 on PR #337).
-                            # Must run INLINE, before the failure
-                            # handler, so escalated tasks fall through
-                            # to the normal completion path below —
-                            # otherwise the escalation response
-                            # short-circuits kanban completion and
-                            # leaves the task stuck IN_PROGRESS.
-                            current_attempts = (
-                                _retry_tracker.get_attempt_count(task.id)
-                                if _retry_tracker is not None
-                                else 0
-                            )
-                            if current_attempts >= MAX_VALIDATION_RETRIES:
-                                logger.warning(
-                                    f"VALIDATION ESCALATION: task "
-                                    f"{task.id} ({task.name}) hit "
-                                    f"{MAX_VALIDATION_RETRIES} validation "
-                                    f"failures. Routing through normal "
-                                    f"completion path with escalation "
-                                    f"annotation. Final issues: "
-                                    f"{[i.issue[:80] for i in validation_result.issues]}"  # noqa: E501
-                                )
-                                # Record this attempt so history is
-                                # complete.
-                                if _retry_tracker is not None:
-                                    _retry_tracker.record_attempt(
-                                        task.id, validation_result
-                                    )
-                                validation_escalated = True
-                                escalation_payload = {
-                                    "status": "validation_escalated",
-                                    "escalated": True,
-                                    "attempt_count": current_attempts + 1,
-                                    "issues": [
-                                        issue.to_dict()
-                                        for issue in validation_result.issues
-                                    ],
-                                    "message": (
-                                        f"Validation escalated after "
-                                        f"{MAX_VALIDATION_RETRIES} failed "
-                                        f"attempts. Task auto-passed via "
-                                        f"the completion pipeline; "
-                                        f"validator complaints logged for "
-                                        f"review. This usually means the "
-                                        f"validator is hallucinating or "
-                                        f"the criteria need refinement."
-                                    ),
-                                }
-                                # Fall through to the completion path.
-                            else:
-                                failure_response = await _handle_validation_failure(
-                                    task, agent_id, validation_result, state
-                                )
-                                # Escalation: same-issue repeat auto-passes
-                                # through the completion path below.
-                                if failure_response.get("escalated"):
-                                    validation_escalated = True
-                                    escalation_payload = failure_response
-                                    # fall through to completion path
-                                else:
-                                    return failure_response
-                    except Exception as e:
-                        # Validation system failed: log, alert an operator,
-                        # and allow the completion with the fault stamped
-                        # on it (#795). Before this, a crashed gate was
-                        # indistinguishable from a passed one.
-                        logger.error(f"Validation system error: {e}")
-                        logger.exception("Validation exception details:")
-                        unavailable_payload = _alert_validation_unavailable(
-                            task, agent_id, e, state
-                        )
-                else:
-                    logger.info(
-                        f"VALIDATION GATE: Skipping validation for {task_id} "
-                        f"(not an implementation task)"
-                    )
-
             # PRODUCT SMOKE GATE (Layer 1 of the systemic
             # integration-verification fix). Integration verification
-            # tasks have label "type:integration" and are NOT
-            # validated by the citation-based LLM validator above
-            # (they aren't implementation tasks). Their entire job
+            # tasks have label "type:integration". Their entire job
             # is to assemble the deliverable and prove it works —
             # so the right gate for them is a deterministic
             # Marcus-side check that the declared start_command
@@ -7082,9 +6689,7 @@ async def _record_progress(
             # subprocess-level check against the agent-declared
             # start_command + optional readiness_probe. If the
             # start_command is missing (strict enforcement) or the
-            # declared command fails, the task is rejected. This is
-            # the same machine-beats-prompt pattern as PR #337's
-            # runtime tests overriding LLM validation opinions.
+            # declared command fails, the task is rejected.
             if task is not None and _is_integration_task(task):
                 try:
                     smoke_response = await _run_product_smoke_gate(
@@ -7146,8 +6751,7 @@ async def _record_progress(
                     # failure — those return a response above). Log
                     # and allow completion to proceed rather than
                     # blocking on infrastructure problems we don't
-                    # understand. This matches the validation-error
-                    # fallthrough policy above.
+                    # understand.
                     logger.error(
                         f"Product smoke verification system error "
                         f"for task {task_id}: {smoke_err}"
@@ -7183,7 +6787,7 @@ async def _record_progress(
 
         if status == "completed":
             # Issue #963 (Codex P2 on PR #1145): the void check above ran
-            # before validation awaited. A redo of the card this one checks
+            # before the gates awaited. A redo of the card this one checks
             # may have voided the claim since, so check again under the
             # card's close lock, which a redo also takes, and keep it until
             # this call returns: the DONE write and the progress write that
@@ -7620,7 +7224,7 @@ async def _record_progress(
         #
         # ``status == "completed"`` — handled earlier (right after
         # the stale-completion guard) by ``extend_for_validation``
-        # so the validation/smoke gates and any rejection-driven
+        # so the smoke gate and any rejection-driven
         # remediation run under lease coverage. Codex P1 on PR #668:
         # this used to live here, after the smoke gate had already
         # run and ``active_leases[task_id]`` had been deleted by the
@@ -7672,8 +7276,8 @@ async def _record_progress(
         # while this one was still working, both implementations exist
         # only now, so this is when the reconciliation card can honestly
         # ask for a comparison. It runs here, after the completion is
-        # finalized and before every success return, because validation
-        # escalation and stub warnings return early — and the refused
+        # finalized and before every success return, because stub
+        # warnings return early — and the refused
         # session has been told to request its next task, so no later
         # report of its own would open the card for it (Codex P2 on PR
         # #794). A no-op for every ordinary completion.
@@ -7688,21 +7292,13 @@ async def _record_progress(
             )
             await maybe_open_reconciliation_card(state, _task_for_card, task_id)
 
-        # If the validation retry ceiling was hit, surface the
-        # escalation details on the success response. The task has
-        # already been routed through the full completion path
-        # (kanban DONE, memory recorded, lease cleared) so the agent can
-        # move on, but the escalation annotation tells observers the
-        # validator's complaints were overridden.
-        if validation_escalated and escalation_payload is not None:
-            # Task is DONE in kanban (escalation routes through the
-            # full completion path). Release file locks.
-            _release_locks_on_exit = True
-            return {
-                "success": True,
-                "message": ("Progress updated successfully (validation escalated)"),
-                **escalation_payload,
-            }
+            # Also before the stub warnings' early return, which used to skip
+            # the count of finished tasks (Codex P2 on PR #1192). Telemetry
+            # (Marcus #416) swallows its own errors.
+            from src.telemetry.events import fire_task_completed
+
+            fire_task_completed(_task_for_card)
+            _warn_if_nobody_may_check(_task_for_card, agent_id, state)
 
         # Stub debt check: warn when completed task's output files still
         # contain placeholder markers (data-stub=, // REPLACE this stub).
@@ -7721,39 +7317,18 @@ async def _record_progress(
                     # Task is DONE in kanban — warnings are non-blocking.
                     # Release file locks.
                     _release_locks_on_exit = True
-                    return _stamp_validation_unavailable(
-                        {
-                            "success": True,
-                            "message": "Progress updated successfully",
-                            "stub_warnings": _stub_findings,
-                            "stub_warning_message": (
-                                f"Task completed but "
-                                f"{len(_stub_findings)} output file(s) still "
-                                "contain stub markers (data-stub= or "
-                                "// REPLACE this stub). Replace each "
-                                "placeholder with a real implementation."
-                            ),
-                        },
-                        unavailable_payload,
-                    )
-
-        # Emit task_completed telemetry only when this report was a
-        # completion (Marcus #416, Stage 3 of #9).  Look up the task
-        # object so the helper can read its labels for the phase
-        # bucket.  Helper swallows all errors internally — no extra
-        # try/except needed.
-        if status == "completed":
-            from src.telemetry.events import fire_task_completed
-
-            completed_task = next(
-                (
-                    t
-                    for t in (getattr(state, "project_tasks", None) or [])
-                    if getattr(t, "id", None) == task_id
-                ),
-                None,
-            )
-            fire_task_completed(completed_task)
+                    return {
+                        "success": True,
+                        "message": "Progress updated successfully",
+                        "stub_warnings": _stub_findings,
+                        "stub_warning_message": (
+                            f"Task completed but "
+                            f"{len(_stub_findings)} output file(s) still "
+                            "contain stub markers (data-stub= or "
+                            "// REPLACE this stub). Replace each "
+                            "placeholder with a real implementation."
+                        ),
+                    }
 
         # #206 MVP Phase 4: normal success path. ``status == "completed"``
         # routes through the full completion pipeline (kanban DONE);
@@ -7761,7 +7336,7 @@ async def _record_progress(
         # function. Either way the task is terminal and locks should
         # release. Actual release is in the ``finally:`` block so the
         # SAME path covers early returns (deferred merge failure,
-        # validation escalation, stub warnings) and the outer except.
+        # stub warnings) and the outer except.
         if status in ("completed", "blocked"):
             _release_locks_on_exit = True
 
@@ -7774,23 +7349,9 @@ async def _record_progress(
             f"total_ms={_timer.total_ms()} "
             f"phases={_timer.to_phase_durations()}"
         )
-        return _stamp_validation_unavailable(
-            {"success": True, "message": "Progress updated successfully"},
-            unavailable_payload,
-        )
+        return {"success": True, "message": "Progress updated successfully"}
 
     except Exception as e:
-        # Atomicity guarantee for the escalation path (review of
-        # PR #337 post-Codex): if the retry ceiling was hit during
-        # validation and the completion pipeline raised partway
-        # through, the escalation signal would otherwise be lost
-        # from the response. Preserve escalation context so the
-        # caller can distinguish "validation escalated AND pipeline
-        # failed" from "generic completion error." The retry
-        # tracker has already recorded the escalation attempt, so
-        # the next completion request will hit the ceiling again
-        # and re-run the pipeline.
-
         # #206 MVP Phase 4 (Kaia review fix): if the agent reported a
         # terminal status and we got an exception partway through,
         # release the locks. A briefly-orphaned lock is a worse trade
@@ -7801,17 +7362,7 @@ async def _record_progress(
         if status in ("completed", "blocked"):
             _release_locks_on_exit = True
 
-        if validation_escalated and escalation_payload is not None:
-            logger.error(
-                f"Completion pipeline error AFTER escalation for "
-                f"task {task_id}: {e}. Escalation was recorded; "
-                f"task may be in partially-updated kanban state. "
-                f"Next completion attempt will re-run the pipeline."
-            )
-            return _build_escalation_error_response(e, escalation_payload)
-        return _stamp_validation_unavailable(
-            {"success": False, "error": str(e)}, unavailable_payload
-        )
+        return {"success": False, "error": str(e)}
     finally:
         # Release the transport-dedupe marker for the completed report
         # this call acquired (see _completion_in_flight). Runs on every
@@ -7825,8 +7376,8 @@ async def _record_progress(
         # ALL exits — normal success, early returns at terminal-state
         # points, and the outer except. ``_release_locks_on_exit`` is
         # set True at each path where the task is now in DONE or
-        # BLOCKED state in kanban; gate-rejection paths (smoke /
-        # composer / validation rejection) leave the flag False so
+        # BLOCKED state in kanban; gate-rejection paths (evidence /
+        # smoke) leave the flag False so
         # the agent's in-progress lock holdings are preserved across
         # the retry. Release is idempotent (FileLockRegistry.release
         # returns 0 for a task that held nothing) and wrapped in a
@@ -7841,151 +7392,6 @@ async def _record_progress(
                     task_id,
                     _release_err,
                 )
-
-
-def _alert_validation_unavailable(
-    task: Any, agent_id: str, error: BaseException, state: Any
-) -> Dict[str, Any]:
-    """Record that the validation gate raised instead of judging (#795).
-
-    Logs an ``OPERATOR NEEDED`` line, fires an ``operator_needed`` event
-    with ``source="validation_gate"`` (the same channel the smoke gate
-    uses when it cannot run), and returns the annotation that
-    ``_stamp_validation_unavailable`` merges into the completion reply.
-    The completion itself still goes through: the fault is Marcus's,
-    the agent cannot fix it, and parking the task on a programmer error
-    would only idle the agent until someone fixed the code.
-
-    Parameters
-    ----------
-    task : Any
-        The task whose completion was being validated.
-    agent_id : str
-        The reporting agent.
-    error : BaseException
-        The exception the gate raised.
-    state : Any
-        Marcus server state; ``log_event`` is used when present.
-
-    Returns
-    -------
-    Dict[str, Any]
-        The annotation to merge into the reply: ``validation_unavailable``,
-        ``operator_needed``, ``validation_error`` and ``operator_action``.
-    """
-    project_id = getattr(getattr(state, "kanban_client", None), "project_id", None)
-    reason = f"{type(error).__name__}: {error}"
-    operator_action = (
-        f"Marcus's validation gate raised while judging task {task.id}; the "
-        "completion was accepted UNVALIDATED. Look for 'Validation exception "
-        "details' in the server log, fix the gate, and review the task's "
-        "output by hand if it matters."
-    )
-    logger.error(
-        f"OPERATOR NEEDED: validation gate unavailable for task {task.id} "
-        f"({reason}). {operator_action}"
-    )
-    log_event = getattr(state, "log_event", None)
-    if callable(log_event):
-        try:
-            log_event(
-                "operator_needed",
-                {
-                    "task_id": task.id,
-                    "agent_id": agent_id,
-                    "project_id": project_id,
-                    "reason": reason,
-                    "operator_action": operator_action,
-                    "source": "validation_gate",
-                },
-            )
-        except Exception:  # noqa: BLE001 - an alert must not break the reply
-            pass
-    return {
-        "validation_unavailable": True,
-        "operator_needed": True,
-        "validation_error": reason,
-        "operator_action": operator_action,
-    }
-
-
-def _stamp_validation_unavailable(
-    response: Dict[str, Any], unavailable_payload: Optional[Dict[str, Any]]
-) -> Dict[str, Any]:
-    """Merge the #795 validation-unavailable annotation into a reply.
-
-    Applied at every exit a completion can take after the gate raised
-    (plain success, stub-warning success, pipeline error) so the stamp
-    is never dropped. A successful reply also gets
-    ``status="validation_unavailable"``; an error reply keeps its error
-    as the thing the agent acts on and carries the stamp beside it.
-
-    Parameters
-    ----------
-    response : Dict[str, Any]
-        The reply the completion path built.
-    unavailable_payload : Optional[Dict[str, Any]]
-        The annotation from ``_alert_validation_unavailable``, or
-        ``None`` when the gate ran normally.
-
-    Returns
-    -------
-    Dict[str, Any]
-        ``response`` unchanged when there is nothing to stamp, else a
-        copy with the annotation merged in.
-    """
-    if not unavailable_payload:
-        return response
-    stamped: Dict[str, Any] = {**response, **unavailable_payload}
-    if response.get("success"):
-        stamped["status"] = "validation_unavailable"
-        stamped["message"] = (
-            f"{response.get('message', '')} (validation unavailable: Marcus's "
-            "validation gate raised and the completion was accepted "
-            "unvalidated; an operator was alerted. Nothing for you to do.)"
-        ).strip()
-    return stamped
-
-
-def _build_escalation_error_response(
-    exc: BaseException, escalation_payload: Dict[str, Any]
-) -> Dict[str, Any]:
-    """Merge escalation context into an error response.
-
-    Used when the validation retry ceiling was hit (escalation
-    decided) but the completion pipeline subsequently raised. The
-    returned dict carries both failure context and the escalation
-    annotation so downstream consumers can tell the two states
-    apart and so the agent knows the task was escalated even
-    though the pipeline didn't finish. See the escalation
-    atomicity guarantee in ``report_task_progress``.
-
-    Parameters
-    ----------
-    exc : BaseException
-        The exception raised by the completion pipeline.
-    escalation_payload : Dict[str, Any]
-        The escalation payload assembled at retry-ceiling time.
-
-    Returns
-    -------
-    Dict[str, Any]
-        Error response with escalation context merged in.
-    """
-    return {
-        "success": False,
-        "error": str(exc),
-        "validation_escalated": True,
-        "escalation_pipeline_error": True,
-        **escalation_payload,
-        "message": (
-            f"Validation was escalated after "
-            f"{MAX_VALIDATION_RETRIES} failed attempts, but the "
-            f"completion pipeline failed: {exc}. Task state may "
-            f"be inconsistent — retry completion to re-run the "
-            f"pipeline."
-        ),
-    }
 
 
 async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
@@ -8327,6 +7733,69 @@ def _verifier_ids_of(task: Task, state: Any) -> List[str]:
     )
 
 
+def _warn_if_nobody_may_check(work: Optional[Task], agent_id: str, state: Any) -> None:
+    """Tell the operator when finished code waits for a check nobody may take.
+
+    The kernel reviews no code (issue #976), and what waits for a check waits
+    until it is closed. Said once for each project, in the server log and as an
+    ``operator_needed`` event. It never fails the report that caused it.
+
+    Only for the checks of ``options.verification_cards``: another extension
+    may sign its checker in after the first card is closed, as the citation
+    verifier does, and is not in trouble then.
+
+    Parameters
+    ----------
+    work : Optional[Task]
+        The card just closed, when it was found.
+    agent_id : str
+        The agent that closed it.
+    state : Any
+        Marcus server state.
+    """
+    if work is None:
+        return
+    from src.integrations.verification_cards import under_verification_contract
+
+    try:
+        cards = {card.id: card for card in _card_list(state)}
+        checks = [cards[card_id] for card_id in _verifier_ids_of(work, state)]
+        waiting = [
+            check
+            for check in checks
+            if under_verification_contract(check)
+            and check.status == TaskStatus.TODO
+            and nobody_may_check(work, agent_id, check, state)
+        ]
+        project_id = str(getattr(work, "project_id", None) or "")
+        if not waiting or project_id in _told_nobody_may_check:
+            return
+        _told_nobody_may_check.add(project_id)
+        reason = (
+            f"NO VERIFIER: {work.name!r} is finished and no registered agent may "
+            f"take its check, {waiting[0].name!r}. The cards behind it wait until "
+            "one does."
+        )
+        action = (
+            "Start marcus-software's verifier; see 'Without the launcher' in "
+            "docs/source/software-building/checking-and-merging.md."
+        )
+        logger.warning("OPERATOR NEEDED: %s %s", reason, action)
+        state.log_event(
+            "operator_needed",
+            {
+                "task_id": waiting[0].id,
+                "agent_id": agent_id,
+                "project_id": project_id,
+                "reason": reason,
+                "operator_action": action,
+                "source": "no_verifier",
+            },
+        )
+    except Exception as error:  # noqa: BLE001 - a warning must not fail a close
+        logger.warning("Could not tell whether %s can be checked: %s", work.id, error)
+
+
 async def _reset_verifiers_of(
     task: Task,
     requested_by: str,
@@ -8515,7 +7984,7 @@ async def _commit_verifier_resets(
         await _void_claims_on(state, card.id)
         # The next verifier starts with a fresh budget, as the redone
         # card does.
-        clear_validation_retry(card.id)
+        clear_attempt_counts(card.id)
         _clear_smoke_attempts(card.id)
     for card in to_reset:
         # Only a card someone holds now has a claim to release; a
@@ -8834,8 +8303,8 @@ async def request_task_redo(
                 "request_task_redo: kanban comment failed for %s: %s", task_id, e
             )
 
-        # 3. Fresh validation/smoke attempt budget for the incoming agent.
-        clear_validation_retry(task_id)
+        # 3. Fresh attempt budgets for the incoming agent.
+        clear_attempt_counts(task_id)
     finally:
         await held_locks.aclose()
 
@@ -9193,8 +8662,8 @@ async def _report_blocker_body(
     state : Any
         Marcus server state instance
     skip_ai_analysis : bool, default=False
-        If True, skip Marcus's AI analysis (use when blocker_description
-        already contains WorkAnalyzer's validation advice)
+        If True, ask no model: the description is given back as the
+        suggestion.
 
     Returns
     -------
@@ -9288,9 +8757,8 @@ async def _report_blocker_body(
         )
 
         # Use AI to analyze the blocker and suggest solutions
-        # (skip if WorkAnalyzer already provided validation advice)
         if skip_ai_analysis:
-            suggestions = blocker_description  # Use WorkAnalyzer's advice directly
+            suggestions = blocker_description
         else:
             agent = state.agent_status.get(agent_id)
             task = current_task  # already fetched above

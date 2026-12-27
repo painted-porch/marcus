@@ -275,6 +275,11 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
             "dependencies_mapped": None,
             "actual_decomposer": {"$value": "explicit"},
         },
+        "code_without_checks": {
+            "success": {"$value": True},
+            "project_id": None,
+            "warnings": None,
+        },
     },
     "create_tasks": {
         "default": {

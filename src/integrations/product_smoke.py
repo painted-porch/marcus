@@ -11,7 +11,7 @@ Design
 The previous version of this module auto-detected software stacks
 (Node, Python, Go, Rust, Java) and ran canonical build commands per
 stack. That baked software-stack assumptions into Marcus and duplicated
-PR #337's ``_validate_runtime`` layer (both ran pytest against the same
+the review of a builder's code (both ran pytest against the same
 Python code). Dashboard-v71 taught us that "tests pass" is the wrong
 check — the right check is "does the thing actually start and serve
 its purpose."

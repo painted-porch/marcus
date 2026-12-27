@@ -228,8 +228,7 @@ class SubtaskManager:
                 # Exact files this subtask is expected to produce
                 output_paths=subtask_data.get("output_paths", []),
                 # Per-subtask acceptance criteria (#557): without these,
-                # WorkAnalyzer auto-passes the subtask and the validation
-                # gate becomes vacuous — stub/placeholder work slips through.
+                # nobody can tell whether the subtask's work is done.
                 acceptance_criteria=subtask_data.get("acceptance_criteria", []),
             )
 

@@ -42,6 +42,7 @@ obvious function to call and refusals are logged in one place.
 """
 
 import asyncio
+import copy
 import hashlib
 import inspect
 import logging
@@ -235,6 +236,48 @@ def self_check_refusal(
         if author_vendor and vendor and vendor == author_vendor:
             return f"same vendor as the claim's author ({author_vendor})"
     return None
+
+
+def nobody_may_check(work: Task, author_id: str, check: Task, state: Any) -> bool:
+    """Say whether no registered agent of the project may take a check card.
+
+    Asked when ``work`` is closed (issue #976): the cards behind the check
+    wait for it, and with nobody to take it they wait for ever.
+
+    Parameters
+    ----------
+    work : Task
+        The card being closed.
+    author_id : str
+        The agent that closes it, which may never check it.
+    check : Task
+        The card that checks it.
+    state : Any
+        Marcus server state; ``agent_status`` and ``agent_project_map``.
+
+    Returns
+    -------
+    bool
+        True when no registered agent may take ``check``.
+    """
+    project_id = getattr(work, "project_id", None)
+    where = getattr(state, "agent_project_map", None) or {}
+    closed = copy.copy(work)
+    closed.status, closed.assigned_to = TaskStatus.DONE, author_id
+    # The board's cards with this one closed: a check of several cards may not
+    # be taken by the author of any of them (Codex P2 on PR #1192).
+    cards = [c for c in getattr(state, "project_tasks", None) or [] if c.id != work.id]
+    cards.append(closed)
+    for agent_id, agent in (getattr(state, "agent_status", None) or {}).items():
+        if project_id and where.get(agent_id, project_id) != project_id:
+            continue
+        if (
+            agent.principal == "agent"
+            and not _role_and_skill_refusal(agent, check, state)
+            and not self_check_refusal(agent_id, agent.vendor, check, state, cards)
+        ):
+            return False
+    return True
 
 
 def is_eligible(agent: WorkerStatus, task: Task, state: Any) -> Tuple[bool, str]:

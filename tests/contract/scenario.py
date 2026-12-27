@@ -267,6 +267,21 @@ def _refusals_before_anything_is_written(
                 },
             },
         )
+    # Contract 2.20.0 (#976): a board that holds code and no checks says so.
+    record.facts["code_without_checks"] = driver.call(
+        "create_project",
+        {
+            "project_name": "contract-code-without-checks",
+            "description": "Contract suite, code that nobody will check.",
+            "options": {
+                "mode": "new_project",
+                "provider": "sqlite",
+                "project_root": str(roots / "code-without-checks"),
+                "tasks": [{"name": "A card", "labels": ["implement"]}],
+            },
+        },
+        case="code_without_checks",
+    )
     record.facts["bad_declaration"] = driver.call(
         "create_project",
         {

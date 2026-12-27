@@ -89,7 +89,7 @@ class TestMandatoryWorkflowPrompt:
         assert "5. Log decisions" in prompt
         assert '6. BEFORE reporting "completed", verify:' in prompt
         assert "7. Report completion" in prompt
-        assert "8. Be prepared for remediation" in prompt
+        assert "8. If the report is refused, fix what the reply names" in prompt
         assert "9. Immediately request next task" in prompt
 
     def test_workflow_prompt_embeds_task_info(self) -> None:
@@ -125,7 +125,7 @@ class TestMandatoryWorkflowPrompt:
         assert "Read artifacts from dependency tasks" in prompt
         assert "Report progress at each milestone" in prompt
         assert "Log decisions as they're made" in prompt
-        assert "Be ready to address validation feedback" in prompt
+        assert "its check can send the work back" in prompt
 
     def test_workflow_prompt_requires_todo_list(self) -> None:
         """Test workflow prompt explicitly requires a todo list."""

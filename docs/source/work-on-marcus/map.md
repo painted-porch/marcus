@@ -49,11 +49,12 @@ They are leaving the kernel, so do not build new kernel features on them.
 | Part | Where |
 | --- | --- |
 | Breaking a description into cards | `src/ai/advanced/prd/advanced_parser.py`, `src/integrations/nlp_tools.py`, `src/marcus_mcp/coordinator/decomposer.py` |
-| Checking an agent's code | `src/ai/validation/work_analyzer.py`, `src/integrations/product_smoke.py` |
+| Checking a finished product | `src/integrations/product_smoke.py` |
+| Reviewing an agent's code; nothing calls it any more, and [#977](https://github.com/painted-porch/marcus/issues/977) deletes it | `src/ai/validation/work_analyzer.py` |
 | AI model providers | `src/ai/providers/llm_abstraction.py` |
 
 `src/marcus_mcp/tools/task.py` is the hardest file to read, because both halves still meet there.
-It is over 12,000 lines long.
+It is about 10,000 lines long.
 Find your function first with [the life of one card](life-of-a-card.md) instead of reading from the top.
 
 The full list, with a verdict and evidence for every module, is [the source classification](https://github.com/painted-porch/marcus/blob/develop/docs/architecture/src-classification.md).

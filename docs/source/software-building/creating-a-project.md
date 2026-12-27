@@ -105,7 +105,8 @@ The number depends on your description, so this lists what is paid for rather th
 - writing design documents, five calls per area, and one call for the starting files.
 
 A larger `complexity` costs more mainly through the number of cards and splits.
-Work costs more later: Marcus calls a model to write an agent's instructions when it takes a card, and to review most builders' cards when they close.
+Work costs more later: Marcus calls a model to write an agent's instructions when it takes a card.
+In a launched run the verifier also asks a model to review builders' cards, through Claude Code, on the subscription of whoever runs it.
 The agents' own model use is separate again.
 
 Ask for `get_cost_summary` to see what a project has used so far.

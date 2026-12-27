@@ -28,7 +28,12 @@ from src.core.project_registry import (
     ProjectRegistry,
     validate_task_type_registrations,
 )
-from src.marcus_mcp.coordinator.eligibility import filter_eligible_tasks, is_eligible
+from src.integrations.verification_cards import CONTRACT_KEY
+from src.marcus_mcp.coordinator.eligibility import (
+    filter_eligible_tasks,
+    is_eligible,
+    nobody_may_check,
+)
 from tests.utils.task_types import declaring_registry
 
 pytestmark = pytest.mark.unit
@@ -263,3 +268,87 @@ class TestTheDeclarationIsChecked:
     def test_a_well_formed_declaration_is_accepted(self) -> None:
         """The nest's own declaration passes."""
         validate_task_type_registrations(NEST)
+
+
+CHECKED: Dict[str, Dict[str, Any]] = {
+    "implement": {},
+    "verify": {"verifies_task_type": "implement", "offered_to_roles": ["verifier"]},
+}
+
+
+class TestNobodyMayCheck:
+    """Finished work whose check no registered agent may take (issue #976)."""
+
+    @pytest.mark.parametrize(
+        ("others", "where", "nobody"),
+        [
+            ([], {}, True),
+            ([("w2", "developer")], {}, True),
+            ([("v", "verifier")], {}, False),
+            ([("v", "verifier")], {"v": "another-project"}, True),
+        ],
+        ids=["the author alone", "another builder", "a verifier", "another's verifier"],
+    )
+    def test_a_check_needs_an_agent_that_may_take_it(
+        self, others: List[Any], where: Dict[str, str], nobody: bool
+    ) -> None:
+        """Neither the author, nor another role, nor another project's agent."""
+        state = _state(declaring_registry(CHECKED))
+        state.agent_project_map = where
+        state.agent_status = {
+            name: _agent(name, role=role)
+            for name, role in [("w1", "developer"), *others]
+        }
+        work = _card("x", "implement", "proj-1")
+        check = _card("y", "verify", "proj-1")
+        check.dependencies = ["x"]
+
+        assert nobody_may_check(work, "w1", check, state) is nobody
+
+    def test_the_author_may_not_check_even_in_the_right_role(self) -> None:
+        """One agent registered as verifier did the work itself."""
+        state = _state(declaring_registry(CHECKED))
+        state.agent_project_map = {}
+        state.agent_status = {"w1": _agent("w1", role="verifier")}
+        check = _card("y", "verify", "proj-1")
+        check.dependencies = ["x"]
+
+        assert nobody_may_check(_card("x", "implement", "proj-1"), "w1", check, state)
+
+    def test_the_authors_of_the_other_checked_cards_may_not_either(self) -> None:
+        """A check of two cards is closed to both of their authors."""
+        state = _state(declaring_registry(CHECKED))
+        state.agent_project_map = {}
+        state.agent_status = {a: _agent(a, role="verifier") for a in ("w1", "w2")}
+        work, other = (_card(c, "implement", "proj-1") for c in ("x", "x2"))
+        other.status, other.assigned_to = TaskStatus.DONE, "w2"
+        check = _card("y", "verify", "proj-1")
+        check.dependencies = ["x", "x2"]
+        state.project_tasks = [work, other, check]
+
+        assert nobody_may_check(work, "w1", check, state)
+
+    @pytest.mark.parametrize("software", [True, False])
+    def test_the_operator_is_told_once_and_only_of_software(
+        self, software: bool
+    ) -> None:
+        """Another extension's checker may well sign in after the first close."""
+        from src.marcus_mcp.tools import task as task_module
+
+        state = _state(declaring_registry(CHECKED))
+        state.agent_project_map = {}
+        state.agent_status = {"w1": _agent("w1", role="developer")}
+        work, check = _card("x", "implement", "proj-1"), _card("y", "verify", "proj-1")
+        check.dependencies = ["x"]
+        check.source_context = {CONTRACT_KEY: True} if software else {}
+        state.project_tasks = [work, check]
+        task_module._told_nobody_may_check.discard("proj-1")
+
+        for _ in range(2):
+            task_module._warn_if_nobody_may_check(work, "w1", state)
+        task_module._told_nobody_may_check.discard("proj-1")
+
+        told = [call.args for call in state.log_event.call_args_list]
+        assert [(name, said["source"], said["task_id"]) for name, said in told] == (
+            [("operator_needed", "no_verifier", "y")] if software else []
+        )

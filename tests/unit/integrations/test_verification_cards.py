@@ -825,3 +825,44 @@ class TestSeededBoards:
             True,
             "Verify: Verify: Build parser",
         )
+
+
+class TestNobodyWillCheck:
+    """Whoever creates a project hears that no verifier will look at it (#976)."""
+
+    def test_a_described_project_without_checks_is_warned_about(self) -> None:
+        """Two builders' cards and the integration card hold code."""
+        warning = vc.no_checks_warning(_board(), {})
+
+        assert "3 cards" in warning and "options.verification_cards" in warning
+
+    @pytest.mark.parametrize(
+        ("labels", "given", "warned"),
+        [
+            (["implement"], None, True),
+            (["Implementation"], None, True),
+            ([], "implement", True),
+            ([], None, False),
+            (["case:tow-1"], "find", False),
+        ],
+    )
+    def test_a_seeded_card_counts_when_it_says_that_it_is_code(
+        self, labels: List[str], given: Optional[str], warned: bool
+    ) -> None:
+        """An extension's own cards are none of the software builder's business."""
+        card = _seeded("x", "A card", labels=labels, task_type=given)
+
+        assert bool(vc.no_checks_warning([card], {"tasks": [{}]})) is warned
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {vc.OPTION: OPTION},
+            {"task_type_registrations": {"look": {"verifies_task_type": "implement"}}},
+        ],
+    )
+    def test_a_project_with_checks_is_not_warned_about(
+        self, options: Dict[str, Any]
+    ) -> None:
+        """The option's checks, or the project's own."""
+        assert vc.no_checks_warning(_board(), options) == ""

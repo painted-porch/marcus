@@ -1,9 +1,5 @@
 """
-Unit tests for clear_validation_retry and the lease-recovery integration.
-
-When a task lease expires and the task is recovered to a new agent, the
-validation retry counter must be cleared so the incoming agent is not
-penalised for the previous agent's failures.
+Unit tests for what a card's next agent starts afresh with, and for wiring tasks.
 """
 
 import pytest
@@ -11,48 +7,26 @@ import pytest
 pytestmark = pytest.mark.unit
 
 
-class TestClearValidationRetry:
-    """clear_validation_retry resets retry history for a given task."""
+class TestClearAttemptCounts:
+    """A recovered card's new agent does not inherit the last one's refusals."""
 
-    def test_clears_existing_task_history(self) -> None:
-        """After recording an attempt, clear_validation_retry wipes it."""
-        from unittest.mock import MagicMock, patch
+    def test_the_counts_of_one_card_start_again(self) -> None:
+        """Both the smoke gate's refusals and the requests for help."""
+        from src.marcus_mcp.tools import task as task_module
 
-        mock_tracker = MagicMock()
+        task_module._record_behavior_evidence_attempt("task-1")
+        task_module._record_behavior_evidence_attempt("task-2")
+        task_module._record_blocker_attempt("task-1")
 
-        with patch("src.marcus_mcp.tools.task._retry_tracker", mock_tracker):
-            from src.marcus_mcp.tools.task import clear_validation_retry
+        task_module.clear_attempt_counts("task-1")
 
-            clear_validation_retry("task-abc")
-
-        mock_tracker.clear_task.assert_called_once_with("task-abc")
-
-    def test_no_op_when_tracker_not_initialised(self) -> None:
-        """Before the validation system starts, clear_validation_retry is a no-op."""
-        from unittest.mock import patch
-
-        with patch("src.marcus_mcp.tools.task._retry_tracker", None):
-            from src.marcus_mcp.tools.task import clear_validation_retry
-
-            # Must not raise
-            clear_validation_retry("task-xyz")
-
-    def test_different_task_ids_cleared_independently(self) -> None:
-        """Each task ID gets its own clear call."""
-        from unittest.mock import MagicMock, patch
-
-        mock_tracker = MagicMock()
-
-        with patch("src.marcus_mcp.tools.task._retry_tracker", mock_tracker):
-            from src.marcus_mcp.tools.task import clear_validation_retry
-
-            clear_validation_retry("task-1")
-            clear_validation_retry("task-2")
-
-        assert mock_tracker.clear_task.call_count == 2
-        calls = [c.args[0] for c in mock_tracker.clear_task.call_args_list]
-        assert "task-1" in calls
-        assert "task-2" in calls
+        assert (
+            task_module._record_behavior_evidence_attempt("task-1"),
+            task_module._record_blocker_attempt("task-1"),
+            task_module._record_behavior_evidence_attempt("task-2"),
+        ) == (1, 1, 2)
+        for card in ("task-1", "task-2"):
+            task_module.clear_attempt_counts(card)
 
 
 class TestNoneStringFiltering:

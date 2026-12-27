@@ -101,6 +101,9 @@ COMMANDS_KEY = "verification_commands"
 #: the verifier can review the code against it (#975).
 ASKED_FOR_KEY = "checked_card"
 
+#: Labels with which a seeded card says that its work is code.
+CODE_LABELS = frozenset({"implement", "implementation"})
+
 _OPTION_KEYS = ("commands", "product_commands", "builder_roles")
 
 #: The ``source_context`` key that marks a card under the verification
@@ -549,6 +552,69 @@ def option_on(options: Optional[Mapping[str, Any]]) -> bool:
         True when the option is present and not off.
     """
     return parse_option((options or {}).get(OPTION)) is not None
+
+
+def _holds_code(card: Task, seeded: bool) -> bool:
+    """
+    Say whether a card's work is code, on a board without check cards.
+
+    Every implementation and integration card of the decomposer holds code. A
+    seeded board can be any kind of project, so a card of it counts only when
+    it says so, by its type or a label.
+    """
+    if not seeded:
+        return _kind_of(card) in (IMPLEMENT, INTEGRATION)
+    if (card.source_context or {}).get(SEEDED_TYPE_GIVEN_KEY):
+        return card.task_type in (IMPLEMENT, INTEGRATION)
+    labels = {str(label).strip().lower() for label in card.labels or []}
+    return bool(labels & CODE_LABELS) or is_integration_task(card)
+
+
+def no_checks_warning(
+    tasks: Sequence[Task], options: Optional[Mapping[str, Any]]
+) -> str:
+    """
+    Say that nobody will check a new project's code, when that is so.
+
+    The kernel reviews no code and puts none on ``main`` (#969, #976): a check
+    card's verifier does. A project created without check cards has neither,
+    and whoever creates it should hear so then.
+
+    Parameters
+    ----------
+    tasks : Sequence[Task]
+        The project's cards, as written on the board.
+    options : Optional[Mapping[str, Any]]
+        ``create_project``'s options, already validated.
+
+    Returns
+    -------
+    str
+        The warning; empty when the option is on, when the project declares a
+        check of its own for ``implement`` cards, or when no card holds code.
+    """
+    options = options or {}
+    if option_on(options):
+        return ""
+    declared = options.get("task_type_registrations") or {}
+    if any(
+        isinstance(entry, dict) and entry.get("verifies_task_type") == IMPLEMENT
+        for entry in declared.values()
+    ):
+        return ""
+    seeded = bool(options.get("tasks"))
+    count = sum(1 for card in tasks if _holds_code(card, seeded))
+    if not count:
+        return ""
+    cards = "1 card holds" if count == 1 else f"{count} cards hold"
+    return (
+        f"NO VERIFIER: {cards} code, and nobody will test it, review it or put it "
+        "on main. Each closes on its agent's word, and the work stays on that "
+        "agent's branch. To have it checked, create the project with "
+        "options.verification_cards and start marcus-software's verifier beside "
+        "your agents; see 'Without the launcher' in "
+        "docs/source/software-building/checking-and-merging.md."
+    )
 
 
 async def remap_card_inputs(

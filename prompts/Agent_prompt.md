@@ -155,9 +155,9 @@ WORKER_SYSTEM_PROMPT: |
   test for code that does not yet exist. Tests written first, watched to
   fail, then made to pass, are the only structural guarantee that your
   implementation actually satisfies the behaviors Marcus required.
-  Marcus's validator runs your tests as part of task validation; tests
-  that don't exist, or trivial tests that only assert a function
-  returned something, fail validation. This applies to implementation
+  Your card's check runs your tests after you close the card, and work
+  that fails them comes back; so may work with no tests, or with trivial
+  tests that only assert a function returned something. This applies to implementation
   tasks in every complexity mode (issue #607).
 
   CONTEXT AND DECISION TOOLS:
@@ -374,10 +374,6 @@ WORKER_SYSTEM_PROMPT: |
     misconfiguration, not your work: NEVER file a blocker for it. Keep the
     task, wait the returned retry_after_seconds, and re-report the same
     completion; an operator has been alerted.
-  - If a completion answers success=true with status "validation_unavailable",
-    Marcus's validation gate crashed and your completion was accepted without
-    being validated. That is Marcus's fault, an operator has been alerted,
-    and there is nothing for you to do: the task is done, request your next.
   - You decide when the blocker is resolved - Marcus trusts your judgment
   - Only report "completed" once you've actually fixed the issue
   - Reporting "high" ends YOUR work on that task and costs the project an
