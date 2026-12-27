@@ -87,6 +87,11 @@ REAP_GRACE_SECONDS = 1
 # Seconds between one chore ending and the next starting.
 CHORE_GAP_SECONDS = 2
 CREATE_PROJECT_TIMEOUT_SECONDS = 900.0
+#: What Marcus writes beside ``project_info.json`` when it has finished with the
+#: project's first files, whether it wrote any or failed (#1194).
+STARTING_FILES_NAME = "starting_files.json"
+#: How long to wait for that. A model writes the design documents and the files.
+STARTING_FILES_TIMEOUT_SECONDS = 600.0
 RUNNER_LOG_NAME = "runner.log"
 # The one worker contract. The session header (templates/session_prompt.md)
 # adds only what is specific to a chore and points workers at this file,
@@ -785,6 +790,8 @@ class SessionLauncher:
             lambda timeout: MarcusMCPClient(self.host.marcus_mcp_url, timeout=timeout)
         )
         self.project_info: Dict[str, Any] = {}
+        #: Marcus said that it is still writing the project's first files.
+        self.starting_files_pending = False
         self.verification: Dict[str, Any] = getattr(
             config, "verification", None
         ) or parse_verification(None)
@@ -896,14 +903,26 @@ class SessionLauncher:
         else:
             print("[Setup] Git repository already initialized")
 
-    def wait_for_scaffold(self, timeout_seconds: float = 180.0) -> bool:
+    @property
+    def starting_files_marker(self) -> Path:
+        """Where Marcus says that it has finished writing the first files."""
+        return Path(self.config.project_info_file).with_name(STARTING_FILES_NAME)
+
+    def wait_for_scaffold(
+        self, timeout_seconds: float = STARTING_FILES_TIMEOUT_SECONDS
+    ) -> bool:
         """Wait until Marcus's background scaffold generation has settled.
 
         ``create_project`` returns before the design artifacts and the
         scaffold are written; Marcus generates them in the background and
         commits them to ``main`` itself. Cutting worktrees before that
-        lands gives sessions an empty tree (or fails on an unborn HEAD).
-        The repository counts as settled when it has a commit, no
+        lands gives sessions an empty tree (or fails on an unborn HEAD),
+        and the check commands would be tried on a project without its files.
+
+        Marcus says in its reply whether files are still to come, and writes
+        :data:`STARTING_FILES_NAME` when it has finished (#1194). A quiet
+        folder says nothing: while the model writes, nothing changes in it.
+        After that the repository counts as settled when it has a commit, no
         ``index.lock``, and an unchanged ``git status`` across two polls.
 
         Parameters
@@ -921,6 +940,9 @@ class SessionLauncher:
         previous: Optional[str] = None
         print("[Project] waiting for Marcus to finish writing the scaffold...")
         while time.monotonic() < deadline:
+            if self.starting_files_pending and not self.starting_files_marker.exists():
+                self.sleep(2)
+                continue
             head_ok = (
                 subprocess.run(
                     ["git", "rev-parse", "--verify", "HEAD"],
@@ -1061,6 +1083,7 @@ class SessionLauncher:
             "tasks_created": result.get("tasks_created", 0),
             "recommended_agents": result.get("recommended_agents", 0),
         }
+        self.starting_files_pending = result.get("starting_files_pending") is True
         info_file = Path(self.config.project_info_file)
         if not info_file.exists():
             info_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1311,6 +1334,13 @@ class SessionLauncher:
         print(f"Experiment: {self.config.experiment_dir}")
         print(f"Project: {self.config.project_name}")
         print(f"Sessions: {self.sessions}  Harness: {self.host.harness}")
+        # Said every time: without a model named in config.yaml, on the command
+        # line or in Marcus's config, the harness takes its own default, and
+        # three real runs were on the wrong model unnoticed (#1194).
+        model = (
+            self.host.agent_model or f"not set, so {self.host.harness}'s own default"
+        )
+        print(f"Builders' model: {model}")
         if not self.preflight():
             return False
         self.planned = plan_sessions(self.config.agents, self.sessions)
@@ -1325,6 +1355,7 @@ class SessionLauncher:
         self.write_instruction_files()
         if Path(self.config.project_info_file).exists():
             Path(self.config.project_info_file).unlink()
+        self.starting_files_marker.unlink(missing_ok=True)
         if not self.create_project():
             return False
         self.wait_for_scaffold()

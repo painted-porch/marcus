@@ -9,6 +9,7 @@ This refactored version eliminates code duplication by using base classes and ut
 """
 
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -61,6 +62,11 @@ from src.marcus_mcp.coordinator.scheduler import (  # noqa: E402
 from src.modes.adaptive.basic_adaptive import BasicAdaptiveMode  # noqa: E402
 
 logger = logging.getLogger(__name__)
+
+#: What is written beside ``project_info.json`` once the background work on a new
+#: project's first files is over (#1194). The session launcher
+#: (``dev-tools/experiments/runners/session_launcher.py``) waits for this name.
+STARTING_FILES_NAME = "starting_files.json"
 
 
 def _resolve_project_root(
@@ -2167,8 +2173,18 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 # ``pre_generated_content`` defaults to None, which
                 # runs Phase A normally.
                 pre_generated = getattr(self, "_contract_first_design_content", None)
+                info_path = (options or {}).get("project_info_path")
+                marker = (
+                    Path(str(info_path)).with_name(STARTING_FILES_NAME)
+                    if info_path
+                    else None
+                )
+                if marker is not None:
+                    result["starting_files_pending"] = True
                 _aio.ensure_future(
-                    _run_design_phase(
+                    _write_the_starting_files(
+                        marker,
+                        result,
                         state=self.state,
                         kanban_client=self.kanban_client,
                         safe_tasks=safe_tasks,
@@ -4627,6 +4643,42 @@ async def _run_design_phase(
             project_root=project_root,
             pre_generated_content=pre_generated_content,
         )
+
+
+async def _write_the_starting_files(
+    marker: Optional[Path], reply: Dict[str, Any], **phase: Any
+) -> None:
+    """Run the background design phase, and say when it is over.
+
+    ``create_project`` has replied by then, with ``starting_files_pending``. A
+    launcher that tries the project's test command before the files exist
+    judges an empty project (#1194), and a quiet folder does not tell it that
+    a model is still writing.
+
+    Parameters
+    ----------
+    marker : Optional[Path]
+        The file to write when the phase is over, whether it wrote any files
+        or failed; None when nobody asked.
+    reply : Dict[str, Any]
+        ``create_project``'s reply. The server keeps this very object and gives
+        it to a repeated call for ten minutes, so ``starting_files_pending`` is
+        taken out of it when the phase is over (Codex P2 on PR #1195).
+    **phase : Any
+        The arguments of :func:`_run_design_phase`.
+    """
+    try:
+        await _run_design_phase(**phase)
+    except Exception as error:  # noqa: BLE001 - background work, never fatal
+        logger.error("The background design phase failed: %s", error)
+    finally:
+        reply.pop("starting_files_pending", None)
+        if marker is not None:
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(json.dumps({"finished": True}))
+            except OSError as error:
+                logger.error("Could not write %s: %s", marker, error)
 
 
 async def _run_design_phase_body(
