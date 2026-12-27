@@ -16,8 +16,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.core.models import Priority, Task, TaskAssignment, TaskStatus
+from src.marcus_mcp.tools import task as task_module
 from src.marcus_mcp.tools.task import report_task_progress
 from tests.utils.board_mocks import cards_by_id
+from tests.utils.task_types import declaring_registry
 
 pytestmark = pytest.mark.unit
 
@@ -124,6 +126,47 @@ class TestACloseReviewsNoCode:
             "success": True,
             "message": "Progress updated successfully",
         }
+
+    @pytest.mark.asyncio
+    async def test_a_missing_verifier_is_reported_with_stub_warnings_too(
+        self, tmp_path: Path
+    ) -> None:
+        """Marcus replies early when placeholder code is left; the alert is first."""
+        (tmp_path / "clock.js").write_text("// REPLACE this stub\n")
+        work, check = _make_task(), _make_task()
+        work.output_paths, work.project_id = ["clock.js"], "proj-1"
+        check.id, check.task_type, check.project_id = "check", "verify", "proj-1"
+        check.status, check.assigned_to = TaskStatus.TODO, None
+        check.dependencies = [TASK_ID]
+        state = _make_state([work, check])
+        state.project_registry = declaring_registry(
+            {
+                "verify": {
+                    "verifies_task_type": "implement",
+                    "offered_to_roles": ["verifier"],
+                }
+            }
+        )
+        state.agent_project_map = {AGENT_ID: "proj-1"}
+        state.agent_status[AGENT_ID].principal = "agent"
+        state.agent_status[AGENT_ID].role = "developer"
+        state.kanban_client._load_workspace_state.return_value = {
+            "project_root": str(tmp_path)
+        }
+        task_module._told_nobody_may_check.discard("proj-1")
+
+        result = await report_task_progress(
+            agent_id=AGENT_ID,
+            task_id=TASK_ID,
+            status="completed",
+            progress=100,
+            message="AnimatedClock implemented",
+            state=state,
+        )
+        task_module._told_nobody_may_check.discard("proj-1")
+
+        told = [call.args[0] for call in state.log_event.call_args_list if call.args]
+        assert ("stub_warnings" in result, told.count("operator_needed")) == (True, 1)
 
     def test_nothing_in_the_kernel_imports_the_reviewer(self) -> None:
         """Its own folder, which step 44 deletes, is the only place left."""

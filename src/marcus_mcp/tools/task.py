@@ -7292,6 +7292,14 @@ async def _record_progress(
             )
             await maybe_open_reconciliation_card(state, _task_for_card, task_id)
 
+            # Also before the stub warnings' early return, which used to skip
+            # the count of finished tasks (Codex P2 on PR #1192). Telemetry
+            # (Marcus #416) swallows its own errors.
+            from src.telemetry.events import fire_task_completed
+
+            fire_task_completed(_task_for_card)
+            _warn_if_nobody_may_check(_task_for_card, agent_id, state)
+
         # Stub debt check: warn when completed task's output files still
         # contain placeholder markers (data-stub=, // REPLACE this stub).
         # Non-blocking — completion proceeds; agents must resolve warnings.
@@ -7321,25 +7329,6 @@ async def _record_progress(
                             "placeholder with a real implementation."
                         ),
                     }
-
-        # Emit task_completed telemetry only when this report was a
-        # completion (Marcus #416, Stage 3 of #9).  Look up the task
-        # object so the helper can read its labels for the phase
-        # bucket.  Helper swallows all errors internally — no extra
-        # try/except needed.
-        if status == "completed":
-            from src.telemetry.events import fire_task_completed
-
-            completed_task = next(
-                (
-                    t
-                    for t in (getattr(state, "project_tasks", None) or [])
-                    if getattr(t, "id", None) == task_id
-                ),
-                None,
-            )
-            fire_task_completed(completed_task)
-            _warn_if_nobody_may_check(completed_task, agent_id, state)
 
         # #206 MVP Phase 4: normal success path. ``status == "completed"``
         # routes through the full completion pipeline (kanban DONE);
