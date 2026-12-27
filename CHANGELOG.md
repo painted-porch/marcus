@@ -218,6 +218,15 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   Tests that take longer than 30 seconds are now stopped with everything they started, instead of running on.
   Reviews are therefore stricter: **work that passed before can be sent back because its own test fails.**
 
+- **A real project with a test command can start again** (#1194).
+  Marcus replies to `create_project` when the cards are on the board, and then has a model write the project's first files, which takes a few seconds.
+  The launcher took two quiet seconds for the end of that, in every one of seven recorded runs, and since 0.4.3 it then tried the test command on a project without its files, called the command wrong and stopped.
+  Marcus now says in the reply that files are still to come (`starting_files_pending`) and writes `starting_files.json` beside `project_info.json` when it has finished, and the launcher waits for that.
+  Only a run with a real model could show it: the free rehearsals bring their own cards, and no files are written for them.
+
+- **The launcher says which model the builders use** (#1194).
+  With no model in `config.yaml`, on the command line or in Marcus's config, Claude Code takes the default of whoever runs it; three real runs used a slower and costlier model than intended, and nothing showed it.
+
 ## [0.4.3] - 2026-12-20
 
 Agents' reasons reach the board, and what a run spends can be trusted.

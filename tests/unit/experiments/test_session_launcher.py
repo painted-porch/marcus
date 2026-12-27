@@ -14,7 +14,7 @@ The tests in this module that start real processes live in
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from unittest.mock import Mock, patch
 
 import pytest
@@ -1509,3 +1509,50 @@ class TestTheChecksAreCheckedFirst:
         )
 
         assert "nothing tests the whole product" in launcher.runner_log.read_text()
+
+
+class TestTheStartingFilesAreThere:
+    """#1194: Marcus writes them after its reply, and says when it has finished."""
+
+    def test_the_reply_says_whether_there_is_anything_to_wait_for(
+        self, tmp_path: Path
+    ) -> None:
+        """A board of ready-made cards gets no starting files."""
+        said = []
+        for reply in ({"starting_files_pending": True}, {}):
+            config = _config(tmp_path / str(len(said)))
+            mcp = _mcp({"success": True, "project_id": "p", **reply})
+            launcher = SessionLauncher(
+                config,
+                TEMPLATE.parent,
+                sessions=1,
+                host=_host(tmp_path),
+                mcp_factory=lambda timeout, mcp=mcp: mcp,
+            )
+            launcher.create_project()
+            said.append(launcher.starting_files_pending)
+
+        assert said == [True, False]
+
+
+@pytest.mark.parametrize(
+    ("model", "said"),
+    [
+        ("claude-haiku-5-5", "Builders' model: claude-haiku-5-5"),
+        (None, "Builders' model: not set, so claude's own default"),
+    ],
+)
+def test_the_run_says_which_model_the_builders_use(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], model: Optional[str], said: str
+) -> None:
+    """Three real runs were on the wrong one, and nothing showed it (#1194)."""
+    host = _host(tmp_path)
+    host.agent_model, host.harness = model, "claude"
+    launcher = SessionLauncher(
+        _config(tmp_path), TEMPLATE.parent, sessions=1, host=host
+    )
+
+    with patch.object(launcher, "preflight", return_value=False):
+        launcher.run()
+
+    assert said in capsys.readouterr().out
