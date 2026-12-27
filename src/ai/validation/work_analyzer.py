@@ -6,14 +6,18 @@ This module provides the WorkAnalyzer class which:
 3. Validates implementations against acceptance criteria using AI
 """
 
+import asyncio
+import contextlib
 import json
 import logging
 import os
 import re
+import shlex
+import signal
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from src.ai.providers.llm_abstraction import LLMAbstraction
 from src.ai.validation.validation_models import (
@@ -44,8 +48,48 @@ _RESULT_LINE = re.compile(r"VALIDATION RESULT:\W*(PASS|FAIL)", re.IGNORECASE)
 _NEXT_CRITERION = re.compile(r"[#*\s]*(✅|criterion \d+\b|validation result)", re.I)
 #: A line of a quote that holds no code: a fence, or something left out.
 _NO_CODE = re.compile(r"`{3}\w*|\W*(\.\.\.|…)\W*")
+#: A file of tests, by the names pytest and the JavaScript runners go by.
+_TEST_FILE = re.compile(
+    r"(^|/)(test_[^/]*|[^/]*_test)\.py$|\.(test|spec)\.[jt]sx?$"
+    r"|(^|/)__tests__/.*\.[jt]sx?$"
+)
+#: What makes the name of a test out of the name of what it tests.
+_TEST_NAME = re.compile(r"^test_|_test$|\.(test|spec)$")
+#: Folders that say "tests here" and nothing about the source.
+_TEST_FOLDERS = frozenset(
+    {"tests", "test", "__tests__", "spec", "unit", "implementation"}
+)
+#: Seconds the tests of one card may take.
+TEST_TIMEOUT = 30.0
 #: The line number the prompt prints before each line of a file.
 _LINE_NUMBER = re.compile(r"^\s*\d+:\s")
+
+
+def _goes_with(test: Path, source: Path) -> bool:
+    """Say whether a test is about a source file, by their names and places.
+
+    Parameters
+    ----------
+    test : Path
+        A test, by its path in the project.
+    source : Path
+        A changed file, by its path in the project.
+
+    Returns
+    -------
+    bool
+        True for the test itself, and for ``tests/models/test_user.py`` with
+        ``app/models/user.py``; not for ``tests/views/test_user.py``.
+    """
+    if test == source:
+        return True
+    if (test.suffix == ".py") != (source.suffix == ".py"):
+        return False
+    if _TEST_NAME.sub("", test.stem) != source.stem:
+        return False
+    place = [part for part in test.parent.parts if part not in _TEST_FOLDERS]
+    home = [part for part in source.parent.parts if part not in _TEST_FOLDERS]
+    return home[len(home) - len(place) :] == place
 
 
 class WorkAnalyzer:
@@ -394,7 +438,8 @@ class WorkAnalyzer:
                     passed=False,
                     issues=runtime_result.issues + llm_result.issues,
                     ai_reasoning=(
-                        f"Runtime tests FAILED: " f"{runtime_result.ai_reasoning[:300]}"
+                        f"Runtime tests FAILED: "
+                        f"{runtime_result.ai_reasoning[-300:]}"
                     ),
                     validation_time=datetime.utcnow(),
                 )
@@ -565,7 +610,7 @@ class WorkAnalyzer:
                 logger.debug(f"Agent {agent_id} works on main itself — using full scan")
                 return None
             result = subprocess.run(
-                ["git", "diff", "main...HEAD", "--name-only"],
+                ["git", "diff", "--name-only", "-z", "main...HEAD"],
                 capture_output=True,
                 text=True,
                 cwd=project_root,
@@ -578,7 +623,8 @@ class WorkAnalyzer:
                 )
                 return None
 
-            files = [f.strip() for f in result.stdout.splitlines() if f.strip()]
+            # -z: names as they are, not quoted and escaped.
+            files = [name for name in result.stdout.split("\0") if name]
             logger.info(
                 f"Git delta for agent {agent_id}: {len(files)} files changed "
                 f"since the branch last held main"
@@ -846,313 +892,144 @@ class WorkAnalyzer:
     async def _validate_runtime(
         self, task: Any, evidence: WorkEvidence
     ) -> ValidationResult:
-        """Validate runtime behavior by running task-scoped tests.
+        """Run the tests that go with the card's files.
+
+        The tests that are found say what there is to run. A card can change
+        both halves of a project, so each language's tests go to a runner of
+        their own, and all of them have to pass.
 
         Parameters
         ----------
         task : Any
-            Task being validated
+            The card, for the log.
         evidence : WorkEvidence
-            Gathered evidence with source files
+            The files its builder changed.
 
         Returns
         -------
         ValidationResult
-            Pass/fail result from test execution
+            Whether they passed, and why not. ``executed`` is False when there
+            was nothing to run; the result then says nothing about the code
+            (Codex P1 on PR #337).
         """
-        import asyncio
-        import subprocess
+        root = Path(evidence.project_root)
+        found = self._discover_task_tests(evidence.source_files, root)
+        tests = {
+            "python": [name for name in found if name.endswith(".py")],
+            "nodejs": [name for name in found if not name.endswith(".py")],
+        }
+        if not (root / "package.json").exists():
+            tests["nodejs"] = []
 
-        project_root = Path(evidence.project_root)
-
-        # Detect project type
-        project_type = self._detect_project_type(project_root)
-        if not project_type:
-            # No test runner detected - skip runtime validation.
-            # executed=False signals to callers that this pass-through
-            # result is NOT authoritative (Codex P1 on PR #337).
-            logger.info(
-                f"No test runner detected in {project_root} - "
-                "skipping runtime validation"
-            )
-            return ValidationResult(
-                passed=True, issues=[], ai_reasoning="", executed=False
-            )
-
-        # Find test files related to task's source files
-        test_files = self._discover_task_tests(evidence.source_files, project_root)
-        if not test_files:
-            # No tests for this task - skip runtime validation.
-            # executed=False: test files may exist elsewhere but none
-            # were matched to this task's source files, so no runner
-            # ran on this task's code.
-            logger.info(
-                f"No tests found for task {task.id} - skipping runtime validation"
-            )
-            return ValidationResult(
-                passed=True, issues=[], ai_reasoning="", executed=False
-            )
-
-        # Build test command (task-scoped, not full suite)
-        test_command = self._build_test_command(project_type, test_files, project_root)
-        logger.info(f"Running task-scoped tests: {test_command}")
-
-        # Run tests with timeout
-        try:
-            # Runtime verification runs inside the long-lived Marcus
-            # server process, whose stdin (fd 0) may be closed or
-            # invalid — e.g. when the server is started backgrounded.
-            # Without an explicit stdin the test subprocess inherits
-            # that bad fd 0, and Python aborts at interpreter startup
-            # with "init_sys_streams: can't initialize sys standard
-            # streams" (OSError: [Errno 9] Bad file descriptor) — every
-            # test run then fails for a reason that has nothing to do
-            # with the deliverable. DEVNULL gives the child a valid
-            # fd 0; start_new_session detaches it from any dead
-            # controlling terminal.
-            proc = await asyncio.create_subprocess_shell(
-                test_command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=str(project_root),
-                start_new_session=True,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
-
-            if proc.returncode != 0:
-                # Test failed - parse error. Runner executed, so this
-                # result is authoritative.
-                # Test runners write the real failure (collection errors
-                # such as a Python ImportError, tracebacks and the failure
-                # summary) to stdout; stderr usually carries only warnings
-                # (PytestConfigWarning, DeprecationWarning, Node
-                # deprecations). Decoding stderr alone drops the real
-                # error and surfaces the warnings as evidence, so combine
-                # both streams, stdout first.
-                stdout_text = stdout.decode("utf-8", errors="ignore")
-                stderr_text = stderr.decode("utf-8", errors="ignore")
-                error_output = "\n".join(
-                    stream for stream in (stdout_text, stderr_text) if stream.strip()
-                )
-                issues = self._parse_test_failure(error_output, project_type)
-                return ValidationResult(
-                    passed=False,
-                    issues=issues,
-                    ai_reasoning=f"Tests failed: {error_output[:500]}",
-                    validation_time=datetime.utcnow(),
-                    executed=True,
-                )
-
-            # Tests passed - runner executed, authoritative.
-            logger.info(f"Runtime validation PASSED for task {task.id}")
-            return ValidationResult(
-                passed=True, issues=[], ai_reasoning="", executed=True
-            )
-
-        except asyncio.TimeoutError:
-            # Runner was invoked but hung. The execution attempt is
-            # real; a hung test suite is a real behavioral failure.
-            logger.warning(f"Test execution timed out after 30s for task {task.id}")
-            return ValidationResult(
-                passed=False,
-                issues=[
+        issues: List[ValidationIssue] = []
+        said: List[str] = []
+        for language, names in tests.items():
+            if not names:
+                continue
+            command = self._build_test_command(language, names, root)
+            logger.info("Running the tests of card %s: %s", task.id, command)
+            # The runner's word is final: a run that failed, took too long or
+            # could not start is a real result, not a skip.
+            exit_code, output = await self._run_tests(command, root)
+            if exit_code is None:
+                issues.append(
                     ValidationIssue(
                         severity=ValidationSeverity.CRITICAL,
-                        issue="Test execution timed out after 30 seconds",
-                        evidence="Tests did not complete in time",
+                        issue=f"Tests timed out after {TEST_TIMEOUT:.0f} seconds",
+                        evidence=f"`{command}` did not complete in time",
                         remediation="Optimize tests or check for infinite loops",
                         criterion="All tests run successfully without errors",
                     )
-                ],
-                ai_reasoning="Test timeout",
-                validation_time=datetime.utcnow(),
-                executed=True,
-            )
-        except Exception as e:
-            # Subprocess invocation failed (e.g. runner not on PATH,
-            # permission error). We tried to execute but couldn't, so
-            # this is a real environmental failure, not a skip.
-            logger.error(f"Runtime validation failed with error: {e}")
-            return ValidationResult(
-                passed=False,
-                issues=[
-                    ValidationIssue(
-                        severity=ValidationSeverity.CRITICAL,
-                        issue=f"Runtime validation error: {str(e)}",
-                        evidence=str(e),
-                        remediation="Check test configuration and environment",
-                        criterion="All tests run successfully without errors",
-                    )
-                ],
-                ai_reasoning=f"Validation error: {str(e)}",
-                validation_time=datetime.utcnow(),
-                executed=True,
-            )
+                )
+            elif exit_code:
+                issues += self._parse_test_failure(output, language)
+            if exit_code != 0:
+                said.append(f"Tests failed: {output[-500:]}")
+        return ValidationResult(
+            passed=not said,
+            issues=issues,
+            ai_reasoning="\n".join(said),
+            validation_time=datetime.utcnow(),
+            executed=any(tests.values()),
+        )
 
-    def _detect_project_type(self, project_root: Path) -> dict[str, str] | None:
-        """Detect project type and test runner.
+    @staticmethod
+    async def _run_tests(command: str, root: Path) -> tuple[Optional[int], str]:
+        """Run one test command, and leave nothing of it behind.
 
         Parameters
         ----------
-        project_root : Path
-            Project root directory
+        command : str
+            The command line.
+        root : Path
+            The folder it runs in.
 
         Returns
         -------
-        dict[str, str] | None
-            Project type info or None if no test runner detected
+        tuple[Optional[int], str]
+            Its exit status and what it printed, both streams together. No
+            status when it was stopped for taking too long; a command that
+            could not be started has failed.
         """
-        # Node.js project
-        if (project_root / "package.json").exists():
-            return {"type": "nodejs", "test_runner": "npm"}
-
-        # Python project
-        if (project_root / "pyproject.toml").exists() or (
-            project_root / "setup.py"
-        ).exists():
-            return {"type": "python", "test_runner": "pytest"}
-
-        # Java project
-        if (project_root / "pom.xml").exists():
-            return {"type": "java", "test_runner": "maven"}
-
-        return None
+        try:
+            # The server's own stdin can be closed, and a Python started with
+            # such a one stops at once, so the tests get an empty one.
+            process = await asyncio.create_subprocess_shell(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                cwd=str(root),
+                start_new_session=True,
+            )
+        except OSError as error:
+            return 1, f"could not start: {error}"
+        try:
+            printed, _ = await asyncio.wait_for(
+                process.communicate(), timeout=TEST_TIMEOUT
+            )
+        except asyncio.TimeoutError:
+            return None, f"stopped after {TEST_TIMEOUT:.0f} seconds"
+        finally:
+            # The command leads a process group of its own. Nothing it started
+            # may outlive it.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
+            await process.wait()
+        return process.returncode, (printed or b"").decode(errors="replace")
 
     def _discover_task_tests(
         self, source_files: list[SourceFile], project_root: Path
     ) -> list[str]:
-        """Find test files related to source files using hybrid strategy.
+        """Find the tests that go with the files a builder changed.
 
-        Strategy:
-        1. Look for co-located tests (fast, specific)
-        2. Search common test directories (comprehensive)
-        3. Use naming patterns to match tests to source files
+        A test the builder wrote or changed is about this card, whatever it is
+        named after. Any other test goes with a changed file when it has that
+        file's name, is in the same language, and is in the place that matches:
+        beside it, or in a folder of tests laid out like the source.
 
         Parameters
         ----------
         source_files : list[SourceFile]
-            Source files from task
+            The files the builder changed.
         project_root : Path
-            Project root directory
+            The project.
 
         Returns
         -------
         list[str]
-            Test file paths
+            The tests, by their path in the project.
         """
-        test_files: set[str] = set()  # Use set to avoid duplicates
-
-        # PHASE 1: Co-located tests (original approach - still valuable)
-        for source_file in source_files:
-            file_path = Path(source_file.path)
-
-            # Co-located test patterns
-            colocated_patterns = [
-                # JavaScript/TypeScript (same directory)
-                file_path.with_suffix(".test.js"),
-                file_path.with_suffix(".spec.js"),
-                file_path.with_suffix(".test.ts"),
-                file_path.with_suffix(".spec.ts"),
-                file_path.with_suffix(".test.jsx"),
-                file_path.with_suffix(".test.tsx"),
-                # Python (same directory)
-                file_path.with_name(f"test_{file_path.stem}.py"),
-                # React __tests__ convention
-                file_path.parent / "__tests__" / f"{file_path.stem}.test.js",
-                file_path.parent / "__tests__" / f"{file_path.stem}.test.tsx",
-            ]
-
-            for pattern in colocated_patterns:
-                if pattern.exists():
-                    try:
-                        test_files.add(str(pattern.relative_to(project_root)))
-                    except ValueError:
-                        # Pattern not relative to project_root - skip
-                        pass
-
-        # PHASE 2: Common test directories (comprehensive search)
-        # Search standard test directory locations
-        common_test_dirs = [
-            project_root / "tests",  # Python standard
-            project_root / "test",  # Alternative
-            project_root / "__tests__",  # Jest standard
-            project_root / "spec",  # RSpec/Jasmine style
-            project_root / "implementation" / "tests",  # Marcus structure
+        changed = [Path(source_file.relative_path) for source_file in source_files]
+        return [
+            name
+            for name in self._collect_file_manifest(str(project_root))
+            if _TEST_FILE.search(name)
+            and any(_goes_with(Path(name), source) for source in changed)
         ]
 
-        for test_dir in common_test_dirs:
-            if not test_dir.exists():
-                continue
-
-            # Find all test files in this directory
-            for source_file in source_files:
-                source_path = Path(source_file.path)
-                source_name = source_path.stem  # e.g., "calculator"
-                source_ext = source_path.suffix  # e.g., ".py"
-
-                # Python test naming patterns
-                if source_ext == ".py":
-                    # Look for test_<name>.py in test directory
-                    test_patterns = [
-                        test_dir / f"test_{source_name}.py",
-                        test_dir / f"{source_name}_test.py",
-                    ]
-
-                    # Also check subdirectories that mirror source structure
-                    # e.g., app/models/user.py -> tests/models/test_user.py
-                    try:
-                        rel_to_project = source_path.relative_to(project_root)
-                        source_parent = rel_to_project.parent
-
-                        # Try different mirroring strategies:
-                        # 1. Full path: app/models/ -> tests/app/models/
-                        # 2. Skip root: app/models/ -> tests/models/
-                        # 3. Each subdirectory level
-                        parts = source_parent.parts
-                        for i in range(len(parts)):
-                            # Try each suffix of the path
-                            # e.g., for app/models: try models, then app/models
-                            subpath = Path(*parts[i:]) if i < len(parts) else Path()
-                            mirrored_test_dir = test_dir / subpath
-                            if mirrored_test_dir.exists():
-                                test_patterns.extend(
-                                    [
-                                        mirrored_test_dir / f"test_{source_name}.py",
-                                        mirrored_test_dir / f"{source_name}_test.py",
-                                    ]
-                                )
-                    except ValueError:
-                        pass  # source_path not relative to project_root
-
-                    for pattern in test_patterns:
-                        if pattern.exists():
-                            try:
-                                test_files.add(str(pattern.relative_to(project_root)))
-                            except ValueError:
-                                pass
-
-                # JavaScript/TypeScript test naming patterns
-                elif source_ext in {".js", ".jsx", ".ts", ".tsx"}:
-                    test_patterns = [
-                        test_dir / f"{source_name}.test.js",
-                        test_dir / f"{source_name}.spec.js",
-                        test_dir / f"{source_name}.test.ts",
-                        test_dir / f"{source_name}.spec.ts",
-                        test_dir / f"{source_name}.test.tsx",
-                    ]
-
-                    for pattern in test_patterns:
-                        if pattern.exists():
-                            try:
-                                test_files.add(str(pattern.relative_to(project_root)))
-                            except ValueError:
-                                pass
-
-        return list(test_files)
-
     def _build_test_command(
-        self, project_type: dict[str, str], test_files: list[str], project_root: Path
+        self, language: str, test_files: list[str], project_root: Path
     ) -> str:
         """Build test command for specific files.
 
@@ -1160,8 +1037,8 @@ class WorkAnalyzer:
 
         Parameters
         ----------
-        project_type : dict[str, str]
-            Project type info
+        language : str
+            ``python`` or ``nodejs``.
         test_files : list[str]
             Test files to run
         project_root : Path
@@ -1172,9 +1049,10 @@ class WorkAnalyzer:
         str
             Test command to execute
         """
-        files_arg = " ".join(test_files)
+        # The command goes through a shell, and a path can hold a space.
+        files_arg = " ".join(shlex.quote(name) for name in test_files)
 
-        if project_type["type"] == "nodejs":
+        if language == "nodejs":
             # Read test script from package.json
             package_json_path = project_root / "package.json"
             if package_json_path.exists():
@@ -1204,33 +1082,12 @@ class WorkAnalyzer:
             # Default fallback
             return f"npx jest {files_arg}"
 
-        elif project_type["type"] == "python":
-            # Detect Python test framework
-            # Check for pytest.ini, pyproject.toml [tool.pytest], or tox.ini
-            if (project_root / "pytest.ini").exists() or (
-                project_root / "pyproject.toml"
-            ).exists():
-                return f"pytest {files_arg}"
-            # Check for unittest
-            elif (project_root / "setup.py").exists():
-                return f"python -m unittest {files_arg}"
-            # Default to pytest
-            return f"pytest {files_arg}"
-
-        elif project_type["type"] == "java":
-            # Maven or Gradle
-            if (project_root / "pom.xml").exists():
-                return "mvn test"
-            elif (project_root / "build.gradle").exists() or (
-                project_root / "build.gradle.kts"
-            ).exists():
-                return "./gradlew test"
-            return "mvn test"
-
-        return "echo 'No test command configured'"
+        # pytest runs unittest's classes too, and unittest passes over pytest's
+        # functions without a word.
+        return f"pytest {files_arg}"
 
     def _parse_test_failure(
-        self, error_output: str, project_type: dict[str, str]
+        self, error_output: str, language: str
     ) -> list[ValidationIssue]:
         """Parse test failure output to extract issues.
 
@@ -1238,8 +1095,8 @@ class WorkAnalyzer:
         ----------
         error_output : str
             Combined test stdout and stderr output
-        project_type : dict[str, str]
-            Project type info
+        language : str
+            ``python`` or ``nodejs``.
 
         Returns
         -------
@@ -1273,9 +1130,9 @@ class WorkAnalyzer:
 
             if match:
                 remediation = ""
-                if project_type["type"] == "nodejs":
+                if language == "nodejs":
                     remediation = f"Run: npm install --save-dev {match}"
-                elif project_type["type"] == "python":
+                elif language == "python":
                     remediation = f"Run: pip install {match}"
 
                 issues.append(
@@ -1294,7 +1151,7 @@ class WorkAnalyzer:
                 ValidationIssue(
                     severity=ValidationSeverity.CRITICAL,
                     issue="Tests failed",
-                    evidence=error_output[:500],  # First 500 chars
+                    evidence=error_output[-500:],  # where a runner sums up
                     remediation="Fix failing tests before marking task complete",
                     criterion="All tests run successfully without errors",
                 )
@@ -1974,211 +1831,93 @@ not use STRUCTURAL for files that contain real code.""")
         self,
         result: ValidationResult,
         evidence: WorkEvidence,
-        task_id: str = "",
+        task_id: Optional[str] = None,
     ) -> ValidationResult:
-        """
-        Drop validation issues whose citations can't be verified.
+        """Drop the faults that the code does not bear out.
 
-        The validator prompt requires every FAIL verdict to cite
-        ``file:line`` with a verbatim quote of the line content, or
-        ``file:STRUCTURAL`` for file-level issues (empty, stub-only).
-        This method re-reads each cited line from the source files
-        and checks whether the quoted text actually appears there;
-        for STRUCTURAL citations it verifies the file is actually
-        empty/stub via ``_is_structurally_empty``.
-
-        Scope note — ``file:STRUCTURAL`` is intentionally limited to
-        content-emptiness checks (empty, whitespace-only, TODO/FIXME
-        stub-only). Other flavors of structural failure (missing
-        imports, wrong file extensions, missing entirely) are either
-        already covered by the existing line-citation path
-        (missing-import claims can cite line 1 with a quote of
-        whatever's there) or fall outside the scope of the citation
-        verifier and should be caught by runtime tests or a
-        dedicated pre-check. Expanding STRUCTURAL into a broader
-        escape hatch reintroduces the hallucination risk this layer
-        exists to eliminate.
-
-        Hallucinated citations (quote doesn't match the actual line,
-        or STRUCTURAL claim against a file with real code) are
-        dropped. This is the ground-truth check on the ground-truth
-        checker — LLMs cannot fabricate line numbers the grader
-        will verify, so requiring citation + quote eliminates the
-        vast majority of confabulated violations.
+        A model can invent a fault. It cannot invent code that is in the file,
+        so every fault has to name a file and quote it (issue #337). What
+        counts is that the file says so: which line of a range the words stand
+        on, a model often gets wrong, and a check of the first line cited threw
+        away faults that were real (#1167).
 
         Parameters
         ----------
         result : ValidationResult
-            Raw validation result from the LLM.
+            What the model found.
         evidence : WorkEvidence
-            Source file evidence used during validation. Citations
-            are verified against these file contents.
+            The files it was shown.
+        task_id : Optional[str]
+            The card, for the log.
 
         Returns
         -------
         ValidationResult
-            Filtered result. If all issues were hallucinated, the
-            result's ``passed`` flag flips to True.
+            The faults that stand. It passed when none does.
         """
         if not result.issues:
             return result
-
-        # Build a ``{relative_path: {line_number: line_text}}`` map
-        # for fast citation lookup. Only source files discovered by
-        # the evidence gatherer are trustworthy anchors.
-        file_lines: Dict[str, Dict[int, str]] = {}
-        file_content: Dict[str, str] = {}
-        for sf in evidence.source_files:
-            lines = sf.content.splitlines()
-            file_lines[sf.relative_path] = {i + 1: line for i, line in enumerate(lines)}
-            file_content[sf.relative_path] = sf.content
-
-        # Regex for ``path/to/file.ext:LINE`` citations. Allows
-        # common path characters and arbitrary extensions. The line
-        # number is captured for lookup.
-        citation_pattern = re.compile(
-            r"([\w./\-]+\.[\w]+):(\d+)",
-        )
-        # Regex for ``path/to/file.ext:STRUCTURAL`` citations.
-        # Structural citations represent file-level failures (empty,
-        # TODO-only, whitespace-only) that have no citable line. The
-        # verifier confirms the structural claim against the actual
-        # file content before preserving the issue — Codex P2 on
-        # PR #337.
-        structural_pattern = re.compile(
-            r"([\w./\-]+\.[\w]+):STRUCTURAL",
-        )
-
-        verified_issues: List[ValidationIssue] = []
-        dropped_count = 0
-        task_prefix = f"[task {task_id}] " if task_id else ""
-
+        contents = {f.relative_path: f.content for f in evidence.source_files}
+        stand: List[ValidationIssue] = []
         for issue in result.issues:
-            # Pull the citation candidates from evidence + remediation.
-            # The prompt asks for file:line in EVIDENCE but real LLM
-            # output sometimes places it in REMEDIATION or inline.
-            blob = " ".join(
-                [
-                    issue.evidence or "",
-                    issue.remediation or "",
-                    issue.issue or "",
-                ]
-            )
-
-            # First, check for a STRUCTURAL citation (file-level
-            # failure, no line). Evaluate before the line-citation
-            # path because STRUCTURAL is strictly more permissive —
-            # it preserves issues that don't fit the line-quote
-            # contract.
-            structural_match = structural_pattern.search(blob)
-            if structural_match:
-                cited_path = structural_match.group(1)
-
-                matched_path = self._resolve_cited_path(cited_path, file_lines)
-                if matched_path is None:
-                    dropped_count += 1
-                    logger.info(
-                        f"{task_prefix}Dropping STRUCTURAL issue with "
-                        f"unknown file citation {cited_path!r}: "
-                        f"{issue.issue[:80]!r}"
-                    )
-                    continue
-
-                # Verify the structural claim matches reality: the
-                # file must actually be empty, whitespace-only, or
-                # stub-only (TODO/FIXME placeholders). This guards
-                # against the LLM hallucinating STRUCTURAL against
-                # files that contain real code.
-                content = file_content[matched_path]
-                if not self._is_structurally_empty(content):
-                    dropped_count += 1
-                    logger.info(
-                        f"{task_prefix}Dropping STRUCTURAL issue at "
-                        f"{matched_path} — file is not actually "
-                        f"empty/stub (size={len(content)}, "
-                        f"non-whitespace lines="
-                        f"{sum(1 for line in content.splitlines() if line.strip())}): "
-                        f"{issue.issue[:80]!r}"
-                    )
-                    continue
-
-                # STRUCTURAL citation verified — preserve the issue.
-                verified_issues.append(issue)
-                continue
-
-            match = citation_pattern.search(blob)
-            if not match:
-                # No citation at all → hallucination, drop.
-                dropped_count += 1
-                logger.info(
-                    f"{task_prefix}Dropping issue without file:line "
-                    f"citation: {issue.issue[:80]!r}"
+            doubt = self._doubt(issue, contents)
+            if doubt:
+                logger.warning(
+                    "[task %s] A fault is dropped: %s: %r",
+                    task_id,
+                    doubt,
+                    issue.issue[:80],
                 )
-                continue
-
-            cited_path = match.group(1)
-            cited_line = int(match.group(2))
-
-            # Resolve citation against the evidence file set. Match
-            # by suffix so the LLM can cite either absolute-relative
-            # or bare filenames.
-            matched_path = self._resolve_cited_path(cited_path, file_lines)
-
-            if matched_path is None:
-                dropped_count += 1
-                logger.info(
-                    f"{task_prefix}Dropping issue with unknown file "
-                    f"citation {cited_path!r}: {issue.issue[:80]!r}"
-                )
-                continue
-
-            quote = self._quoted_code(issue.evidence or "")
-            if quote:
-                # What counts is that the file says so. Which line of a
-                # range the words stand on, a model often gets wrong, and
-                # comparing with the first line cited alone threw away
-                # faults that were real (#1167).
-                if not self._is_in_file(quote, file_content[matched_path]):
-                    dropped_count += 1
-                    logger.info(
-                        f"{task_prefix}Dropping issue with a quote that is not "
-                        f"in {matched_path}: {quote[:80]!r}"
-                    )
-                    continue
-            elif cited_line not in file_lines[matched_path]:
-                dropped_count += 1
-                logger.info(
-                    f"{task_prefix}Dropping issue with out-of-range "
-                    f"line citation {matched_path}:{cited_line} "
-                    f"(file has {len(file_lines[matched_path])} lines): "
-                    f"{issue.issue[:80]!r}"
-                )
-                continue
-
-            # Citation verified — keep the issue.
-            verified_issues.append(issue)
-
-        if dropped_count > 0:
-            logger.warning(
-                f"{task_prefix}Citation verification dropped "
-                f"{dropped_count} of {len(result.issues)} validation "
-                f"issues as hallucinated (unverifiable file:line citations)"
-            )
-
-        # If all issues were hallucinated, the result passes.
-        new_passed = len(verified_issues) == 0
-
+            else:
+                stand.append(issue)
         return ValidationResult(
-            passed=new_passed,
-            issues=verified_issues,
+            passed=not stand,
+            issues=stand,
             ai_reasoning=(
-                f"{result.ai_reasoning}\n\n"
-                f"[citation verification: kept "
-                f"{len(verified_issues)}, dropped {dropped_count}]"
+                f"{result.ai_reasoning}\n\n[citation verification: kept "
+                f"{len(stand)}, dropped {len(result.issues) - len(stand)}]"
             ),
             validation_time=result.validation_time,
             executed=result.executed,
         )
+
+    def _doubt(self, issue: ValidationIssue, contents: Dict[str, str]) -> str:
+        """Say why a fault cannot be believed, or return an empty string.
+
+        Parameters
+        ----------
+        issue : ValidationIssue
+            The fault.
+        contents : Dict[str, str]
+            The text of each file the model was shown, by its path.
+
+        Returns
+        -------
+        str
+            The reason, for the log.
+        """
+        # EVIDENCE is where the citation is asked for; models also put it in
+        # the advice or in the fault itself.
+        said = f"{issue.evidence} {issue.remediation} {issue.issue}"
+        cited = self._cited_files(said, contents, "STRUCTURAL")
+        if cited:
+            # A whole file is at fault: empty, or placeholders only.
+            files = cited[0]
+            if any(self._is_structurally_empty(contents[f]) for f in files):
+                return ""
+            return f"{files} holds real code"
+        cited = self._cited_files(said, contents, r"\d+")
+        if not cited:
+            return "it names no line of a file that was shown"
+        files, line = cited
+        quote = self._quoted_code(issue.evidence)
+        if quote:
+            if any(self._is_in_file(quote, contents[f]) for f in files):
+                return ""
+            return f"its quote is not in {files}"
+        if any(0 < int(line) <= len(contents[f].splitlines()) for f in files):
+            return ""
+        return f"{files} has no line {line}"
 
     @staticmethod
     def _quoted_code(evidence: str) -> str:
@@ -2235,36 +1974,45 @@ not use STRUCTURAL for files that contain real code.""")
         return bool(wanted) and all(line in text for line in wanted)
 
     @staticmethod
-    def _resolve_cited_path(
-        cited_path: str, file_lines: Dict[str, Dict[int, str]]
-    ) -> Optional[str]:
-        """Resolve an LLM-cited path to an evidence-file relative path.
+    def _cited_files(
+        said: str, shown: Iterable[str], place: str
+    ) -> Optional[Tuple[List[str], str]]:
+        """Find the first ``file:place`` in what a model said.
 
-        LLMs cite paths inconsistently — sometimes as the relative
-        path from the project root, sometimes as a bare filename,
-        sometimes with leading ``./``. This helper does a
-        suffix-tolerant match against the evidence file set.
+        The names of the files are known, so they are what is looked for. A
+        pattern for "something like a path" stops at a space or a bracket, and
+        a file name may hold either.
 
         Parameters
         ----------
-        cited_path : str
-            Path as the LLM wrote it.
-        file_lines : Dict[str, Dict[int, str]]
-            Map of evidence file relative paths to line maps.
+        said : str
+            The model's words.
+        shown : Iterable[str]
+            The paths of the files it was shown.
+        place : str
+            A pattern for what follows the colon.
 
         Returns
         -------
-        Optional[str]
-            Matched relative path, or None if no evidence file
-            matches.
+        Optional[Tuple[List[str], str]]
+            The files that can be meant, and the place. The file with exactly
+            the path given; without one, every file whose path ends with it,
+            whole names compared, so ``calc.py`` is not ``mycalc.py``. None
+            when no file shown is named.
         """
-        normalized = cited_path.lstrip("./")
-        for rel_path in file_lines:
-            if rel_path == cited_path or rel_path == normalized:
-                return rel_path
-            if rel_path.endswith(cited_path) or rel_path.endswith(normalized):
-                return rel_path
-        return None
+        paths = list(shown)
+        meant: Dict[str, List[str]] = {}
+        for path in paths:
+            parts = path.split("/")
+            for start in range(len(parts)):
+                meant.setdefault("/".join(parts[start:]), []).append(path)
+        meant.update({path: [path] for path in paths})
+        if not meant:
+            return None
+        # The longest first, so that "calc math.py" is not read as "math.py".
+        names = "|".join(re.escape(n) for n in sorted(meant, key=len, reverse=True))
+        found = re.search(rf"(?<![\w./\-])(?:\./)?({names}):({place})", said)
+        return (meant[found.group(1)], found.group(2)) if found else None
 
     @staticmethod
     def _is_structurally_empty(content: str) -> bool:

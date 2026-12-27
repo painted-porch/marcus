@@ -174,6 +174,90 @@ VALIDATION RESULT: FAIL"""
         assert self._review(analyzer, answer).passed is False
 
 
+class TestWhichFileIsMeant:
+    """A fault is held against the file it names, and not another like it."""
+
+    FILES = {
+        "archive/calc.py": "return a - b",
+        "calc.py": "return a + b",
+        "mycalc.py": "return a * b",
+        "app/(shop)/page.tsx": "return <Cart />",
+        "app/admin/page.tsx": "return <Admin />",
+        "src/calc math.py": "return a ** b",
+        "math.py": "",
+    }
+
+    @pytest.fixture
+    def analyzer(self) -> WorkAnalyzer:
+        """A reviewer with no model."""
+        with patch("src.ai.validation.work_analyzer.LLMAbstraction"):
+            return WorkAnalyzer()
+
+    @pytest.mark.parametrize(
+        ("cited", "quote", "kept"),
+        [
+            ("calc.py", "return a + b", True),
+            ("./calc.py", "return a + b", True),
+            ("calc.py", "return a - b", False),
+            ("calc.py", "return a * b", False),
+            ("archive/calc.py", "return a - b", True),
+            ("app/(shop)/page.tsx", "return <Cart />", True),
+            ("page.tsx", "return <Admin />", True),
+            ("page.tsx", "return <Nothing />", False),
+            ("alc.py", "return a + b", False),
+            ("src/calc math.py", "return a ** b", True),
+            ("calc math.py", "return a ** b", True),
+            ("other/calc.py", "return a + b", False),
+        ],
+    )
+    def test_the_quote_is_looked_up_there(
+        self, analyzer: WorkAnalyzer, cited: str, quote: str, kept: bool
+    ) -> None:
+        """The whole path wins; a bare name can be any file of that name."""
+
+        result = analyzer._verify_citations(
+            analyzer._parse_validation_response(_answer(quote, f"{cited}:1")),
+            self._evidence(),
+        )
+
+        assert len(result.issues) == int(kept)
+
+    @pytest.mark.parametrize(
+        ("cited", "kept"), [("math.py", True), ("calc math.py", False)]
+    )
+    def test_an_empty_file_is_the_one_named(
+        self, analyzer: WorkAnalyzer, cited: str, kept: bool
+    ) -> None:
+        """``STRUCTURAL`` says that a file holds nothing, and is checked."""
+        answer = f"❌ CRITERION 1: x\n   EVIDENCE: {cited}:STRUCTURAL\n"
+
+        result = analyzer._verify_citations(
+            analyzer._parse_validation_response(answer), self._evidence()
+        )
+
+        assert len(result.issues) == int(kept)
+
+    def _evidence(self) -> WorkEvidence:
+        """The files, as the reviewer has read them."""
+        return WorkEvidence(
+            source_files=[
+                SourceFile(
+                    path=f"/p/{name}",
+                    relative_path=name,
+                    size_bytes=len(text),
+                    content=text,
+                    has_placeholders=False,
+                    extension=".py",
+                    modified_time=datetime(2026, 12, 26),
+                )
+                for name, text in self.FILES.items()
+            ],
+            design_artifacts=[],
+            decisions=[],
+            project_root="/p",
+        )
+
+
 class TestTheVerdictComesLast:
     """The prompt asks for the examination first and the verdict after it."""
 

@@ -186,6 +186,13 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   Both now ask the same function, `is_verify_card` in `src/marcus_mcp/tools/context.py`.
   Ordinary cards still get all of it.
 
+- **The review of a builder's code runs every test that belongs to it, and loses no fault it finds** (found while moving it out of Marcus, painted-porch/marcus-software#14).
+  A failing test could go unnoticed: when it was named after no source file, when it was a `calc_test.py` beside `calc.py`, when the project had no `pyproject.toml` or `setup.py`, when the project also had a `package.json`, or when it was a pytest function in a project with a `setup.py`.
+  A test in a folder with a space or a bracket in its name turned good work down.
+  A fault was thrown away when another file had a similar name, or when the file's name held a space.
+  Tests that take longer than 30 seconds are now stopped with everything they started, instead of running on.
+  Reviews are therefore stricter: **work that passed before can be sent back because its own test fails.**
+
 ## [0.4.3] - 2026-12-20
 
 Agents' reasons reach the board, and what a run spends can be trusted.
