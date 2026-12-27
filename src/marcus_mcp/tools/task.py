@@ -69,7 +69,10 @@ from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
 from src.marcus_mcp.coordinator.drain import compute_board_drain
-from src.marcus_mcp.coordinator.eligibility import self_check_refusal
+from src.marcus_mcp.coordinator.eligibility import (
+    nobody_may_check,
+    self_check_refusal,
+)
 from src.marcus_mcp.coordinator.task_type_registration import (
     injected_checks_for_task_type,
     project_has_commit_based_recovery,
@@ -184,6 +187,9 @@ _blocker_repair_consumed_epoch: Dict[str, int] = {}
 # the check-and-add in report_task_progress is atomic as long as no await
 # separates them.
 _completion_in_flight: Set[str] = set()
+
+# Projects whose operator was told that nobody may take a check (issue #976).
+_told_nobody_may_check: Set[str] = set()
 
 
 def _record_repair_attempt(task_id: str, agent_id: str) -> int:
@@ -7333,6 +7339,7 @@ async def _record_progress(
                 None,
             )
             fire_task_completed(completed_task)
+            _warn_if_nobody_may_check(completed_task, agent_id, state)
 
         # #206 MVP Phase 4: normal success path. ``status == "completed"``
         # routes through the full completion pipeline (kanban DONE);
@@ -7735,6 +7742,63 @@ def _verifier_ids_of(task: Task, state: Any) -> List[str]:
         and verified_task_type(card.task_type, state, getattr(card, "project_id", None))
         == task.task_type
     )
+
+
+def _warn_if_nobody_may_check(work: Optional[Task], agent_id: str, state: Any) -> None:
+    """Tell the operator when finished work waits for a check nobody may take.
+
+    The kernel reviews no code (issue #976), and what waits for a check waits
+    until it is closed. Said once for each project, in the server log and as an
+    ``operator_needed`` event. It never fails the report that caused it.
+
+    Parameters
+    ----------
+    work : Optional[Task]
+        The card just closed, when it was found.
+    agent_id : str
+        The agent that closed it.
+    state : Any
+        Marcus server state.
+    """
+    if work is None:
+        return
+    try:
+        cards = {card.id: card for card in _card_list(state)}
+        checks = [cards[card_id] for card_id in _verifier_ids_of(work, state)]
+        waiting = [
+            check
+            for check in checks
+            if check.status == TaskStatus.TODO
+            and nobody_may_check(work, agent_id, check, state)
+        ]
+        project_id = str(getattr(work, "project_id", None) or "")
+        if not waiting or project_id in _told_nobody_may_check:
+            return
+        _told_nobody_may_check.add(project_id)
+        reason = (
+            f"NO VERIFIER: {work.name!r} is finished and no registered agent may "
+            f"take its check, {waiting[0].name!r}. The cards behind it wait until "
+            "one does."
+        )
+        action = (
+            "Start the agent that takes this project's checks. For software it is "
+            "marcus-software's verifier; see 'Without the launcher' in "
+            "docs/source/software-building/checking-and-merging.md."
+        )
+        logger.warning("OPERATOR NEEDED: %s %s", reason, action)
+        state.log_event(
+            "operator_needed",
+            {
+                "task_id": waiting[0].id,
+                "agent_id": agent_id,
+                "project_id": project_id,
+                "reason": reason,
+                "operator_action": action,
+                "source": "no_verifier",
+            },
+        )
+    except Exception as error:  # noqa: BLE001 - a warning must not fail a close
+        logger.warning("Could not tell whether %s can be checked: %s", work.id, error)
 
 
 async def _reset_verifiers_of(

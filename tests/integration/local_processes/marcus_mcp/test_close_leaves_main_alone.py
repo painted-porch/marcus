@@ -21,17 +21,25 @@ pytestmark = [pytest.mark.integration, pytest.mark.internal]
 
 
 @pytest.fixture(scope="module")
-def caller(tmp_path_factory: pytest.TempPathFactory) -> Iterator[McpCaller]:
-    """A client of one private kernel server."""
-    server = KernelServer(tmp_path_factory.mktemp("kernel"))
-    server.start()
+def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[KernelServer]:
+    """One private kernel server."""
+    kernel = KernelServer(tmp_path_factory.mktemp("kernel"))
+    kernel.start()
+    try:
+        yield kernel
+    finally:
+        kernel.stop()
+
+
+@pytest.fixture(scope="module")
+def caller(server: KernelServer) -> Iterator[McpCaller]:
+    """A client of that server."""
     client = McpCaller(server.url)
     try:
         client.open()
         yield client
     finally:
         client.close()
-        server.stop()
 
 
 class Run:
@@ -260,3 +268,37 @@ def test_a_close_with_nothing_committed_is_left_to_the_check(
         check["inputs"]["commit"],
         [key for key in check["inputs"] if key.startswith("baseline_commit")],
     ) == (True, run.start, [])
+
+
+@pytest.mark.parametrize(
+    ("name", "others", "told"),
+    [("alone", {}, 1), ("attended", {"at-verifier": "verifier"}, 0)],
+)
+def test_the_operator_hears_that_nobody_may_check_finished_work(
+    server: KernelServer,
+    caller: McpCaller,
+    tmp_path: Path,
+    name: str,
+    others: Dict[str, str],
+    told: int,
+) -> None:
+    """Builders alone would wait for the check for ever (#976)."""
+    run = Run(caller, tmp_path, f"check-{name}")
+    run.create(
+        tasks=[
+            {"id": f"{name}-x", "name": f"Build {name} x", "task_type": "implement"},
+            {"id": f"{name}-z", "name": f"Build {name} z", "task_type": "implement"},
+        ],
+        verification_cards={"commands": [], "builder_roles": ["worker"]},
+    )
+    run.agent(f"{name}-builder")
+    for agent_id, role in others.items():
+        run.agent(agent_id, role=role)
+
+    for _ in range(2):
+        card = run.pull(f"{name}-builder")
+        assert run.build_and_close(f"{name}-builder", card)["success"] is True
+
+    lines = server.log_path.read_text().splitlines()
+    warned = [w for w in lines if "NO VERIFIER" in w and f"Build {name}" in w]
+    assert len(warned) == told, warned

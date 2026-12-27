@@ -46,9 +46,14 @@ from src.integrations.verification_cards import (  # noqa: E402
     apply_option as apply_verification_option,
 )
 from src.integrations.verification_cards import (  # noqa: E402
+    no_checks_warning,
+)
+from src.integrations.verification_cards import (  # noqa: E402
     option_on as verification_option_on,
 )
-from src.integrations.verification_cards import remap_card_inputs  # noqa: E402
+from src.integrations.verification_cards import (  # noqa: E402
+    remap_card_inputs,
+)
 from src.logging.agent_events import log_agent_event  # noqa: E402
 from src.marcus_mcp.coordinator.scheduler import (  # noqa: E402
     calculate_optimal_agents,
@@ -2105,6 +2110,13 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                     self, "_project_coverage_after_fill", None
                 ),
             }
+
+            # The kernel reviews no code (#976): say so while the project can
+            # still be created another way.
+            warning = no_checks_warning(safe_tasks, options)
+            if warning:
+                logger.warning("Project '%s': %s", project_name, warning)
+                result["warnings"] = [warning]
 
             logger.info(f"Successfully created project with {len(created_tasks)} tasks")
 

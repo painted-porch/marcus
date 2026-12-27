@@ -147,6 +147,8 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
   It used to run the card's tests and ask a model about the code before it accepted a finished card.
   Now it accepts the card, and the check card that follows finds out (the entry above).
   **Without a verifier nobody reviews the code**: if you start agents yourself, without the launcher, turn `verification_cards` on and run marcus-software's verifier, or a card closes on its agent's word.
+  Marcus now says when there is none: the reply to `create_project` carries `warnings` when the project has code and no check cards, and the server log says `NO VERIFIER` when a card is finished whose check no registered agent may take.
+  "Without the launcher" in `docs/source/software-building/checking-and-merging.md` shows how to start a verifier.
   A card closes without waiting for a model, and Marcus spends nothing on it.
   The replies `validation_failed`, `validation_escalated` and `validation_unavailable` are gone; how often a card can be sent back is now only the limit of `request_task_redo`, three times.
   About 600 lines leave the kernel; the review's own folder, `src/ai/validation/`, goes with #977.

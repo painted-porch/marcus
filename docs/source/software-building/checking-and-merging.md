@@ -69,6 +69,7 @@ A report with no commits is accepted, and the verifier rejects the card afterwar
 **The kernel does not look at the code either.**
 It runs none of the builder's tests and asks no model about them; the review below is the verifier's.
 **In a project with no verifier nobody does**: a card closes on its agent's word.
+Marcus says so when it can tell; [Without the launcher](#without-the-launcher) shows how to start one.
 
 ### The smoke gate
 
@@ -139,6 +140,37 @@ The code is `marcus_software/verifier.py`, `marcus_software/review.py` and `marc
 
 A card added later with `create_tasks` gets no check, so nothing puts its work on `main`.
 
+## Without the launcher
+
+The launcher turns the check cards on and starts a verifier.
+If you start the server and the agents yourself, do both yourself:
+
+1. Create the project with the option, naming the command that tests it, and the roles your builders register with:
+
+   ```json
+   {"verification_cards": {"commands": ["python -m pytest -q"], "builder_roles": ["developer"]}}
+   ```
+
+2. Install marcus-software in some Python: `pip install git+https://github.com/painted-porch/marcus-software`.
+3. Start the verifier beside your agents, and leave it running until the board is finished:
+
+   ```bash
+   python -m marcus_software.verifier --review --url http://localhost:4298/mcp \
+     --project-id <project id> --repo <project folder>
+   ```
+
+   `--review` has it review the code as well, through Claude Code on your subscription; leave it out to run the commands only.
+
+Marcus warns you in two cases:
+
+| What is missing | Where Marcus says it |
+| --- | --- |
+| The project has cards that hold code and no check cards | `warnings` in the reply to `create_project`, and the server log |
+| There are check cards, and no registered agent may take them | the server log (`NO VERIFIER`) and an `operator_needed` event, the first time a card is closed whose check nobody may take |
+
+In the second case nothing is lost: the check waits, with everything behind it, until a verifier starts.
+Cards added later with `create_tasks` get no check and no warning.
+
 ## What to change where
 
 | You want to change | Start in |
@@ -148,7 +180,8 @@ A card added later with `create_tasks` gets no check, so nothing puts its work o
 | When the review sends work back | `marcus_software/review.py`, there too |
 | How often a card can be sent back | the constant `MAX_TASK_REDO_COUNT`, near the top of `src/marcus_mcp/tools/task.py` |
 | What lands on `main` | `marcus_software/landing.py`, in the marcus-software repository |
-| Which cards get a check, and what it carries | `src/integrations/verification_cards.py` |
+| Which cards get a check, what it carries, and the warning when there are none | `src/integrations/verification_cards.py` |
+| The warning when nobody may take a check | `_warn_if_nobody_may_check` in `src/marcus_mcp/tools/task.py` |
 
 Check the issue in the first table before a large change, because the code may be about to move.
 
