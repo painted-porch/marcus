@@ -76,7 +76,7 @@ Composition cards, and cards the description check added, carry no builder label
 
 `WorkAnalyzer` in `src/ai/validation/work_analyzer.py` then looks at the agent's worktree and does two things:
 
-1. It runs the tests that match the changed source files, with a limit of 30 seconds.
+1. It runs the Python and JavaScript tests the builder changed, and those with the name and place of a changed file, with a limit of 30 seconds for each language. All of them have to pass.
 2. It asks a model whether the code meets the card's criteria.
 
 | Tests | Model's review | Result |

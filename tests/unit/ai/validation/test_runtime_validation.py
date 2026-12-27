@@ -5,8 +5,6 @@ Tests the runtime validation that runs task-scoped tests to catch
 configuration issues like missing dependencies.
 """
 
-import asyncio
-import subprocess
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -85,43 +83,6 @@ class TestRuntimeValidation:
             project_root=str(tmp_path),
         )
 
-    @pytest.mark.asyncio
-    async def test_detect_nodejs_project_type(
-        self, analyzer: WorkAnalyzer, tmp_path: Path
-    ) -> None:
-        """Test detection of Node.js project."""
-        # Create package.json
-        (tmp_path / "package.json").write_text('{"name": "test"}')
-
-        project_type = analyzer._detect_project_type(tmp_path)
-
-        assert project_type is not None
-        assert project_type["type"] == "nodejs"
-        assert project_type["test_runner"] == "npm"
-
-    @pytest.mark.asyncio
-    async def test_detect_python_project_type(
-        self, analyzer: WorkAnalyzer, tmp_path: Path
-    ) -> None:
-        """Test detection of Python project."""
-        # Create pyproject.toml
-        (tmp_path / "pyproject.toml").write_text("[project]")
-
-        project_type = analyzer._detect_project_type(tmp_path)
-
-        assert project_type is not None
-        assert project_type["type"] == "python"
-        assert project_type["test_runner"] == "pytest"
-
-    @pytest.mark.asyncio
-    async def test_detect_no_project_type(
-        self, analyzer: WorkAnalyzer, tmp_path: Path
-    ) -> None:
-        """Test no project type detected for empty directory."""
-        project_type = analyzer._detect_project_type(tmp_path)
-
-        assert project_type is None
-
     def test_discover_task_tests_javascript(
         self, analyzer: WorkAnalyzer, tmp_path: Path
     ) -> None:
@@ -188,10 +149,10 @@ class TestRuntimeValidation:
         self, analyzer: WorkAnalyzer, tmp_path: Path
     ) -> None:
         """Test building test command for Node.js."""
-        project_type = {"type": "nodejs", "test_runner": "npm"}
+        language = "nodejs"
         test_files = ["src/calculator.test.js"]
 
-        command = analyzer._build_test_command(project_type, test_files, tmp_path)
+        command = analyzer._build_test_command(language, test_files, tmp_path)
 
         assert command == "npx jest src/calculator.test.js"
 
@@ -199,10 +160,10 @@ class TestRuntimeValidation:
         self, analyzer: WorkAnalyzer, tmp_path: Path
     ) -> None:
         """Test building test command for Python."""
-        project_type = {"type": "python", "test_runner": "pytest"}
+        language = "python"
         test_files = ["tests/test_calculator.py"]
 
-        command = analyzer._build_test_command(project_type, test_files, tmp_path)
+        command = analyzer._build_test_command(language, test_files, tmp_path)
 
         assert command == "pytest tests/test_calculator.py"
 
@@ -215,9 +176,9 @@ class TestRuntimeValidation:
         Require stack:
         - /path/to/jest.config.js
         """
-        project_type = {"type": "nodejs", "test_runner": "npm"}
+        language = "nodejs"
 
-        issues = analyzer._parse_test_failure(error_output, project_type)
+        issues = analyzer._parse_test_failure(error_output, language)
 
         assert len(issues) == 1
         assert "identity-obj-proxy" in issues[0].issue
@@ -231,9 +192,9 @@ class TestRuntimeValidation:
         error_output = """
         ModuleNotFoundError: No module named 'pytest-cov'
         """
-        project_type = {"type": "python", "test_runner": "pytest"}
+        language = "python"
 
-        issues = analyzer._parse_test_failure(error_output, project_type)
+        issues = analyzer._parse_test_failure(error_output, language)
 
         assert len(issues) == 1
         assert "pytest-cov" in issues[0].issue
@@ -253,9 +214,9 @@ class TestRuntimeValidation:
           Expected: 3
           Received: 4
         """
-        project_type = {"type": "nodejs", "test_runner": "npm"}
+        language = "nodejs"
 
-        issues = analyzer._parse_test_failure(error_output, project_type)
+        issues = analyzer._parse_test_failure(error_output, language)
 
         assert len(issues) == 1
         assert "Tests failed" in issues[0].issue
@@ -307,139 +268,232 @@ class TestRuntimeValidation:
 
         assert result.passed is True  # Skipped, not failed
 
+    @staticmethod
+    def _tests_that(
+        analyzer: WorkAnalyzer, exit_code: int | None = 0, printed: str = ""
+    ) -> AsyncMock:
+        """Make the tests end as told; return the stand-in that runs them."""
+        run = AsyncMock(return_value=(exit_code, printed))
+        analyzer._run_tests = run  # type: ignore[method-assign]
+        return run
+
     @pytest.mark.asyncio
     async def test_validate_runtime_tests_pass(
         self, analyzer: WorkAnalyzer, mock_task: Mock, nodejs_evidence: WorkEvidence
     ) -> None:
-        """Test runtime validation passes when tests succeed."""
-        # Mock subprocess to return success
-        mock_proc = AsyncMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate = AsyncMock(return_value=(b"PASS", b""))
+        """The card's tests are run in the project, and they decide."""
+        run = self._tests_that(analyzer, 0, "PASS")
 
-        with patch(
-            "asyncio.create_subprocess_shell", return_value=mock_proc
-        ) as mock_subprocess:
-            result = await analyzer._validate_runtime(mock_task, nodejs_evidence)
+        result = await analyzer._validate_runtime(mock_task, nodejs_evidence)
 
-            # Verify test command was run
-            mock_subprocess.assert_called_once()
-            call_args = mock_subprocess.call_args
-            assert "npx jest" in call_args[0][0]
-
-            assert result.passed is True
-            assert len(result.issues) == 0
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_validate_runtime_spawns_with_safe_stdin(
-        self, analyzer: WorkAnalyzer, mock_task: Mock, nodejs_evidence: WorkEvidence
-    ) -> None:
-        """Runtime tests spawn with stdin=DEVNULL and a new session.
-
-        Regression guard: runtime verification runs inside the Marcus
-        server process, whose stdin (fd 0) may be closed or invalid.
-        Without an explicit stdin the test subprocess inherits that bad
-        fd and Python aborts at startup with "init_sys_streams: can't
-        initialize sys standard streams" — failing every run for a
-        reason unrelated to the deliverable.
-        """
-        mock_proc = AsyncMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate = AsyncMock(return_value=(b"PASS", b""))
-
-        with patch(
-            "asyncio.create_subprocess_shell", return_value=mock_proc
-        ) as mock_subprocess:
-            await analyzer._validate_runtime(mock_task, nodejs_evidence)
-
-        kwargs = mock_subprocess.call_args.kwargs
-        assert kwargs["stdin"] == subprocess.DEVNULL
-        assert kwargs["start_new_session"] is True
+        command, folder = run.call_args.args[:2]
+        assert ("npx jest" in command, str(folder)) == (
+            True,
+            nodejs_evidence.project_root,
+        )
+        assert (result.passed, result.executed, result.issues) == (True, True, [])
 
     @pytest.mark.asyncio
     async def test_validate_runtime_tests_fail_missing_dependency(
         self, analyzer: WorkAnalyzer, mock_task: Mock, nodejs_evidence: WorkEvidence
     ) -> None:
-        """Test runtime validation catches missing dependency."""
-        # Mock subprocess to return failure with missing module error
-        mock_proc = AsyncMock()
-        mock_proc.returncode = 1
-        mock_proc.communicate = AsyncMock(
-            return_value=(
-                b"",
-                b"Error: Cannot find module 'identity-obj-proxy'\n"
-                b"Require stack:\n- jest.config.js",
-            )
+        """A missing package is named, with the command that installs it."""
+        self._tests_that(
+            analyzer,
+            1,
+            "(node:123) Warning: deprecated API usage\n"
+            "Error: Cannot find module 'identity-obj-proxy'\n"
+            "Require stack:\n- jest.config.js",
         )
 
-        with patch("asyncio.create_subprocess_shell", return_value=mock_proc):
-            result = await analyzer._validate_runtime(mock_task, nodejs_evidence)
+        result = await analyzer._validate_runtime(mock_task, nodejs_evidence)
 
-            assert result.passed is False
-            assert len(result.issues) == 1
-            assert "identity-obj-proxy" in result.issues[0].issue
-            assert (
-                "npm install --save-dev identity-obj-proxy"
-                in result.issues[0].remediation
-            )
-
-    @pytest.mark.unit
-    @pytest.mark.asyncio
-    async def test_validate_runtime_reads_error_from_stdout(
-        self,
-        analyzer: WorkAnalyzer,
-        mock_task: Mock,
-        nodejs_evidence: WorkEvidence,
-    ) -> None:
-        """Runtime validation must surface the real error from stdout.
-
-        Test runners write the actual failure (collection errors such as
-        a Python ImportError, tracebacks, and the failure summary) to
-        stdout, while stderr often carries only warnings
-        (PytestConfigWarning, DeprecationWarning, Node deprecations).
-        Decoding stderr alone drops the real error and surfaces the
-        warnings as evidence, so the stored evidence must reflect the
-        error on stdout.
-        """
-        mock_proc = AsyncMock()
-        mock_proc.returncode = 1
-        mock_proc.communicate = AsyncMock(
-            return_value=(
-                # Real error on STDOUT, where runners actually emit it.
-                b"Error: Cannot find module 'identity-obj-proxy'\n"
-                b"Require stack:\n- jest.config.js",
-                # STDERR carries only warnings.
-                b"(node:123) Warning: deprecated API usage\n",
-            )
-        )
-
-        with patch("asyncio.create_subprocess_shell", return_value=mock_proc):
-            result = await analyzer._validate_runtime(mock_task, nodejs_evidence)
-
-        assert result.passed is False
-        # The missing dependency reported on stdout must be detected,
-        # not dropped in favour of the stderr warning.
-        assert len(result.issues) == 1
+        assert (result.passed, result.executed, len(result.issues)) == (False, True, 1)
         assert "identity-obj-proxy" in result.issues[0].issue
-        # The surfaced reasoning must contain the real error.
+        assert "npm install --save-dev identity-obj-proxy" in (
+            result.issues[0].remediation
+        )
         assert "identity-obj-proxy" in result.ai_reasoning
+
+    @pytest.mark.asyncio
+    async def test_the_end_of_a_long_failure_is_the_evidence(
+        self, analyzer: WorkAnalyzer, mock_task: Mock, nodejs_evidence: WorkEvidence
+    ) -> None:
+        """A runner sums up at the end; warnings come first."""
+        self._tests_that(analyzer, 1, "warning\n" * 500 + "1 failed: adds")
+
+        [issue] = (await analyzer._validate_runtime(mock_task, nodejs_evidence)).issues
+
+        assert issue.evidence.endswith("1 failed: adds") and len(issue.evidence) <= 500
 
     @pytest.mark.asyncio
     async def test_validate_runtime_timeout(
         self, analyzer: WorkAnalyzer, mock_task: Mock, nodejs_evidence: WorkEvidence
     ) -> None:
-        """Test runtime validation handles timeout."""
-        # Mock subprocess that never completes
-        mock_proc = AsyncMock()
-        mock_proc.communicate = AsyncMock(side_effect=asyncio.TimeoutError())
+        """Tests that never end have failed."""
+        self._tests_that(analyzer, None)
 
-        with patch("asyncio.create_subprocess_shell", return_value=mock_proc):
-            result = await analyzer._validate_runtime(mock_task, nodejs_evidence)
+        result = await analyzer._validate_runtime(mock_task, nodejs_evidence)
 
-            assert result.passed is False
-            assert len(result.issues) == 1
-            assert "timed out" in result.issues[0].issue.lower()
+        assert (result.passed, result.executed) == (False, True)
+        assert "timed out" in result.issues[0].issue.lower()
+
+    @pytest.mark.parametrize(
+        ("name", "is_test"),
+        [
+            ("test_acceptance.py", True),
+            ("acceptance_test.py", True),
+            ("conftest.py", False),
+            ("contest.py", False),
+            ("cart.test.ts", True),
+            ("cart.spec.jsx", True),
+            ("latest.js", False),
+            ("__tests__/cart.js", True),
+        ],
+    )
+    def test_a_test_among_the_changed_files_is_run(
+        self, analyzer: WorkAnalyzer, tmp_path: Path, name: str, is_test: bool
+    ) -> None:
+        """A test need not be named after a source file."""
+        changed = self._file(tmp_path, name)
+
+        found = analyzer._discover_task_tests([changed], tmp_path)
+
+        assert found == ([name] if is_test else [])
+
+    @pytest.mark.parametrize(
+        ("source", "test", "goes_with_it"),
+        [
+            ("calc.py", "test_calc.py", True),
+            ("calc.py", "calc_test.py", True),
+            ("calc.py", "tests/test_calc.py", True),
+            ("calc.py", "implementation/tests/calc_test.py", True),
+            ("app/models/user.py", "app/models/user_test.py", True),
+            ("app/models/user.py", "app/models/tests/test_user.py", True),
+            ("app/models/user.py", "tests/models/test_user.py", True),
+            ("app/models/user.py", "tests/app/models/test_user.py", True),
+            ("app/models/user.py", "tests/unit/models/test_user.py", True),
+            ("app/models/user.py", "tests/views/test_user.py", False),
+            ("app/models/user.py", "app/views/test_user.py", False),
+            ("src/cart.tsx", "src/cart.spec.tsx", True),
+            ("src/cart.ts", "src/__tests__/cart.test.js", True),
+            ("src/cart.ts", "src/__tests__/cart.ts", True),
+            ("src/cart.ts", "__tests__/cart.test.ts", True),
+            ("app/shop/page.tsx", "app/admin/page.test.tsx", False),
+            ("calc.py", "tests/calc.test.js", False),
+            ("calc.py", "node_modules/x/test_calc.py", False),
+            ("calc.py", "tests/test_calculator.py", False),
+            ("src/test_client.ts", "src/test_client.test.ts", True),
+            ("src/client.ts", "src/test_client.test.ts", False),
+        ],
+    )
+    def test_which_tests_go_with_a_file(
+        self,
+        analyzer: WorkAnalyzer,
+        tmp_path: Path,
+        source: str,
+        test: str,
+        goes_with_it: bool,
+    ) -> None:
+        """Same name, same language, and in the place that matches."""
+        self._file(tmp_path, test)
+
+        found = analyzer._discover_task_tests([self._file(tmp_path, source)], tmp_path)
+
+        assert found == ([test] if goes_with_it else [])
+
+    @pytest.mark.parametrize("failing", ["pytest", "npx jest", None])
+    @pytest.mark.asyncio
+    async def test_both_halves_of_a_project_are_tested(
+        self,
+        analyzer: WorkAnalyzer,
+        mock_task: Mock,
+        tmp_path: Path,
+        failing: str | None,
+    ) -> None:
+        """One language's passing tests do not speak for the other's."""
+        (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}')
+        (tmp_path / "pyproject.toml").write_text("[project]")
+        changed = [self._file(tmp_path, n) for n in ("test_api.py", "cart.test.ts")]
+        run = self._tests_that(analyzer)
+        run.side_effect = lambda command, root: (
+            int(command.startswith(failing or "-")),
+            "said",
+        )
+
+        result = await analyzer._validate_runtime(
+            mock_task,
+            WorkEvidence(
+                source_files=changed,
+                design_artifacts=[],
+                decisions=[],
+                project_root=str(tmp_path),
+            ),
+        )
+
+        assert [call.args[0] for call in run.call_args_list] == [
+            "pytest test_api.py",
+            "npx jest cart.test.ts",
+        ]
+        assert (result.passed, len(result.issues)) == (
+            failing is None,
+            int(failing is not None),
+        )
+
+    @pytest.mark.asyncio
+    async def test_python_tests_need_no_packaging_file(
+        self, analyzer: WorkAnalyzer, mock_task: Mock, tmp_path: Path
+    ) -> None:
+        """The tests themselves say that there is something to run."""
+        changed = [self._file(tmp_path, "test_api.py")]
+        run = self._tests_that(analyzer)
+
+        result = await analyzer._validate_runtime(
+            mock_task,
+            WorkEvidence(
+                source_files=changed,
+                design_artifacts=[],
+                decisions=[],
+                project_root=str(tmp_path),
+            ),
+        )
+
+        assert (result.executed, run.call_count) == (True, 1)
+
+    @pytest.mark.asyncio
+    async def test_javascript_tests_need_a_package(
+        self, analyzer: WorkAnalyzer, mock_task: Mock, tmp_path: Path
+    ) -> None:
+        """Without one, nothing says which runner they are for."""
+        changed = [self._file(tmp_path, "cart.test.ts")]
+        run = self._tests_that(analyzer)
+
+        result = await analyzer._validate_runtime(
+            mock_task,
+            WorkEvidence(
+                source_files=changed,
+                design_artifacts=[],
+                decisions=[],
+                project_root=str(tmp_path),
+            ),
+        )
+
+        assert (result.executed, run.call_count) == (False, 0)
+
+    @staticmethod
+    def _file(root: Path, name: str) -> SourceFile:
+        """A file on the disk, as the reviewer has read it."""
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("x")
+        return SourceFile(
+            path=str(root / name),
+            relative_path=name,
+            size_bytes=1,
+            content="x",
+            has_placeholders=False,
+            extension=Path(name).suffix,
+            modified_time=datetime(2026, 12, 26),
+        )
 
     def test_discover_tests_in_separate_directory(
         self, analyzer: WorkAnalyzer, tmp_path: Path

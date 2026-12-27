@@ -725,7 +725,7 @@ class TestGitDeltaEvidence:
         mock_state.kanban_client._load_workspace_state.return_value = {
             "project_root": str(tmp_path)
         }
-        git_diff_output = "executor.py\ntest_executor.py\n"
+        git_diff_output = "executor.py\0test_executor.py\0"
 
         with patch("src.ai.validation.work_analyzer.subprocess.run") as mock_run:
             mock_run.return_value = Mock(
