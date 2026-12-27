@@ -112,7 +112,7 @@ The builder sessions are played by the `scripted` harness, which writes the file
 One card's first attempt is broken on purpose, so its check must reject it, send it back, and pass the second attempt.
 Another card's builder forgets to commit the first time, so its check must send it back too, and its files must be kept under `refs/marcus/leftover/`.
 At the end every card's work must be on `main`, and the broken attempt must never have been there.
-The verifier's review runs too, with a stand-in for Claude Code (`rehearsals/verification/claude`), so no subscription is used.
+The verifier's review runs too, with a stand-in for Claude Code (`rehearsals/verification/claude_stand_in.py`), so no subscription is used.
 
 ```bash
 python rehearsals/verification/run.py --out <folder> \

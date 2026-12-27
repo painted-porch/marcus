@@ -152,6 +152,8 @@ What the card asks for is on the check card, as `checked_card`.
 | there are none | finds a fault | goes back, at most twice, and not twice for the same fault |
 | pass, or there are none | cannot be asked | passes, and the evidence says that nobody reviewed it |
 
+Work in files the review cannot read (SQL, shell scripts, settings) passes as if the model could not be asked.
+A model's word alone never uses up a card: when no redo is left and only the model objects, the work passes.
 It uses the Claude subscription of whoever runs Marcus.
 `verification.review: false` in `config.yaml` turns it off.
 Until [#976](https://github.com/painted-porch/marcus/issues/976) the kernel's own review still runs as well, when the builder closes its card.

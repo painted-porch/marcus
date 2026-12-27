@@ -13,7 +13,7 @@ the first time, so its check must send it back too, and the files must be
 kept. At the end every card's work must be on ``main``, and the broken attempt
 must never have been there: only the verifier puts work on ``main``. The
 verifier also reviews the code (#975), with a stand-in for Claude Code
-(``claude`` in this folder) that finds a fault in the finished counter: its own
+(``claude_stand_in.py``) that finds a fault in the finished counter: its own
 test passes, so the fault must be in the evidence and the card must pass. It
 costs nothing and takes a few minutes.
 
@@ -196,7 +196,7 @@ def _stand_in(out: Path) -> Path:
     folder = out / "bin"
     folder.mkdir()
     program = folder / "claude"
-    real = shlex.join([sys.executable, str(HERE / "claude")])
+    real = shlex.join([sys.executable, str(HERE / "claude_stand_in.py")])
     program.write_text(
         "#!/bin/sh\n"
         f"export REHEARSAL_QUESTIONS={shlex.quote(str(out / QUESTIONS))}\n"
