@@ -389,7 +389,8 @@ class HybridInferenceSettings:
     min_shared_keywords : int
         Minimum shared keywords for pattern match
     enable_ai_inference : bool
-        Whether to enable AI inference
+        Whether to infer dependencies between cards that name none, by
+        patterns. The kernel no longer asks a model about them (#1198).
     cache_ttl_hours : int
         Cache TTL in hours
     require_component_match : bool

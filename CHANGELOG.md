@@ -227,6 +227,20 @@ It implements **kernel contract 2.16.0** (`docs/architecture/kernel-contract.md`
 - **The launcher says which model the builders use** (#1194).
   With no model in `config.yaml`, on the command line or in Marcus's config, Claude Code takes the default of whoever runs it; three real runs used a slower and costlier model than intended, and nothing showed it.
 
+- **A builder gets its instructions whole** (#1198).
+  Marcus has a model write instructions for each card, and then looked for JSON in them: a text with a square or curly bracket, such as a checklist, was cut down to what stood between the first and the last one.
+  10 of the 48 instructions in the recorded real runs since 0.4.2 were cut; one builder's was "[build command]` and `[test command]".
+  Now only an answer that is meant to be JSON is searched for it.
+
+- **Every model call Marcus pays for is in the cost record** (#1198).
+  Some were left out, so the spend that a stop line watches was lower than what was spent.
+  A call that belongs to no project is recorded under `unassigned`.
+
+- **Marcus no longer pays for answers it cannot use** (#1198).
+  While handing out cards it asked a model which cards depend on which, and the code above cut the brackets off every list that came back, so since April 2026 no answer has counted: 5 to 8 calls in each recorded real run, about 14 seconds each.
+  It is no longer asked; the pattern rules that decided all along still do.
+  Nor does a model write instructions for software's own check cards, which a program takes and does not read.
+
 ## [0.4.3] - 2026-12-20
 
 Agents' reasons reach the board, and what a run spends can be trusted.

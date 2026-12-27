@@ -11,7 +11,7 @@ import copy
 import hashlib
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -25,9 +25,9 @@ logger = logging.getLogger(__name__)
 # Per-process cache for ``Context.analyze_dependencies`` output.
 #
 # Issue #626: ``analyze_dependencies`` is called from every
-# ``request_next_task`` MCP call. The hybrid inferer's LLM call
-# (``HybridDependencyInferer._get_ai_dependencies``) costs ~13-15
-# seconds and the task graph rarely changes between calls. Caching the
+# ``request_next_task`` MCP call. The inferer compares every pair of cards
+# (its question to a model, which took ~13-15 seconds, is no longer asked:
+# #1198), and the task graph rarely changes between calls. Caching the
 # computed dependency map per graph-signature drops the cost to ~0ms on
 # subsequent calls within the TTL window.
 #
@@ -165,6 +165,7 @@ def invalidate_deps_cache() -> None:
 
 # Optional import for hybrid dependency inference
 try:
+    from src.config.hybrid_inference_config import HybridInferenceConfig
     from src.intelligence.dependency_inferer_hybrid import HybridDependencyInferer
 
     HYBRID_AVAILABLE = True
@@ -302,8 +303,16 @@ class Context:
         # Set up dependency inference strategy
         self.hybrid_inferer = None
         if use_hybrid_inference and HYBRID_AVAILABLE and ai_engine:
+            # Patterns only: no model is asked here. Its answers were cut on the
+            # way back since April 2026, so none ever counted, and each cost
+            # money and about 14 seconds (#1198). Whether a model should be
+            # asked is decided where this code goes with #1059.
             self.hybrid_inferer = HybridDependencyInferer(
-                ai_engine, hybrid_inference_config
+                ai_engine,
+                replace(
+                    hybrid_inference_config or HybridInferenceConfig(),
+                    enable_ai_inference=False,
+                ),
             )
             logger.info("Using hybrid dependency inference for better accuracy")
 

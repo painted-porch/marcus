@@ -889,6 +889,11 @@ Write unit tests for auth flow
             ('Here is the JSON:\n```json\n{"key": "value"}\n```', '{"key": "value"}'),
             # JSON array
             ("```json\n[1, 2, 3]\n```", "[1, 2, 3]"),
+            # A list of objects keeps its brackets (#1198)
+            ('```json\n[{"a": 1}, {"a": 2}]\n```', '[{"a": 1}, {"a": 2}]'),
+            ('Here: [{"a": 1}] as asked', '[{"a": 1}]'),
+            # A bracket in the prose before an object is not the answer
+            ('As [noted], {"key": "value"}', '{"key": "value"}'),
             # Nested JSON with braces in strings
             ('```json\n{"msg": "use {braces}"}\n```', '{"msg": "use {braces}"}'),
             # Extra whitespace inside fence
@@ -917,6 +922,25 @@ Write unit tests for auth flow
 
         result = await ai_engine._call_claude("test prompt")
         assert result == expected
+
+    @pytest.mark.asyncio
+    async def test_instructions_reach_the_builder_whole(self, ai_engine, sample_tasks):
+        """Text with a checklist or code in it is not cut down to the brackets.
+
+        10 of the 48 instructions in the recorded real runs since 0.4.2 were;
+        one builder's was "[build command]` and `[test command]" (#1198).
+        """
+        written = (
+            "# Build it\n\nRun `x = {}` first.\n\n- [ ] It builds\n- [ ] Tests pass"
+        )
+        ai_engine.client = Mock()
+        ai_engine.client.messages.create = AsyncMock(
+            return_value=Mock(content=[Mock(text=written)], usage=None)
+        )
+
+        given = await ai_engine.generate_task_instructions(sample_tasks[0], None)
+
+        assert given == written
 
     @pytest.mark.asyncio
     async def test_call_claude_fence_stripping_real_blocker_shape(self, ai_engine):
@@ -1379,9 +1403,7 @@ class TestCallClaudeCostRecording:
         with recorder.planner_context(
             PlannerContext(run_id="run_abc", project_id="projhex")
         ):
-            await engine._call_claude(
-                "prompt", operation="generate_instructions", record_cost=True
-            )
+            await engine._call_claude("prompt", operation="generate_instructions")
 
         row = cost_store.conn.execute(
             "SELECT run_id, project_id, input_tokens, cache_creation_tokens, "
@@ -1401,62 +1423,25 @@ class TestCallClaudeCostRecording:
         )
 
     @pytest.mark.asyncio
-    async def test_call_claude_does_not_record_without_optin(
-        self, recorder, cost_store
-    ):
-        """An in-context caller that does not opt in records nothing.
+    async def test_a_call_nobody_claims_is_recorded_too(self, recorder, cost_store):
+        """Money spent is on the record, if under no project (#1198).
 
-        ``_call_claude`` has callers that run inside an existing
-        ``PlannerContext`` (dependency inference and completeness checks
-        during ``create_project``). They leave ``record_cost`` at its
-        default, so they must not write a new ``token_events`` row (#768).
-        """
-        from src.cost_tracking.cost_recorder import PlannerContext
-
-        engine = AIAnalysisEngine.__new__(AIAnalysisEngine)
-        engine.model = "claude-3-5-sonnet-20241022"
-        engine.client = Mock()
-        engine.client.messages.create = AsyncMock()
-        engine.client.messages.create.return_value = self._mock_sdk_response(
-            input_tokens=7, output_tokens=3
-        )
-
-        # A context IS active, but the caller does not opt in.
-        with recorder.planner_context(
-            PlannerContext(run_id="run_abc", project_id="projhex")
-        ):
-            await engine._call_claude("prompt")
-
-        (count,) = cost_store.conn.execute(
-            "SELECT COUNT(*) FROM token_events"
-        ).fetchone()
-        assert count == 0
-
-    @pytest.mark.asyncio
-    async def test_call_claude_does_not_record_without_context(
-        self, recorder, cost_store
-    ):
-        """Opting in with no active context records nothing.
-
-        When ``_planner_cost_context`` cannot resolve a project it pushes no
-        context, so an opted-in call still skips rather than writing to the
-        ``'unassigned'`` bucket (#768).
+        Such calls used to be left out, so the spend a stop line watches was
+        lower than what was spent.
         """
         engine = AIAnalysisEngine.__new__(AIAnalysisEngine)
         engine.model = "claude-3-5-sonnet-20241022"
         engine.client = Mock()
-        engine.client.messages.create = AsyncMock()
-        engine.client.messages.create.return_value = self._mock_sdk_response(
-            input_tokens=7, output_tokens=3
+        engine.client.messages.create = AsyncMock(
+            return_value=self._mock_sdk_response(input_tokens=7, output_tokens=3)
         )
 
-        # Opted in, but no ``planner_context`` wrap.
-        await engine._call_claude("prompt", record_cost=True)
+        await engine._call_claude("prompt")
 
-        (count,) = cost_store.conn.execute(
-            "SELECT COUNT(*) FROM token_events"
-        ).fetchone()
-        assert count == 0
+        rows = cost_store.conn.execute(
+            "SELECT project_id, operation, input_tokens FROM token_events"
+        ).fetchall()
+        assert rows == [("unassigned", "analyze", 7)]
 
     @pytest.mark.asyncio
     async def test_call_claude_survives_nonnumeric_usage(self, recorder, cost_store):
@@ -1483,7 +1468,5 @@ class TestCallClaudeCostRecording:
         with recorder.planner_context(
             PlannerContext(run_id="run_x", project_id="projx")
         ):
-            result = await engine._call_claude(
-                "prompt", operation="analyze_blocker", record_cost=True
-            )
+            result = await engine._call_claude("prompt", operation="analyze_blocker")
         assert result == "plain text"
