@@ -108,7 +108,9 @@ class NaturalLanguageTaskCreator(ABC):
         # This fixes problems automatically rather than raising exceptions
         if not skip_validation:
             # Auto-fix task graph issues
-            fixed_tasks, user_warnings = TaskGraphValidator.validate_and_fix(tasks)
+            fixed_tasks, user_warnings = TaskGraphValidator.validate_and_fix(
+                tasks, self.cards_on_the_board
+            )
             tasks = fixed_tasks  # Use the fixed version
 
             # Log user-friendly warnings
@@ -120,7 +122,9 @@ class NaturalLanguageTaskCreator(ABC):
                     logger.info(f"  • {warning}")
 
             # Also run legacy safety checker (diagnostic warnings)
-            errors = self.safety_checker.validate_dependencies(tasks)
+            errors = self.safety_checker.validate_dependencies(
+                tasks, self.cards_on_the_board
+            )
             if errors:
                 logger.warning(f"Dependency validation errors: {errors}")
 

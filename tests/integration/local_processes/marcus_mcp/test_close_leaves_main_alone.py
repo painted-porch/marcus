@@ -334,7 +334,14 @@ def test_cards_added_to_a_checked_project_are_checked_too(
     """Only the verifier puts work on main, so a card without a check is lost (#1202)."""
     run = Run(caller, tmp_path, "added")
     run.create(
-        tasks=[{"id": "ad-x", "name": "Build it", "task_type": "implement"}],
+        tasks=[
+            {
+                "id": "ad-x",
+                "name": "Build it",
+                "task_type": "implement",
+                "labels": ["testing"],
+            }
+        ],
         verification_cards={"commands": ["true"], "builder_roles": ["worker"]},
     )
 
@@ -370,6 +377,15 @@ def test_cards_added_to_a_checked_project_are_checked_too(
     built = [c["id"] for c in builders if not c["name"].startswith("About")]
     assert len(built) > 2 and checks == {card: ["true"] for card in built}
     assert cards["Export it"]["waits_for"] == {"Build it", "Verify: Build it"}
+    # The feature's cards too: the graph check used to take links to earlier
+    # cards for mistakes, and removed them.
+    linked = [
+        c["name"]
+        for c in builders
+        if c["name"] not in ("Build it", "Export it")
+        and {"Build it", "Verify: Build it"} <= c["waits_for"]
+    ]
+    assert linked, {c["name"]: c["waits_for"] for c in builders}
 
 
 @pytest.mark.parametrize("labels", [["implement"], ["case:1"]])
