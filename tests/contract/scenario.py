@@ -282,6 +282,16 @@ def _refusals_before_anything_is_written(
         },
         case="code_without_checks",
     )
+    # Contract 2.21.0 (#1202): so does a card added to it later.
+    driver.call(
+        "create_tasks",
+        {
+            "project_id": record.facts["code_without_checks"]["project_id"],
+            "task_description": "Contract suite, more code nobody will check.",
+            "options": {"tasks": [{"name": "Another", "labels": ["implement"]}]},
+        },
+        case="code_without_checks",
+    )
     record.facts["bad_declaration"] = driver.call(
         "create_project",
         {

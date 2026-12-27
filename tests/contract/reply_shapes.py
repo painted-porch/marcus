@@ -289,6 +289,7 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
             "board": {"project_id": None, "board_id": None, "board_name": None},
             "seeded": None,
         },
+        "code_without_checks": {"success": {"$value": True}, "warnings": None},
         "refused": {**_REFUSAL, "error_code": {"$value": "project_required"}},
     },
     "add_project": {

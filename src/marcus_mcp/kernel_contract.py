@@ -38,7 +38,7 @@ from typing import Dict, FrozenSet
 #: argument or a reply field is added. PATCH: the specification's wording is
 #: corrected without changing behaviour. A kernel release states the version
 #: it implements.
-KERNEL_CONTRACT_VERSION = "2.20.0"
+KERNEL_CONTRACT_VERSION = "2.21.0"
 
 CONTRACT_TOOLS: FrozenSet[str] = frozenset(
     {

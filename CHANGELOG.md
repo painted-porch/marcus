@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.5.0] - 2026-12-27
 
 Software's checking leaves the kernel.
-It implements **kernel contract 2.20.0** (`docs/architecture/kernel-contract.md`).
+It implements **kernel contract 2.21.0** (`docs/architecture/kernel-contract.md`).
 Until now Marcus itself merged a builder's code, looked in git for its commits, ran its tests and reviewed it.
 All of that now belongs to an agent of its own, the verifier from [marcus-software](https://github.com/painted-porch/marcus-software), which works cards like everybody else: a check card follows each builder's card, and work reaches `main` only after it has passed.
 When a card is taken or closed, the kernel no longer runs git or asks a model about code; it still writes and commits a new software project's first files.
@@ -42,6 +42,7 @@ Contract versions since 0.4.3, and who had to change:
 | 2.18.0 | MINOR | The reply that hands out a check carries nothing its author said (#1162). | none; a checker that read those fields gets them empty |
 | 2.19.0 | MINOR | Each `verify` card says what the card it checks asks for, as `checked_card` (#975). | marcus-software |
 | 2.20.0 | MINOR | The kernel reviews no code when a card closes; `create_project` may reply with `warnings` (#976). | marcus-software |
+| 2.21.0 | MINOR | Cards added with `create_tasks` get the checks the project's other cards have (#1202). | none |
 
 ### Added
 
@@ -236,6 +237,11 @@ Contract versions since 0.4.3, and who had to change:
 
 - **The launcher says which model the builders use** (#1194).
   With no model in `config.yaml`, on the command line or in Marcus's config, Claude Code takes the default of whoever runs it; three real runs used a slower and costlier model than intended, and nothing showed it.
+
+- **Cards added to a running project are checked like the others** (#1202, kernel contract 2.21.0, MINOR).
+  Only the verifier puts work on `main` now, and it works from check cards, which were written when a project was created and not for cards added later with `create_tasks` or `add_feature`.
+  Such a card now gets its check, and waits for the check of an earlier card it builds on; on a project without checks the reply says that nobody will look at its code.
+  A feature's card also keeps its link to the earlier cards it builds on; those links used to be dropped.
 
 - **A builder gets its instructions whole** (#1198).
   Marcus has a model write instructions for each card, and then looked for JSON in them: a text with a square or curly bracket, such as a checklist, was cut down to what stood between the first and the last one.

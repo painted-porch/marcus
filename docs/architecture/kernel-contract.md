@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.20.0**
+**Contract version: 2.21.0**
 
 ## What this is, briefly
 
@@ -45,6 +45,7 @@ Version 2.17.0 (issue #972) makes the notes about another agent's work quote wha
 Version 2.18.0 (issue #1162) makes the reply that hands out a check follow the rule `get_task_context` already followed: a checker gets the card's `inputs` and nothing its author said (sections 3 and 6).
 Version 2.19.0 (issue #975) writes on each `verify` card, as `checked_card`, what the card it checks asks for, so that a verifier can review the code against it (section 3).
 Version 2.20.0 (issue #976) says that the kernel reviews no code when a card closes: a `completed` report is refused only for the reasons this document names (section 3).
+Version 2.21.0 (issue #1202) gives cards that `create_tasks` adds the check cards the project's other cards have (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -105,6 +106,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.21.0 | #1202 | MINOR. On a project made with `verification_cards`, `create_tasks` writes a check for each builder's card it adds, with the commands the project's other checks carry, and a new card that depends on an earlier builder's card also depends on that card's check. Since 2.13.0 only a check's verifier puts work on `main`, so an added card's work never got there. On a project without checks the reply may carry `warnings`, as `create_project`'s does. A project that was made without the option gets the same cards as before. |
 | 2.20.0 | #976 | MINOR. The kernel no longer runs a builder's tests or asks a model about its code when an `implement` card closes. That review was never in this document, although it could refuse a report; with it go the replies `validation_failed`, `validation_escalated` and `validation_unavailable`, which were not in it either. A project that wants code reviewed has a card for it: with `verification_cards` on, the `verify` card, whose verifier (marcus-software from its #15) does it. **Without a verifier nobody reviews the code**, so two things now say when there is none: `create_project` replies with `warnings` when the board holds code cards and no check for them, and with `verification_cards` on, the first card closed whose check no registered agent may take is put in the server log and logged as an `operator_needed` event. `requires_source_tree` is still accepted and kept with the type, and the kernel no longer has a use for it (section 5). |
 | 2.19.0 | #975 | MINOR. With `verification_cards` on, every `verify` card's inputs also carry `checked_card`: the name, description, labels, `completion_criteria` and `acceptance_criteria` of the card it checks, as setup wrote them (section 3). A verifier sees its own `inputs` and nothing else, and a check has no criteria of its own, so it had nothing to review the code against. marcus-software's verifier reads it from its #15. The handoff (section 6) carries the key on to the cards after the check, where it describes a card further up. No other card type gets it. |
 | 2.18.0 | #1162 | MINOR. `request_next_task` no longer sends a card whose type verifies another the decisions, artifacts and implementations of the cards before it. Section 3 promised that the checked work reaches a verifier "only through what the handoff wrote", and `get_task_context` kept to it, but the reply that hands out the card did not. The fields that carried them were never in this document; `dependency_artifacts`, `transitive_context` and `project_contract` stay in the reply, empty, and `full_context` is left out. Ordinary cards are unchanged. |
@@ -462,12 +464,13 @@ The whole call is validated before anything is written; a refusal names every pr
 
 One of `project_id`, `agent_id` and `project_name` is required in practice: a call that names no project is refused.
 
-**Reply:** `success`, `tasks_created`, `tasks` (`id` and `name` of each new card), `board` (`project_id`, `board_id`, `board_name`) and `seeded`.
+**Reply:** `success`, `tasks_created`, `tasks` (`id` and `name` of each new card), `board` (`project_id`, `board_id`, `board_name`) and `seeded`; `warnings`, a list of sentences, is there only when the project has no checks and an added card says that it holds code.
 
 **Rules.**
 With `options.tasks` it adds seed specs to a running board, with no model call.
 A `depends_on` may name an existing card on the board, by name or id, scoped to the project; an ambiguous name is refused naming every candidate (ADR-0013 K10).
 It never rewires an existing card, leased or not.
+On a project made with `verification_cards` each added builder's card is followed by its check, with the commands the project's other checks carry (2.21.0); the checks are among the reply's `tasks`, and a new card that depends on an earlier builder's card waits for that card's check as well.
 The project it writes to is the one the caller names, in any of three ways, and every one given must agree:
 
 1. `project_id`, the registry id `create_project` replied with.

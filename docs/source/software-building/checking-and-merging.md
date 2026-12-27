@@ -138,7 +138,7 @@ Where there is no recorded start, the verifier measures from the last commit the
 An agent's branch may also hold work that was refused, and that stays behind.
 The code is `marcus_software/verifier.py`, `marcus_software/review.py` and `marcus_software/landing.py` in the marcus-software repository.
 
-A card added later with `create_tasks` gets no check, so nothing puts its work on `main`.
+Cards added later, with `create_tasks` or `add_feature`, get their checks too, with the commands the others have (`add_checks_to_added` in the same file as `add_verification_cards`).
 
 ## Without the launcher
 
@@ -169,7 +169,7 @@ Marcus warns you in two cases:
 | There are check cards, and no registered agent may take them | the server log (`NO VERIFIER`) and an `operator_needed` event, the first time a card is closed whose check nobody may take |
 
 In the second case nothing is lost: the check waits, with everything behind it, until a verifier starts.
-Cards added later with `create_tasks` get no check and no warning.
+Cards added later to a project without checks get the same warning, in the reply to `create_tasks` or `add_feature`.
 
 ## What to change where
 
