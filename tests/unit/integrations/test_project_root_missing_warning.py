@@ -260,6 +260,7 @@ class TestCreateTasksDefaultsToFeatureBased:
             return_value=mock_project
         )
         mock_kanban = MagicMock()
+        mock_kanban.get_all_tasks = AsyncMock(return_value=[])
         mock_state.project_manager.get_kanban_client = AsyncMock(
             return_value=mock_kanban
         )
@@ -324,7 +325,7 @@ class TestCreateTasksDefaultsToFeatureBased:
             return_value=mock_project
         )
         mock_state.project_manager.get_kanban_client = AsyncMock(
-            return_value=MagicMock()
+            return_value=MagicMock(get_all_tasks=AsyncMock(return_value=[]))
         )
         # Issue #1014: create_tasks names its project and opens its own board.
         mock_project.id = "proj-1"

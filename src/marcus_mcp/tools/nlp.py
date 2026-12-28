@@ -2075,27 +2075,22 @@ async def create_tasks(
     # subject) must reach the board as written or be refused whole, the
     # same way create_project treats options.tasks. Issue #841: a
     # depends_on may also name a task already on this project's board,
-    # so the existing tasks are fetched before validating, not after --
-    # only when a seeded list is actually present, so an ordinary
-    # natural-language call never pays for a board fetch it has no use
-    # for.
-    existing_tasks: List[Any] = []
-    if isinstance(options.get("tasks"), list):
-        # Issue #854: a plain project_id equality check is sufficient
-        # for every provider now, not just SQLite (GH-306). Planka
-        # and Linear used to stamp a task's project_id from the
-        # PROVIDER's own id, which needed a second-chance match
-        # against provider_config["project_id"]
-        # (task_belongs_to_project, PR #855); #854 retired that
-        # bridge by making every kanban client carry its owning
-        # ProjectConfig's registry id down at construction, so a
-        # task's project_id is always a registry key directly.
-        all_board_tasks = await kanban_client.get_all_tasks()
-        existing_tasks = [
-            t
-            for t in all_board_tasks
-            if getattr(t, "project_id", None) == current_project.id
-        ]
+    # so the existing tasks are fetched before validating, not after.
+    # Issue #1202: they also say whether the project's cards are checked.
+    # Issue #854: a plain project_id equality check is sufficient
+    # for every provider now, not just SQLite (GH-306). Planka
+    # and Linear used to stamp a task's project_id from the
+    # PROVIDER's own id, which needed a second-chance match
+    # against provider_config["project_id"]
+    # (task_belongs_to_project, PR #855); #854 retired that
+    # bridge by making every kanban client carry its owning
+    # ProjectConfig's registry id down at construction, so a
+    # task's project_id is always a registry key directly.
+    existing_tasks: List[Any] = [
+        t
+        for t in await kanban_client.get_all_tasks()
+        if getattr(t, "project_id", None) == current_project.id
+    ]
     _tasks_rejection = _validate_tasks_option(
         options, current_project.name, existing_tasks=existing_tasks
     )
@@ -2162,6 +2157,13 @@ async def create_tasks(
     try:
         # Use the same natural language project creator that create_project uses
         from src.integrations.nlp_tools import NaturalLanguageProjectCreator
+        from src.integrations.verification_cards import (
+            OPTION,
+            add_checks_to_added,
+            no_checks_warning,
+            option_of_board,
+            remap_card_inputs,
+        )
 
         # Create a temporary project name for AI processing
         temp_project_name = current_project.name or "Task Breakdown"
@@ -2200,7 +2202,10 @@ async def create_tasks(
             # task_metadata is stamped with the registry id the agents are
             # registered to, the same id create_project backfills.
             creator.active_project_id = current_project.id
-            created = await creator.create_tasks_on_board(seeded)
+            cards = add_checks_to_added(seeded, existing_tasks)
+            created = await creator.create_tasks_on_board(cards)
+            if cards is not seeded:
+                await remap_card_inputs(kanban_client, cards, created)
             # The server's in-memory state belongs to the active project;
             # a card on another project is read from that project's own
             # board when it is asked about, so only the active one is
@@ -2237,13 +2242,27 @@ async def create_tasks(
             dropped = getattr(creator, "dependencies_dropped", None)
             if dropped:
                 response["dependencies_dropped"] = dropped
+            if cards is seeded and (
+                warning := no_checks_warning(
+                    seeded,
+                    {
+                        "tasks": seed_specs,
+                        "task_type_registrations": (
+                            current_project.task_type_registrations
+                        ),
+                    },
+                )
+            ):
+                logger.warning("create_tasks: %s", warning)
+                response["warnings"] = [warning]
             return response
 
         # Use the creator to parse tasks from description
+        checks = option_of_board(existing_tasks)
         result = await creator.create_project_from_description(
             description=task_description,
             project_name=temp_project_name,
-            options=options or {},
+            options={**options, OPTION: checks} if checks else options,
         )
 
         if not result.get("success"):
@@ -2258,6 +2277,7 @@ async def create_tasks(
                 "board_name": board_name or current_board_name,
             },
             "tasks": result.get("tasks", []),
+            **({"warnings": result["warnings"]} if result.get("warnings") else {}),
         }
 
     except Exception as e:

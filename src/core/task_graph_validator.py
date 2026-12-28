@@ -11,7 +11,7 @@ Users get valid task graphs automatically, with warnings about what was fixed.
 """
 
 import logging
-from typing import Dict, List, Tuple
+from typing import Dict, FrozenSet, List, Tuple
 
 from src.core.models import Task
 
@@ -27,7 +27,9 @@ class TaskGraphValidator:
     """
 
     @staticmethod
-    def validate_and_fix(tasks: List[Task]) -> Tuple[List[Task], List[str]]:
+    def validate_and_fix(
+        tasks: List[Task], on_the_board: FrozenSet[str] = frozenset()
+    ) -> Tuple[List[Task], List[str]]:
         """
         Validate and automatically fix task graph issues.
 
@@ -38,6 +40,8 @@ class TaskGraphValidator:
         ----------
         tasks : List[Task]
             Tasks to validate and fix
+        on_the_board : FrozenSet[str]
+            Ids of cards that are there already, which these may depend on.
 
         Returns
         -------
@@ -59,7 +63,9 @@ class TaskGraphValidator:
         all_warnings: List[str] = []
 
         # Fix 1: Remove orphaned dependencies
-        tasks, warnings = TaskGraphValidator._fix_orphaned_dependencies(tasks, task_map)
+        tasks, warnings = TaskGraphValidator._fix_orphaned_dependencies(
+            tasks, task_map, on_the_board
+        )
         all_warnings.extend(warnings)
 
         # Fix 2: Break circular dependencies
@@ -118,7 +124,9 @@ class TaskGraphValidator:
 
     @staticmethod
     def _fix_orphaned_dependencies(
-        tasks: List[Task], task_map: Dict[str, Task]
+        tasks: List[Task],
+        task_map: Dict[str, Task],
+        on_the_board: FrozenSet[str] = frozenset(),
     ) -> Tuple[List[Task], List[str]]:
         """
         Remove dependencies that reference non-existent tasks.
@@ -129,6 +137,8 @@ class TaskGraphValidator:
             All tasks
         task_map : Dict[str, Task]
             Map of task ID to task
+        on_the_board : FrozenSet[str]
+            Ids of existing cards; a link to one is no mistake (#1202).
 
         Returns
         -------
@@ -141,7 +151,9 @@ class TaskGraphValidator:
             if task.dependencies:
                 original_count = len(task.dependencies)
                 # Keep only dependencies that exist
-                valid_deps = [d for d in task.dependencies if d in task_map]
+                valid_deps = [
+                    d for d in task.dependencies if d in task_map or d in on_the_board
+                ]
 
                 if len(valid_deps) < original_count:
                     removed_count = original_count - len(valid_deps)

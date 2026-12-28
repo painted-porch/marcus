@@ -375,3 +375,27 @@ class TestTaskGraphAutoFix:
         # Verify valid after fix
         is_valid, error = TaskGraphValidator.validate_and_log(fixed_tasks)
         assert is_valid
+
+
+@pytest.mark.unit
+def test_a_link_to_a_card_on_the_board_is_no_mistake() -> None:
+    """A card added to a running project may build on an earlier one (#1202)."""
+    task = Task(
+        id="new",
+        name="Export it",
+        description="",
+        status=TaskStatus.TODO,
+        priority=Priority.MEDIUM,
+        assigned_to=None,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        due_date=None,
+        estimated_hours=1.0,
+        dependencies=["earlier", "nowhere"],
+    )
+
+    [fixed], warnings = TaskGraphValidator.validate_and_fix(
+        [task], frozenset({"earlier"})
+    )
+
+    assert (fixed.dependencies, len(warnings)) == (["earlier"], 1)

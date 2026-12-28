@@ -6,7 +6,7 @@ Eliminates code duplication between create_project and add_feature.
 
 import logging
 from enum import Enum
-from typing import Any, Dict, List
+from typing import Any, Dict, FrozenSet, List
 
 from src.core.models import Task
 
@@ -525,7 +525,9 @@ class SafetyChecker:
         return related
 
     @staticmethod
-    def validate_dependencies(tasks: List[Task]) -> List[str]:
+    def validate_dependencies(
+        tasks: List[Task], on_the_board: FrozenSet[str] = frozenset()
+    ) -> List[str]:
         """
         Validate that all dependencies reference existing tasks.
 
@@ -533,6 +535,8 @@ class SafetyChecker:
         ----------
         tasks : List[Task]
             List of tasks to validate
+        on_the_board : FrozenSet[str]
+            Ids of cards that are there already.
 
         Returns
         -------
@@ -544,7 +548,7 @@ class SafetyChecker:
 
         for task in tasks:
             for dep_id in task.dependencies:
-                if dep_id not in task_ids:
+                if dep_id not in task_ids and dep_id not in on_the_board:
                     errors.append(
                         f"Task '{task.name}' has invalid dependency '{dep_id}'"
                     )

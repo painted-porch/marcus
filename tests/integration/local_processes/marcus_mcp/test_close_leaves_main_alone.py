@@ -9,9 +9,11 @@ must leave ``main`` exactly where it was, checked or not. Whether there is any
 work is that check's question too.
 """
 
+import json
+import sqlite3
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, Iterator
+from typing import Any, Dict, Iterator, List
 
 import pytest
 
@@ -302,3 +304,113 @@ def test_the_operator_hears_that_nobody_may_check_finished_work(
     lines = server.log_path.read_text().splitlines()
     warned = [w for w in lines if "NO VERIFIER" in w and f"Build {name}" in w]
     assert len(warned) == told, warned
+
+
+def _cards(server: KernelServer, project: str) -> Dict[str, Dict[str, Any]]:
+    """The project's cards by name, read from the board's file."""
+    db = sqlite3.connect(f"file:{server.data_dir / 'kanban.db'}?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    rows = [
+        dict(r)
+        for r in db.execute("SELECT * FROM tasks WHERE project_id = ?", (project,))
+    ]
+    names = {row["id"]: row["name"] for row in rows}
+    for row in rows:
+        row["inputs"] = json.loads(row["inputs"] or "{}")
+        row["waits_for"] = {
+            names[d]
+            for (d,) in db.execute(
+                "SELECT depends_on_id FROM task_dependencies WHERE task_id = ?",
+                (row["id"],),
+            )
+        }
+    db.close()
+    return {row["name"]: row for row in rows}
+
+
+def test_cards_added_to_a_checked_project_are_checked_too(
+    server: KernelServer, caller: McpCaller, tmp_path: Path
+) -> None:
+    """Only the verifier puts work on main, so a card without a check is lost (#1202)."""
+    run = Run(caller, tmp_path, "added")
+    run.create(
+        tasks=[
+            {
+                "id": "ad-x",
+                "name": "Build it",
+                "task_type": "implement",
+                "labels": ["testing"],
+            }
+        ],
+        verification_cards={
+            "commands": ["true"],
+            "product_commands": ["test -d ."],
+            "builder_roles": ["worker"],
+        },
+    )
+
+    seeded = caller.call(
+        "create_tasks",
+        {
+            "project_id": run.project,
+            "task_description": "one more",
+            "options": {
+                "tasks": [
+                    {
+                        "name": "Export it",
+                        "labels": ["implement"],
+                        "depends_on": ["Build it"],
+                    },
+                    {"name": "Join it", "task_type": "integration"},
+                ]
+            },
+        },
+    )
+    feature = caller.call(
+        "add_feature",
+        {"feature_description": "print it", "integration_point": "auto_detect"},
+    )
+
+    assert (seeded["success"], feature["success"]) == (True, True), (seeded, feature)
+    cards = _cards(server, run.project)
+    builders = [c for c in cards.values() if c["task_type"] == "implement"]
+    checks = {
+        c["inputs"].get("implement_card"): c["inputs"]["verification_commands"]
+        for c in cards.values()
+        if c["task_type"] == "verify"
+    }
+    built = [c["id"] for c in builders if not c["name"].startswith("About")]
+    assert len(built) > 2 and checks == {card: ["true"] for card in built}
+    assert cards["Export it"]["waits_for"] == {"Build it", "Verify: Build it"}
+    # No card of the first board was checked as a product.
+    joined = cards["Verify: Join it"]
+    assert joined["inputs"]["verification_commands"] == ["test -d ."]
+    # The feature's cards too: the graph check used to take links to earlier
+    # cards for mistakes, and removed them.
+    linked = [
+        c["name"]
+        for c in builders
+        if c["name"] not in ("Build it", "Export it")
+        and {"Build it", "Verify: Build it"} <= c["waits_for"]
+    ]
+    assert linked, {c["name"]: c["waits_for"] for c in builders}
+
+
+@pytest.mark.parametrize("labels", [["implement"], ["case:1"]])
+def test_an_added_card_that_holds_code_comes_with_a_warning(
+    caller: McpCaller, tmp_path: Path, labels: List[str]
+) -> None:
+    """In a project without checks, and only when the card says that it is code."""
+    run = Run(caller, tmp_path, f"unchecked-{labels[0][:4]}")
+    run.create(tasks=[{"name": "First", "task_type": "work"}])
+
+    reply = caller.call(
+        "create_tasks",
+        {
+            "project_id": run.project,
+            "task_description": "one more",
+            "options": {"tasks": [{"name": "Second", "labels": labels}]},
+        },
+    )
+
+    assert ("warnings" in reply) == (labels == ["implement"]), reply
