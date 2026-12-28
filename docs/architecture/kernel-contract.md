@@ -350,10 +350,10 @@ A card that depends on a declined card is never offered, except a best-effort in
 It is for work that cannot go on until a person puts something right, such as a program that is not installed: another agent would meet the same thing, so the card is not handed on.
 `reason` says why the work cannot go on, and `operator_action` what the person has to do.
 Only the card's current holder may park it.
-The card keeps its status, `in_progress`, and its holder; the claim is held until `held_until`, and that time is not taken from what the agent may spend on the card.
+The card keeps its status, `in_progress`, and its holder; the claim is held until `held_until`, and the wait is not taken from the time the agent has for the card: what was left of it runs on from its next `in_progress` report.
 After `retry_after_seconds` the agent tries its work again, and either reports as usual or parks the card once more, as often as it takes.
 An agent that does neither lets the claim run out, and the card is offered again.
-A person is told once for each `reason`, by a comment on the card, an `operator_needed` event and an error in the server's log; the same `reason` sent again only holds the card.
+A person is told once for each `reason`, by a comment on the card, an `operator_needed` event and an error in the server's log; the same `reason` sent again only holds the card, unless the comment could not be written.
 While a card is parked the board has work in hand and is not drained, so a run waits for the person.
 
 #### Reading the board and writing to it

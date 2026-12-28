@@ -86,6 +86,9 @@ class AssignmentLease:
     # Issue #979: what a person has been told this card waits for, so they
     # are told once. Cleared when its agent reports that it works again.
     parked_reason: Optional[str] = None
+    # The budget the agent had left when it began to wait, given back when it
+    # works again. None while the card is not parked, or has no ceiling.
+    parked_budget_left: Optional[timedelta] = None
 
     @property
     def effective_expiry(self) -> datetime:
@@ -677,7 +680,6 @@ class AssignmentLeaseManager:
             # Update progress
             lease.progress_percentage = progress
             lease.last_progress_message = message
-            lease.parked_reason = None
 
             # Record the activity. ADR-0012 D3: a progress report is a
             # heartbeat; it resets the silence clock and never passes the
@@ -685,6 +687,9 @@ class AssignmentLeaseManager:
             # reports as often as it likes, and the ceiling, not a count,
             # is what ends an overlong hold.
             now = datetime.now(timezone.utc)
+            if lease.parked_budget_left is not None:
+                lease.budget_deadline = now + lease.parked_budget_left
+            lease.parked_budget_left = lease.parked_reason = None
             lease.update_timestamps.append(now)
             lease.last_renewed = now
             lease.lease_expires = self._expiry_after_activity(lease, now)
@@ -723,10 +728,11 @@ class AssignmentLeaseManager:
         smoke gate when it has no usable ``project_root``. The agent keeps
         the task and tries again every few minutes. That wait is not the
         agent's time, so it is the one place the ADR-0012 D3 budget ceiling
-        is moved rather than enforced: each call sets ``lease_expires`` to
-        ``now + window_seconds`` and pushes ``budget_deadline`` out to at
-        least that moment (Codex P2 on PR #775). The silence dial still
-        applies in full: an agent that stops re-reporting is recovered as
+        is moved rather than enforced (Codex P2 on PR #775): what was left of
+        the budget at the first park is set aside, the ceiling stays that far
+        past the end of the window, and the next progress report starts the
+        rest of the budget again (Codex P2 on PR #1207). The silence dial
+        still applies in full: an agent that stops trying is recovered as
         usual, and the window is anchored on ``now`` so repeated parks do
         not stack.
 
@@ -757,8 +763,10 @@ class AssignmentLeaseManager:
             window_end = now + timedelta(seconds=window_seconds)
             lease.last_renewed = now
             lease.lease_expires = window_end
-            if lease.budget_deadline is not None and lease.budget_deadline < window_end:
-                lease.budget_deadline = window_end
+            if lease.budget_deadline is not None:
+                if lease.parked_budget_left is None:
+                    lease.parked_budget_left = lease.budget_deadline - now
+                lease.budget_deadline = window_end + lease.parked_budget_left
             lease.update_timestamps.append(now)
 
             await self._persist_lease(lease)

@@ -8396,7 +8396,7 @@ async def _park_card(
     (``AssignmentLeaseManager.park_for_operator``). A person is told once for
     each reason: in the server's log, as an ``operator_needed`` event, and
     with a comment on the card. The next try with the same reason only holds
-    the card longer.
+    the card longer, unless the comment could not be written.
 
     Nothing here fails the call that asked for it.
 
@@ -8437,7 +8437,6 @@ async def _park_card(
     if parked is not None:
         if parked.parked_reason == reason:
             return _held_until(parked)
-        parked.parked_reason = reason
     logger.error(
         "OPERATOR NEEDED: task %s is parked with agent %s. %s. %s",
         task_id,
@@ -8462,15 +8461,22 @@ async def _park_card(
             )
         except Exception as error:  # noqa: BLE001 - an alert must not break it
             logger.warning("operator_needed not logged for %s: %s", task_id, error)
+    told = False
     try:
-        await state.kanban_client.add_comment(
+        told = await state.kanban_client.add_comment(
             task_id,
             f"\N{RAISED HAND} WAITING FOR A PERSON ({agent_id} keeps the card)"
             f"\n\nWhy: {reason}\n\nWhat to do: {operator_action}",
         )
     except Exception as error:  # noqa: BLE001 - best effort
         logger.warning("Park: kanban comment failed for %s: %s", task_id, error)
-    return _held_until(parked) if parked is not None else None
+    if parked is None:
+        return None
+    if told:
+        parked.parked_reason = reason
+    else:
+        logger.warning("Park: %s has no comment yet; the next try writes it", task_id)
+    return _held_until(parked)
 
 
 async def request_task_park(
@@ -8560,8 +8566,9 @@ async def request_task_park(
         "message": (
             f"Task {task_id} stays with you, and a person has been told what "
             f"to do. Wait {PARKED_RETRY_SECONDS} seconds, then try the work "
-            "again. If it still cannot go on, call request_task_park again "
-            "with the same reason: that keeps the card yours."
+            "again. If it goes on, report progress as usual. If it still cannot, "
+            "call request_task_park again with the same reason: that keeps the "
+            "card yours."
         ),
     }
 

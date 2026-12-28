@@ -52,7 +52,7 @@ async def state(card: Task) -> Mock:
     state = Mock()
     state.project_tasks = [card]
     state.lease_manager = manager
-    state.kanban_client.add_comment = AsyncMock()
+    state.kanban_client.add_comment = AsyncMock(return_value=True)
     state.kanban_client.update_task = AsyncMock()
     state.log_event = Mock()
     return state
@@ -185,6 +185,19 @@ async def test_a_claim_that_ran_out_is_not_revived(state: Mock, card: Task) -> N
 
     state.kanban_client.add_comment.assert_not_awaited()
     assert (reply["success"], reply["error"]) == (False, "not_task_holder")
+
+
+@pytest.mark.parametrize("failure", [False, RuntimeError("the board is down")])
+async def test_a_comment_that_failed_is_written_at_the_next_try(
+    state: Mock, failure: Any
+) -> None:
+    """Codex P2 on #1207: a provider says no with ``False`` or raises."""
+    state.kanban_client.add_comment.side_effect = [failure, True, True]
+
+    for _ in range(3):
+        await _park(state)
+
+    assert state.kanban_client.add_comment.await_count == 2
 
 
 async def test_a_board_and_a_log_that_fail_do_not_lose_the_card(state: Mock) -> None:
