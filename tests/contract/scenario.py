@@ -214,6 +214,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _chain(driver, roots, data_dir, record)
     _redo(driver, roots, record)
     _decline(driver, roots)
+    _evidence_never_comes(driver, roots, data_dir, record)
     _blocker(driver, roots)
     _fence(driver, roots, record)
     _who_may_finish(driver, roots, data_dir, record)
@@ -733,6 +734,62 @@ def _decline(driver: _Driver, roots: Path) -> None:
         },
         "default",
     )
+
+
+def _evidence_never_comes(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """A third completion without its evidence ends the card (2.22.0, #978).
+
+    Three cards. The first two end while their agents hold them: a ``find``,
+    and a ``verify``, whose close lock the kernel holds during a report. The
+    third is taken from its agent before it reports (``unassign_task`` stands
+    in for a lapsed lease), so it is on offer and not that agent's to end.
+    """
+
+    def three_times(agent: str, task: str) -> List[Any]:
+        return [driver.report(agent, task, "completed") for _ in range(3)]
+
+    def project(name: str, tasks: List[Dict[str, Any]]) -> str:
+        return str(driver.seed(name, roots, tasks)["project_id"])
+
+    chain = project(
+        "noproof",
+        [
+            {"id": "np-find", "name": "Find", "task_type": "find"},
+            {"id": "np-verify", "name": "Verify", "task_type": "verify"},
+            {"id": "np-publish", "name": "Publish", "depends_on": ["np-verify"]},
+        ],
+    )
+    for agent, vendor in (("np-a", "vendor-a"), ("np-b", "vendor-b")):
+        driver.register(agent, chain, vendor)
+    held = {a: driver.pull(a)["task"]["id"] for a in ("np-a", "np-b")}
+    record.facts["noproof_replies"] = {
+        card: three_times(agent, card) for agent, card in held.items()
+    }
+    record.replies[("report_task_progress", "refused_for_the_last_time")] = (
+        record.facts["noproof_replies"]["np-find"][-1]
+    )
+    record.facts["noproof_board"] = {
+        row["id"]: (row["status"], row["assigned_to"])
+        for row in _board_rows(data_dir, chain)
+        if row["id"].startswith("np-")
+    }
+    record.facts["noproof_too_late"] = driver.report(
+        "np-a",
+        held["np-a"],
+        "completed",
+        evidence={"answer": "found", "verdict": "passed", "checks": []},
+    )
+    record.facts["noproof_next_pull"] = driver.pull("np-a")
+
+    lapsed = project("lapsed", [{"id": "lp-find", "name": "Find", "task_type": "find"}])
+    driver.register("lp-first", lapsed, "vendor-a")
+    driver.register("lp-second", lapsed, "vendor-b")
+    driver.pull("lp-first")
+    driver.call("unassign_task", {"task_id": "lp-find", "agent_id": "lp-first"})
+    record.facts["lapsed_replies"] = three_times("lp-first", "lp-find")
+    record.facts["lapsed_second_pull"] = driver.pull("lp-second")
 
 
 def _blocker(driver: _Driver, roots: Path) -> None:

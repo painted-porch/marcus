@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A card whose evidence never comes is declined, and that is final** (#978, step 45 of the modularization program, kernel contract 2.22.0, MINOR).
+  A card of a declared type closes only with the evidence its type asks for, and the third report without it ends the card.
+  It used to end as `blocked`, on the board alone: the agent was told that the card was over, and could still close it with its next report, which released the cards waiting for it.
+  Now it ends as `declined`, the status for work that cannot be verified, through the same code as `request_task_decline`, and a comment on the card says that Marcus did it and what was missing.
+  The product check of an integration card, which refuses evidence that the product runs, ends its card the same way.
+
+### Fixed
+
+- **An agent that has lost its card can no longer end it for everyone** (#978).
+  When an agent's claim had ended and its card was on offer again, three reports from it without evidence still blocked the card, and nobody else was offered it.
+  Only the reports of the agent that holds the card count now.
+
 ## [0.5.0] - 2026-12-27
 
 Software's checking leaves the kernel.

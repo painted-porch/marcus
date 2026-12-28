@@ -24,7 +24,7 @@ from contextlib import (
 )
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.event_loop_utils import finish_even_if_cancelled
@@ -636,7 +636,7 @@ def _escalate_behavior_evidence_response(
     rejection with a distinct, non-retryable ``error`` plus
     ``terminal``/``escalated`` flags while preserving the remediation payload
     (``blocker``, ``structural_category``) so the failure surfaces with its
-    fix instead of gridlocking the project. The input dict is not mutated.
+    cause instead of gridlocking the project. The input dict is not mutated.
 
     Parameters
     ----------
@@ -660,11 +660,10 @@ def _escalate_behavior_evidence_response(
     escalated["escalated"] = True
     escalated["message"] = (
         "Marcus has rejected this completion "
-        f"{MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS} times for the same reason: "
+        f"{MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS + 1} times for the same reason: "
         "the submitted behavior evidence is missing or does not meet the bar. "
-        "Do NOT retry the same call. This task is escalated for remediation -- "
-        "the fix (and the exact ``evidence`` payload to submit) is in "
-        "``blocker``."
+        "The card is now declined, which is final, and is no longer yours. "
+        "Do NOT report on it again. Request your next task."
     )
     return escalated
 
@@ -778,7 +777,7 @@ def _escalate_typed_evidence_response(
     after ``MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS`` identical rejections
     the agent is plainly not going to produce the evidence by
     re-sending the same call, so the loop stops with a non-retryable
-    error while the remediation payload is preserved.
+    error that still names the missing fields.
 
     Parameters
     ----------
@@ -789,7 +788,7 @@ def _escalate_typed_evidence_response(
     Returns
     -------
     Dict[str, Any]
-        A new dict tagged terminal/escalated, remediation intact.
+        A new dict tagged terminal/escalated, ``missing_fields`` intact.
     """
     escalated = dict(rejection)
     # Set success explicitly rather than inheriting it from the copied
@@ -802,12 +801,13 @@ def _escalate_typed_evidence_response(
     escalated["escalated"] = True
     escalated["message"] = (
         "Marcus has rejected this completion "
-        f"{MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS} times for the same reason: "
-        "the typed evidence this task must return is missing or incomplete. "
-        "Do NOT retry the same call. This task is escalated for remediation "
-        "-- the required fields are listed in ``missing_fields`` and the fix "
-        "is in ``blocker``."
+        f"{MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS + 1} times for the same reason: "
+        "the typed evidence this task must return is missing or incomplete "
+        "(``missing_fields``). The card is now declined, which is final, and "
+        "is no longer yours. Do NOT report on it again. Request your next task."
     )
+    # The rejection's own advice is to send the report again.
+    escalated["blocker"] = escalated["message"]
     return escalated
 
 
@@ -824,10 +824,10 @@ async def _apply_typed_evidence_gate(
     ``output_schema`` (or else the declaration's ``evidence_schema``)
     requires; with neither, any non-empty dict passes. The rejection
     names the missing fields.
-    Repeated failure reuses the #677 retry ceiling
-    (:func:`_record_behavior_evidence_attempt`): after
-    ``MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS`` rejections the next one
-    terminalizes the task instead of looping to lease expiry.
+    Repeated failure reuses the #677 retry ceiling: after
+    ``MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS`` rejections the next one ends
+    the card (:func:`_refuse_or_end_card`) instead of looping to lease
+    expiry.
 
     Parameters
     ----------
@@ -838,7 +838,7 @@ async def _apply_typed_evidence_gate(
     evidence : Optional[Dict[str, Any]]
         The typed payload submitted with the completion.
     state : Any
-        Marcus server state (used only when terminalizing).
+        Marcus server state.
 
     Returns
     -------
@@ -882,28 +882,15 @@ async def _apply_typed_evidence_gate(
         missing_fields=missing,
         evidence_missing=evidence_missing,
     )
-    attempts = _record_behavior_evidence_attempt(task.id)
-    if attempts > MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS:
-        logger.warning(
-            "Typed-evidence gate: task %s rejected %d times; escalating "
-            "to a terminal response (issue #737, #677 ceiling).",
-            task.id,
-            attempts,
-        )
-        escalated = _escalate_typed_evidence_response(rejection)
-        await _terminalize_escalated_smoke_task(
-            state,
-            task.id,
-            agent_id,
-            str(
-                escalated.get("blocker")
-                or escalated.get("message")
-                or "Typed-evidence gate escalated: evidence never met the schema."
-            ),
-        )
-        _clear_smoke_attempts(task.id)
-        return escalated
-    return rejection
+    return await _refuse_or_end_card(
+        state,
+        task.id,
+        agent_id,
+        rejection,
+        _escalate_typed_evidence_response,
+        "a completion of this card needs evidence with "
+        f"{', '.join(sorted(missing)) or 'at least one field'}",
+    )
 
 
 APPROVE_TASK_TYPE = "approve"
@@ -1341,72 +1328,72 @@ async def _apply_handoff_to_dependent(
             )
 
 
-async def _terminalize_escalated_smoke_task(
-    state: Any, task_id: str, agent_id: str, blocker: str
-) -> None:
-    """Move an escalated smoke-gate task to a terminal BOARD state.
+async def _refuse_or_end_card(
+    state: Any,
+    task_id: str,
+    agent_id: str,
+    rejection: Dict[str, Any],
+    escalate: Callable[[Dict[str, Any]], Dict[str, Any]],
+    missing: str,
+) -> Dict[str, Any]:
+    """Refuse a completion, and end the card at the refusal past the limit.
 
-    Issue #676 (Codex P1 on PR #678): the escalation helpers above only re-tag
-    the MCP *response* — no code in the repo consumes the ``*_escalated`` error
-    to change kanban state.  So after the ceiling fires, an agent that obeys
-    "do NOT retry" simply stops calling back and the task stays IN_PROGRESS
-    with its lease held until timeout — the project idles on the active task
-    instead of surfacing a terminal board state immediately, the exact gridlock
-    these ceilings set out to end.
+    An agent that sends the same incomplete completion again and again would
+    otherwise hold its card until the claim lapses (issues #676, #677, #737).
+    The card ends as declined, the status of work that cannot be verified
+    (ADR-0013 K5, issue #978).
 
-    This mirrors ``report_blocker``: mark the kanban task BLOCKED and release
-    all coordination state (agent assignment + lease) so the board reflects the
-    terminal state at once and the agent's slot is freed.  Best-effort — any
-    failure is logged, never raised, so escalation reporting is never lost.
+    Only the card's holder can end it, so only its refusals count. A late
+    completion from an agent whose claim ended is refused as it is: the card
+    is on offer to others by then, and used to be closed to them all.
 
     Parameters
     ----------
     state : Any
-        Marcus server state (``kanban_client``, ``lease_manager``, …).
+        Marcus server state.
     task_id : str
-        The escalated task.
+        The card.
     agent_id : str
-        Agent that held the task.
-    blocker : str
-        Blocker text recorded on the board.
-    """
-    try:
-        if getattr(state, "kanban_client", None):
-            await state.kanban_client.update_task(
-                task_id, {"status": TaskStatus.BLOCKED, "blocker": blocker}
-            )
-    except Exception as e:  # pragma: no cover - defensive
-        logger.warning(
-            "Smoke-gate escalation: failed to mark task %s BLOCKED: %s",
-            task_id,
-            e,
-        )
+        The agent that reported it completed.
+    rejection : Dict[str, Any]
+        The refusal to send back while the limit is not reached.
+    escalate : Callable[[Dict[str, Any]], Dict[str, Any]]
+        Makes the final refusal from ``rejection``.
+    missing : str
+        What the completions lacked, for the record on the board.
 
-    # Release coordination state — same decoupling as report_blocker (a
-    # terminal status must free the agent's slot independently of any
-    # correctness check, Simon decision 011b3fad).
-    try:
-        if getattr(state, "agent_status", None) and agent_id in state.agent_status:
-            state.agent_status[agent_id].current_tasks = []
-        if getattr(state, "agent_tasks", None) and agent_id in state.agent_tasks:
-            del state.agent_tasks[agent_id]
-        if getattr(state, "assignment_persistence", None):
-            await state.assignment_persistence.remove_assignment(agent_id)
-        if getattr(state, "lease_manager", None):
-            if task_id in state.lease_manager.active_leases:
-                await state.lease_manager.release_lease(task_id, reason="escalated")
-                logger.info(
-                    "Released lease for escalated (terminal) task %s (agent %s)",
-                    task_id,
-                    agent_id,
-                )
-    except Exception as e:  # pragma: no cover - defensive
-        logger.warning(
-            "Smoke-gate escalation: failed to release coordination state "
-            "for task %s: %s",
-            task_id,
-            e,
-        )
+    Returns
+    -------
+    Dict[str, Any]
+        The reply for the agent.
+    """
+    if _live_holder(state, task_id) != agent_id:
+        return rejection
+    attempts = _record_behavior_evidence_attempt(task_id)
+    if attempts <= MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS:
+        return rejection
+    logger.warning(
+        "Task %s: completion by %s refused %d times (%s); the card is declined.",
+        task_id,
+        agent_id,
+        attempts,
+        missing,
+    )
+    # The body of request_task_decline is not called: it records that the
+    # agent declined, and its wrapper waits for the close lock that a report
+    # on a check already holds.
+    await _close_card_as_declined(
+        state,
+        task_id,
+        agent_id,
+        declined_by="marcus",
+        headline=(
+            f"DECLINED by Marcus: {attempts} completions by {agent_id} were refused."
+        ),
+        reason=missing,
+    )
+    _clear_smoke_attempts(task_id)
+    return escalate(rejection)
 
 
 def clear_attempt_counts(task_id: str) -> None:
@@ -6745,35 +6732,15 @@ async def _record_progress(
                         # looping to lease expiry.
                         smoke_error = smoke_response.get("error")
                         if smoke_error == "behavior_evidence_failed":
-                            attempts = _record_behavior_evidence_attempt(task_id)
-                            if attempts > MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS:
-                                logger.warning(
-                                    "Smoke gate: task %s rejected for behavior "
-                                    "evidence %d times; escalating to a "
-                                    "terminal response (issue #677).",
-                                    task_id,
-                                    attempts,
-                                )
-                                escalated = _escalate_behavior_evidence_response(
-                                    smoke_response
-                                )
-                                # Codex P1 (#678): terminalize the board + release
-                                # the lease, so an agent that obeys "do NOT retry"
-                                # doesn't leave the task IN_PROGRESS idling until
-                                # lease timeout.
-                                await _terminalize_escalated_smoke_task(
-                                    state,
-                                    task_id,
-                                    agent_id,
-                                    str(
-                                        escalated.get("blocker")
-                                        or escalated.get("message")
-                                        or "Smoke gate escalated: behavior "
-                                        "evidence never met the bar."
-                                    ),
-                                )
-                                _clear_smoke_attempts(task_id)
-                                return escalated
+                            return await _refuse_or_end_card(
+                                state,
+                                task_id,
+                                agent_id,
+                                smoke_response,
+                                _escalate_behavior_evidence_response,
+                                "the evidence that the product runs did not "
+                                "meet the bar",
+                            )
                         return smoke_response
                 except Exception as smoke_err:
                     # Smoke verification system error (not a smoke
@@ -7423,11 +7390,15 @@ async def _record_progress(
                 )
 
 
-async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
+async def _release_claim_on(
+    state: Any,
+    agent_id: str,
+    task_id: str,
+    reason: str = "sent_back_for_recheck",
+) -> None:
     """Release one agent's claim on one card, and nothing else it holds.
 
-    The same steps ``request_task_decline`` and ``unassign_task`` take,
-    limited to records that name this card (issue #900's rule): the
+    Only records that name this card are touched (issue #900's rule): the
     in-memory assignment, the agent's current cards, the persisted row,
     the lease and the card's file locks.
 
@@ -7439,6 +7410,8 @@ async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
         The agent whose claim is released.
     task_id : str
         The card it held.
+    reason : str
+        Why, as the lease's history records it.
     """
     agent_tasks = getattr(state, "agent_tasks", None)
     referenced = False
@@ -7470,8 +7443,9 @@ async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
                 await persistence.remove_assignment(agent_id)
             except Exception as e:  # noqa: BLE001 - logged loudly, the rest goes on
                 logger.error(
-                    "request_task_redo: could not remove %s's persisted "
+                    "Release (%s): could not remove %s's persisted "
                     "assignment to %s: %s",
+                    reason,
                     agent_id,
                     task_id,
                     e,
@@ -7482,18 +7456,19 @@ async def _release_claim_on(state: Any, agent_id: str, task_id: str) -> None:
     lease_manager = getattr(state, "lease_manager", None)
     if lease_manager and task_id in (lease_manager.active_leases or {}):
         try:
-            await lease_manager.release_lease(task_id, reason="sent_back_for_recheck")
+            await lease_manager.release_lease(task_id, reason=reason)
         except Exception as e:  # noqa: BLE001 - logged loudly, the rest goes on
             logger.error(
-                "request_task_redo: could not release the lease on %s: %s",
+                "Release (%s): could not release the lease on %s: %s",
+                reason,
                 task_id,
                 e,
             )
     try:
-        await _release_task_file_locks(state, task_id, "redo of the card it checks")
+        await _release_task_file_locks(state, task_id, reason)
     except Exception as e:  # noqa: BLE001 - logged, not load-bearing
         logger.warning(
-            "request_task_redo: file locks on %s not released: %s", task_id, e
+            "Release (%s): file locks on %s not released: %s", reason, task_id, e
         )
 
 
@@ -8365,6 +8340,125 @@ async def request_task_redo(
     }
 
 
+async def _close_card_as_declined(
+    state: Any,
+    task_id: str,
+    agent_id: str,
+    *,
+    declined_by: str,
+    headline: str,
+    reason: str,
+) -> bool:
+    """Put a card its agent holds to DECLINED and release the claim on it.
+
+    The one way a card gets there (ADR-0013 K5): ``request_task_decline``
+    calls it for an agent that gives up on a check, and
+    :func:`_refuse_or_end_card` for a card whose completions Marcus keeps
+    refusing. The caller has made sure that ``agent_id`` holds the card.
+
+    Every part goes ahead when an earlier one fails, so nothing that goes
+    wrong leaves the card with its agent.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task_id : str
+        The card.
+    agent_id : str
+        The agent that holds it.
+    declined_by : str
+        Who ended the card, for the event: the agent, or ``marcus``.
+    headline : str
+        The first line of the comment on the board.
+    reason : str
+        Why it could not be verified.
+
+    Returns
+    -------
+    bool
+        False when the board could not record the status, which a provider
+        without it (Codex P1, round 4 on PR #834) and a failed write have in
+        common; Marcus's own state has it either way.
+    """
+    # 1. The cached card is what deps_allow_claim and compute_board_drain
+    # read, and it is not refreshed before the next call that needs it.
+    task = next(
+        (t for t in (getattr(state, "project_tasks", None) or []) if t.id == task_id),
+        None,
+    )
+    if task is not None:
+        task.status = TaskStatus.DECLINED
+        task.assigned_to = None
+        task.updated_at = datetime.now(timezone.utc)
+
+    # 2. The board, best-effort: a miss must not strand the agent.
+    persisted = True
+    try:
+        await state.kanban_client.update_task(
+            task_id,
+            {"status": TaskStatus.DECLINED, "assigned_to": None},
+        )
+    except Exception as e:  # noqa: BLE001 - best effort
+        persisted = False
+        logger.warning("Decline: kanban update failed for %s: %s", task_id, e)
+    try:
+        await state.kanban_client.add_comment(
+            task_id, f"\N{CROSS MARK} {headline}\n\nReason: {reason}"
+        )
+    except Exception as e:  # noqa: BLE001 - best effort
+        logger.warning("Decline: kanban comment failed for %s: %s", task_id, e)
+    # Some providers (GitHub, Linear) do not persist a status through
+    # update_task at all -- the same gap report_blocker's lane-death
+    # path already works around with an explicit move, best-effort. A
+    # provider with no mapping for "declined" returns False rather than
+    # silently claiming success (fixed alongside this in
+    # github_kanban.py / linear_kanban.py).
+    if hasattr(state.kanban_client, "move_task_to_column"):
+        try:
+            moved = await state.kanban_client.move_task_to_column(task_id, "declined")
+            if not moved:
+                persisted = False
+        except Exception as move_err:  # noqa: BLE001 - best effort
+            persisted = False
+            logger.warning(
+                "Decline: move_task_to_column('declined') failed for %s: %s",
+                task_id,
+                move_err,
+            )
+
+    # 2b. Subtask record (Codex P1, round 3 on PR #834): the board write
+    # above cannot substitute for this. SubtaskManager's store is what
+    # actually persists subtask state -- a migrated subtask may have no
+    # kanban row at all -- and is what request_next_task's own subtask
+    # path reads back. Mirrors report_blocker's lane-death path exactly
+    # (``isinstance(..., dict)`` guard, not just ``hasattr``, since a
+    # bare Mock state would otherwise always look like it has one).
+    _subtasks = getattr(getattr(state, "subtask_manager", None), "subtasks", None)
+    if isinstance(_subtasks, dict) and task_id in _subtasks:
+        try:
+            state.subtask_manager.update_subtask_status(
+                task_id, TaskStatus.DECLINED, state.project_tasks
+            )
+        except Exception as e:  # noqa: BLE001 - logged loudly, the rest goes on
+            logger.error("Decline: subtask %s not updated: %s", task_id, e)
+
+    # 3. The claim: a declined card is terminal for its agent, and its file
+    # locks (#206, Codex P1 on PR #834) would block other cards for good.
+    await _release_claim_on(state, agent_id, task_id, "declined")
+
+    log_agent_event(
+        "task_declined",
+        {
+            "task_id": task_id,
+            "declined_by": declined_by,
+            "held_by": agent_id,
+            "reason": reason,
+        },
+    )
+    return persisted
+
+
 async def request_task_decline(
     agent_id: str,
     task_id: str,
@@ -8502,105 +8596,13 @@ async def _request_task_decline_body(
             ),
         }
 
-    now = datetime.now(timezone.utc)
-
-    # 1. Task model is the source of truth (mirrors request_task_redo
-    # and lease-expiry recovery).
-    task.status = TaskStatus.DECLINED
-    task.assigned_to = None
-    task.updated_at = now
-
-    # 2. Board dual-write, best-effort: the model update above is what
-    # deps_allow_claim and compute_board_drain read; a kanban miss must
-    # not strand the declining agent. ``_board_persisted`` tracks whether
-    # this agent's own board write can actually be trusted, surfaced in
-    # the reply below (Codex P1, round 4 on PR #834) -- a provider that
-    # cannot represent DECLINED (GitHub, Linear; tracked in #835) must
-    # say so rather than let the caller believe the board agrees with
-    # the in-memory model when it does not.
-    _board_persisted = True
-    try:
-        await state.kanban_client.update_task(
-            task_id,
-            {"status": TaskStatus.DECLINED, "assigned_to": None},
-        )
-    except Exception as e:
-        _board_persisted = False
-        logger.warning(
-            "request_task_decline: kanban update failed for %s: %s", task_id, e
-        )
-    try:
-        await state.kanban_client.add_comment(
-            task_id,
-            f"\N{CROSS MARK} DECLINED by {agent_id}: could not be "
-            f"verified.\n\nReason: {reason}",
-        )
-    except Exception as e:
-        logger.warning(
-            "request_task_decline: kanban comment failed for %s: %s", task_id, e
-        )
-    # Some providers (GitHub, Linear) do not persist a status through
-    # update_task at all -- the same gap report_blocker's lane-death
-    # path already works around with an explicit move, best-effort. A
-    # provider with no mapping for "declined" returns False rather than
-    # silently claiming success (fixed alongside this in
-    # github_kanban.py / linear_kanban.py).
-    if hasattr(state.kanban_client, "move_task_to_column"):
-        try:
-            moved = await state.kanban_client.move_task_to_column(task_id, "declined")
-            if not moved:
-                _board_persisted = False
-        except Exception as move_err:  # noqa: BLE001 - best effort
-            _board_persisted = False
-            logger.warning(
-                "request_task_decline: move_task_to_column('declined') "
-                "failed for %s: %s",
-                task_id,
-                move_err,
-            )
-
-    # 2b. Subtask record (Codex P1, round 3 on PR #834): the board write
-    # above cannot substitute for this. SubtaskManager's store is what
-    # actually persists subtask state -- a migrated subtask may have no
-    # kanban row at all -- and is what request_next_task's own subtask
-    # path reads back. Mirrors report_blocker's lane-death path exactly
-    # (``isinstance(..., dict)`` guard, not just ``hasattr``, since a
-    # bare Mock state would otherwise always look like it has one).
-    _subtasks = getattr(getattr(state, "subtask_manager", None), "subtasks", None)
-    if isinstance(_subtasks, dict) and task_id in _subtasks:
-        state.subtask_manager.update_subtask_status(
-            task_id, TaskStatus.DECLINED, state.project_tasks
-        )
-
-    # 3. Release coordination state -- a declined task is terminal for
-    # the current agent, the same decoupling report_blocker's BLOCKED
-    # path and request_task_redo's TODO path both already apply
-    # (status changes must release coordination state independently of
-    # anything else, Simon decision 011b3fad).
-    if hasattr(state, "agent_status") and agent_id in state.agent_status:
-        agent = state.agent_status[agent_id]
-        agent.current_tasks = []
-        if hasattr(state, "agent_tasks") and agent_id in state.agent_tasks:
-            del state.agent_tasks[agent_id]
-        if hasattr(state, "assignment_persistence"):
-            await state.assignment_persistence.remove_assignment(agent_id)
-        if hasattr(state, "lease_manager") and state.lease_manager:
-            if task_id in state.lease_manager.active_leases:
-                await state.lease_manager.release_lease(task_id, reason="declined")
-
-    # #206 file locks (Codex P1 on PR #834): a decline is terminal the
-    # same way report_blocker's lane-death path is, and must release the
-    # same way -- otherwise another task declaring these files stays
-    # blocked by a holder that will never finish.
-    await _release_task_file_locks(state, task_id, "decline")
-
-    log_agent_event(
-        "task_declined",
-        {
-            "task_id": task_id,
-            "declined_by": agent_id,
-            "reason": reason,
-        },
+    _board_persisted = await _close_card_as_declined(
+        state,
+        task_id,
+        agent_id,
+        declined_by=agent_id,
+        headline=f"DECLINED by {agent_id}: could not be verified.",
+        reason=reason,
     )
 
     _provider = getattr(getattr(state.kanban_client, "provider", None), "value", None)
