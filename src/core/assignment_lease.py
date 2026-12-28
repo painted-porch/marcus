@@ -790,6 +790,22 @@ class AssignmentLeaseManager:
             )
             return lease
 
+    async def person_told(self, task_id: str, reason: str) -> None:
+        """Remember what a person has been told that a parked card waits for.
+
+        Parameters
+        ----------
+        task_id : str
+            The parked task.
+        reason : str
+            The reason they were given; the same one is not told again.
+        """
+        async with self.lease_lock:
+            lease = self.active_leases.get(task_id)
+            if lease is not None:
+                lease.parked_reason = reason
+                await self._persist_lease(lease)
+
     async def extend_for_validation(
         self, task_id: str, window_seconds: int = 600
     ) -> Optional[AssignmentLease]:
@@ -1676,6 +1692,13 @@ class AssignmentLeaseManager:
                 # Issue #859: lets should_recover_expired_lease tell a
                 # project mismatch from a genuinely missing task.
                 "project_id": lease.project_id,
+                # Issue #979: a person is often told to restart Marcus.
+                "parked_reason": lease.parked_reason,
+                "parked_budget_left_seconds": (
+                    lease.parked_budget_left.total_seconds()
+                    if lease.parked_budget_left is not None
+                    else None
+                ),
             },
             create_if_absent=is_live,
         )
@@ -1758,6 +1781,12 @@ class AssignmentLeaseManager:
                 # -- should_recover_expired_lease's scoping guard is a
                 # no-op for that lease, same as pre-#859 behavior.
                 project_id=assignment.get("project_id"),
+                parked_reason=assignment.get("parked_reason"),
+                parked_budget_left=(
+                    timedelta(seconds=assignment["parked_budget_left_seconds"])
+                    if assignment.get("parked_budget_left_seconds") is not None
+                    else None
+                ),
             )
 
             # Seed the per-task high-water mark so the next claim of this

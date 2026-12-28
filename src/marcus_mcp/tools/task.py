@@ -8472,10 +8472,13 @@ async def _park_card(
         logger.warning("Park: kanban comment failed for %s: %s", task_id, error)
     if parked is None:
         return None
-    if told:
-        parked.parked_reason = reason
-    else:
+    if not told:
         logger.warning("Park: %s has no comment yet; the next try writes it", task_id)
+    elif lease_manager is not None:
+        try:
+            await lease_manager.person_told(task_id, reason)
+        except Exception as error:  # noqa: BLE001 - at worst they are told twice
+            logger.warning("Park: not remembered for %s: %s", task_id, error)
     return _held_until(parked)
 
 
