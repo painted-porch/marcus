@@ -47,6 +47,8 @@ HARNESSES
     Mapping of harness name -> :class:`Harness` instance.
 """
 
+import shlex
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Protocol, Tuple, runtime_checkable
 
@@ -461,10 +463,80 @@ class GeminiHarness:
         ]
 
 
+class ScriptedHarness:
+    """Harness that plays each chore from a plan, with no model (issue #1151).
+
+    It runs ``runners.scripted_builder`` in place of an agent CLI, so the real
+    launcher can run a seeded board end to end for nothing: the builder writes
+    the files ``scripted_plan.json`` (in the experiment folder) gives for each
+    card and attempt, commits, and closes the card with its evidence. A card
+    whose first attempt is broken on purpose shows that a check can fail.
+    """
+
+    name = "scripted"
+    binary = sys.executable
+    provider = "none"
+    needs_trust_dialog_poll = False
+    needs_pretrust_directory = False
+    workflow_files: Tuple[str, ...] = ()
+    reports_usage = False
+
+    def build_agent_command(
+        self,
+        workdir: Path,
+        prompt_file: Path,
+        *,
+        model_flag: str,
+        print_mode: bool = False,
+        result_file: Optional[str] = None,
+    ) -> str:
+        """Return the command that plays one chore.
+
+        Parameters
+        ----------
+        workdir : Path
+            The session's worktree, ``<experiment>/worktrees/<agent id>``.
+        prompt_file : Path
+            The rendered session prompt, read for the builder's identity.
+        model_flag : str
+            Ignored: no model is called.
+        print_mode : bool
+            Ignored: every chore is one invocation.
+        result_file : Optional[str]
+            Ignored: the harness reports no usage.
+
+        Returns
+        -------
+        str
+            The shell command line.
+        """
+        runners_parent = Path(__file__).resolve().parent.parent
+        plan = workdir.parent.parent / "scripted_plan.json"
+        # One count for the run: a card sent back may be taken by another session.
+        state = workdir.parent.parent / "scripted_state.json"
+        return (
+            f"PYTHONPATH={shlex.quote(str(runners_parent))} "
+            f"{shlex.quote(sys.executable)} -m runners.scripted_builder"
+            f" --workspace {shlex.quote(str(workdir))}"
+            f" --prompt {shlex.quote(str(prompt_file))}"
+            f" --plan {shlex.quote(str(plan))}"
+            f" --state {shlex.quote(str(state))}"
+        )
+
+    def build_mcp_register_snippet(self) -> str:
+        """Export the server's address, which the session script sets, to each chore."""
+        return "export MARCUS_MCP_URL"
+
+    def install_hint(self, marcus_mcp_url: str) -> List[str]:
+        """Return nothing to install: the builder ships with the launcher."""
+        return []
+
+
 HARNESSES: Dict[str, Harness] = {
     ClaudeHarness.name: ClaudeHarness(),
     CodexHarness.name: CodexHarness(),
     GeminiHarness.name: GeminiHarness(),
+    ScriptedHarness.name: ScriptedHarness(),
 }
 
 

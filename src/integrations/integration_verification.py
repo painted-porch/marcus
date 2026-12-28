@@ -10,7 +10,7 @@ This is not a report-only task. The integration agent is the last line of
 defense: it glues components together, fills gaps left by task decomposition,
 and ensures the product actually works as a whole.
 
-See: https://github.com/lwgray/marcus/issues/296
+See: https://github.com/painted-porch/marcus/issues/296
 Related: #271, #267, #257
 """
 
@@ -196,7 +196,10 @@ class IntegrationTaskGenerator:
             name=(f"Integration verification for {project_name}"),
             description=description,
             status=TaskStatus.TODO,
-            priority=Priority.URGENT,
+            # Not URGENT: this card waits for every other, so they would all
+            # count as urgent (#1163), and work sent back to be redone, which
+            # is marked URGENT, could no longer go before them.
+            priority=Priority.HIGH,
             labels=["integration", "verification", "type:integration"],
             dependencies=dependencies,
             estimated_hours=1.0,

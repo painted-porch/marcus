@@ -81,9 +81,6 @@ def _fire_calls() -> dict:
             progress_pct_at_expiry=0,
             recovery_attempted=True,
         ),
-        "fire_validator_retry": lambda: ev.fire_validator_retry(
-            retry_count=1, final_result="pass", validation_type="x"
-        ),
         "fire_structured_llm_retry": lambda: ev.fire_structured_llm_retry(
             operation="parse_prd",
             retry_count=1,

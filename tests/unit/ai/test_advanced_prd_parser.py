@@ -1106,22 +1106,13 @@ class TestRequirementFiltering:
         ]
         prd_content = "Build a Twitter clone with social features."  # Open-ended
 
-        # Mock validator - extract_intents now returns list[str]
-        mock_intents = [f"Feature {i}" for i in range(1, 6)]
-
         # Act
-        with patch("src.ai.validation.TaskCompletenessValidator") as MockValidator:
-            mock_validator_instance = MockValidator.return_value
-            mock_validator_instance.extract_intents = AsyncMock(
-                return_value=mock_intents
-            )
-
-            result = parser._filter_requirements_by_size(
-                requirements=requirements,
-                project_size="standard",
-                team_size=3,
-                prd_content=prd_content,
-            )
+        result = parser._filter_requirements_by_size(
+            requirements=requirements,
+            project_size="standard",
+            team_size=3,
+            prd_content=prd_content,
+        )
 
         # Assert - all 5 kept: under the standard tier cap (15); team_size no
         # longer reduces scope (#683).

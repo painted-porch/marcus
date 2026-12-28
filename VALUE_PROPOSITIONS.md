@@ -213,7 +213,7 @@ Multiple agents work on different tasks simultaneously, completing projects 2-3x
 - [ ] Actual speedup measured in experiments
 
 **Code References:**
-- Task assignment: `src/core/ai_powered_task_assignment.py::find_optimal_task_for_agent_ai_powered()`
+- Which card is offered first: `src/core/offer_order.py::first_to_offer()`
 - Subtask parallelization: `src/marcus_mcp/coordinator/decomposer.py`
 - Parallelism analysis: Lines 227-253 in `decomposer.py`
 

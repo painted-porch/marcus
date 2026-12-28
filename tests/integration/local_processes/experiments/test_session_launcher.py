@@ -13,9 +13,10 @@ chore at a time until the worker leaves the drained marker, never restarts
 a dead worker, waits for all of them to go home, and tears tmux down.
 """
 
+import subprocess  # nosec B404 - the test's own git fixture
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from unittest.mock import Mock, patch
 
 import pytest
@@ -351,8 +352,10 @@ class TestSessionScriptRunsForReal:
 
         Chore 1 commits on the session branch and hands off, and meanwhile
         another session lands work on main. Chore 2 must run on the same
-        branch, still holding chore 1's commit, with main's new work pulled
-        in. Teardown then removes the worktree and keeps the branch.
+        branch, with chore 1's commit still in its history and its files
+        exactly what main holds: chore 1's card has not passed its check yet,
+        so its files are not there (#969). Teardown then removes the worktree
+        and keeps the branch.
         """
         import subprocess as sp
 
@@ -376,6 +379,7 @@ else
   git log --oneline | wc -l | tr -d ' ' > {tmp_path}/depth2
   ls chore1.txt >/dev/null 2>&1 \
       && echo present > {tmp_path}/own || echo gone > {tmp_path}/own
+  git log --format=%s > {tmp_path}/log2
   ls landed.txt >/dev/null 2>&1 \
       && echo pulled > {tmp_path}/landed || echo missing > {tmp_path}/landed
   touch .marcus_session_done
@@ -392,9 +396,10 @@ fi
         branch = "marcus/agent_unicorn_1"
         assert (tmp_path / "branch1").read_text().strip() == branch
         assert (tmp_path / "branch2").read_text().strip() == branch
-        # The session's own earlier commit is still there: one branch, one
-        # session, many chores.
-        assert (tmp_path / "own").read_text().strip() == "present"
+        # The session's own earlier commit is still in the history: one
+        # branch, one session, many chores. Its files are not: main lacks them.
+        assert "chore 1" in (tmp_path / "log2").read_text().splitlines()
+        assert (tmp_path / "own").read_text().strip() == "gone"
         # And the new card starts from what other sessions landed.
         assert (tmp_path / "landed").read_text().strip() == "pulled"
         depth1 = int((tmp_path / "depth1").read_text().strip())
@@ -406,16 +411,18 @@ fi
         assert "worktrees/agent_unicorn_1" not in _git(repo, "worktree", "list")
         assert branch in _git(repo, "branch", "--list")
 
-    def test_a_conflicting_main_leaves_the_tree_clean_for_the_next_chore(
+    def test_a_new_card_starts_without_the_sessions_rejected_work(
         self, tmp_path: Path
     ) -> None:
-        """A pull of main that conflicts is aborted, not left half-merged.
+        """A rejected attempt stays off the next card's tree, and main wins (#969).
 
-        Under ADR-0012 D1 a session branch outlives a card, so main can move
-        under it in a way that conflicts. Marcus's mechanical path never
-        resolves (D2), and neither does the harness: chore 2 must start on a
-        clean tree, with no conflict markers, and the agent resolves the
-        merge itself as its contract says.
+        Chore 1 closes a card whose check rejects it, and another session's
+        fix of the same file reaches main. The first session's branch still
+        holds the broken attempt, so merging main into it conflicts, for
+        every card it takes from then on; and a file only the attempt wrote
+        would be tested with the next card's work. In the verification
+        rehearsal that session stopped working. The next card must start on
+        exactly what main holds, with the attempt kept in the history.
         """
         import subprocess as sp
 
@@ -426,14 +433,74 @@ fi
         stub.write_text(f"""#!/bin/bash
 n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
 if [ "$n" = "1" ]; then
-  echo "session version" > shared.txt && git add -A \
+  echo "broken" > shared.txt && echo "extra" > only_in_attempt.txt \
+      && git add -A && git commit -q -m "attempt 1"
+  cd {repo} && echo "fixed" > shared.txt && git add -A \
+      && git commit -q -m "another session's fix"
+  cd - >/dev/null
+  touch .marcus_chore_done
+else
+  git diff --stat main > {tmp_path}/diff2
+  git status --porcelain -- ':!project_info.json' > {tmp_path}/status2
+  cat shared.txt > {tmp_path}/shared2
+  ls project_info.json > {tmp_path}/scaffold2
+  git log --format=%s > {tmp_path}/log2
+  git merge main --no-edit > {tmp_path}/merge2 2>&1
+  echo $? > {tmp_path}/merge_rc2
+  touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, workspace = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert {
+            "differs from main": (tmp_path / "diff2").read_text().strip(),
+            "uncommitted": (tmp_path / "status2").read_text().strip(),
+            "shared.txt": (tmp_path / "shared2").read_text().strip(),
+            "project info": (tmp_path / "scaffold2").read_text().strip(),
+            "attempt in history": "attempt 1" in (tmp_path / "log2").read_text(),
+            "merging main": (tmp_path / "merge_rc2").read_text().strip(),
+        } == {
+            "differs from main": "",
+            "uncommitted": "",
+            "shared.txt": "fixed",
+            "project info": "project_info.json",
+            "attempt in history": True,
+            "merging main": "0",
+        }
+
+    def test_a_conflicting_pull_after_a_wait_leaves_the_tree_clean(
+        self, tmp_path: Path
+    ) -> None:
+        """A pull of main that conflicts is aborted, not left half-merged.
+
+        After a wait the script cannot be sure no card is held, so it only
+        merges main. The mechanical path never resolves (ADR-0012 D2): the
+        next chore must start on a clean tree with no conflict markers, and
+        the agent merges main itself as its contract says.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+if [ "$n" = "1" ]; then
+  echo "session version" > shared.txt && git add shared.txt \
       && git commit -q -m "chore 1 writes shared"
   cd {repo} && echo "main version" > shared.txt && git add -A \
       && git commit -q -m "another session wrote shared"
   cd - >/dev/null
-  touch .marcus_chore_done
+  echo 1 > {RETRY_MARKER}
 else
-  git status --porcelain > {tmp_path}/status2
+  git status --porcelain -uno > {tmp_path}/status2
   cat shared.txt > {tmp_path}/shared2
   touch .marcus_session_done
 fi
@@ -476,7 +543,7 @@ if [ "$n" = "1" ]; then
 else
   ls leftover.txt >/dev/null 2>&1 \
       && echo present > {tmp_path}/leftover || echo gone > {tmp_path}/leftover
-  git status --porcelain > {tmp_path}/dirty2
+  git status --porcelain -- ':!project_info.json' > {tmp_path}/dirty2
   ls project_info.json >/dev/null 2>&1 \
       && echo present > {tmp_path}/scaffold || echo gone > {tmp_path}/scaffold
   touch .marcus_session_done
@@ -492,9 +559,254 @@ fi
         assert result.returncode == 0, result.stderr
         assert (tmp_path / "leftover").read_text().strip() == "gone"
         assert (tmp_path / "dirty2").read_text().strip() == ""
-        # The committed work is still there; only the uncommitted part went.
+        # The worktree still has the run's project_info.json.
         assert (tmp_path / "scaffold").read_text().strip() == "present"
-        assert "discarding uncommitted leftovers" in result.stdout
+        assert "uncommitted files kept at refs/marcus/leftover/" in result.stdout
+
+    def test_each_card_starts_on_a_named_commit_of_its_own(
+        self, tmp_path: Path
+    ) -> None:
+        """The verifier measures a card's work from its recorded start (#971).
+
+        Chore 1 starts on main itself. Chore 2 waits for a card, so chore 3
+        looks again and is not a new start. Chore 3 closes a card with an
+        empty commit, whose files are main's: the start after it must still be
+        another commit, or the empty commit would look like no work at all.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+git rev-parse HEAD > {tmp_path}/head$n
+case $n in
+  1) echo one > one.txt; git add one.txt; git commit -q -m one
+     touch .marcus_chore_done;;
+  2) echo 1 > {RETRY_MARKER};;
+  3) git commit -q --allow-empty -m "nothing to change"
+     git rev-parse HEAD > {tmp_path}/empty; touch .marcus_chore_done;;
+  *) touch .marcus_session_done;;
+esac
+""")
+        stub.chmod(0o755)
+        script, _ = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        root = "refs/marcus/start/marcus/agent_unicorn_1/"
+        starts = dict(
+            line.split(" ")
+            for line in _git(
+                repo, "for-each-ref", "--format=%(refname) %(objectname)", root
+            ).splitlines()
+        )
+        heads = {n: (tmp_path / f"head{n}").read_text().strip() for n in (1, 2, 4)}
+        assert starts == {f"{root}{n}": sha for n, sha in heads.items()}
+        assert heads[1] == _git(repo, "rev-parse", "main")
+        assert heads[4] != (tmp_path / "empty").read_text().strip()
+
+    def test_files_left_uncommitted_are_kept_before_they_are_cleared(
+        self, tmp_path: Path
+    ) -> None:
+        """A builder that forgot to commit has not lost its work (#970).
+
+        The kernel used to refuse such a close while the builder still had
+        its files. It is accepted now, so the script keeps them, edits and new
+        files alike, where whoever redoes the card can bring them back.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+if [ "$n" = "1" ]; then
+  echo edited > README.md
+  mkdir -p src && echo new > src/new.txt
+  touch .marcus_chore_done
+elif [ "$n" = "2" ]; then
+  touch .marcus_chore_done          # leaves nothing of its own
+else
+  git cherry-pick refs/marcus/leftover/agent_unicorn_1/1 > {tmp_path}/picked 2>&1
+  cat README.md src/new.txt > {tmp_path}/back
+  touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, _ = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        kept = _git(repo, "for-each-ref", "--format=%(refname)", "refs/marcus/leftover")
+        names = _git(
+            repo,
+            "show",
+            "--name-only",
+            "--format=",
+            "refs/marcus/leftover/agent_unicorn_1/1",
+        )
+        assert (
+            kept.split(),
+            sorted(names.split()),
+            (tmp_path / "back").read_text().split(),
+        ) == (
+            ["refs/marcus/leftover/agent_unicorn_1/1"],
+            ["README.md", "src/new.txt"],
+            ["edited", "new"],
+        )
+
+    @pytest.mark.parametrize(
+        ("leaves", "expected"),
+        [
+            pytest.param(
+                "echo staged > README.md; git add README.md;"
+                " git show HEAD:README.md > README.md",
+                {"1-staged": {"README.md": "staged"}},
+                id="staged, then the file put back",
+            ),
+            pytest.param(
+                "echo staged > README.md; git add README.md; echo later > README.md",
+                {
+                    "1": {"README.md": "later"},
+                    "1-staged": {"README.md": "staged"},
+                },
+                id="staged, then changed again",
+            ),
+            pytest.param(
+                "echo '*.out' > \"$(git rev-parse --git-common-dir)/info/exclude\";"
+                " echo built > app.out; git add -f app.out",
+                {"1": {"app.out": "built"}},
+                id="an ignored file staged by force",
+            ),
+            pytest.param(
+                "git add -A; echo more > new.txt",
+                {"1": {"new.txt": "more"}},
+                id="the launcher's own files staged",
+            ),
+            pytest.param("git add -A", {}, id="only the launcher's own files staged"),
+        ],
+    )
+    def test_staged_work_is_kept_too(
+        self, tmp_path: Path, leaves: str, expected: Dict[str, Dict[str, str]]
+    ) -> None:
+        """What was staged can differ from the files on disk (Codex P2s on #1161)."""
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+if [ "$n" = "1" ]; then
+  {leaves}
+  touch .marcus_chore_done
+else
+  touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, _ = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert result.returncode == 0, result.stderr
+        root = "refs/marcus/leftover/agent_unicorn_1/"
+        kept = {
+            ref[len(root) :]: {
+                name: _git(repo, "show", f"{ref}:{name}")
+                for name in _git(
+                    repo, "diff", "--name-only", f"{ref}^", ref
+                ).splitlines()
+            }
+            for ref in _git(
+                repo, "for-each-ref", "--format=%(refname)", root
+            ).splitlines()
+        }
+        assert kept == expected
+
+    def test_a_merge_left_in_conflict_is_kept_as_its_files_stand(
+        self, tmp_path: Path
+    ) -> None:
+        """A conflict stages no single version; the half-settled file is saved."""
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        counter = tmp_path / "count"
+        counter.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {counter}); n=$((n+1)); echo $n > {counter}
+if [ "$n" = "1" ]; then
+  echo mine > README.md && git commit -qam mine
+  echo theirs > {repo}/README.md && git -C {repo} commit -qam theirs
+  git merge main >/dev/null 2>&1
+  echo "half settled" >> README.md
+  touch .marcus_chore_done
+else
+  cat README.md > {tmp_path}/next
+  touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, _ = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        root = "refs/marcus/leftover/agent_unicorn_1/"
+        assert (
+            result.returncode,
+            _git(repo, "for-each-ref", "--format=%(refname)", root).split(),
+            "half settled" in _git(repo, "show", f"{root}1:README.md"),
+            (tmp_path / "next").read_text(),
+        ) == (0, [f"{root}1"], True, "theirs\n")
+
+    def test_files_that_cannot_be_kept_are_not_cleared(self, tmp_path: Path) -> None:
+        """The session stops with its worktree in place (Codex P2 on #1161).
+
+        A git filter that must succeed and does not is enough to make git
+        refuse the file, and clearing it then would delete the only copy.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        _git(repo, "config", "filter.broken.clean", "false")
+        _git(repo, "config", "filter.broken.required", "true")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+echo started >> {tmp_path}/chores
+echo "*.dat filter=broken" > .gitattributes
+echo precious > work.dat
+touch .marcus_chore_done
+""")
+        stub.chmod(0o755)
+        script, workspace = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        assert (
+            (workspace / "work.dat").read_text(),
+            (tmp_path / "chores").read_text().split(),
+            result.returncode,
+            "could not be kept" in result.stdout,
+        ) == ("precious\n", ["started"], 1, True)
 
     def test_a_killed_session_leaves_no_worktree_behind(self, tmp_path: Path) -> None:
         """Kill the session mid-chore: the trap stops the chore's whole process
@@ -666,6 +978,49 @@ if [ "$n" = "1" ]; then echo 2 > {RETRY_MARKER}; else touch .marcus_session_done
         assert "waiting 2s before the next chore" in result.stdout
         assert not (workspace / RETRY_MARKER).exists() or not workspace.exists()
 
+    def test_a_chore_after_a_wait_starts_on_what_landed_meanwhile(
+        self, tmp_path: Path
+    ) -> None:
+        """A session that waited for a card pulls main before its next chore (#1151).
+
+        A waiting chore holds no card, but the script said "resuming the held
+        task" and skipped the pull, so the next card began on a stale tree. In
+        the verification rehearsal a card redone that way could never land.
+        Uncommitted files are kept, since a worker might still hold a card.
+        """
+        import subprocess as sp
+
+        repo = _repo_with_main(tmp_path)
+        count = tmp_path / "count"
+        count.write_text("0")
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f"""#!/bin/bash
+n=$(cat {count}); n=$((n+1)); echo $n > {count}
+if [ "$n" = "1" ]; then
+    echo draft > uncommitted.txt
+    echo landed > {repo}/landed.txt
+    git -C {repo} add landed.txt
+    git -C {repo} -c user.name=t -c user.email=t@x commit -q -m "another session's card"
+    echo 1 > {RETRY_MARKER}
+else
+    ls > {tmp_path}/seen
+    touch .marcus_session_done
+fi
+""")
+        stub.chmod(0o755)
+        script, _ = _session_script(tmp_path, repo, f"bash {stub}")
+
+        result = sp.run(
+            ["bash", str(script)], capture_output=True, text=True, timeout=60
+        )
+
+        seen = (tmp_path / "seen").read_text().split()
+        assert (
+            "landed.txt" in seen,
+            "uncommitted.txt" in seen,
+            "resuming the held task" in result.stdout,
+        ) == (True, True, False)
+
     def test_a_kill_during_the_retry_wait_is_handled_at_once(
         self, tmp_path: Path
     ) -> None:
@@ -700,3 +1055,48 @@ if [ "$n" = "1" ]; then echo 2 > {RETRY_MARKER}; else touch .marcus_session_done
         proc.communicate(timeout=20)
         assert time.monotonic() - started < 10
         assert not workspace.exists()
+
+
+class TestTheStartingFilesAreThere:
+    """#1194: Marcus writes them after its reply, and says when it has finished."""
+
+    def _waiting(self, tmp_path: Path, arrive_at: Optional[int]) -> SessionLauncher:
+        """A launcher whose project gets its files at the given look, or never."""
+        repo = tmp_path / "implementation"
+        repo.mkdir(exist_ok=True)
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@x"]
+        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "a"], check=True)
+        config = _config(tmp_path)
+        config.implementation_dir = repo
+        config.project_info_file = tmp_path / "project_info.json"
+        looks = {"n": 0}
+
+        def sleep(seconds: float) -> None:
+            looks["n"] += 1
+            if looks["n"] == arrive_at:
+                (repo / "package.json").write_text("{}")
+                subprocess.run([*git, "add", "-A"], check=True)
+                subprocess.run([*git, "commit", "-q", "-m", "scaffold"], check=True)
+                (tmp_path / "starting_files.json").write_text("{}")
+
+        launcher = SessionLauncher(
+            config, TEMPLATE.parent, sessions=1, host=_host(tmp_path), sleep=sleep
+        )
+        launcher.starting_files_pending = True
+        return launcher
+
+    def test_it_waits_for_files_that_arrive_late(self, tmp_path: Path) -> None:
+        """A quiet folder is not a finished one."""
+        launcher = self._waiting(tmp_path, arrive_at=9)
+
+        settled = launcher.wait_for_scaffold()
+
+        there = (tmp_path / "implementation" / "package.json").exists()
+        assert (settled, there) == (True, True)
+
+    def test_it_does_not_wait_for_ever(self, tmp_path: Path) -> None:
+        """Marcus died, or is an older one: the run says so and goes on."""
+        launcher = self._waiting(tmp_path, arrive_at=None)
+
+        assert launcher.wait_for_scaffold(timeout_seconds=0.2) is False

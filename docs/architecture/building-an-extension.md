@@ -11,7 +11,8 @@ It assumes no prior knowledge of Marcus's internals.
 Everything it says is backed by a file path you can read yourself, or a decision recorded in `docs/architecture/adr/0013-kernel-and-extensions.md` (ADR-0013, Marcus's Phase 4 architecture decision record).
 
 This guide depends on ADR-0013's K2 decision ("how an extension registers").
-If K2 is not yet marked **Accepted** at the top of ADR-0013, parts of this guide describing registration are still provisional — check there first.
+K2 was accepted on 2026-11-05.
+For a shorter tutorial with code you can run, start at [Build an extension](https://docs.marcus-ai.dev/en/latest/build-with-marcus/build-an-extension.html).
 
 ## Glossary
 
@@ -68,11 +69,10 @@ Since 2026-11-13 the declaration is written over MCP, in the same `create_projec
 The AI-citation verifier does exactly this ([`citation_verifier/runner.py`](https://github.com/painted-porch/citation-verifier/blob/main/citation_verifier/runner.py) in painted-porch/citation-verifier, `TASK_TYPE_REGISTRATIONS`, issue #909).
 The exact kernel surface an extension may import, now the MCP client and nothing else, is written down in `docs/architecture/extension-contract.md`; the citation verifier's [`citation_verifier/kernel.py`](https://github.com/painted-porch/citation-verifier/blob/main/citation_verifier/kernel.py), which wraps the `marcus-toolkit` MCP client, is the worked example.
 
-**What writing a registration does not yet do.** Having a registration on the project record does not, by itself, make the kernel's own evidence and handoff mechanisms recognize your task types. `_apply_typed_evidence_gate` and the evidence-handoff path in `src/marcus_mcp/tools/task.py` still check a task's type against two hardcoded sets — `EVIDENCE_REQUIRED_TASK_TYPES = {"find", "verify", "synthesize"}` and that set plus `"approve"` — not against any project's registration.
-Concretely: a custom task type like `"check"` can report `completed` with no evidence at all and nothing refuses it, and evidence your worker does submit, matching your own `output_schema`, never reaches a dependent task through the handoff, because neither mechanism looks at an unrecognized type.
-Tracked as [#830](https://github.com/painted-porch/marcus/issues/830), sequenced after #831.
-Until it lands, reuse the `find`/`verify`/`synthesize`/`approve` names if you need the kernel's typed-evidence gate and handoff, the same way the eligibility restriction above also currently requires reusing `find`/`verify`.
-Check ADR-0013's K2 section for the current implementation status before you build against it.
+**What a registration turns on.**
+Since #830 and #941 (kernel contract 2.2.0), the evidence gate, the handoff and the self-check exclusion follow your declaration and nothing else, whatever your types are called.
+A type you do not declare gets none of them.
+The full rules are sections 5 and 6 of `docs/architecture/kernel-contract.md`.
 
 ### Board provider: SQLite only
 
@@ -190,7 +190,7 @@ This is enforced at the point the kernel decides what to offer (`filter_eligible
 |---|---|
 | `docs/architecture/adr/0013-kernel-and-extensions.md` | The architecture decisions this guide documents in practice — read K1 through K13 for the full reasoning |
 | `CLAUDE.md`, `MULTIAGENCY_PROCLAMATION` section | The Three Agent Invariants and the bright-line test for coordination vs. control |
-| `src/core/project_registry.py` | `ProjectConfig`, the project record K2's registration will live on |
+| `src/core/project_registry.py` | `ProjectConfig`, the project record K2's registration lives on |
 | `src/marcus_mcp/coordinator/eligibility.py` | `filter_eligible_tasks` — K12's "no one checks their own work" guarantee |
 | `src/marcus_mcp/tools/task.py` | `request_next_task`, `report_task_progress`, `request_task_redo` — the tools every agent, including your extension's, calls |
 | `src/marcus_mcp/kanban_task_sync.py` | K13's guarantee that a board write is immediately visible to the kernel's own in-memory state — not something your extension needs to call, just something it can now rely on |

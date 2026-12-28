@@ -1292,7 +1292,7 @@ def _coverage_to_telemetry(
 
 #: Prefix stamped on every acceptance-criterion appended by
 #: :func:`_enrich_acceptance_criteria_with_signals`.  Stable string so
-#: downstream consumers (WorkAnalyzer, log readers, audit tooling) can
+#: downstream consumers (a reviewer, log readers, audit tooling) can
 #: tell user-outcome signal criteria apart from the LLM-emitted or
 #: template-generated criteria already on the task, and so re-running
 #: enrichment is idempotent without parsing the success_signal text.
@@ -1307,7 +1307,7 @@ OUTCOME_GAP_CRITERION_PREFIX: str = "Implementation must cover: "
 
 #: Prefix stamped on every acceptance-criterion appended by the #680
 #: gotcha-enumeration pass. Distinct from :data:`SIGNAL_CRITERION_PREFIX`
-#: so audits / WorkAnalyzer / the self-verify skeptic can tell a known
+#: so audits / a reviewer / the self-verify skeptic can tell a known
 #: failure mode ("reversal is a no-op") apart from a user-outcome signal
 #: ("snake moves when arrow pressed"). The prefix also keeps the pass
 #: idempotent: a re-run sees the stamp and skips the duplicate.
@@ -1854,10 +1854,9 @@ def _enrich_acceptance_criteria_with_signals(
     that :class:`OutcomeCoverageResult` already produces and projects
     each in-scope outcome's ``success_signal`` into the
     ``acceptance_criteria`` of every task the mapping says covers it.
-    The existing :class:`~src.ai.validation.work_analyzer.WorkAnalyzer`
-    LLM validator reads ``acceptance_criteria`` at task-completion time,
-    so this gives that validator the user-observable signal text to
-    judge against, without changing WorkAnalyzer itself.
+    The verifier's review reads ``acceptance_criteria`` from the check
+    card, so this gives it the user-observable signal text to judge
+    against.
 
     Parameters
     ----------
@@ -2561,9 +2560,8 @@ async def apply_outcome_coverage_to_contract_graph(
 
     # Issue #523 Slice A: mirror the feature-based path — inject each
     # in-scope outcome's ``success_signal`` into the
-    # ``acceptance_criteria`` of every covering task so the existing
-    # ``WorkAnalyzer`` static gate validates against the user's stated
-    # signal at task completion. Post-#607-step-4: stub IDs in the
+    # ``acceptance_criteria`` of every covering task so the review of
+    # its code goes by the user's stated signal. Post-#607-step-4: stub IDs in the
     # mapping are rewritten to the routed anchor id so the signal
     # follows the criterion to the same task. Gaps materialized into
     # tasks (empty-graph rescue OR #683 Cause-2 synthesis) map their

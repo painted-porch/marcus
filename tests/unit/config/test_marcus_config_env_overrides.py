@@ -410,7 +410,7 @@ class TestMarcusConfigEnvOverrides:
 class TestAiEnabledOverride:
     """``MARCUS_AI_ENABLED`` is the documented switch for ``ai.enabled``.
 
-    ``docs/source/reference/configuration-options.md`` names it, and a $0
+    ``docs/source/work-on-marcus/kernel/configuration.md`` names it, and a $0
     check (the release checklist's Minecraft rehearsal, #942) relies on it to
     start a server from a config whose ``ai.enabled`` is true and whose key
     has been removed from the environment. The server's own config path

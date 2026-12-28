@@ -4,19 +4,25 @@ import os
 import sys
 from datetime import datetime, timezone
 
+from sphinx.ext.autodoc.mock import _MockObject
+
+# A mocked class cannot be used in "A | B", which stops server.py importing.
+_MockObject.__or__ = lambda self, other: self
+
 # Add project root to path for autodoc
 sys.path.insert(0, os.path.abspath("../.."))
 
 # -- Project information -----------------------------------------------------
-project = "Marcus AI"
+project = "Marcus"
 copyright = f"{datetime.now(timezone.utc).year}, Marcus AI Contributors"
 author = "Marcus AI Team"
-release = "0.4.3"  # Update from your package version
+release = "0.5.0"  # Update from your package version
 
 # -- General configuration ---------------------------------------------------
 extensions = [
     # Core Sphinx
-    "sphinx.ext.autodoc",  # Auto-generate from docstrings
+    "sphinx.ext.autodoc",
+    "sphinx.ext.apidoc",  # Writes one page per module at build time  # Auto-generate from docstrings
     "sphinx.ext.autosummary",  # Generate summary tables
     "sphinx.ext.napoleon",  # NumPy/Google docstring support
     "sphinx.ext.intersphinx",  # Link to other projects
@@ -29,6 +35,20 @@ extensions = [
     "sphinx_copybutton",  # Copy button for code blocks
     "sphinx_tabs.tabs",  # Tabbed content
     "sphinxcontrib.mermaid",  # Diagrams
+]
+
+# The code reference is generated on every build, so it cannot miss a module
+# or keep one that was deleted. The pages are not committed.
+apidoc_modules = [
+    {
+        "path": "../../src",
+        "destination": "api/auto",
+        "separate_modules": True,
+        "module_first": True,
+        "implicit_namespaces": True,
+        "max_depth": 2,
+        "automodule_options": {"members", "show-inheritance", "undoc-members"},
+    }
 ]
 
 # Autodoc settings
@@ -46,10 +66,12 @@ autodoc_class_signature = "separated"
 # This prevents import errors during doc builds
 autodoc_mock_imports = [
     "anthropic",
-    "mcp",
     "structlog",
     "psutil",
+    "mcp",
     "aiofiles",
+    "numpy",
+    "rich",
 ]
 
 # Autosummary settings
@@ -85,20 +107,26 @@ myst_enable_extensions = [
     "substitution",  # Substitutions
     "tasklist",  # Task lists
 ]
+# Only text that starts with http(s):// becomes a link. Otherwise a file
+# name such as server.py turns into a link to a stranger's web domain.
+myst_linkify_fuzzy_links = False
 myst_heading_anchors = 3
 
 # Suppress common warnings
 suppress_warnings = [
-    "myst.xref_missing",  # Suppress missing cross-reference warnings
     "misc.highlighting_failure",  # Suppress Pygments highlighting warnings
 ]
 
 # Mermaid configuration
 mermaid_version = "latest"
+# Fit the box to the diagram; the default is always 500px tall.
+mermaid_height = "auto"
 
 # Templates
 templates_path = ["_templates"]
-exclude_patterns = []
+# Running the tutorials' test leaves pytest's cache, README included, here.
+# "modules" is a list apidoc writes; api/index.rst has its own.
+exclude_patterns = ["**/.pytest_cache", "api/auto/modules.rst"]
 
 # -- Options for HTML output -------------------------------------------------
 html_theme = "pydata_sphinx_theme"
@@ -107,7 +135,7 @@ html_static_path = ["_static"]
 html_theme_options = {
     # Header
     "logo": {
-        "text": "Marcus AI",
+        "text": "Marcus",
     },
     # Navigation
     "navbar_start": ["navbar-logo"],
@@ -148,10 +176,15 @@ html_context = {
     "github_user": "painted-porch",
     "github_repo": "marcus",
     "github_version": "main",
-    "doc_path": "docs_sphinx/source",
+    "doc_path": "docs/source",
 }
 
-html_sidebars = {"**": ["sidebar-nav-bs", "sidebar-ethical-ads"]}
+# The home page and the gallery have no section of their own to navigate.
+html_sidebars = {
+    "**": ["sidebar-nav-bs", "sidebar-ethical-ads"],
+    "index": [],
+    "gallery": [],
+}
 
 # Custom CSS/JS
 html_css_files = [
@@ -168,3 +201,14 @@ intersphinx_mapping = {
 # -- Copy button configuration -----------------------------------------------
 copybutton_prompt_text = r">>> |\.\.\. |\$ |In \[\d*\]: | {2,5}\.\.\.: | {5,8}: "
 copybutton_prompt_is_regexp = True
+
+
+def _end_at_gallery(app, pagename, templatename, context, doctree):  # type: ignore
+    """Drop the gallery's "Previous" and "Next" links, which lead off topic."""
+    if pagename == "gallery":
+        context["prev"] = context["next"] = None
+
+
+def setup(app):  # type: ignore
+    """Register the page hook with Sphinx."""
+    app.connect("html-page-context", _end_at_gallery)

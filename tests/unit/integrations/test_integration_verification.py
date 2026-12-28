@@ -151,8 +151,10 @@ class TestIntegrationTaskGenerator:
         assert "verification" in task.labels
         assert "type:integration" in task.labels
 
-    def test_task_priority_urgent(self, all_sample_tasks: list[Task]) -> None:
-        """Test integration task has URGENT priority."""
+    def test_task_priority_is_high_not_urgent(
+        self, all_sample_tasks: list[Task]
+    ) -> None:
+        """It waits for every card, so URGENT would make them all urgent (#1163)."""
         from src.integrations.integration_verification import (
             IntegrationTaskGenerator,
         )
@@ -162,7 +164,7 @@ class TestIntegrationTaskGenerator:
         )
 
         assert task is not None
-        assert task.priority == Priority.URGENT
+        assert task.priority == Priority.HIGH
 
     def test_task_id_format(self, all_sample_tasks: list[Task]) -> None:
         """Test integration task ID starts with correct prefix."""

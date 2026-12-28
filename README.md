@@ -384,11 +384,10 @@ By default Posidonius writes projects to `~/experiments/`.
 
 ## Documentation
 
-- [Configuration Reference](docs/source/developer/configuration.md) — all options
-- [Agent Workflow Guide](docs/source/guides/agent-workflows/agent-workflow.md) — how agents interact
-- [Development Workflow](docs/source/developer/development-workflow.md) — daily dev workflows
-- [Local Development Setup](docs/source/developer/local-development.md) — first-time setup
-- [Architecture Deep Dive](docs/source/architecture/) — the board pattern in detail
+- [Build with Marcus](docs/source/build-with-marcus/index.md) — put your own agents on a board, starting with a free first run
+- [Work on Marcus](docs/source/work-on-marcus/index.md) — how the code fits together and why
+- [Configuration](docs/source/work-on-marcus/kernel/configuration.md) — the settings and variables that work
+- [Local Development](docs/source/developer/local-development.md) — run it from a checkout
 - [PROTOCOL.md](PROTOCOL.md) — agent protocol spec (build your own runner)
 - [ROADMAP.md](ROADMAP.md) — where we're headed
 
@@ -401,7 +400,7 @@ By default Posidonius writes projects to `~/experiments/`.
 - [**GitHub Discussions**](https://github.com/painted-porch/marcus/discussions) — ideas and long-form questions
 
 **For researchers and educators:** Board-mediated coordination extends the blackboard pattern to autonomous LLM agents - a named, citable variant for multi-agent-over-MCP systems. Marcus is MIT-licensed — use it in courses,
-papers, and experiments.  The pattern is documented in the [Architecture Docs](docs/source/architecture/).
+papers, and experiments.  The pattern is described in [Why it is built this way](docs/source/work-on-marcus/why.md).
 
 Named after Marcus Aurelius. The Stoic philosophy runs deep: discipline,
 transparency, and letting the system — not any single agent — hold the truth.

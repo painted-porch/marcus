@@ -597,14 +597,9 @@ async def get_task_context(task_id: str, state: Any) -> Dict[str, Any]:
 
                 return {"success": True, "context": context_dict}
 
-        # Issue #737: a verifier sees the claim and nothing else. Its
-        # context is the ``inputs`` the board wrote when the checked
-        # card closed — never the dependency's evidence, reasoning, or
-        # raw response — and it works without the Context system, so
-        # the independence invariant cannot be eroded by context
-        # enrichment added elsewhere. A card is a verifier because its
-        # project declares that its type verifies another (#941), not
-        # because of what the type is called.
+        # A verifier's view works without the Context system, so the
+        # independence invariant cannot be eroded by context enrichment
+        # added elsewhere.
         sor_task = next(
             (
                 t
@@ -613,9 +608,7 @@ async def get_task_context(task_id: str, state: Any) -> Dict[str, Any]:
             ),
             None,
         )
-        if sor_task is not None and verified_task_type(
-            sor_task.task_type, state, getattr(sor_task, "project_id", None)
-        ):
+        if sor_task is not None and is_verify_card(sor_task, state):
             return {
                 "success": True,
                 "context": {
@@ -858,6 +851,38 @@ def _inject_usage_guidance(
     elif is_design_dep and not is_contract_first_ghost:
         # Option B label-based fallback: feature_based design artifacts
         artifact.setdefault("usage_guidance", _COORDINATION_REFERENCE_GUIDANCE)
+
+
+def is_verify_card(card: Any, state: Any) -> bool:
+    """Say whether a card checks another agent's work.
+
+    Issue #737: a verifier sees the work and nothing else. What it gets is
+    the ``inputs`` the board wrote when the checked card closed, never that
+    card's decisions, artifacts, reasoning or raw response, so that it judges
+    the work and not the explanation. Both places an agent gets context from
+    ask here: :func:`get_task_context` and, through
+    :func:`assemble_task_context`, the reply that hands the card out (#1162).
+
+    Parameters
+    ----------
+    card : Any
+        The card.
+    state : Any
+        Marcus server state.
+
+    Returns
+    -------
+    bool
+        True when the card's project declares that its type verifies another
+        (#941). What the type is called does not matter.
+    """
+    return bool(
+        verified_task_type(
+            getattr(card, "task_type", None) or "",
+            state,
+            getattr(card, "project_id", None),
+        )
+    )
 
 
 async def _collect_foundation_contract(
@@ -1443,8 +1468,16 @@ async def assemble_task_context(task_id: str, task: Any, state: Any) -> Dict[str
     Dict[str, Any]
         ``{"project_contract": {...}, "dependency_artifacts": [...],
         "transitive_context": {...}}``. Each field degrades to an empty
-        value rather than raising when a subsystem is unavailable.
+        value rather than raising when a subsystem is unavailable, and all
+        three are empty for a card that checks another
+        (:func:`is_verify_card`).
     """
+    if is_verify_card(task, state):
+        return {
+            "project_contract": {"artifacts": [], "decisions": []},
+            "dependency_artifacts": [],
+            "transitive_context": {"artifacts": [], "decisions": []},
+        }
     project_contract = await _collect_foundation_contract(state)
 
     direct_artifacts = await _collect_task_artifacts(task_id, task, state)

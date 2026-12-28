@@ -167,7 +167,16 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
             "success": {"$value": True},
             "task_id": None,
             "redo_count": None,
-            "recovery_info": None,
+            "verifiers_reset": None,
+            "recovery_info": {
+                "recovered_from_agent": None,
+                "redo_reason": None,
+                "requested_by": None,
+                "defect_type": None,
+                "redo_count": None,
+                "instructions": None,
+                "previous_evidence": None,
+            },
             "message": None,
         },
         "refused_after_three": {
@@ -266,6 +275,11 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
             "dependencies_mapped": None,
             "actual_decomposer": {"$value": "explicit"},
         },
+        "code_without_checks": {
+            "success": {"$value": True},
+            "project_id": None,
+            "warnings": None,
+        },
     },
     "create_tasks": {
         "default": {
@@ -275,6 +289,7 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
             "board": {"project_id": None, "board_id": None, "board_name": None},
             "seeded": None,
         },
+        "code_without_checks": {"success": {"$value": True}, "warnings": None},
         "refused": {**_REFUSAL, "error_code": {"$value": "project_required"}},
     },
     "add_project": {

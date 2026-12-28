@@ -1,23 +1,21 @@
 """
-Unit tests for skipping git on cards that need no source tree (issue #1084).
+Unit tests: closing a card starts no git (issues #1084, #970).
 
-Every pull and every close started two ``git`` programs, about 42 ms each,
-even for a card whose declared type says it has no source code. A project
-declares its card types when it is created, and a type may say
-``requires_source_tree: false`` (ADR-0013 K3). The pull and the close now ask
-that declaration before they touch a source tree.
+Every pull and every close started two ``git`` programs, about 42 ms each.
+#1084 spared the cards whose type declares ``requires_source_tree: false``;
+the close stopped for every card with #970, and the pull with #971.
 """
 
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from src.core.models import Priority, Task, TaskAssignment, TaskStatus
 from src.core.persistence import MemoryPersistence, Persistence
 from src.core.project_registry import ProjectConfig, ProjectRegistry
-from src.marcus_mcp.tools.task import _task_needs_source_tree, report_task_progress
+from src.marcus_mcp.tools.task import report_task_progress
 from tests.utils.board_mocks import cards_by_id
 
 pytestmark = pytest.mark.unit
@@ -62,50 +60,6 @@ async def _registry(registrations: Dict[str, Dict[str, Any]]) -> ProjectRegistry
         )
     )
     return registry
-
-
-class TestTaskNeedsSourceTree:
-    """Asking a card's declared type whether it has source code."""
-
-    @pytest.mark.asyncio
-    async def test_type_declared_without_a_source_tree_does_not_need_one(self) -> None:
-        """``requires_source_tree: false`` is the one way to say so."""
-        state = Mock()
-        state.project_registry = await _registry(
-            {"load": {"requires_source_tree": False}}
-        )
-
-        assert _task_needs_source_tree(_card("load"), state) is False
-
-    @pytest.mark.asyncio
-    async def test_type_declared_with_a_source_tree_needs_one(self) -> None:
-        """An explicit true is honoured."""
-        state = Mock()
-        state.project_registry = await _registry(
-            {"build": {"requires_source_tree": True}}
-        )
-
-        assert _task_needs_source_tree(_card("build"), state) is True
-
-    @pytest.mark.asyncio
-    async def test_type_that_does_not_say_needs_one(self) -> None:
-        """Silence keeps today's behaviour: the git plumbing runs."""
-        state = Mock()
-        state.project_registry = await _registry({"find": {"evidence_schema": {}}})
-
-        assert _task_needs_source_tree(_card("find"), state) is True
-
-    @pytest.mark.asyncio
-    async def test_card_of_an_undeclared_type_needs_one(self) -> None:
-        """A type the project never declared is not assumed to be code-free."""
-        state = Mock()
-        state.project_registry = await _registry({})
-
-        assert _task_needs_source_tree(_card("mystery"), state) is True
-
-    def test_card_on_a_server_with_no_registry_needs_one(self) -> None:
-        """No declaration to ask means no exemption."""
-        assert _task_needs_source_tree(_card("load"), Mock()) is True
 
 
 NO_TREE = {
@@ -169,61 +123,20 @@ async def _close(card: Task, state: Mock) -> Dict[str, Any]:
     return result
 
 
-class TestCloseOfACardWithNoSourceTree:
-    """Closing a card whose type declares no source tree starts no git.
+class TestCloseStartsNoGit:
+    """A close starts no git, whatever the card's type says (#970).
 
-    Every test also checks the close succeeded: a close refused before it
-    reaches the git steps would start no git either, and prove nothing.
+    The suite's guard fails any unit test that starts a process, so a close
+    that reached for git would fail here.
     """
 
     @pytest.mark.asyncio
-    async def test_commit_check_is_not_run(self) -> None:
-        """There is no branch to look for commits on."""
-        card = _card("load")
+    @pytest.mark.parametrize("task_type", ["load", None])
+    async def test_a_close_goes_through_without_git(
+        self, task_type: Optional[str]
+    ) -> None:
+        """Declared without a source tree, or not declared at all."""
+        card = _card(task_type)
         state = _state(card, await _registry(NO_TREE))
-        with (
-            patch("src.marcus_mcp.tools.task._verify_agent_has_commits") as check,
-            patch(
-                "src.marcus_mcp.tools.task._merge_agent_branch_to_main",
-                new=AsyncMock(return_value=None),
-            ),
-        ):
-            check.return_value = False
-            result = await _close(card, state)
 
-        assert (result.get("success"), check.call_count) == (True, 0)
-
-    @pytest.mark.asyncio
-    async def test_merge_is_not_run(self) -> None:
-        """There is no branch to merge."""
-        card = _card("load")
-        state = _state(card, await _registry(NO_TREE))
-        merge = AsyncMock(return_value=None)
-        with (
-            patch(
-                "src.marcus_mcp.tools.task._verify_agent_has_commits", return_value=True
-            ),
-            patch("src.marcus_mcp.tools.task._merge_agent_branch_to_main", new=merge),
-        ):
-            result = await _close(card, state)
-
-        assert (result.get("success"), merge.await_count) == (True, 0)
-
-    @pytest.mark.asyncio
-    async def test_card_that_needs_a_source_tree_still_gets_both(self) -> None:
-        """A card whose project declares nothing about its type keeps the gate."""
-        card = _card(None)
-        state = _state(card, await _registry({}))
-        merge = AsyncMock(return_value=None)
-        with (
-            patch("src.marcus_mcp.tools.task._verify_agent_has_commits") as check,
-            patch("src.marcus_mcp.tools.task._merge_agent_branch_to_main", new=merge),
-        ):
-            check.return_value = True
-            result = await _close(card, state)
-
-        assert (result.get("success"), check.call_count, merge.await_count) == (
-            True,
-            1,
-            1,
-        )
+        assert (await _close(card, state)).get("success") is True

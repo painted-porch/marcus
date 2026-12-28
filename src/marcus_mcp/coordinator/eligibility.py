@@ -23,6 +23,16 @@ The rules, in full:
   named ``"verify"`` still gets this guarantee.
 - An ``approve`` task is offered only to a ``human`` principal.
 - Every other task type is offered only to an ``agent`` principal.
+- Issue #1115: a card type whose declaration names ``offered_to_roles``
+  is offered only to an agent whose registered ``role`` is one of them,
+  and one that names ``required_skills`` only to an agent whose
+  registered ``skills`` include all of them. Names are compared after
+  trimming and ignoring case; a card type that names neither is offered
+  to any agent.
+
+The first rule is applied twice, by :func:`self_check_refusal`: here,
+and again when a card is reported complete (issue #1156), because an
+agent that names a card's id does not go through an offer.
 
 Both assignment entry points (``_find_optimal_task_original_logic`` in
 ``src/marcus_mcp/tools/task.py`` and the coordinator's
@@ -32,6 +42,7 @@ obvious function to call and refusals are logged in one place.
 """
 
 import asyncio
+import copy
 import hashlib
 import inspect
 import logging
@@ -39,7 +50,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.core.models import Task, TaskStatus, WorkerStatus
-from src.marcus_mcp.coordinator.task_type_registration import verified_task_type
+from src.marcus_mcp.coordinator.task_type_registration import (
+    task_type_registration,
+    verified_task_type,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +94,12 @@ def _verify_producer_type(
     return verified_task_type(task_type, state, project_id)
 
 
-def _claim_authors(task: Task, producer_type: str, state: Any) -> List[Tuple[str, str]]:
+def _claim_authors(
+    task: Task,
+    producer_type: str,
+    state: Any,
+    cards: Optional[List[Task]] = None,
+) -> List[Tuple[str, str]]:
     """Find the authors of the claims a verify-shaped task depends on.
 
     Walks ``task.dependencies`` to every DONE task of ``producer_type``
@@ -97,6 +116,9 @@ def _claim_authors(task: Task, producer_type: str, state: Any) -> List[Tuple[str
     state : Any
         Marcus server state; ``project_tasks`` holds the board's tasks
         and ``agent_status`` the registered workers.
+    cards : Optional[List[Task]]
+        The cards ``task`` depends on, when the caller has read them from
+        the board; ``state.project_tasks`` when omitted.
 
     Returns
     -------
@@ -104,7 +126,9 @@ def _claim_authors(task: Task, producer_type: str, state: Any) -> List[Tuple[str
         ``(author_id, author_vendor)`` pairs; the vendor is ``""``
         when the author never declared one or is no longer registered.
     """
-    tasks_by_id = {t.id: t for t in getattr(state, "project_tasks", None) or []}
+    if cards is None:
+        cards = getattr(state, "project_tasks", None) or []
+    tasks_by_id = {t.id: t for t in cards}
     agent_status = getattr(state, "agent_status", None) or {}
 
     authors: List[Tuple[str, str]] = []
@@ -120,6 +144,140 @@ def _claim_authors(task: Task, producer_type: str, state: Any) -> List[Tuple[str
         vendor = author.vendor if isinstance(author, WorkerStatus) else ""
         authors.append((dep.assigned_to, vendor))
     return authors
+
+
+def _names(values: Any) -> Set[str]:
+    """Normalize a list of role or skill names: trimmed, lower case, non-empty."""
+    return {str(value).strip().lower() for value in values or [] if str(value).strip()}
+
+
+def _role_and_skill_refusal(agent: WorkerStatus, task: Task, state: Any) -> str:
+    """Return why a card type's declared roles or skills exclude this agent.
+
+    Issue #1115. The card's own project's task-type declaration may name
+    ``offered_to_roles`` (any of) and ``required_skills`` (all of). The
+    agent's role and skills are the ones it registered with, read on every
+    request, so an agent that registers mid-run is judged like any other.
+
+    Parameters
+    ----------
+    agent : WorkerStatus
+        The worker asking for work, as registered.
+    task : Task
+        The candidate card.
+    state : Any
+        Marcus server state, passed through to the declaration lookup.
+
+    Returns
+    -------
+    str
+        The reason the card may not be offered, or ``""`` when the
+        declaration names neither key or the agent qualifies.
+    """
+    registration = task_type_registration(
+        task.task_type, state, getattr(task, "project_id", None)
+    )
+    if not registration:
+        return ""
+    roles = _names(registration.get("offered_to_roles"))
+    if roles and str(agent.role or "").strip().lower() not in roles:
+        return (
+            f"role {agent.role!r} may not take {task.task_type!r} cards "
+            f"(offered to roles {sorted(roles)})"
+        )
+    missing = _names(registration.get("required_skills")) - _names(agent.skills)
+    if missing:
+        return (
+            f"{task.task_type!r} cards require skills the agent did not "
+            f"register: {sorted(missing)}"
+        )
+    return ""
+
+
+def self_check_refusal(
+    worker_id: str,
+    vendor: str,
+    task: Task,
+    state: Any,
+    cards: Optional[List[Task]] = None,
+) -> Optional[str]:
+    """Say why a worker may not check this work, or None when it may.
+
+    ADR-0013 K12, in one place because it is applied twice: when a card is
+    offered, and again when it is reported complete (issue #1156).
+
+    Parameters
+    ----------
+    worker_id : str
+        The worker being offered the card, or reporting it complete.
+    vendor : str
+        That worker's registered vendor, ``""`` when it declared none.
+    task : Task
+        The card.
+    state : Any
+        Marcus server state.
+    cards : Optional[List[Task]]
+        See :func:`_claim_authors`.
+
+    Returns
+    -------
+    Optional[str]
+        A human-readable reason, or None for a card that checks nothing or
+        checks somebody else's work.
+    """
+    producer_type = _verify_producer_type(
+        task.task_type, state, getattr(task, "project_id", None)
+    )
+    if producer_type is None:
+        return None
+    for author_id, author_vendor in _claim_authors(task, producer_type, state, cards):
+        if worker_id == author_id:
+            return "author of the claim this verify task checks"
+        if author_vendor and vendor and vendor == author_vendor:
+            return f"same vendor as the claim's author ({author_vendor})"
+    return None
+
+
+def nobody_may_check(work: Task, author_id: str, check: Task, state: Any) -> bool:
+    """Say whether no registered agent of the project may take a check card.
+
+    Asked when ``work`` is closed (issue #976): the cards behind the check
+    wait for it, and with nobody to take it they wait for ever.
+
+    Parameters
+    ----------
+    work : Task
+        The card being closed.
+    author_id : str
+        The agent that closes it, which may never check it.
+    check : Task
+        The card that checks it.
+    state : Any
+        Marcus server state; ``agent_status`` and ``agent_project_map``.
+
+    Returns
+    -------
+    bool
+        True when no registered agent may take ``check``.
+    """
+    project_id = getattr(work, "project_id", None)
+    where = getattr(state, "agent_project_map", None) or {}
+    closed = copy.copy(work)
+    closed.status, closed.assigned_to = TaskStatus.DONE, author_id
+    # The board's cards with this one closed: a check of several cards may not
+    # be taken by the author of any of them (Codex P2 on PR #1192).
+    cards = [c for c in getattr(state, "project_tasks", None) or [] if c.id != work.id]
+    cards.append(closed)
+    for agent_id, agent in (getattr(state, "agent_status", None) or {}).items():
+        if project_id and where.get(agent_id, project_id) != project_id:
+            continue
+        if (
+            agent.principal == "agent"
+            and not _role_and_skill_refusal(agent, check, state)
+            and not self_check_refusal(agent_id, agent.vendor, check, state, cards)
+        ):
+            return False
+    return True
 
 
 def is_eligible(agent: WorkerStatus, task: Task, state: Any) -> Tuple[bool, str]:
@@ -144,7 +302,10 @@ def is_eligible(agent: WorkerStatus, task: Task, state: Any) -> Tuple[bool, str]
     if task.task_type == APPROVE_TYPE:
         if agent.principal != "human":
             return False, "approve tasks may only be completed by a human principal"
-        return True, ""
+        # Codex P2 on PR #1143: a project may keep its approvals for
+        # some people, so the declared roles and skills apply here too.
+        refusal = _role_and_skill_refusal(agent, task, state)
+        return (False, refusal) if refusal else (True, "")
 
     if agent.principal != "agent":
         return (
@@ -153,18 +314,13 @@ def is_eligible(agent: WorkerStatus, task: Task, state: Any) -> Tuple[bool, str]
             "principal is offered approve tasks only",
         )
 
-    producer_type = _verify_producer_type(
-        task.task_type, state, getattr(task, "project_id", None)
-    )
-    if producer_type is not None:
-        for author_id, author_vendor in _claim_authors(task, producer_type, state):
-            if agent.worker_id == author_id:
-                return False, "author of the claim this verify task checks"
-            if author_vendor and agent.vendor and agent.vendor == author_vendor:
-                return (
-                    False,
-                    f"same vendor as the claim's author ({author_vendor})",
-                )
+    self_check = self_check_refusal(agent.worker_id, agent.vendor, task, state)
+    if self_check:
+        return False, self_check
+
+    refusal = _role_and_skill_refusal(agent, task, state)
+    if refusal:
+        return False, refusal
 
     return True, ""
 

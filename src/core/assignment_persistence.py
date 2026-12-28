@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 
 import aiofiles
 
-from src.core.event_loop_utils import EventLoopLockManager
+from src.core.event_loop_utils import EventLoopLockManager, finish_even_if_cancelled
 from src.core.paths import marcus_state_dir
 
 logger = logging.getLogger(__name__)
@@ -49,11 +49,6 @@ class AssignmentPersistence:
         # agent so they survive the assignment removal that recovery
         # performs.
         self.task_epochs_file = self.storage_dir / "task_epochs.json"
-        # Issue #730 baselines, keyed by TASK and agent so they survive the
-        # assignment removal that a completion performs. The merge of a
-        # task's commit range needs the baseline again on a retry, and by
-        # then the assignment row is gone.
-        self.task_baselines_file = self.storage_dir / "task_baselines.json"
         # ADR-0012 D11 refused completions, keyed by TASK. Kept in
         # Marcus's own state rather than on the board: only the sqlite
         # provider round-trips ``source_context``, and a board refresh
@@ -76,6 +71,12 @@ class AssignmentPersistence:
         # last inputs it committed for each dependent, independent of
         # whether the board can echo it back.
         self.committed_inputs_file = self.storage_dir / "committed_inputs.json"
+        # Issues #1156 and #963: which agents were given each card, keyed by
+        # TASK so it outlives the lapse, release or restart that removes the
+        # assignment row. Only such an agent, or the card's current holder,
+        # may complete it. A redo voids the claims made before it on the
+        # cards that check the redone work.
+        self.task_claims_file = self.storage_dir / "task_claims.json"
 
         # In-memory cache
         self._assignments_cache: Dict[str, Dict[str, Any]] = {}
@@ -85,14 +86,14 @@ class AssignmentPersistence:
         # single mark happens to be in memory, destroying every other
         # task's high-water mark and re-opening the fence for all of them.
         self._task_epochs_loaded: bool = False
-        self._task_baselines_cache: Dict[str, Dict[str, str]] = {}
-        self._task_baselines_loaded: bool = False
         self._refused_attempts_cache: Dict[str, List[Dict[str, Any]]] = {}
         self._refused_attempts_loaded: bool = False
         self._input_provenance_cache: Dict[str, Dict[str, List[str]]] = {}
         self._input_provenance_loaded: bool = False
         self._committed_inputs_cache: Dict[str, Dict[str, Any]] = {}
         self._committed_inputs_loaded: bool = False
+        self._task_claims_cache: Dict[str, Dict[str, Any]] = {}
+        self._task_claims_loaded: bool = False
         self._lock_manager = EventLoopLockManager()
 
     @property
@@ -125,18 +126,24 @@ class AssignmentPersistence:
         call, which silently discarded everything
         ``AssignmentLeaseManager._persist_lease`` had just written —
         ``lease_expires``, ``lease_renewed_at``, ``renewal_count``,
-        ``progress_percentage``, ``update_timestamps``,
-        ``merge_conflict_extensions`` — and reset ``assigned_at`` to now
-        on every progress report. Because ``load_active_leases`` defaults
-        a missing ``lease_expires`` to *now*, every lease rehydrated
-        after a restart was born already expiring. Found while adding the
+        ``progress_percentage``, ``update_timestamps`` — and reset
+        ``assigned_at`` to now on every progress report. Because
+        ``load_active_leases`` defaults a missing ``lease_expires`` to
+        *now*, every lease rehydrated after a restart was born already
+        expiring. Found while adding the
         ADR-0012 D11 fencing token, which has the same durability
         requirement.
 
         A *different* task_id means a genuinely new assignment, so the
         record is rebuilt and ``assigned_at`` is refreshed — otherwise a
         reassigned worker would inherit the previous task's start time.
+
+        Saving an assignment is what giving a card to a worker means, so it
+        also records the worker's claim on the card (issue #1156). The claim
+        is written first: a claim with no assignment is harmless, while an
+        assignment with no claim would refuse the worker's late report.
         """
+        await self.record_claim(task_id, worker_id)
         async with self.lock:
             existing = self._assignments_cache.get(worker_id)
             if existing is not None and existing.get("task_id") == task_id:
@@ -326,104 +333,195 @@ class AssignmentPersistence:
             await f.write(json.dumps(self._task_epochs_cache, indent=2))
         tmp_path.replace(self.task_epochs_file)
 
-    async def record_task_baseline(
-        self, task_id: str, worker_id: str, baseline_commit: str
-    ) -> None:
+    async def record_claim(self, task_id: str, worker_id: str) -> None:
         """
-        Record the commit a worker's task started from (issue #730).
+        Record that a worker was given a card (issue #1156).
 
-        Stored in ``task_baselines.json``, **deliberately separate from
-        the assignment rows**, for the same reason the epoch marks are:
-        a completion deletes the assignment row before the merge runs, so
-        a worker that is sent back to resolve a merge conflict and then
-        reports again would find no baseline and Marcus would fall back
-        to merging its whole branch — carrying work from a task whose
-        completion it had refused.
-
-        Keyed by task and then by worker, so two workers that held the
-        same task (a recovery) each keep their own starting point.
+        The late-completion rule (issue #667) accepts a report from a worker
+        whose lease lapsed, and by then nothing else says the worker ever
+        held the card: the lease and the assignment row are both gone.
 
         Parameters
         ----------
             task_id
-                The task the baseline belongs to.
+                The card.
             worker_id
-                The worker that claimed it.
-            baseline_commit
-                The worker's branch tip at claim time.
+                The worker it was given to.
         """
         async with self.lock:
-            self._ensure_task_baselines_loaded()
-            for_task = dict(self._task_baselines_cache.get(task_id) or {})
-            for_task[worker_id] = baseline_commit
-            self._task_baselines_cache[task_id] = for_task
-            await self._write_task_baselines()
+            self._ensure_task_claims_loaded()
+            entry = self._task_claims_cache.setdefault(
+                task_id, {"claimed_by": [], "voided_at": ""}
+            )
+            if worker_id in entry["claimed_by"]:
+                return
+            entry["claimed_by"].append(worker_id)
+            await self._write_task_claims()
 
-    async def get_task_baseline(self, task_id: str, worker_id: str) -> Optional[str]:
+    async def has_claimed(self, task_id: str, worker_id: str) -> bool:
         """
-        Read the commit a worker's task started from (issue #730).
+        Say whether a worker was given a card, and the claim still counts.
 
         Parameters
         ----------
             task_id
-                The task to look up.
+                The card.
             worker_id
-                The worker whose starting point is wanted.
+                The worker.
 
         Returns
         -------
-            The baseline commit, or None when none was recorded.
+            True when the worker was given the card and no redo has voided
+            that claim since. It need not hold the card now.
         """
         async with self.lock:
-            self._ensure_task_baselines_loaded()
-            baseline = (self._task_baselines_cache.get(task_id) or {}).get(worker_id)
-            return str(baseline) if baseline else None
+            self._ensure_task_claims_loaded()
+            entry = self._task_claims_cache.get(task_id)
+            return entry is not None and worker_id in entry["claimed_by"]
 
-    def _ensure_task_baselines_loaded(self) -> None:
-        """Read the baseline store into the cache once. Caller holds the lock.
-
-        Synchronous for the same reason as the epoch store's loader: it
-        runs inside the lock on the write path and the file is small. A
-        corrupt store degrades to "no baseline", which merges the whole
-        branch — logged loudly, because that is the behaviour issue #730
-        exists to avoid.
+    async def void_claims_on(self, task_id: str) -> None:
         """
-        if self._task_baselines_loaded:
-            return
-        self._task_baselines_loaded = True
-        if not self.task_baselines_file.exists():
-            return
-        try:
-            content = self.task_baselines_file.read_text()
-            loaded = json.loads(content) if content else {}
-            if isinstance(loaded, dict):
-                merged: Dict[str, Dict[str, str]] = {
-                    task: dict(agents)
-                    for task, agents in loaded.items()
-                    if isinstance(agents, dict)
-                }
-                for task, agents in self._task_baselines_cache.items():
-                    merged.setdefault(task, {}).update(agents)
-                self._task_baselines_cache = merged
-        except (json.JSONDecodeError, IOError, OSError) as e:
-            logger.error(
-                f"Failed to read task baselines from "
-                f"{self.task_baselines_file}: {e}. A completion that needs "
-                "its baseline will merge the whole branch instead of the "
-                "task's commit range (issue #730)."
+        Void every claim on a card made before now (issue #963).
+
+        A verify card goes back to the board when the work it checks is
+        sent back for redo. Whoever held it, closed it, reported it blocked
+        or let its lease lapse gave a verdict on work that is being
+        replaced. From now on only an agent that claims the card afresh may
+        complete it. A second void forgets the claims made since the first.
+
+        Parameters
+        ----------
+            task_id
+                The card that was sent back.
+        """
+        async with self.lock:
+            self._ensure_task_claims_loaded()
+            self._task_claims_cache[task_id] = {
+                "claimed_by": [],
+                "voided_at": datetime.now(timezone.utc).isoformat(),
+            }
+            await self._write_task_claims()
+
+    async def completion_refused_after_void(self, task_id: str, worker_id: str) -> bool:
+        """
+        Say whether a redo voided a worker's right to complete a card.
+
+        Parameters
+        ----------
+            task_id
+                The card.
+            worker_id
+                The worker reporting a completion, which does not hold it.
+
+        Returns
+        -------
+            True when the card was voided by a redo and the worker has not
+            claimed it since.
+        """
+        async with self.lock:
+            self._ensure_task_claims_loaded()
+            entry = self._task_claims_cache.get(task_id)
+            return (
+                entry is not None
+                and bool(entry["voided_at"])
+                and worker_id not in entry["claimed_by"]
             )
 
-    async def _write_task_baselines(self) -> None:
-        """Persist the baselines. Caller holds the lock.
+    def _ensure_task_claims_loaded(self) -> None:
+        """Read the claim store into the cache once. Caller holds the lock.
 
-        Temp file plus atomic rename, matching the other two stores: an
-        interrupted in-place write leaves a truncated file, and an empty
-        baseline store silently widens every later merge.
+        A corrupt store degrades to "nobody was given this card", which
+        refuses late reports until the card is claimed again; logged loudly
+        for that reason. An assignment row is itself proof of a claim, so
+        rows are read too: a data folder written before this store existed
+        has work under way and no claims. A row for a voided card is
+        skipped, since it may be from before the void.
         """
-        tmp_path = self.task_baselines_file.with_suffix(".json.tmp")
-        async with aiofiles.open(tmp_path, "w") as f:
-            await f.write(json.dumps(self._task_baselines_cache, indent=2))
-        tmp_path.replace(self.task_baselines_file)
+        if self._task_claims_loaded:
+            return
+        self._task_claims_loaded = True
+        try:
+            loaded = self._read_json_object(self.task_claims_file)
+        except (json.JSONDecodeError, OSError) as e:
+            loaded = {}
+            logger.error(
+                f"Failed to read task claims from {self.task_claims_file}: {e}. "
+                "An agent whose lease lapsed cannot complete its card until it "
+                "claims the card again (#1156)."
+            )
+        # Issue #963 first kept voids in ``voided_claims.json``, with the same
+        # two facts under other names. Read before the assignment rows, so a
+        # row that outlived a void is not taken for a claim (Codex P2 on
+        # PR #1157).
+        try:
+            voided = self._read_json_object(self.storage_dir / "voided_claims.json")
+        except (json.JSONDecodeError, OSError) as e:
+            voided = {}
+            logger.error(f"Failed to read the older voided_claims.json: {e}.")
+        for task_id, entry in voided.items():
+            if isinstance(entry, dict):
+                self._task_claims_cache[str(task_id)] = {
+                    "claimed_by": [str(w) for w in (entry.get("claimed_since") or [])],
+                    "voided_at": str(entry.get("voided_at") or "before #1156"),
+                }
+        for task_id, entry in loaded.items():
+            if isinstance(entry, dict):
+                self._task_claims_cache[str(task_id)] = {
+                    "claimed_by": [str(w) for w in (entry.get("claimed_by") or [])],
+                    "voided_at": str(entry.get("voided_at") or ""),
+                }
+        try:
+            rows = self._read_json_object(self.assignments_file)
+        except (json.JSONDecodeError, OSError):
+            return  # load_assignments reports an unreadable assignments file
+        for worker_id, row in rows.items():
+            held = row.get("task_id") if isinstance(row, dict) else None
+            if not held:
+                continue
+            entry = self._task_claims_cache.setdefault(
+                str(held), {"claimed_by": [], "voided_at": ""}
+            )
+            if not entry["voided_at"] and worker_id not in entry["claimed_by"]:
+                entry["claimed_by"].append(worker_id)
+
+    @staticmethod
+    def _read_json_object(path: Path) -> Dict[str, Any]:
+        """Return the JSON object in ``path``, or ``{}`` when there is none."""
+        if not path.exists():
+            return {}
+        content = path.read_text()
+        loaded = json.loads(content) if content else {}
+        return loaded if isinstance(loaded, dict) else {}
+
+    async def _write_task_claims(self) -> None:
+        """Persist the claims. Caller holds the lock."""
+        await self._replace_file(self.task_claims_file, self._task_claims_cache)
+
+    @staticmethod
+    async def _replace_file(path: Path, data: Dict[str, Any]) -> None:
+        """Write ``data`` to ``path`` as JSON, whole or not at all.
+
+        A temp file is written and renamed over ``path``, so an interrupted
+        write leaves the old file. Both steps are one job on a worker
+        thread: giving a card out writes several of these files, and opening,
+        writing and closing each as separate jobs tripled the trips a claim
+        makes off the event loop (#1030 counts them).
+        """
+        content = json.dumps(data, indent=2)
+        temp_file = path.with_suffix(path.suffix + ".tmp")
+
+        def _write() -> None:
+            try:
+                temp_file.write_text(content)
+                temp_file.replace(path)
+            except Exception:
+                temp_file.unlink(missing_ok=True)
+                raise
+
+        # The thread cannot be stopped. Let go of the store's lock before it
+        # is done, and it could put this older content over a later write
+        # (Codex P2 on PR #1157).
+        await finish_even_if_cancelled(asyncio.to_thread(_write))
 
     async def record_input_provenance(
         self, dependent_id: str, upstream_task_id: str, keys: List[str]
@@ -646,7 +744,8 @@ class AssignmentPersistence:
             task_id
                 The contested task.
             attempt
-                The refusal: agent id, branch, lease epoch, timestamp.
+                The refusal: agent id, lease epoch, timestamp, and what
+                the agent reported.
 
         Returns
         -------
@@ -721,7 +820,7 @@ class AssignmentPersistence:
         inside the lock on the write path and the file is small. A
         corrupt store degrades to "no refusals", which means a
         reconciliation card is not opened — logged loudly, because the
-        refused work would then sit on its branch unmentioned.
+        refused work would then go unmentioned.
         """
         if self._refused_attempts_loaded:
             return
@@ -745,7 +844,7 @@ class AssignmentPersistence:
                 f"Failed to read refused completions from "
                 f"{self.refused_attempts_file}: {e}. A contested task may "
                 "complete without a reconciliation card, leaving the "
-                "refused work on its branch unmentioned (ADR-0012 D11)."
+                "refused work unmentioned (ADR-0012 D11)."
             )
 
     async def _write_refused_attempts(self) -> None:
@@ -825,19 +924,10 @@ class AssignmentPersistence:
 
     async def _write_assignments(self) -> None:
         """Write assignments to disk atomically."""
-        temp_file = self.assignments_file.with_suffix(".tmp")
-
         try:
-            async with aiofiles.open(temp_file, "w") as f:
-                await f.write(json.dumps(self._assignments_cache, indent=2))
-
-            # Atomic rename
-            temp_file.replace(self.assignments_file)
-
+            await self._replace_file(self.assignments_file, self._assignments_cache)
         except Exception as e:
             logger.error(f"Error writing assignments: {e}")
-            if temp_file.exists():
-                temp_file.unlink()
             raise
 
     async def is_task_assigned(self, task_id: str) -> bool:

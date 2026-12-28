@@ -6,8 +6,7 @@ can take and counts what is still claimable. Several test files drive that
 search on boards of a chosen shape and size (issues #1091, #1093); the boards
 and the server state they need are built here, once.
 
-Every card is seeded (``source_type="seeded"``), so the ranking reads the
-dependencies the cards declare and never infers any.
+Every card is seeded (``source_type="seeded"``), as an extension's are.
 """
 
 import asyncio
@@ -159,14 +158,6 @@ def subtask_blocked_board(size: int, make: CardFactory = card) -> List[Task]:
     return _decomposed(size, TaskStatus.BLOCKED, make)
 
 
-class EngineWithoutAModel:
-    """Stand-in for the server's AI engine with the model off.
-
-    The ranking code asks it for three optional methods and the kernel's own
-    engine has none of them, so neither does this.
-    """
-
-
 def search_state(tasks: List[Task], tmp_path: Path) -> Mock:
     """Assemble the server state a pull reads to choose a card.
 
@@ -219,7 +210,7 @@ def search_state(tasks: List[Task], tmp_path: Path) -> Mock:
     state.agent_project_map = {AGENT: PROJECT}
     state.agent_tasks = {}
     state.project_state = Mock()
-    state.ai_engine = EngineWithoutAModel()
+    state.ai_engine = None
     state.assignment_lock = asyncio.Lock()
     state.eligibility_refusals = []
     del state.file_lock_registry

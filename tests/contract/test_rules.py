@@ -10,6 +10,7 @@ report lands in the ledger with a receipt (section 7). Each test checks one
 of those promises against what the scenario's real server did.
 """
 
+import json
 import re
 from typing import Any, Dict
 
@@ -73,6 +74,38 @@ class TestTaskTypeDeclaration:
         reply = record.facts["bad_declaration"]
 
         assert reply["success"] is False and "checks_injectable" in reply["error"]
+
+
+class TestVerificationCardsOption:
+    """Section 3, ``create_project`` (2.10.0, 2.12.0): the option at the door."""
+
+    def test_the_option_on_a_seeded_board_adds_a_check(self, record: Record) -> None:
+        """2.12.0 (#1150): the seeded card, its verify card and the About card."""
+        reply = record.facts["verification_cards_seeded"]
+
+        assert (reply.get("success"), reply.get("tasks_created")) == (True, 3)
+
+    def test_no_command_still_gets_a_check(self, record: Record) -> None:
+        """2.13.0 (#969): an empty list is an answer, and the check is written."""
+        reply = record.facts["verification_cards_no_commands"]
+
+        assert (reply.get("success"), reply.get("tasks_created")) == (True, 3)
+
+    def test_code_without_checks_comes_with_a_warning(self, record: Record) -> None:
+        """2.20.0 (#976): whoever creates the project hears it in the reply."""
+        warned = record.facts["code_without_checks"]
+        checked = record.facts["verification_cards_seeded"]
+
+        assert (len(warned["warnings"]), "warnings" in checked) == (1, False)
+
+    def test_a_malformed_option_is_refused(self, record: Record) -> None:
+        """``true`` alone names no commands for the verify cards to run."""
+        reply = record.facts["verification_cards_malformed"]
+
+        assert (
+            reply.get("error_code"),
+            "commands" in reply.get("error", ""),
+        ) == ("verification_cards_invalid", True)
 
 
 class TestEvidenceGate:
@@ -167,6 +200,45 @@ class TestEligibilityAndDependencies:
         assert record.facts["checker_offer"]["task"]["id"] == "chain-verify"
 
 
+class TestRolesAndSkills:
+    """Sections 5 and 6, 2.7.0: a card type may declare who may take it."""
+
+    def test_a_minor_is_offered_only_the_undeclared_card(self, record: Record) -> None:
+        """Neither the majors' card nor the card needing a skill it lacks."""
+        assert record.facts["minor_first_offer"]["task"]["id"] == "caste-open"
+
+    def test_with_only_declared_cards_left_the_minor_hears_no_task(
+        self, record: Record
+    ) -> None:
+        """The refusal looks like an empty board."""
+        assert _no_task(record.facts["minor_with_only_declared_cards_left"])
+
+    def test_a_major_with_every_skill_is_offered_both(self, record: Record) -> None:
+        """Case and surrounding spaces are ignored on role and skills."""
+        assert sorted(record.facts["major_offers"]) == ["caste-heavy", "caste-migrate"]
+
+    def test_a_role_given_as_a_string_is_refused(self, record: Record) -> None:
+        """The declaration must name roles as a list."""
+        reply = record.facts["role_as_a_string"]
+
+        assert reply["success"] is False and "offered_to_roles" in json.dumps(reply)
+
+
+class TestNoBaselineHandoff:
+    """Section 6, 2.16.0: where work starts is the extension's to find (#971)."""
+
+    def test_the_checker_receives_the_evidence_and_no_baseline(
+        self, record: Record
+    ) -> None:
+        """Neither one of the kernel's nor one the builder wrote for itself."""
+        inputs = record.facts["baseline_checker_offer"]["task"]["inputs"]
+
+        assert (
+            inputs.get("done"),
+            [key for key in inputs if key.startswith("baseline_commit.")],
+        ) == ("built", [])
+
+
 class TestTheVerifiersView:
     """Sections 3 and 6: a verifier sees what the handoff wrote, and no more."""
 
@@ -181,6 +253,19 @@ class TestTheVerifiersView:
             "task_type": "verify",
             "inputs": record.facts["checker_offer"]["task"]["inputs"],
         }
+
+    def test_the_offer_shows_nothing_the_checked_agent_said(
+        self, record: Record
+    ) -> None:
+        """2.18.0 (#1162): the reply that hands out the card keeps the rule too.
+
+        The finder logged three decisions, an opinion and ``notes.md`` on the
+        card this verify card checks.
+        """
+        offer = json.dumps(record.facts["checker_offer"])
+        said = ("page 12", "second edition", "archive copy", "primary source")
+
+        assert [text for text in (*said, "notes.md") if text in offer] == []
 
     def test_the_case_answer_is_the_answer_a_card_reported(
         self, record: Record
@@ -214,6 +299,58 @@ class TestFencing:
         assert record.facts["fence_current"]["success"] is True
 
 
+class TestWhoMayFinish:
+    """Section 6, 2.12.1: only an agent that was given a card may finish it."""
+
+    def test_an_agent_never_given_the_card_is_refused(self, record: Record) -> None:
+        """Naming an unheld card by its id does not finish it."""
+        assert record.facts["finish_never_given"]["status"] == "never_claimed"
+
+    def test_an_author_cannot_finish_the_check_of_its_own_work(
+        self, record: Record
+    ) -> None:
+        """The offer refused it the check; the close refuses it too."""
+        assert record.facts["finish_own_check"]["success"] is False
+
+    def test_an_agent_whose_claim_ended_may_still_finish(self, record: Record) -> None:
+        """Work and check are both accepted late from the agents given them."""
+        assert (
+            record.facts["finish_late_work"]["success"],
+            record.facts["finish_late_check"]["success"],
+        ) == (True, True)
+
+    def test_an_author_that_finished_late_is_not_offered_the_check(
+        self, record: Record
+    ) -> None:
+        """The board still knows whose work it was; the checker is offered it."""
+        assert (
+            _no_task(record.facts["finish_late_author_pulls"]),
+            record.facts["finish_checker_pulls"]["task"]["id"],
+        ) == (True, "fin-verify")
+
+    def test_the_board_names_who_closed_each_card(self, record: Record) -> None:
+        """A late completion puts the closer's name back on the card."""
+        assert record.facts["finish_closers"] == {
+            "fin-find": ("done", "fin-author"),
+            "fin-verify": ("done", "fin-checker"),
+        }
+
+
+class TestWhichCardIsOfferedFirst:
+    """Section 6, 2.15.0: priority decides, and what waits for a card counts."""
+
+    def test_the_board_is_worked_most_urgent_first(self, record: Record) -> None:
+        """``needed`` counts as urgent, and goes first because a card waits for it."""
+        assert record.facts["offer_order"] == [
+            "needed",
+            "urgent",
+            "emergency",
+            "ordinary",
+            "routine",
+            "afterwards",
+        ]
+
+
 class TestRedoBudget:
     """Section 3: a card can be sent back at most three times."""
 
@@ -223,9 +360,60 @@ class TestRedoBudget:
 
         assert counts == [1, 2, 3]
 
+    def test_a_redo_quotes_the_attempt_and_names_no_place(self, record: Record) -> None:
+        """2.17.0 (#972): what the agent reported, and nothing about git."""
+        infos = [reply["recovery_info"] for reply in record.facts["redos"][:3]]
+
+        assert [info["previous_evidence"] for info in infos] == [
+            {"answer": "wrong"},
+            {"answer": "try 2"},
+            {"answer": "try 3"},
+        ]
+        assert not any(
+            word in json.dumps(info) for info in infos for word in ("git ", "marcus/")
+        )
+
     def test_the_fourth_redo_is_refused(self, record: Record) -> None:
         """The fourth request names the exceeded budget."""
         assert record.facts["redos"][3]["error"] == "max_redo_count_exceeded"
+
+
+class TestRedoResetsTheCheck:
+    """Sections 3 and 6, 2.9.0: sending work back resets the card that checks it."""
+
+    def test_the_redone_card_and_its_check_are_back_on_the_board(
+        self, record: Record
+    ) -> None:
+        """X and Y are both to do; the reply names Y."""
+        assert (
+            record.facts["recheck_after_redo"],
+            record.facts["recheck_redo"]["verifiers_reset"],
+        ) == ({"rc-x": "todo", "rc-y": "todo"}, ["rc-y"])
+
+    def test_the_checker_cannot_close_its_check_on_the_old_work(
+        self, record: Record
+    ) -> None:
+        """Its claim was released, so a close is refused, and Y stays to do."""
+        assert record.facts["recheck_stale_verdict"]["success"] is False
+
+    def test_the_card_waiting_on_the_check_cannot_be_claimed(
+        self, record: Record
+    ) -> None:
+        """With X taken back to be redone, Z waits: Y is no longer done."""
+        assert (
+            record.facts["recheck_finder_retakes"]["task"]["id"],
+            _no_task(record.facts["recheck_publisher_while_redone"]),
+        ) == ("rc-x", True)
+
+    def test_the_checker_takes_its_card_again(self, record: Record) -> None:
+        """The redo released the checker's claim; it is offered Y again."""
+        assert record.facts["recheck_checker_second_offer"]["task"]["id"] == "rc-y"
+
+    def test_once_the_check_passes_the_waiting_card_is_offered(
+        self, record: Record
+    ) -> None:
+        """Z is claimable after Y passes on its second attempt."""
+        assert record.facts["recheck_publisher_after_pass"]["task"]["id"] == "rc-z"
 
 
 class TestSubjects:

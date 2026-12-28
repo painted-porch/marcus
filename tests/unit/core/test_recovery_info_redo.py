@@ -5,7 +5,7 @@ RecoveryInfo already carries lease-expiry recovery context between agent
 attempts. Issue #627 extends it with redo-specific fields so an
 integration agent can send a completed task back to the board
 (``request_task_redo``) and the next implementer sees who requested the
-redo, why, where the previous attempt lives, and how many redos have
+redo, why, what the previous attempt reported, and how many redos have
 already happened.
 """
 
@@ -30,10 +30,9 @@ class TestRecoveryInfoRedoFields:
             time_spent_minutes=42.0,
             recovery_reason="redo_requested",
             instructions="Fix the API response shape per contract.",
-            previous_agent_branch="marcus/agent_unicorn_1_3",
             redo_reason="API response missing required 'data.task' wrapper",
             requested_by="agent_unicorn_2_6",
-            previous_worktree_path="/srv/marcus/worktrees/agent_unicorn_1_3",
+            previous_evidence={"commit": "a" * 40},
             redo_count=1,
         )
 
@@ -49,7 +48,7 @@ class TestRecoveryInfoRedoFields:
         )
         assert info.redo_reason is None
         assert info.requested_by is None
-        assert info.previous_worktree_path is None
+        assert info.previous_evidence is None
         assert info.redo_count == 0
 
     def test_to_dict_includes_redo_fields(self) -> None:
@@ -59,9 +58,7 @@ class TestRecoveryInfoRedoFields:
             "API response missing required 'data.task' wrapper"
         )
         assert data["requested_by"] == "agent_unicorn_2_6"
-        assert (
-            data["previous_worktree_path"] == "/srv/marcus/worktrees/agent_unicorn_1_3"
-        )
+        assert data["previous_evidence"] == {"commit": "a" * 40}
         assert data["redo_count"] == 1
 
     def test_from_dict_round_trips_redo_fields(self) -> None:
@@ -70,11 +67,11 @@ class TestRecoveryInfoRedoFields:
         restored = RecoveryInfo.from_dict(original.to_dict())
         assert restored.redo_reason == original.redo_reason
         assert restored.requested_by == original.requested_by
-        assert restored.previous_worktree_path == original.previous_worktree_path
+        assert restored.previous_evidence == original.previous_evidence
         assert restored.redo_count == original.redo_count
 
     def test_from_dict_tolerates_legacy_payloads(self) -> None:
-        """Persisted pre-#627 payloads (no redo keys) must still deserialize."""
+        """Older payloads still load: no redo keys (#627), a branch name (#972)."""
         legacy = {
             "recovered_at": "2026-08-04T12:00:00+00:00",
             "recovered_from_agent": "agent-1",
@@ -82,7 +79,7 @@ class TestRecoveryInfoRedoFields:
             "time_spent_minutes": 10.0,
             "recovery_reason": "lease_expired",
             "instructions": "continue",
-            "previous_agent_branch": None,
+            "previous_agent_branch": "marcus/agent-1",
             "recovery_expires_at": None,
         }
         info = RecoveryInfo.from_dict(legacy)

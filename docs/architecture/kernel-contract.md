@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.6.0**
+**Contract version: 2.21.0**
 
 ## What this is, briefly
 
@@ -30,6 +30,22 @@ Version 2.4.0 (issue #1111) adds an optional `why` to `log_decision` and writes 
 Version 2.5.0 (issue #1116) adds `report_cost`, which records model calls that have no progress report to ride on, with or without a card (sections 3.1 and 7).
 Version 2.5.1 (issue #1122) stores a decision's closing impact sentence as its impact when the reason is given separately as `why`, as it already was when the reason followed "because" (section 3).
 Version 2.6.0 (issue #1131) adds two optional fields to a cost record: `cache_creation_1h_tokens`, the one-hour cache writes, and `aggregate`, for a record that sums several model requests (section 7).
+Version 2.7.0 (issue #1115) lets a card type declare which registered roles may take it and which skills a taker must have, and the kernel enforces it when it offers a card (sections 3, 5 and 6).
+Version 2.8.0 (issue #962) adds one key to the handoff: the commit a closing card's claim started from, `baseline_commit.<card id>`, when the kernel recorded one (section 6).
+Version 2.9.0 (issue #963) makes sending work back also reset the cards that check it, and names them in the reply as `verifiers_reset` (sections 3 and 6).
+Version 2.10.0 (issue #966) adds the `create_project` option `verification_cards`, off by default, with which the software-building decomposer declares its four card types and writes a verify card after every builder's card (section 3).
+Version 2.11.0 (issue #967) makes that option also declare its `design` and `documentation` cards, with the evidence their close carries and, when it names `builder_roles`, for those roles alone, so a verifier is never offered a builder's card (section 3).
+Version 2.12.0 (issue #1150) lets that option apply to a seeded board too, where before it was refused there (section 3).
+Version 2.12.1 (issue #1156) makes the kernel keep two rules when a card is finished as well as when it is offered: only an agent that was given a card may finish it, and nobody finishes the check of its own work (section 6).
+Version 2.13.0 (issue #969) says that the kernel puts no work on any branch: with `verification_cards` on, every card a builder works on now gets a check card, whose verifier does that, and a check with nothing to run is declared with an empty command list (sections 3 and 6).
+Version 2.14.0 (issue #970) says that a close does not look at git: whether a builder committed anything is the question of the card that checks it (section 6).
+Version 2.15.0 (issue #1163) says which card is offered first: the most urgent, counting the priority of what waits for it (sections 4 and 6).
+Version 2.16.0 (issue #971) says that the kernel no longer records the commit a claim starts from, so the handoff no longer carries `baseline_commit.<card id>` (section 6).
+Version 2.17.0 (issue #972) makes the notes about another agent's work quote what that agent reported, instead of naming a git branch and git commands (sections 3 and 6).
+Version 2.18.0 (issue #1162) makes the reply that hands out a check follow the rule `get_task_context` already followed: a checker gets the card's `inputs` and nothing its author said (sections 3 and 6).
+Version 2.19.0 (issue #975) writes on each `verify` card, as `checked_card`, what the card it checks asks for, so that a verifier can review the code against it (section 3).
+Version 2.20.0 (issue #976) says that the kernel reviews no code when a card closes: a `completed` report is refused only for the reasons this document names (section 3).
+Version 2.21.0 (issue #1202) gives cards that `create_tasks` adds the check cards the project's other cards have (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -90,6 +106,22 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.21.0 | #1202 | MINOR. On a project made with `verification_cards`, `create_tasks` writes a check for each builder's card it adds, with the commands the project was created with, and a new card that depends on an earlier builder's card also depends on that card's check. Since 2.13.0 only a check's verifier puts work on `main`, so an added card's work never got there. On a project without checks the reply may carry `warnings`, as `create_project`'s does. A project that was made without the option gets the same cards as before. |
+| 2.20.0 | #976 | MINOR. The kernel no longer runs a builder's tests or asks a model about its code when an `implement` card closes. That review was never in this document, although it could refuse a report; with it go the replies `validation_failed`, `validation_escalated` and `validation_unavailable`, which were not in it either. A project that wants code reviewed has a card for it: with `verification_cards` on, the `verify` card, whose verifier (marcus-software from its #15) does it. **Without a verifier nobody reviews the code**, so two things now say when there is none: `create_project` replies with `warnings` when the board holds code cards and no check for them, and with `verification_cards` on, the first card closed whose check no registered agent may take is put in the server log and logged as an `operator_needed` event. `requires_source_tree` is still accepted and kept with the type, and the kernel no longer has a use for it (section 5). |
+| 2.19.0 | #975 | MINOR. With `verification_cards` on, every `verify` card's inputs also carry `checked_card`: the name, description, labels, `completion_criteria` and `acceptance_criteria` of the card it checks, as setup wrote them (section 3). A verifier sees its own `inputs` and nothing else, and a check has no criteria of its own, so it had nothing to review the code against. marcus-software's verifier reads it from its #15. The handoff (section 6) carries the key on to the cards after the check, where it describes a card further up. No other card type gets it. |
+| 2.18.0 | #1162 | MINOR. `request_next_task` no longer sends a card whose type verifies another the decisions, artifacts and implementations of the cards before it. Section 3 promised that the checked work reaches a verifier "only through what the handoff wrote", and `get_task_context` kept to it, but the reply that hands out the card did not. The fields that carried them were never in this document; `dependency_artifacts`, `transitive_context` and `project_contract` stay in the reply, empty, and `full_context` is left out. Ordinary cards are unchanged. |
+| 2.17.0 | #972 | MINOR. Marcus no longer names the branch `marcus/<agent_id>` or a git command in anything it tells an agent. A card that is recovered, sent back or finished twice comes with the earlier agent's id and what it reported; how to find that work is in each worker's own instructions, and an extension whose workers relied on the git commands must give them there (software building's are in `prompts/Agent_prompt.md`). `recovery_info`, whose fields are written down in section 3 for the first time, carries `previous_evidence` and no longer `previous_agent_branch` or `previous_worktree_path`. Neither was ever part of this door, so this is MINOR, and a search of the toolkit, the extensions and Cato found no reader of either. The claim is also no longer lengthened for an agent whose git worktree holds a merge conflict: like any other, it keeps its card by reporting. |
+| 2.16.0 | #971 | MINOR. The handoff (section 6) no longer writes `baseline_commit.<closing card id>`, and the kernel no longer runs git when a card is claimed. Where a card's work starts belongs to the extension whose work is commits: marcus-software's verifier finds it in git from its #12, from a name the session script gives each card's first commit. Removing something from the door is MAJOR by the table in section 1; this is numbered MINOR because the key was in no release before this version (2.8.0 added it, and v0.4.3 implements 2.6.0), so no released caller changes, and its one reader does not need it. An agent's evidence may still not write a key beginning `baseline_commit.`. |
+| 2.15.0 | #1163 | MINOR. A new rule in section 6 says which of the cards an agent may take is offered first: the most urgent, where a card is as urgent as the most urgent unfinished card that waits for it; then the one more cards wait for; then the oldest. This document listed `priority` before and never said what it did. The kernel had let one waiting card outweigh the whole range of priority, so a low card could go before an urgent one, and it had added a little for labels matching the agent's skills, which no longer counts. No tool, argument or reply changes, and every seed that was accepted still is, but a board that mixes priorities may be worked in another order. |
+| 2.14.0 | #970 | MINOR. A completion is no longer refused with `status: "no_commits"` when the branch `marcus/<agent_id>` holds no commit since the card was claimed. That refusal was never part of this door. The kernel now accepts the close and hands the reported commit and the claim's baseline to the card that checks the work, as it does for any close; an extension whose work is commits must reject one that holds none there. marcus-software's verifier does from its #11. An agent working without a checker is no longer told that it forgot to commit. |
+| 2.13.0 | #969 | MINOR. The kernel no longer merges a builder's branch into `main` when its card closes; section 6 now says the kernel writes to no branch. The merge was never part of this door, and it ran before anything had checked the work. Putting checked work on `main` belongs to the verifier. So that every builder's card has one, `verification_cards` also writes a `verify-documentation` card after every `documentation` card and a `verify-design` card after every `design` card, except a design card Marcus finishes itself while creating the project; each names its card as `documentation_card` or `design_card` and carries an empty `verification_commands`. `commands` and `product_commands` may now be an empty list, which says there is nothing to run; before, it was refused. A verifier that takes the option's cards must therefore take the two new types and accept an empty list: marcus-software does from its #10. A close can no longer be answered with a merge conflict, and a card is no longer marked blocked for one. The option also declares the type `reconciliation` for the card the kernel opens when two agents finished one card, so that card waits for the accepted work's check and is never offered to the verifier. With the option off, no card and no reply field changes. |
+| 2.12.1 | #1156 | PATCH. The kernel now keeps two rules of section 6 when a card is reported complete. A completion from an agent that does not hold the card is accepted only when that agent was given the card earlier; before, any agent with no card of its own could finish any card nobody held, by its id, even before the cards it depends on were done. Such a report is refused with `status: "never_claimed"`. A card whose type verifies another type is also refused to the author of the work it checks, and to an agent of the author's vendor, with `status: "self_check_refused"`: the rule was applied only to the offer. A card finished after its claim ended now names the agent that finished it; before, it named nobody, so the kernel could not tell whose work it was and offered its author the check. An agent whose claim lapsed may still finish its card, after a kernel restart too. No tool, argument or reply field changes. |
+| 2.12.0 | #1150 | MINOR. `create_project` no longer refuses `options.verification_cards` with `options.tasks`: a seeded board gets the same check cards, edges and declaration as a board the decomposer writes. A seeded card whose spec names its `task_type` keeps it; an `implement` or `integration` card gets its check and a `design` or `documentation` card its evidence, and a card of any other type is left alone; a card that names no type is typed from its labels and name, as the decomposer's cards are. So verification can be run end to end on a seeded board with no model call. A malformed option is still refused. |
+| 2.11.0 | #967 | MINOR. With `options.verification_cards` on, the decomposer also declares the types `design` and `documentation`, which it already gave its design and documentation cards: each must close with evidence carrying `files_changed`, `branch` and `commit`, which the card's description now names, each is never split into subtasks, and with `builder_roles` named each is offered to those roles alone. A verifier takes any card it is offered and no contract tool lets it hand one back, so in a zero-spend live check of the software launcher the verifier took a documentation card, left it, and stopped, and the cards after it waited for the claim to lapse; declaring only the roles was not enough, because a declared type must close with evidence (section 5). This is stricter for those two cards, but the option was in no release before this version, so no released caller changes. With the option off, nothing changes. |
+| 2.10.0 | #966 | MINOR. `create_project` takes `options.verification_cards`, off by default: the software-building decomposer then declares the four software card types and writes a verify card after every builder's card (section 3, `create_project`). A malformed option, or the option with `options.tasks`, is refused with `error_code: "verification_cards_invalid"`. With the option off, nothing changes. |
+| 2.9.0 | #963 | MINOR. `request_task_redo` also sends back every card that depends on the redone card and whose declared type verifies its type (section 5, `verifies_task_type`), whatever their status, and releases the claim of whoever held one. The reply names them in a new field, `verifiers_reset`. Every earlier claim on each such card is void: only an agent that holds it, or has claimed it since, may complete it, and anyone else's completion is refused with `status: "sent_back_for_recheck"`. A completion in progress when the redo arrives lands wholly before the reset or is refused. A project that declares no verifier type is unchanged. A verifier that sends work back no longer holds its own card afterwards, so it takes the card again, through `request_next_task`, once the work is redone. |
+| 2.8.0 | #962 | MINOR. The handoff (section 6) also writes the closing card's baseline commit, the commit its claim started from, into each dependent's `inputs` under `baseline_commit.<closing card id>`. It is written only when the kernel recorded a baseline at claim time, which it does for a card whose project folder is a git repository and whose type does not declare `requires_source_tree: false`. Evidence fields beginning `baseline_commit.` are dropped. Nothing else in the handoff changes. |
+| 2.7.0 | #1115 | MINOR. A card type's declaration (section 5) may name `offered_to_roles`, a list of roles of which the agent's registered `role` must be one, and `required_skills`, a list of skills the agent's registered `skills` must all include. The kernel enforces both when it offers a card (section 6), comparing names after trimming and ignoring case. A type that names neither is offered as before, so no existing project changes. |
 | 2.6.0 | #1131 | MINOR. A cost record (section 7) takes two optional fields. `cache_creation_1h_tokens` says how many of its cache writes went to the one-hour cache, so they are priced at twice the input price instead of the five-minute 1.25 times; Claude Code writes its cache with the one-hour lifetime, so the ledger had priced every Claude Code session low (one Fable 5.2 session at $13.60 that Claude Code put at $15.40). `aggregate` says the record sums several model requests, so a per-request price tier, such as Claude Haiku 5.5's price for a prompt over 100,000 tokens, is not applied to it. A record without them is priced as before. Found by the 0.4.3 release's second baseline run. |
 | 2.5.1 | #1122 | PATCH. A decision logged with an explicit `why` has its closing impact sentence ("This affects", "This impacts", "This requires" or "This will affect") stored as the impact, as one without `why` always had; 2.4.0 stored the whole `decision` as the what, so the sentence stayed at the end of the what and the impact was the default. Found by the 0.4.3 release's baseline run, where 15 of 21 decisions were stored that way. |
 | 2.5.0 | #1116 | MINOR. A new contract tool, `report_cost`, records model calls that have no progress report to ride on: a list of calls from a registered agent, with the card optional and a `controller` flag for a planner's calls (sections 3.1 and 7). The kernel stamps the project, the run (the open run, or the project's most recent run when none is open) and the attribution (`held`, `between_tasks` or `controller`); a named card must be assigned to the agent. Both ways in share one duplicate rule, so a call sent on a progress report and again through `report_cost` is one row. `report_task_progress(cost=[...])` is unchanged. |
@@ -172,7 +204,8 @@ Each lists its arguments, exactly as the server advertises them, then its reply 
 The registration is the only source of the project for every later write by this agent (ADR-0013 K6): decisions, opinions, artifacts, cost and the conversation log are all filed under it.
 `vendor` names who runs the agent's model; offer-time eligibility (section 6) compares it.
 `principal` is `"agent"` or `"human"`; an approval card is offered only to a human, and every other card only to an agent.
-`role` and `skills` are recorded and never enforced.
+`role` and `skills` are recorded, and enforced only where a project's task-type declaration asks for it (sections 5 and 6).
+They are read each time the agent asks for work, so an agent that registers while a run is going is judged like any other.
 
 ##### `get_agent_status`
 
@@ -228,6 +261,8 @@ An eligibility refusal is indistinguishable from an empty board, by design (sect
 **Rules.**
 `status` is `"in_progress"`, `"completed"` or `"blocked"`.
 A `completed` report on a card of a declared type must carry `evidence` with every field the type requires (section 5); otherwise it is refused and the card stays with the agent.
+The kernel does not judge the work itself: no test is run and no model is asked, except for the software-building checks named below.
+A `completed` report is accepted from the agent that holds the card, or, while nobody else holds it, from an agent that was given it earlier and holds no other card; section 6 says who is refused.
 `subject` turns the report into a counted opinion marker on that subject as well, with `observation` (or `message`) as its text and `why` as its reason; a refused report records no marker.
 `cost` is specified in section 7.
 `start_command`, `readiness_probe` and `verifications` are software-building checks that leave with Track C (steps 6.3 and 6.4); a non-software extension never sends them.
@@ -258,11 +293,22 @@ A blocker never means "this cannot be done"; that is `request_task_decline`.
 | `reason` | string | yes |  |
 | `defect_type` | string | no | `null` |
 
-**Reply:** `success`, `task_id`, `redo_count`, `recovery_info` and `message`.
+**Reply:** `success`, `task_id`, `redo_count`, `verifiers_reset`, `recovery_info` and `message`.
+`recovery_info` is what the next claimant is told. It includes `recovered_from_agent`, `redo_reason`, `requested_by`, `defect_type`, `redo_count`, `instructions`, and `previous_evidence`, the fields the earlier completion reported (without `raw`, long ones cut), or `null`.
 
 **Rules.**
 The caller must currently hold a claimed card, typically the verify card that found the defect.
 The target must be done; it is reset to be claimed again by whoever asks next.
+Every card that depends on the target and whose declared type verifies the target's type (`verifies_task_type`, section 5) is reset too, whatever its status, because its verdict was on the work being replaced; `verifiers_reset` lists their ids (#963).
+Such a card that is already TODO is not listed.
+Whoever holds one of them, usually the caller, has that claim released, and takes the card again through `request_next_task` once the work is redone.
+Every earlier claim on each such card, listed or not, is void: from then on only an agent that holds the card, or has claimed it since the redo, may complete it.
+Anyone else's `report_task_progress` completing it is refused with `status: "sent_back_for_recheck"`, whether it held the card, closed it, reported it blocked or let its lease lapse, so no verdict on the replaced work can release the cards that wait on it.
+A completion of such a card that is in progress when the redo arrives either finishes first and is then sent back, or is refused; it never lands after the reset.
+The same holds for every other call that changes such a card's status: a progress report, `report_blocker`, `request_task_decline` and `unassign_task`.
+None of these cards can be claimed until the target itself is back on the board, so no fresh claimant can check the work being replaced.
+When the target has such cards, their reset and the target's own change are written to the board all or nothing: if the board refuses one, or stores a different status than the one written, the redo is refused with `error: "board_write_failed"` and `retryable: true` before anything changes, so the caller still holds its card and may ask again.
+The agent that next claims it starts with a fresh allowance of evidence rejections.
 `defect_type` is `"implementation_gap"`, `"model_gap"` or `"requirement_gap"`.
 A card can be sent back at most three times; the fourth request is refused with `error: "max_redo_count_exceeded"`.
 
@@ -380,7 +426,7 @@ With `project_root` (an absolute path that exists on the server) the artifact is
 | `project_name` | string | yes |  |
 | `options` | object | no | `null` |
 
-**Reply:** `success`, `project_id` (the registry id), `project_name`, `task_ids`, `tasks_created`, `task_count`, `created_at`, `dependencies_mapped` and `actual_decomposer` (`"explicit"` for a seeded board).
+**Reply:** `success`, `project_id` (the registry id), `project_name`, `task_ids`, `tasks_created`, `task_count`, `created_at`, `dependencies_mapped` and `actual_decomposer` (`"explicit"` for a seeded board); `warnings`, a list of sentences for whoever creates the project, is there only when there is something to say.
 
 **Rules.**
 An extension seeds a board by sending `options.tasks`, a list of seed specs (section 4), and `options.task_type_registrations`, its task-type declaration (section 5).
@@ -390,6 +436,19 @@ With `options.tasks` the kernel creates exactly those cards and makes no model c
 `options.mode: "new_project"` creates a new project rather than adding to an existing one.
 Every project gets one extra finished card named `About: <project name>`, so `tasks_created` is the number of seed specs plus one.
 The other options (`complexity`, `deployment`, `team_size`, `tech_stack`, `deadline`) steer the software-building decomposer and leave with Track C.
+So does `verification_cards` (#966), off by default: an object with `commands`, a list of shell commands, and optionally `product_commands` and `builder_roles`.
+From 2.13.0 either list of commands may be empty, which says there is nothing to run; `commands` itself is required.
+When it is on, the decomposer declares the types `implement`, `verify`, `integration` and `verify-product` on the project (merged into `task_type_registrations`, a type the caller declares itself winning), and, from 2.11.0, `design` and `documentation`, whose close carries `files_changed`, `branch` and `commit`; with `builder_roles` named, every type but the check types is offered to those roles alone, writes a `verify` card after every `implement` card and a `verify-product` card after every `integration` card, each carrying the commands as `verification_commands` and the card it checks as `implement_card` or `integration_card`, and makes every card that depended on a builder's card also depend on its check.
+From 2.19.0 each `verify` card also carries `checked_card`, an object with the `name`, `description`, `labels`, `completion_criteria` and `acceptance_criteria` of the card it checks, as they were when the project was created.
+The cards the option types are never split into subtasks, since each is closed once, by the agent that claimed it, with its evidence, and the check types are declared with `requires_source_tree: false`, since a verifier commits nothing to a branch of its own.
+From 2.13.0 every `documentation` card is followed by a `verify-documentation` card and every `design` card by a `verify-design` card, naming it as `documentation_card` or `design_card`, with an empty `verification_commands`: there is nothing to run, but the verifier still has to put the work on `main` (section 6).
+A design card the kernel finishes itself while creating the project gets none, since no builder works on it.
+The option also declares `reconciliation`, the type of the card the kernel opens when two agents finished one card: it waits for the accepted work's check, is offered to `builder_roles`, and closes with evidence carrying `decision`.
+Only the cards of that one `create_project` call get checks: a card added to the project later, with `create_tasks`, gets none.
+From 2.12.0 the option applies to a seeded board (`options.tasks`) too: a seeded card whose spec names its `task_type` keeps it (an `implement`, `integration`, `design` or `documentation` card gets its check and says what its close must carry; any other type is the caller's own and is left alone, so nothing checks it or puts its work on `main`), and a card that names no type is typed as the decomposer's are.
+A malformed `verification_cards` is refused with `error_code: "verification_cards_invalid"`.
+With the option on, the board write is all or nothing, as a seeded board's is: if the board refuses one card, the call fails rather than leave a card that waited on a lost check claimable.
+A check counts as settled only when it is done: a best-effort integration card, which otherwise starts once its dependencies are settled and 80% are done, still waits on every check, so a blocked or declined check keeps it waiting.
 The whole call is validated before anything is written; a refusal names every problem.
 
 ##### `create_tasks`
@@ -405,12 +464,13 @@ The whole call is validated before anything is written; a refusal names every pr
 
 One of `project_id`, `agent_id` and `project_name` is required in practice: a call that names no project is refused.
 
-**Reply:** `success`, `tasks_created`, `tasks` (`id` and `name` of each new card), `board` (`project_id`, `board_id`, `board_name`) and `seeded`.
+**Reply:** `success`, `tasks_created`, `tasks` (`id` and `name` of each new card), `board` (`project_id`, `board_id`, `board_name`) and `seeded`; `warnings`, a list of sentences, is there only when the project has no checks and an added card says that it holds code.
 
 **Rules.**
 With `options.tasks` it adds seed specs to a running board, with no model call.
 A `depends_on` may name an existing card on the board, by name or id, scoped to the project; an ambiguous name is refused naming every candidate (ADR-0013 K10).
 It never rewires an existing card, leased or not.
+On a project made with `verification_cards` each added builder's card is followed by its check, with the commands the project was created with (2.21.0); the checks are among the reply's `tasks`, and a new card that depends on an earlier builder's card waits for that card's check as well.
 The project it writes to is the one the caller names, in any of three ways, and every one given must agree:
 
 1. `project_id`, the registry id `create_project` replied with.
@@ -589,7 +649,7 @@ The validator is `validate_seed_specs` in `src/integrations/seeded_tasks.py`.
 | `labels` | list of strings | no | free labels; `case:<id>` groups cards for `export_case` |
 | `completion_criteria` | list of strings | no | what done means, in words |
 | `estimated_hours` | positive number | no | default `1.0` |
-| `priority` | `low`, `medium`, `high` or `urgent` | no | default `medium` |
+| `priority` | `low`, `medium`, `high` or `urgent` | no | which card is offered first (section 6); default `medium` |
 
 Any other key is refused.
 A dependency is resolved against names in the same call first, then ids in the same call, then the board.
@@ -613,7 +673,9 @@ It is validated before anything is written, by `validate_task_type_registrations
 | `verifies_task_type` | string | this type checks cards of the named type; it turns on offer-time eligibility (section 6) |
 | `checks_injectable` | boolean | whether a verification extension may inject checks into this type (ADR-0013 K4) |
 | `injected_checks` | list of `{name, description}` | the injected checks; allowed only when `checks_injectable` is `true` |
-| `requires_source_tree` | boolean | `false` says the type's work produces no source files (ADR-0013 K3) |
+| `requires_source_tree` | boolean | `false` says the type's work produces no source files (ADR-0013 K3); kept for the project's own checkers, and not read by the kernel since 2.20.0 |
+| `offered_to_roles` | list of strings | a card of this type is offered only to an agent whose registered `role` is one of these (section 6) |
+| `required_skills` | list of strings | a card of this type is offered only to an agent whose registered `skills` include all of these (section 6) |
 
 The citation verifier's declaration is the worked example, `TASK_TYPE_REGISTRATIONS` in `citation_verifier/runner.py` of [painted-porch/citation-verifier](https://github.com/painted-porch/citation-verifier):
 
@@ -625,6 +687,9 @@ The citation verifier's declaration is the worked example, `TASK_TYPE_REGISTRATI
 **Declare every type you want a rule applied to.**
 A type the project does not declare is an ordinary card, whatever it is called: its close is not evidence-gated, it is offered to any agent, and its evidence is neither recorded nor handed off.
 The kernel knows one type name of its own, `approve`, because the approval rule is the kernel's (section 6); declaring `approve` as well adds an evidence gate to it.
+`offered_to_roles` and `required_skills`, when present, must each be a non-empty list of non-empty strings; a single string or an empty list is refused with the project.
+Leave a key out to offer the type to every agent.
+
 Before version 2.2.0 (#941) the kernel applied the evidence gate, the self-check exclusion and the handoff to `find`, `verify` and `synthesize` by name, on a project that declared nothing.
 
 ## 6. The rules the kernel enforces on cards
@@ -641,17 +706,49 @@ Anything that should happen only on a passing verdict is the extension's own act
 When a card of a declared type, or an approval card, closes with evidence, its evidence and its own inputs, minus the `raw` field, are copied into the `inputs` of every card that depends on it.
 A dependent's seeded inputs are never overwritten.
 When a card is sent back and closes again, only the keys it contributed last time are replaced (ADR-0013 K7).
+The kernel does not say where a card's work starts in git, since it does not look at git (#971); a verifier that needs to know finds out itself.
+An agent's evidence may not write any key beginning `baseline_commit.`: such fields are dropped, so an agent cannot tell a verifier where its own work, or another's, starts.
+Contracts 2.8.0 to 2.14.0 wrote that key themselves, so a board from then may still hold some.
 The handoff is the only way upstream results reach a downstream worker.
 
 **Offer-time eligibility.**
 A card whose type verifies another type is never offered to the agent that closed the card it checks, nor to any agent registered with that agent's vendor (ADR-0013 K12).
-Its `get_task_context` reply is its own `inputs` alone (section 3).
+The reply that hands it out and its `get_task_context` reply carry its own `inputs` and nothing the author of the checked work logged: no decision, no artifact, no reasoning (section 3, #1162).
 The refused agent sees the ordinary no-task reply, so the rule cannot be probed.
 An approval card is offered only to an agent registered with `principal: "human"`, and every other card only to `principal: "agent"`.
+A card whose type names `offered_to_roles` is offered only to an agent whose registered `role` is one of them, and one whose type names `required_skills` only to an agent whose registered `skills` include all of them (#1115).
+This holds for approval cards too, among the humans they are offered to.
+Names are compared after trimming surrounding spaces and ignoring case, and must then match exactly.
+The declaration read is the card's own project's, so two projects may give the same type different rules.
+A card no registered agent may take waits on the board; the drain verdict counts it as claimable, so the project is not reported finished while it waits.
+
+**Who may finish a card.**
+A card is finished by an agent that was given it.
+An agent whose claim ended before it reported, because its lease lapsed or the card was released, may still finish the card while nobody else holds it and it holds no other card; the kernel remembers who was given each card, across a restart too.
+An agent that was never given the card is refused with `status: "never_claimed"`.
+Sending work back voids the earlier claims on the cards that check it (section 3, `request_task_redo`).
+The self-check rule above is applied again here: the author of the work, or an agent of its vendor, is refused with `status: "self_check_refused"`, and the card stays on the board for somebody else.
+The finished card names the agent that finished it.
+
+**Which card is offered first.**
+Among the cards an agent may take, the most urgent is offered first: `urgent`, then `high`, `medium` and `low`.
+A card counts as being as urgent as the most urgent unfinished card that depends on it, directly or through others, so an urgent card is never left behind a less urgent card that something else is keeping back.
+Between equally urgent cards, the one that more unfinished cards directly depend on goes first, and then the oldest.
+Only the dependencies the cards declare count.
+Two exceptions remain, both for software building: a subtask, which only Marcus's own decomposer makes, is offered before any card, and a card whose name or label contains `deploy`, `release`, `production`, `launch` or `rollout` waits while the agent can be offered anything else.
 
 **Dependencies.**
 A card is offered only when every card it depends on is done.
 A declined or blocked dependency keeps it unclaimable, except for a best-effort integration card.
+The gate reads a dependency's status, not its verdict, which is why sending work back also resets the cards that check it (section 3, `request_task_redo`): otherwise closing such a card would release the cards that wait on it while the work it checked is being redone.
+
+**The kernel puts no work anywhere.**
+A card's close records its evidence and hands it on; it moves no branch and changes no file of the project (#969).
+A close does not look at git either: a completion whose agent committed nothing is accepted, and rejecting it is the business of the card that checks the work, which receives the reported commit (#970).
+Where work goes once it has been checked, `main` for software, is the extension's business: the verifier's, for the cards `verification_cards` writes.
+A project with no verifier must bring its agents' branches together itself.
+Nor does the kernel know where an agent's work is (#972).
+When a card is recovered after its holder went silent, sent back, or finished by two agents, the next agent is told who worked on it before and what they reported, and nothing else: an extension's own worker instructions must say how to find another agent's work.
 
 **One holder at a time.**
 A card is offered only while the board says it is to do.
@@ -661,7 +758,7 @@ The kernel asks the board for the card again at the moment it hands it out, so t
 **Leases and fencing.**
 A claim is a lease that expires when the holder goes silent; the card is then offered again with a higher `lease_epoch`.
 A completion carrying an epoch older than the card's current one is refused as stale (ADR-0012 D11).
-A report carrying no epoch cannot be fenced this way and falls back to the check that the reporter holds the card, so always send the epoch you were given.
+A report carrying no epoch cannot be fenced this way and falls back to the rule on who may finish a card, so always send the epoch you were given.
 
 **Every write is stamped from the registration.**
 The project of every decision, opinion, artifact, cost row and conversation line comes from the writing agent's `register_agent`, never from the server's active project (ADR-0013 K6).

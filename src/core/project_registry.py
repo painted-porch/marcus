@@ -51,12 +51,9 @@ class ProjectConfig:
         issue #798): an optional ``bool`` on a registered task type's
         entry. ``False`` declares that this task type's completion is
         not code-producing and has no source tree by design (a
-        Minecraft build, an ops runbook) -- the validation gate skips
-        its source-file check for that type rather than treating "no
-        source files" as "the agent wrote nothing." Absent (the
-        default for every existing registration and every
-        unregistered project) behaves exactly as before K3: the gate
-        still requires source files for a task that reaches it.
+        Minecraft build, an ops runbook). The kernel keeps it for an
+        extension's checker and does not read it itself: it reviews no
+        code since #976.
     has_commit_based_recovery : bool
         ADR-0013 K8 consequence 2 (Accepted 2026-11-06, issue #868):
         whether this project's agents checkpoint by committing to a
@@ -185,6 +182,51 @@ def validate_task_type_registrations(task_type_registrations: Any) -> None:
     _validate_task_type_registrations(task_type_registrations)
 
 
+def _validate_name_list(task_type: str, registration: Dict[str, Any], key: str) -> None:
+    """Reject an ``offered_to_roles`` or ``required_skills`` that is not names.
+
+    Issue #1115. When present, the value must be a non-empty list of
+    non-empty strings. A single string is refused rather than read as a
+    list of characters, and an empty list is refused because a card type
+    nobody may take is a mistake; leave the key out instead.
+
+    Parameters
+    ----------
+    task_type : str
+        The card type being checked.
+    registration : Dict[str, Any]
+        Its declaration.
+    key : str
+        ``"offered_to_roles"`` or ``"required_skills"``.
+
+    Raises
+    ------
+    InvalidConfigurationError
+        The value is present and is not a non-empty list of non-empty
+        strings.
+    """
+    if key not in registration:
+        return
+    value = registration[key]
+    if (
+        isinstance(value, list)
+        and value
+        and all(isinstance(name, str) and name.strip() for name in value)
+    ):
+        return
+    raise InvalidConfigurationError(
+        config_key=f"task_type_registrations.{task_type}.{key}",
+        expected_format=(
+            f"{key} must be a non-empty list of non-empty strings, got {value!r}; "
+            "leave the key out to offer the card type to every agent"
+        ),
+        context=ErrorContext(
+            operation="validate_task_type_registrations",
+            custom_context={"task_type": task_type},
+        ),
+    )
+
+
 def _validate_task_type_registrations(
     task_type_registrations: Dict[str, Dict[str, Any]],
 ) -> None:
@@ -208,6 +250,8 @@ def _validate_task_type_registrations(
         check carries any key besides ``name``/``description``.
     """
     for task_type, registration in task_type_registrations.items():
+        _validate_name_list(task_type, registration, "offered_to_roles")
+        _validate_name_list(task_type, registration, "required_skills")
         injected_checks = registration.get("injected_checks") or []
         if not injected_checks:
             continue

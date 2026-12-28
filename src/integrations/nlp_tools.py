@@ -9,6 +9,7 @@ This refactored version eliminates code duplication by using base classes and ut
 """
 
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -42,6 +43,27 @@ from src.integrations.enhanced_task_classifier import (  # noqa: E402
 # Import refactored base classes and utilities
 from src.integrations.nlp_base import NaturalLanguageTaskCreator  # noqa: E402
 from src.integrations.nlp_task_utils import TaskType  # noqa: E402
+from src.integrations.verification_cards import (  # noqa: E402
+    KEPT_OPTION_KEY,
+)
+from src.integrations.verification_cards import (  # noqa: E402
+    OPTION as VERIFICATION_OPTION,
+)
+from src.integrations.verification_cards import (  # noqa: E402
+    add_checks_to_added,
+)
+from src.integrations.verification_cards import (  # noqa: E402
+    apply_option as apply_verification_option,
+)
+from src.integrations.verification_cards import (  # noqa: E402
+    no_checks_warning,
+)
+from src.integrations.verification_cards import (  # noqa: E402
+    option_on as verification_option_on,
+)
+from src.integrations.verification_cards import (  # noqa: E402
+    remap_card_inputs,
+)
 from src.logging.agent_events import log_agent_event  # noqa: E402
 from src.marcus_mcp.coordinator.scheduler import (  # noqa: E402
     calculate_optimal_agents,
@@ -49,6 +71,11 @@ from src.marcus_mcp.coordinator.scheduler import (  # noqa: E402
 from src.modes.adaptive.basic_adaptive import BasicAdaptiveMode  # noqa: E402
 
 logger = logging.getLogger(__name__)
+
+#: What is written beside ``project_info.json`` once the background work on a new
+#: project's first files is over (#1194). The session launcher
+#: (``dev-tools/experiments/runners/session_launcher.py``) waits for this name.
+STARTING_FILES_NAME = "starting_files.json"
 
 
 def _resolve_project_root(
@@ -1410,8 +1437,8 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 hours = 2.0
 
             # #557: foundation tasks must carry acceptance_criteria so
-            # their subtasks can be grounded against them (and so the
-            # foundation task itself is not auto-passed by WorkAnalyzer).
+            # their subtasks can be grounded against them, and so their own
+            # work can be reviewed.
             raw_criteria = item.get("acceptance_criteria", [])
             acceptance_criteria = (
                 [str(c) for c in raw_criteria if str(c).strip()]
@@ -1434,13 +1461,10 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 acceptance_criteria=acceptance_criteria,
                 # Foundation tasks are real implementation work done by
                 # agents — not Marcus design ghosts. The "implementation"
-                # label makes should_validate_task recognize them (and
-                # their subtasks, which decide via the parent's labels)
-                # as validatable. Without it the validation gate skips
-                # foundation work entirely despite its acceptance_criteria
-                # being populated — pre-fork alone is neither an
-                # implementation nor exclusion label, so the filter
-                # defaults to "skip" (#557 / Codex P2 on PR #559).
+                # label is what the review of code goes by (marcus-software's
+                # verifier): without it foundation work is not reviewed,
+                # whatever its acceptance_criteria say (#557 / Codex P2 on
+                # PR #559).
                 # "pre-fork" stays so Cato can surface the pre-domain
                 # distinction; no "design"/"foundation" label.
                 labels=["pre-fork", "implementation"],
@@ -1551,6 +1575,37 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         if added_tasks > 0:
             logger.info(f"Safety checks added {added_tasks} dependency tasks")
         return safe_tasks
+
+    async def _create_cards_with_checks(
+        self, tasks: List[Task], options: Optional[Dict[str, Any]]
+    ) -> Tuple[List[Task], List[Task]]:
+        """
+        Write the decomposer's cards, with verify cards when the option is on.
+
+        Issue #966: with ``options.verification_cards`` on, the cards are typed
+        and a verify card follows every builder's card
+        (``src/integrations/verification_cards.py``); after the board write,
+        each verify card's ``implement_card`` is pointed at its card's board
+        id. Off by default, and then the cards are written exactly as before.
+
+        Parameters
+        ----------
+        tasks : List[Task]
+            The decomposer's cards, augmented.
+        options : Optional[Dict[str, Any]]
+            ``create_project``'s options, already validated.
+
+        Returns
+        -------
+        Tuple[List[Task], List[Task]]
+            The cards as written (with any verify cards) and the cards the
+            board returned.
+        """
+        cards = apply_verification_option(tasks, options)
+        created = await self.create_tasks_on_board(cards)
+        if verification_option_on(options):
+            await remap_card_inputs(self.kanban_client, cards, created)
+        return cards, created
 
     async def create_project_from_description(
         self,
@@ -1763,7 +1818,9 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                     "task_count": len(safe_tasks),
                 },
             ):
-                created_tasks = await self.create_tasks_on_board(safe_tasks)
+                safe_tasks, created_tasks = await self._create_cards_with_checks(
+                    safe_tasks, options
+                )
                 logger.info(f"Created {len(created_tasks)} tasks on board")
                 _timer.mark("kanban_persist")
 
@@ -1865,6 +1922,13 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 about_task = self._create_about_task(
                     description, project_name, tasks_with_real_ids
                 )
+
+                if verification_option_on(options):
+                    # Where cards added later learn how to be checked (#1202).
+                    about_task.source_context = {
+                        **(about_task.source_context or {}),
+                        KEPT_OPTION_KEY: (options or {})[VERIFICATION_OPTION],
+                    }
 
                 # Add About task to board at the beginning
                 about_task_data = self.task_builder.build_task_data(about_task)
@@ -2069,6 +2133,13 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 ),
             }
 
+            # The kernel reviews no code (#976): say so while the project can
+            # still be created another way.
+            warning = no_checks_warning(safe_tasks, options)
+            if warning:
+                logger.warning("Project '%s': %s", project_name, warning)
+                result["warnings"] = [warning]
+
             logger.info(f"Successfully created project with {len(created_tasks)} tasks")
 
             # Deferred planning-phase outcome write: project creation fully
@@ -2118,8 +2189,18 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 # ``pre_generated_content`` defaults to None, which
                 # runs Phase A normally.
                 pre_generated = getattr(self, "_contract_first_design_content", None)
+                info_path = (options or {}).get("project_info_path")
+                marker = (
+                    Path(str(info_path)).with_name(STARTING_FILES_NAME)
+                    if info_path
+                    else None
+                )
+                if marker is not None:
+                    result["starting_files_pending"] = True
                 _aio.ensure_future(
-                    _run_design_phase(
+                    _write_the_starting_files(
+                        marker,
+                        result,
                         state=self.state,
                         kanban_client=self.kanban_client,
                         safe_tasks=safe_tasks,
@@ -2509,8 +2590,14 @@ class NaturalLanguageFeatureAdder(NaturalLanguageTaskCreator):
             # Apply safety checks using base class
             safe_tasks = await self.apply_safety_checks(tasks)
 
-            # Create tasks on board using base class
-            created_tasks = await self.create_tasks_on_board(safe_tasks)
+            # Its cards are checked if the project's are, or nothing would put
+            # their work on main (#1202).
+            board = list(self.project_tasks or [])
+            self.cards_on_the_board = frozenset(str(card.id) for card in board)
+            cards = add_checks_to_added(safe_tasks, board)
+            created_tasks = await self.create_tasks_on_board(cards)
+            if cards is not safe_tasks:
+                await remap_card_inputs(self.kanban_client, cards, created_tasks)
 
             # Skip classification for dictionaries - just count them
             # created_tasks are dictionaries from kanban API, not Task objects
@@ -2533,6 +2620,10 @@ class NaturalLanguageFeatureAdder(NaturalLanguageTaskCreator):
                 "feature_phase": self._integration_info.get("phase", "current"),
                 "complexity": self._calculate_complexity(created_tasks),
             }
+
+            if cards is safe_tasks and (warning := no_checks_warning(cards, {})):
+                logger.warning("Feature added without checks: %s", warning)
+                result["warnings"] = [warning]
 
             logger.info(f"Successfully added feature with {len(created_tasks)} tasks")
             return result
@@ -4578,6 +4669,42 @@ async def _run_design_phase(
             project_root=project_root,
             pre_generated_content=pre_generated_content,
         )
+
+
+async def _write_the_starting_files(
+    marker: Optional[Path], reply: Dict[str, Any], **phase: Any
+) -> None:
+    """Run the background design phase, and say when it is over.
+
+    ``create_project`` has replied by then, with ``starting_files_pending``. A
+    launcher that tries the project's test command before the files exist
+    judges an empty project (#1194), and a quiet folder does not tell it that
+    a model is still writing.
+
+    Parameters
+    ----------
+    marker : Optional[Path]
+        The file to write when the phase is over, whether it wrote any files
+        or failed; None when nobody asked.
+    reply : Dict[str, Any]
+        ``create_project``'s reply. The server keeps this very object and gives
+        it to a repeated call for ten minutes, so ``starting_files_pending`` is
+        taken out of it when the phase is over (Codex P2 on PR #1195).
+    **phase : Any
+        The arguments of :func:`_run_design_phase`.
+    """
+    try:
+        await _run_design_phase(**phase)
+    except Exception as error:  # noqa: BLE001 - background work, never fatal
+        logger.error("The background design phase failed: %s", error)
+    finally:
+        reply.pop("starting_files_pending", None)
+        if marker is not None:
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(json.dumps({"finished": True}))
+            except OSError as error:
+                logger.error("Could not write %s: %s", marker, error)
 
 
 async def _run_design_phase_body(

@@ -36,7 +36,6 @@ __all__ = [
     "fire_structured_llm_retry",
     "fire_task_blocked",
     "fire_task_completed",
-    "fire_validator_retry",
     "sanitize_epictetus_recommendations",
 ]
 
@@ -321,42 +320,6 @@ def fire_lease_expired(
         get_telemetry_client().capture("lease_expired", properties)
     except Exception as exc:  # noqa: BLE001
         logger.debug("fire_lease_expired failed: %s", exc)
-
-
-# -- validator_retry ----------------------------------------------------------
-
-
-def fire_validator_retry(
-    retry_count: int,
-    final_result: str,
-    validation_type: str,
-) -> None:
-    """Emit ``validator_retry`` when a planner validator re-runs a check.
-
-    Best-effort.  Errors swallowed.
-
-    Parameters
-    ----------
-    retry_count : int
-        How many retries the validator attempted before reaching the
-        final result.
-    final_result : str
-        ``"pass"`` or ``"fail"`` — what the validator concluded after
-        all retries.
-    validation_type : str
-        Which validator ran (e.g. ``"task_completeness"``).  Free-text
-        label, but callers should stick to a small enum so PostHog
-        cardinality stays manageable.
-    """
-    try:
-        properties = {
-            "retry_count": retry_count,
-            "final_result": final_result,
-            "validation_type": validation_type,
-        }
-        get_telemetry_client().capture("validator_retry", properties)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("fire_validator_retry failed: %s", exc)
 
 
 # -- structured_llm_retry -----------------------------------------------------

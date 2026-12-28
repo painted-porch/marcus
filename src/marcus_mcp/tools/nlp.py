@@ -11,7 +11,7 @@ import logging
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.event_loop_utils import EventLoopLockManager
 from src.core.paths import marcus_db_path
@@ -780,6 +780,65 @@ def _validate_task_type_registrations_option(
     return None
 
 
+def _apply_verification_cards_option(
+    options: Optional[Dict[str, Any]], project_name: str
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Check ``options.verification_cards`` and declare its types (issue #966).
+
+    The option is off by default. When it is on, the software-building
+    decomposer types its cards and writes a ``verify`` card after every
+    ``implement`` card (``src/integrations/verification_cards.py``), so the
+    project must declare the four software types; they are merged into
+    ``options.task_type_registrations``, a type the caller declared itself
+    winning, before the project record is written. From contract 2.12.0
+    (#1150) it applies to a seeded board (``options.tasks``) too: a seeded
+    card that names its type keeps it, and the rest are typed as the
+    decomposer's are.
+
+    Parameters
+    ----------
+    options : Optional[Dict[str, Any]]
+        The ``create_project`` options; not edited.
+    project_name : str
+        For the log line.
+
+    Returns
+    -------
+    Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]
+        ``(rejection, options)``: a rejection with ``error_code:
+        "verification_cards_invalid"`` and the options unchanged, or None
+        and the options to go on with.
+    """
+    from src.integrations import verification_cards
+
+    if not isinstance(options, dict) or verification_cards.OPTION not in options:
+        return None, options
+
+    def refuse(problem: str) -> Dict[str, Any]:
+        logger.warning(
+            f"create_project for {project_name!r} rejected: {verification_cards.OPTION}"
+            f": {problem}"
+        )
+        return {
+            "success": False,
+            "error": f"options.{verification_cards.OPTION}: {problem}",
+            "error_code": "verification_cards_invalid",
+            "error_type": "InvalidConfigurationError",
+        }
+
+    try:
+        config = verification_cards.parse_option(options[verification_cards.OPTION])
+    except ValueError as exc:
+        return refuse(str(exc)), options
+    if config is None:
+        return None, options
+    declared = {
+        **verification_cards.registrations(config),
+        **dict(options.get("task_type_registrations") or {}),
+    }
+    return None, {**options, "task_type_registrations": declared}
+
+
 def _validate_objective_option(
     options: Optional[Dict[str, Any]], project_name: str
 ) -> Optional[Dict[str, Any]]:
@@ -1347,6 +1406,15 @@ async def _create_project_inner(
         if _registrations_rejection is not None:
             _recent_create_project_calls.pop(dedup_key, None)
             return _registrations_rejection
+
+        # Issue #966: verification cards, off by default; when on, the four
+        # software types join the declaration stamped on the project record.
+        _verification_rejection, options = _apply_verification_cards_option(
+            options, project_name
+        )
+        if _verification_rejection is not None:
+            _recent_create_project_calls.pop(dedup_key, None)
+            return _verification_rejection
 
         # Log before calling the function
         state.log_event("create_project_calling", {"project_name": project_name})
@@ -2007,27 +2075,22 @@ async def create_tasks(
     # subject) must reach the board as written or be refused whole, the
     # same way create_project treats options.tasks. Issue #841: a
     # depends_on may also name a task already on this project's board,
-    # so the existing tasks are fetched before validating, not after --
-    # only when a seeded list is actually present, so an ordinary
-    # natural-language call never pays for a board fetch it has no use
-    # for.
-    existing_tasks: List[Any] = []
-    if isinstance(options.get("tasks"), list):
-        # Issue #854: a plain project_id equality check is sufficient
-        # for every provider now, not just SQLite (GH-306). Planka
-        # and Linear used to stamp a task's project_id from the
-        # PROVIDER's own id, which needed a second-chance match
-        # against provider_config["project_id"]
-        # (task_belongs_to_project, PR #855); #854 retired that
-        # bridge by making every kanban client carry its owning
-        # ProjectConfig's registry id down at construction, so a
-        # task's project_id is always a registry key directly.
-        all_board_tasks = await kanban_client.get_all_tasks()
-        existing_tasks = [
-            t
-            for t in all_board_tasks
-            if getattr(t, "project_id", None) == current_project.id
-        ]
+    # so the existing tasks are fetched before validating, not after.
+    # Issue #1202: they also say whether the project's cards are checked.
+    # Issue #854: a plain project_id equality check is sufficient
+    # for every provider now, not just SQLite (GH-306). Planka
+    # and Linear used to stamp a task's project_id from the
+    # PROVIDER's own id, which needed a second-chance match
+    # against provider_config["project_id"]
+    # (task_belongs_to_project, PR #855); #854 retired that
+    # bridge by making every kanban client carry its owning
+    # ProjectConfig's registry id down at construction, so a
+    # task's project_id is always a registry key directly.
+    existing_tasks: List[Any] = [
+        t
+        for t in await kanban_client.get_all_tasks()
+        if getattr(t, "project_id", None) == current_project.id
+    ]
     _tasks_rejection = _validate_tasks_option(
         options, current_project.name, existing_tasks=existing_tasks
     )
@@ -2094,6 +2157,13 @@ async def create_tasks(
     try:
         # Use the same natural language project creator that create_project uses
         from src.integrations.nlp_tools import NaturalLanguageProjectCreator
+        from src.integrations.verification_cards import (
+            OPTION,
+            add_checks_to_added,
+            no_checks_warning,
+            option_of_board,
+            remap_card_inputs,
+        )
 
         # Create a temporary project name for AI processing
         temp_project_name = current_project.name or "Task Breakdown"
@@ -2132,7 +2202,10 @@ async def create_tasks(
             # task_metadata is stamped with the registry id the agents are
             # registered to, the same id create_project backfills.
             creator.active_project_id = current_project.id
-            created = await creator.create_tasks_on_board(seeded)
+            cards = add_checks_to_added(seeded, existing_tasks)
+            created = await creator.create_tasks_on_board(cards)
+            if cards is not seeded:
+                await remap_card_inputs(kanban_client, cards, created)
             # The server's in-memory state belongs to the active project;
             # a card on another project is read from that project's own
             # board when it is asked about, so only the active one is
@@ -2169,13 +2242,27 @@ async def create_tasks(
             dropped = getattr(creator, "dependencies_dropped", None)
             if dropped:
                 response["dependencies_dropped"] = dropped
+            if cards is seeded and (
+                warning := no_checks_warning(
+                    seeded,
+                    {
+                        "tasks": seed_specs,
+                        "task_type_registrations": (
+                            current_project.task_type_registrations
+                        ),
+                    },
+                )
+            ):
+                logger.warning("create_tasks: %s", warning)
+                response["warnings"] = [warning]
             return response
 
         # Use the creator to parse tasks from description
+        checks = option_of_board(existing_tasks)
         result = await creator.create_project_from_description(
             description=task_description,
             project_name=temp_project_name,
-            options=options or {},
+            options={**options, OPTION: checks} if checks else options,
         )
 
         if not result.get("success"):
@@ -2190,6 +2277,7 @@ async def create_tasks(
                 "board_name": board_name or current_board_name,
             },
             "tasks": result.get("tasks", []),
+            **({"warnings": result["warnings"]} if result.get("warnings") else {}),
         }
 
     except Exception as e:

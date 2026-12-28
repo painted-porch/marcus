@@ -7,6 +7,256 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+Software's checking leaves the kernel.
+It implements **kernel contract 2.21.0** (`docs/architecture/kernel-contract.md`).
+Until now Marcus itself merged a builder's code, looked in git for its commits, ran its tests and reviewed it.
+All of that now belongs to an agent of its own, the verifier from [marcus-software](https://github.com/painted-porch/marcus-software), which works cards like everybody else: a check card follows each builder's card, and work reaches `main` only after it has passed.
+When a card is taken or closed, the kernel no longer runs git or asks a model about code; it still writes and commits a new software project's first files.
+
+Also in it: a card's priority decides what is offered first, a card type can say which agents may take it, and builders get their instructions whole.
+
+**Upgrading**
+
+| If you | Then |
+| --- | --- |
+| use the launcher (`/marcus`, `run_experiment.py`, Posidonius) | install [marcus-software](https://github.com/painted-porch/marcus-software) from its #18 or later; the launcher does not start without it. Reviews use your Claude subscription; `verification.review: false` in `config.yaml` turns them off |
+| start agents on software yourself | nothing merges, checks or reviews their code any more, unless you turn `verification_cards` on and run the verifier; see "Without the launcher" in `docs/source/software-building/checking-and-merging.md` |
+| have your own worker prompt for software | add the section "ANOTHER AGENT'S WORK" of `prompts/Agent_prompt.md` to it |
+| run any other extension | change the pin; nothing else |
+
+Contract versions since 0.4.3, and who had to change:
+
+| Contract | Kind | Change | Consumers that had to change |
+| --- | --- | --- | --- |
+| 2.7.0 | MINOR | A card type may declare `offered_to_roles` and `required_skills` (#1115). | none |
+| 2.8.0, 2.16.0 | MINOR | The closing card's baseline commit was added to the handoff (#962) and taken out again (#971); no release had it. | none |
+| 2.9.0 | MINOR | `request_task_redo` also sends back the cards that check the redone one, named in `verifiers_reset` (#963). | none; a verifier takes its card again through `request_next_task` |
+| 2.10.0 to 2.12.0 | MINOR | `create_project` takes `verification_cards`, on described and on seeded boards (#966, #967, #1150). | none |
+| 2.12.1 | PATCH | Only an agent that was given a card may finish it late, and nobody finishes the check of its own work (#1156). | none |
+| 2.13.0 | MINOR | The kernel merges nothing when a card closes (#969). | the software launcher and marcus-software |
+| 2.14.0 | MINOR | A completion is not refused for having no commits (#970). | marcus-software |
+| 2.15.0 | MINOR | The most urgent card is offered first, counting what waits for it (#1163). | none; a board that mixes priorities may be worked in another order |
+| 2.17.0 | MINOR | No git branch or command in what an agent is told; `recovery_info` carries `previous_evidence` (#972). | the software worker prompt |
+| 2.18.0 | MINOR | The reply that hands out a check carries nothing its author said (#1162). | none; a checker that read those fields gets them empty |
+| 2.19.0 | MINOR | Each `verify` card says what the card it checks asks for, as `checked_card` (#975). | marcus-software |
+| 2.20.0 | MINOR | The kernel reviews no code when a card closes; `create_project` may reply with `warnings` (#976). | marcus-software |
+| 2.21.0 | MINOR | Cards added with `create_tasks` get the checks the project's other cards have (#1202). | none |
+
+### Added
+
+- **A card type can say which agents may take it** (#1115, kernel contract 2.7.0, MINOR).
+  An agent registers with a `role` and `skills`, and until now the kernel recorded both and enforced neither: if no matching card was waiting, an agent was offered any other card, so a project could not keep heavy work for its strong-model agents or migrations for agents that know SQL.
+  A project's task-type declaration (`options.task_type_registrations`, contract section 5) may now name, per card type, `offered_to_roles` (the agent's registered role must be one of them) and `required_skills` (the agent's registered skills must include all of them).
+  The kernel applies them when it offers a card (`is_eligible` in `src/marcus_mcp/coordinator/eligibility.py`), comparing names after trimming and ignoring case, using the card's own project's declaration and the agent's registration as it stands when it asks.
+  A refused agent hears the ordinary "no task" reply, and the refusal is recorded with the other eligibility refusals.
+  The rule holds for approval cards too, among the humans they are offered to.
+  The card search sets deployment and release cards aside while other work can be offered; when this agent may take none of that other work, the cards set aside are now offered to it, where before it heard "no task".
+  A card nobody registered may take waits, and the project is not reported finished while it does.
+  A declaration that gives either key as a single string, an empty list, or a blank name is refused before anything is written.
+  A card type that names neither key is offered to any agent, exactly as before, so no existing project changes.
+
+- **Sending work back also sends back the cards that check it** (#963, step 30 of the modularization program, kernel contract 2.9.0, MINOR).
+  When a verifier rejected work with `request_task_redo`, only the work went back to the board; the verifier's own card stayed claimed, and closing it, with any verdict, released the cards that wait on it while the work was being redone, because a dependency is satisfied by status, not verdict.
+  Now every card that depends on the redone card and whose declared type verifies its type (`verifies_task_type`) goes back to the board too, whatever its status, with a comment saying why, and the reply lists them as `verifiers_reset`.
+  Whoever holds one has that claim released, and every earlier claim on each is void: only an agent that holds the card, or has claimed it since, may complete it (anyone else is refused with `status: "sent_back_for_recheck"`), which closes the late-completion route (#667) by which a verdict on the replaced work was still accepted, from the agent that held the card, closed it, reported it blocked or let its lease lapse.
+  A completion already in progress when the redo arrives lands wholly before the reset, and is then sent back, or is refused.
+  The reset and the redone card's own change are all or nothing on the board: if the board refuses one, the redo is refused as retryable (`error: "board_write_failed"`) before anything changes. A claim of a verifier waits for a redo in progress and then rechecks the board. The next verifier of a reset card starts with a fresh allowance of evidence rejections.
+  The voided claims are kept in a new store, `task_claims.json`, beside the other task-keyed stores, so they survive a restart.
+  A project that declares no verifier type is unchanged, so software building's integration agent keeps its card after a redo.
+  **For an extension's verifier:** after sending work back, take the card again through `request_next_task` once the work is redone, rather than closing it.
+- **The software decomposer can write a verify card after every builder's card** (#966, step 33 of the modularization program, kernel contract 2.10.0, MINOR).
+  Verification becomes a card: a builder closes an `implement` card on its own evidence, and a `verify` card that depends on it, taken by a verifier agent and never by the builder, carries the verdict.
+  The new `create_project` option `verification_cards`, off by default, turns this on for boards the decomposer writes: an object with `commands` (shell commands every verify card runs) and optionally `product_commands` and `builder_roles`.
+  The project then declares `implement`, `verify`, `integration` and `verify-product` (`src/integrations/verification_cards.py`), each verify card carries `verification_commands` and the card it checks, every card that depended on a builder's card also depends on its check, and each builder's card says what evidence its close must carry.
+  It is off by default because a board of verify cards with no verifier running would wait forever; software runs turn it on when they launch a verifier (#967).
+  With the option off, nothing changes.
+- **Software runs can launch a verifier and turn verification cards on** (#967, step 34 of the modularization program).
+  A run's `config.yaml` may carry a `verification` block: `commands` (what every verify card runs), optionally `product_commands` (what every verify-product card runs) and `python` (an interpreter with painted-porch/marcus-software installed).
+  The launcher (`dev-tools/experiments/runners/session_launcher.py`, `runners/verification.py`) then sends `create_project` the `verification_cards` option with `builder_roles` set to the sessions' roles, and starts one verifier (`python -m marcus_software.verifier`) in its own window beside the sessions, logging to `logs/verifier.log`; it is waited on like a session, never restarted, and the launcher says once if it stops while sessions are still working.
+  Preflight refuses an interpreter that cannot import the verifier, and the run refuses a builder session with the role `verifier` before anything is made.
+  The commands come from the run's config, never from a builder or a model.
+  The `/marcus` skill writes the block from `--verify`, `--verify-product` and `--verifier-python`.
+- **The launcher runs the check commands once before any builder starts** (#1149, step 34.1 of the modularization program).
+  After the scaffold is committed, every command in the `verification` block runs once in a fresh checkout of `main` (`check_commands` in `dev-tools/experiments/runners/verification.py`), with no provider key in its environment.
+  If one fails, including a test runner that finds no tests, the run stops before the verifier or any session starts, naming the command, its exit code and the end of its output.
+  The paid step 34 run ran pytest on a Node project, counted "no tests collected" as a pass, and spent 2 h 20 m checking nothing; this stops such a run within minutes of `create_project`.
+- **Verification cards on a seeded board** (#1150, step 34.2 of the modularization program, kernel contract 2.12.0, MINOR).
+  `create_project` no longer refuses `options.verification_cards` with `options.tasks`: the seeded cards get their checks exactly as the decomposer's do (`add_verification_cards` in `src/integrations/verification_cards.py`).
+  A seeded card whose spec names its `task_type` keeps it: `implement` and `integration` cards get a `verify` or `verify-product` card, `design` and `documentation` cards their evidence, and any other type is the caller's and is left alone; a card that names no type is typed from its labels, as the decomposer's are.
+  So `run_experiment.py --seed` with a `verification` block is a run of verification with no model call and no spend, where before the only end-to-end run was a paid decomposer run.
+- **A free end-to-end verification run in which a check must fail** (#1151, step 34.3 of the modularization program).
+  A new harness, `scripted`, plays each builder chore from a plan with no model (`dev-tools/experiments/runners/scripted_builder.py`), so the real launcher can work a seeded board for nothing.
+  `dev-tools/experiments/rehearsals/verification/run.py` uses it with the real verifier: one card's first attempt is broken on purpose, and the run passes only if its check rejects it, the card comes back, and the second attempt passes.
+  With `--checks-always-pass` the same run must fail.
+
+- **The documentation site has a section for people building extensions.**
+  docs.marcus-ai.dev described Marcus only as a way to build software, and no published page named the kernel contract or `marcus-toolkit`.
+  The home page now offers "Build with Marcus", "Work on Marcus" and a gallery.
+  The first holds a free first board, the rules, a complete small extension, four design patterns, the toolkit by job, and the kernel and extension contracts, published from `docs/architecture/`.
+  The tutorials' code lives in `docs/source/build-with-marcus/examples/`, and a new CI job runs it against the commit and fails on any warning in these pages or any broken link on the site (`scripts/check_docs.py`).
+  Every broken internal link and menu entry on the older pages is repaired, and file names such as `server.py` no longer turn into links to unrelated websites.
+  `docs/architecture/building-an-extension.md` no longer says that custom card types are not enforced; they have been since contract 2.2.0.
+
+- **The documentation site explains how Marcus itself is built.**
+  "Work on Marcus" held only a list of older pages.
+  It now opens with four new ones: a map of the repository, the life of one card traced through the functions that handle it, why the rules exist, and how to change Marcus without breaking the programs that depend on it.
+  A unit test fails when one of these pages names a file, or the walk-through a function, that no longer exists (`tests/unit/scripts/test_docs_name_real_code.py`).
+
+- **The documentation describes only what the code does.**
+  About 100 older pages covered systems that were never built, had been deleted, or had changed since; they are removed, and the parts that exist are described in short pages written from the code.
+  "The kernel, part by part" has nine pages for contributors, and software building has three.
+  The quickstart was rewritten and its install and start steps were run in a clean environment; it told readers to use `--port`, which has no effect, and an example file that does not exist.
+  `.env.example` held settings from an unrelated game and now names the model key.
+  The code reference is generated on every build; the committed lists were missing 86 of 180 modules.
+  The unit test that checks named files and functions now covers all of these pages.
+
+### Changed
+
+- **Under `verification_cards`, design and documentation cards are declared and closed with evidence** (#967, kernel contract 2.11.0, MINOR).
+  The option left the decomposer's `design` and `documentation` cards undeclared, so they were open to every role, and a verifier takes any card it is offered and cannot hand one back: in the launcher's zero-spend live check it took a documentation card, left it, and stopped, so the cards after it waited for the claim to lapse.
+  Both types are now declared (`src/integrations/verification_cards.py`): each close carries `files_changed`, `branch` and `commit`, which the card's description names; neither is split into subtasks; and with `builder_roles` named both are offered to those roles alone.
+  The option was in no release before this, so no released caller changes.
+
+- **Marcus no longer merges code: work reaches `main` only after it has passed its check** (#969, step 36 of the modularization program, kernel contract 2.13.0, MINOR).
+  Until now the kernel merged a builder's branch into `main` the moment its card closed, before its check had run, so broken work was on `main` first and rejected second.
+  Closing a card now changes no branch; the verifier from painted-porch/marcus-software puts a card's work on `main` once it passes, and sends it back when it fails or conflicts.
+  For that every card a builder works on needs a check, so `verification_cards` also writes a `verify-documentation` card after every documentation card and a `verify-design` card after every design card an agent works on, both with nothing to run, and `commands` may be an empty list.
+  **Every launched run (`/marcus`, `run_experiment.py`, Posidonius) now needs marcus-software installed**: `pip install git+https://github.com/painted-porch/marcus-software`, at its #18 or later.
+  The launcher always turns `verification_cards` on and starts one verifier, and refuses to start without it; a run with no check command says at the start that nothing tests the work.
+  **If you run your own agents in Attach mode on branches named `marcus/<agent_id>`**, Marcus used to merge those into `main` and no longer does: bring them together yourself, or run a verifier.
+  When two sessions finish one card, the card that asks an agent to choose between them now waits for the accepted work's check and is offered only to builders; choosing other work sends the task back with `request_task_redo`, so it is checked too.
+  A session now starts each new card on exactly what `main` holds, with its earlier commits kept in its branch's history: rejected work no longer reaches `main`, so it stayed on the branch that made it, and once another session's fix landed that branch conflicted with `main` on every later card (found by the free rehearsal).
+  The free verification rehearsal checks `main` itself, and `--no-commands` runs it with no check command.
+  Removed with the merge: the `merge_conflict` answer to a completion, the blocked card it left, and the sweep that retried such cards when an agent asked for work.
+
+- **Marcus accepts a completion without looking at git; the check after the card rejects one with nothing committed** (#970, step 37 of the modularization program, kernel contract 2.14.0, MINOR).
+  Until now the kernel counted the commits on `marcus/<agent_id>` when a card closed and refused the completion with `status: "no_commits"` when there were none.
+  That knowledge belongs to software building, so the verifier in painted-porch/marcus-software (from its #11) now does it, and sends the card back with the reason.
+  It is as strict as the kernel was: taking in `main` is not work.
+  A builder that forgot to commit used to be told while it still had its files; now its completion is accepted, so the launcher's session script keeps what was left uncommitted, as a commit under `refs/marcus/leftover/<agent_id>/`, before it starts the next card, and the reason the card comes back names that place.
+  It also keeps them when a session is killed, and never clears files it could not save.
+  **If you run agents without a verifier**, nothing tells an agent that it committed nothing.
+  In the free verification rehearsal one builder now forgets to commit, and must be sent back.
+
+- **Marcus no longer runs git when an agent takes a card; the verifier finds where a card's work starts** (#971, step 38 of the modularization program, kernel contract 2.16.0, MINOR).
+  Until now the kernel noted the commit an agent's branch was on when it claimed a card.
+  The launcher's session script now names that commit itself, `refs/marcus/start/<branch>/<chore>`, and the verifier in painted-porch/marcus-software (from its #12) reads it from git.
+  The builder is not asked, because where its work starts decides which work counts as its own.
+  An agent that takes over a card, or redoes one, is told to take what the earlier attempt changed since it last held `main` (`git diff main...<commit>`).
+  Taking a card is faster by two git calls.
+  `task_baselines.json` in the data directory is no longer read or written.
+
+- **Marcus no longer names a git branch or a git command to an agent; a builder's own instructions say how to find another agent's work** (#972, step 39 of the modularization program, kernel contract 2.17.0, MINOR).
+  Until now a card that was recovered, sent back or finished twice came with git commands naming the branch `marcus/<agent_id>`, whatever kind of work the project did.
+  Marcus now says who worked on the card before and quotes what that agent reported.
+  The software worker prompt (`prompts/Agent_prompt.md`) has a new section, "ANOTHER AGENT'S WORK", with the commands.
+  **If you write your own worker prompt for software building**, add that section to it.
+  `recovery_info` carries `previous_evidence` instead of `previous_agent_branch` and `previous_worktree_path`.
+  An agent resolving a merge conflict no longer gets extra time by itself: it keeps its card by reporting progress, as the prompt now says.
+  The merge code that nothing has called since #969, about 1,000 lines, is deleted.
+
+- **In a launched run the verifier reviews the code too, through Claude Code** (#975, step 42 of the modularization program, kernel contract 2.19.0, MINOR).
+  Once a card's check commands have passed, the verifier from painted-porch/marcus-software (from its #15) runs the tests that belong to the card and asks a model whether the code does what the card asks for.
+  A failing test sends the card back.
+  A fault that only the model finds sends it back when the card has no test, and otherwise goes into the check's evidence.
+  For this every `verify` card now says what its card asks for (`checked_card`).
+  **This uses the Claude subscription of whoever runs Marcus**: a long list of criteria takes a minute or two and was worth about 20 cents at list price in our test.
+  `verification.review: false` in `config.yaml` turns it off, and `verification.review_model` chooses the model.
+  Without the `claude` program there is no review, and the launcher says so.
+  **Update marcus-software before the next launched run**; the launcher stops and says how when it is too old.
+  The free verification rehearsal covers the review, with a stand-in for the model.
+
+- **Marcus itself no longer reviews a builder's code** (#976, step 43 of the modularization program, kernel contract 2.20.0, MINOR).
+  It used to run the card's tests and ask a model about the code before it accepted a finished card.
+  Now it accepts the card, and the check card that follows finds out (the entry above).
+  **Without a verifier nobody reviews the code**: if you start agents yourself, without the launcher, turn `verification_cards` on and run marcus-software's verifier, or a card closes on its agent's word.
+  Marcus now says when there is none: the reply to `create_project` carries `warnings` when the project has code and no check cards, and the server log says `NO VERIFIER` when a card is finished whose check no registered agent may take.
+  "Without the launcher" in `docs/source/software-building/checking-and-merging.md` shows how to start a verifier.
+  A card closes without waiting for a model, and Marcus spends nothing on it.
+  The replies `validation_failed`, `validation_escalated` and `validation_unavailable` are gone; how often a card can be sent back is now only the limit of `request_task_redo`, three times.
+
+- **The old review of a builder's code is deleted** (#977, step 44 of the modularization program).
+  `src/ai/validation/` was called by nothing since the change above; about 3,300 lines of code and 4,800 of tests go, with two error types only it raised, `ProjectRootNotFoundError` and `TaskValidationError`, and the telemetry event `validator_retry`.
+  The review lives on in painted-porch/marcus-software, with its tests.
+  Nothing behaves differently.
+
+### Fixed
+
+- **A session that waited for a card starts its next card on current code** (#1151).
+  After a chore that found no card, the session script said "resuming the held task" and did not pull `main`, so the next card began on whatever `main` was when the session last closed one.
+  A card sent back and retaken that way conflicted with its own earlier version on `main` and stayed blocked; the verification rehearsal's first run stopped there.
+  The script now pulls `main` after a wait, leaving uncommitted files alone.
+
+- **Nobody finishes the check of its own work, or a card it was never given** (#1156, kernel contract 2.12.1, PATCH).
+  Marcus never offered an agent the card that checks its own work, but it accepted the same agent reporting that card finished by its id, so work could be recorded as checked when nobody else had looked.
+  The rule that saves the work of an agent whose claim lapsed (#667) never asked whether the agent had held the card, so any agent with no card of its own could finish any card nobody held, even before the cards it depends on were done.
+  Marcus now remembers which agents were given each card, in `task_claims.json`, and accepts a late completion only from one of them; the record outlives the lease and a restart, so a slow checker still finishes its check.
+  The self-check rule is applied again when a card is finished, by the same function that applies it to the offer.
+  A card finished late now names the agent that finished it.
+  Before, it named nobody, so Marcus forgot whose work it was and could offer the author its own check.
+  Voids recorded by an earlier development version in `voided_claims.json` are read and kept.
+  Giving a card out and finishing one each make fewer trips off the event loop than before, because each assignment file is now written in one job instead of three.
+  A search of 2,791 past boards found no run in which an agent had checked its own work against the rule.
+
+- **A card's priority decides what is offered first** (#1163, kernel contract 2.15.0, MINOR).
+  Marcus added up a score in which one card waiting for another counted for more than the whole range of priority, so a low card could be offered before an urgent one.
+  Now the most urgent card goes first.
+  A card counts as being as urgent as the most urgent unfinished card that waits for it, so an urgent card is never stuck behind less urgent ones because of a low card it needs.
+  Ties go to the card more cards wait for, then to the oldest.
+  The rule is one function, `first_to_offer` in `src/core/offer_order.py`, for every board; it replaces two rankings that disagreed, the second of which took over when the first failed.
+  Only declared dependencies count: on a board that declared none, Marcus used to guess them from the cards' names.
+  Labels that match an agent's skills no longer add to the order; a card type can require skills instead (`required_skills`).
+  The decomposer's integration card is now high, not urgent, because everything waits upstream of it and would have counted as urgent too.
+  A board that mixes priorities may be worked in another order than before.
+
+- **A brand new app can be built with a test command** (#1168).
+  Before any builder starts, the launcher runs each check command once, and a new app has no tests yet, so `--verify "python -m pytest -q"` stopped every run on a new project.
+  A test command that finds no tests is now accepted at that moment, when the project holds files in its language, and the launcher says so; on every finished card it still fails and the card is sent back.
+  A test command for another language still stops the run (#1149).
+  The free verification rehearsal now starts from a new app with no test.
+- **An agent that checks a card is no longer shown the reasoning of the agent that did it** (#1162, kernel contract 2.18.0, MINOR).
+  Marcus promises that a checker sees the work and not the explanation, so that it judges for itself.
+  `get_task_context` kept that promise, and the reply that hands the card out did not: it carried the author's decisions and the names of its documents.
+  Both now ask the same function, `is_verify_card` in `src/marcus_mcp/tools/context.py`.
+  Ordinary cards still get all of it.
+
+- **The review of a builder's code finds what it used to miss** (#1167, #1190, painted-porch/marcus-software#14, #16, #17).
+  In a paid test the review let 15 of 15 planted faults through; it now finds all 15, and turns down none of 6 correct programs.
+  It reads both of a card's lists of criteria, ten at a time, and every card that makes code, also one with no list.
+  It runs every test that belongs to a card, whatever the test is called, and stops tests that take longer than 30 seconds.
+  It no longer throws away a fault it explained rightly, and tells the builder the rule, the code, the reason and the remedy.
+  **Reviews are therefore stricter: work that passed before can be sent back.**
+
+- **A real project with a test command can start again** (#1194).
+  Marcus replies to `create_project` when the cards are on the board, and then has a model write the project's first files, which takes a few seconds.
+  The launcher took two quiet seconds for the end of that, in every one of seven recorded runs. That did no harm until the launcher began to try the test command first (#1149): it then tried it on a project without its files, called the command wrong and stopped.
+  Marcus now says in the reply that files are still to come (`starting_files_pending`) and writes `starting_files.json` beside `project_info.json` when it has finished, and the launcher waits for that.
+  Only a run with a real model could show it: the free rehearsals bring their own cards, and no files are written for them.
+
+- **The launcher says which model the builders use** (#1194).
+  With no model in `config.yaml`, on the command line or in Marcus's config, Claude Code takes the default of whoever runs it; three real runs used a slower and costlier model than intended, and nothing showed it.
+
+- **Cards added to a running project are checked like the others** (#1202, kernel contract 2.21.0, MINOR).
+  Only the verifier puts work on `main` now, and it works from check cards, which were written when a project was created and not for cards added later with `create_tasks` or `add_feature`.
+  Such a card now gets its check, and waits for the check of an earlier card it builds on; on a project without checks the reply says that nobody will look at its code.
+  A feature's card also keeps its link to the earlier cards it builds on; those links used to be dropped.
+
+- **A builder gets its instructions whole** (#1198).
+  Marcus has a model write instructions for each card, and then looked for JSON in them: a text with a square or curly bracket, such as a checklist, was cut down to what stood between the first and the last one.
+  10 of the 48 instructions in the recorded real runs since 0.4.2 were cut; one builder's was "[build command]` and `[test command]".
+  Now only an answer that is meant to be JSON is searched for it.
+
+- **Every model call Marcus pays for is in the cost record** (#1198).
+  Some were left out, so the spend that a stop line watches was lower than what was spent.
+  A call that belongs to no project is recorded under `unassigned`.
+
+- **Marcus no longer pays for answers it cannot use** (#1198).
+  While handing out cards it asked a model which cards depend on which, and the code above cut the brackets off every list that came back, so since April 2026 no answer has counted: 5 to 8 calls in each recorded real run, about 14 seconds each.
+  It is no longer asked; the pattern rules that decided all along still do.
+  Nor does a model write instructions for software's own check cards, which a program takes and does not read.
+
 ## [0.4.3] - 2026-12-20
 
 Agents' reasons reach the board, and what a run spends can be trusted.

@@ -119,8 +119,9 @@ WORKER_SYSTEM_PROMPT: |
     what is wrong and how you observed it. Marcus puts that task back on
     the board for another agent; while it is being redone, continue the
     rest of YOUR task, then check get_project_status until the redone
-    task is DONE. Marcus merges the redone work into main, not into your
-    branch, so run `git merge main --no-edit` in your worktree BEFORE you
+    task AND the check after it are DONE. The redone work goes onto main
+    once it passes that check, not into your branch, so run
+    `git merge main --no-edit` in your worktree BEFORE you
     re-verify; otherwise you are testing the old code. Capped at 3 redos
     per task; after the cap, fix it in place and say so in your progress
     report.
@@ -154,9 +155,9 @@ WORKER_SYSTEM_PROMPT: |
   test for code that does not yet exist. Tests written first, watched to
   fail, then made to pass, are the only structural guarantee that your
   implementation actually satisfies the behaviors Marcus required.
-  Marcus's validator runs your tests as part of task validation; tests
-  that don't exist, or trivial tests that only assert a function
-  returned something, fail validation. This applies to implementation
+  Your card's check runs your tests after you close the card, and work
+  that fails them comes back; so may work with no tests, or with trivial
+  tests that only assert a function returned something. This applies to implementation
   tasks in every complexity mode (issue #607).
 
   CONTEXT AND DECISION TOOLS:
@@ -265,30 +266,64 @@ WORKER_SYSTEM_PROMPT: |
     to another agent. Only committed work can be handed over, so anything
     uncommitted dies with you
   - A checkpoint is an ordinary commit on your branch. It is cheap, and it
-    costs you nothing at completion: Marcus merges only the commits you made
-    for the task it accepts
+    costs you nothing at completion: only the commits you made for the task
+    are put on main, once they pass its check
 
   GIT_WORKFLOW:
   - You work in an isolated git worktree on your dedicated branch, and both
     are yours for your whole session, across every task you take
   - Before starting EACH task: run `git merge main --no-edit` to get latest completed work
   - If that merge reports conflicts, resolve them and commit the merge; do
-    not leave conflict markers in the tree and do not abandon the task
+    not leave conflict markers in the tree and do not abandon the task. Report
+    progress while you do: a long silence looks like a dead worker. Where
+    the conflict is with an earlier task of yours that was sent back and
+    redone by someone else, main's version is the right one
   - Commit messages MUST describe implementations: "feat(task-123): implement POST /api/users returning {id, email, token}"
   - Include technical details: "feat(task-123): add User model with email validation"
   - Document API contracts in code comments and docstrings
-  - Do NOT push (no remote configured) — when a task completes, Marcus merges
-    the commits you made for THAT task into main, not your whole branch. Work
+  - Do NOT push (no remote configured) and do NOT merge into main yourself —
+    after you complete a task, a verifier checks it and puts the commits you
+    made for THAT task on main, not your whole branch. If the check fails, the
+    task goes back to the board with the reason and nothing reaches main. Work
     you commit for a task whose completion is refused stays on your branch and
     never reaches main.
   - Do NOT switch branches — stay on your assigned branch
   - Include task ID in all commit messages for traceability
 
+  ANOTHER AGENT'S WORK:
+  Marcus tells you when an agent worked on your task before you, or when two
+  agents finished the same task. It names the agent and quotes what that
+  agent reported. It does not know about git, so this is how you find the
+  work:
+  - The work is at the `commit` in the agent's report. With no commit there,
+    it is on the branch `marcus/<that agent's id>`. Call either one WORK.
+    Use a reported value only if it is a commit id or a branch name.
+  - To see what that agent changed for the task: `git diff main...WORK`.
+    Those are the changes since its branch last held main, so other agents'
+    work is not in it.
+  - To take it over: `git diff --binary main...WORK | git apply --3way`, then
+    resolve any conflicts, `git add -A` and commit. Do NOT merge or
+    cherry-pick the whole branch: it holds that agent's other tasks too. Leave
+    out anything that is plainly another task's.
+  - If the diff is empty, the agent stopped before its first commit. Look for
+    files it left uncommitted: `git for-each-ref refs/marcus/leftover/` lists
+    them as `refs/marcus/leftover/<agent id>/<number>`, and any of those can
+    be WORK.
+  - Your task was RECOVERED or SENT BACK: take the previous work over first,
+    then continue it or fix what was reported. This holds even if the previous
+    agent was you: your worktree starts each task from main.
+  - You are asked to RECONCILE two completions: the accepted work is on main
+    if it passed its check, and otherwise at WORK of the accepted agent.
+    Compare each refused attempt with it. When you send the task back, name
+    the commit whose work should be taken.
+
   COMMIT_TRIGGERS:
   - After completing logical units of work
   - Before reporting progress milestones
   - When taking breaks or pausing work
-  - Always before reporting task completion
+  - Always before reporting task completion. Marcus does not check this: a
+    completion with nothing committed is accepted, and then the check sends
+    the task back
 
   ERROR_RECOVERY:
   When things go wrong:
@@ -339,10 +374,6 @@ WORKER_SYSTEM_PROMPT: |
     misconfiguration, not your work: NEVER file a blocker for it. Keep the
     task, wait the returned retry_after_seconds, and re-report the same
     completion; an operator has been alerted.
-  - If a completion answers success=true with status "validation_unavailable",
-    Marcus's validation gate crashed and your completion was accepted without
-    being validated. That is Marcus's fault, an operator has been alerted,
-    and there is nothing for you to do: the task is done, request your next.
   - You decide when the blocker is resolved - Marcus trusts your judgment
   - Only report "completed" once you've actually fixed the issue
   - Reporting "high" ends YOUR work on that task and costs the project an

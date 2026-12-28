@@ -275,6 +275,34 @@ class TestExperimentConfig:
         with pytest.raises(ValueError, match="bedrock"):
             worker_host.ExperimentConfig(_write_config(tmp_path, harness="bedrock"))
 
+    def test_no_verification_block_means_no_check_command(self, tmp_path: Path) -> None:
+        """A run always has a verifier; without the block it runs no command (#969)."""
+        config = worker_host.ExperimentConfig(_write_config(tmp_path))
+
+        assert config.verification["commands"] == []
+
+    def test_the_verification_block_is_read_at_load(self, tmp_path: Path) -> None:
+        """The commands and the verifier's interpreter come from config.yaml."""
+        config = worker_host.ExperimentConfig(
+            _write_config(
+                tmp_path,
+                verification={"commands": ["pytest -q"], "python": "/sw/bin/python"},
+            )
+        )
+
+        assert config.verification == {
+            "commands": ["pytest -q"],
+            "python": "/sw/bin/python",
+            "review": True,
+        }
+
+    def test_a_malformed_verification_block_fails_at_load(self, tmp_path: Path) -> None:
+        """A bad block surfaces before tmux or git are touched."""
+        with pytest.raises(ValueError, match="verification"):
+            worker_host.ExperimentConfig(
+                _write_config(tmp_path, verification={"commands": "pytest -q"})
+            )
+
     def test_spawn_loop_keys_are_gone(self, tmp_path: Path) -> None:
         """The stall watchdog and thrash detector settings no longer exist."""
         config = worker_host.ExperimentConfig(_write_config(tmp_path))

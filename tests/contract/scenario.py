@@ -15,6 +15,7 @@ Every text here is invented. Nothing is a real case or a real source.
 """
 
 import sqlite3
+import subprocess  # nosec B404 - the contract suite's own git fixture
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -215,7 +216,12 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _decline(driver, roots)
     _blocker(driver, roots)
     _fence(driver, roots, record)
+    _who_may_finish(driver, roots, data_dir, record)
+    _offer_order(driver, roots, record)
     _undeclared(driver, roots, record)
+    _redo_resets_the_check(driver, roots, data_dir, record)
+    _castes(driver, roots, record)
+    _no_baseline_handoff(driver, roots, record)
     _generated_ids(driver, roots, data_dir, record)
     _around_the_board(driver, data_dir)
     return record
@@ -235,6 +241,56 @@ def _refusals_before_anything_is_written(
             {"id": "c-a", "name": "A", "depends_on": ["c-b"]},
             {"id": "c-b", "name": "B", "depends_on": ["c-a"]},
         ],
+    )
+    # Contract 2.10.0 (#966): the decomposer's verification_cards option is
+    # checked at the door too; a malformed one is refused before any project
+    # exists. From 2.12.0 (#1150) it applies to a seeded board: the seeded
+    # card gets a verify card after it. From 2.13.0 (#969) an empty command
+    # list is accepted: the check is still written, because it is what puts
+    # the work on main.
+    for fact, option in (
+        ("verification_cards_seeded", {"commands": ["pytest -q"]}),
+        ("verification_cards_no_commands", {"commands": []}),
+        ("verification_cards_malformed", True),
+    ):
+        record.facts[fact] = driver.call(
+            "create_project",
+            {
+                "project_name": f"contract-{fact.replace('_', '-')}",
+                "description": "Contract suite, verification cards at the door.",
+                "options": {
+                    "mode": "new_project",
+                    "provider": "sqlite",
+                    "project_root": str(roots / fact),
+                    "tasks": [{"name": "A card"}],
+                    "verification_cards": option,
+                },
+            },
+        )
+    # Contract 2.20.0 (#976): a board that holds code and no checks says so.
+    record.facts["code_without_checks"] = driver.call(
+        "create_project",
+        {
+            "project_name": "contract-code-without-checks",
+            "description": "Contract suite, code that nobody will check.",
+            "options": {
+                "mode": "new_project",
+                "provider": "sqlite",
+                "project_root": str(roots / "code-without-checks"),
+                "tasks": [{"name": "A card", "labels": ["implement"]}],
+            },
+        },
+        case="code_without_checks",
+    )
+    # Contract 2.21.0 (#1202): so does a card added to it later.
+    driver.call(
+        "create_tasks",
+        {
+            "project_id": record.facts["code_without_checks"]["project_id"],
+            "task_description": "Contract suite, more code nobody will check.",
+            "options": {"tasks": [{"name": "Another", "labels": ["implement"]}]},
+        },
+        case="code_without_checks",
     )
     record.facts["bad_declaration"] = driver.call(
         "create_project",
@@ -564,9 +620,11 @@ def _redo(driver: _Driver, roots: Path, record: Record) -> None:
     driver.register("redo-checker", project, "vendor-b")
     driver.pull("redo-finder")
     driver.report("redo-finder", "redo-find", "completed", evidence={"answer": "wrong"})
-    driver.pull("redo-checker")
     redos: List[Any] = []
     for attempt in range(4):
+        # Contract 2.9.0 (#963): a redo releases the checker's claim on its
+        # verify card, so it takes the card again before each one.
+        driver.pull("redo-checker")
         case = (
             "default"
             if attempt == 0
@@ -593,6 +651,66 @@ def _redo(driver: _Driver, roots: Path, record: Record) -> None:
                 evidence={"answer": f"try {attempt + 2}"},
             )
     record.facts["redos"] = redos
+
+
+def _redo_resets_the_check(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """Contract 2.9.0 (#963): sending work back also resets the card that checks it.
+
+    X is a find, Y the verify that checks it, Z waits on Y. The checker holding
+    Y sends X back: X and Y return to the board and Z cannot be claimed. Once X
+    is redone and Y passes on its second attempt, Z can be claimed.
+    """
+    project = str(
+        driver.seed(
+            "recheck",
+            roots,
+            [
+                {"id": "rc-x", "name": "Find", "task_type": "find"},
+                {
+                    "id": "rc-y",
+                    "name": "Verify",
+                    "task_type": "verify",
+                    "depends_on": ["rc-x"],
+                },
+                {"id": "rc-z", "name": "Publish", "depends_on": ["rc-y"]},
+            ],
+        )["project_id"]
+    )
+    driver.register("rc-finder", project, "vendor-a")
+    driver.register("rc-checker", project, "vendor-b")
+    driver.register("rc-publisher", project, "vendor-c")
+    driver.pull("rc-finder")
+    driver.report("rc-finder", "rc-x", "completed", evidence={"answer": "wrong"})
+    driver.pull("rc-checker")
+    record.facts["recheck_redo"] = driver.call(
+        "request_task_redo",
+        {"agent_id": "rc-checker", "task_id": "rc-x", "reason": "the date is wrong"},
+    )
+    statuses = {r["id"]: r["status"] for r in _board_rows(data_dir, project)}
+    record.facts["recheck_after_redo"] = {k: statuses.get(k) for k in ("rc-x", "rc-y")}
+    # The harm #963 closes: the checker giving a verdict on the old work,
+    # which would release Z while X is being redone.
+    record.facts["recheck_stale_verdict"] = driver.report(
+        "rc-checker",
+        "rc-y",
+        "completed",
+        evidence={"verdict": "rejected", "checks": ["date"]},
+    )
+    # The finder takes X back first: X itself is open to any agent.
+    record.facts["recheck_finder_retakes"] = driver.pull("rc-finder")
+    record.facts["recheck_publisher_while_redone"] = driver.pull("rc-publisher")
+    driver.report("rc-finder", "rc-x", "completed", evidence={"answer": "right"})
+    offer = driver.pull("rc-checker")
+    record.facts["recheck_checker_second_offer"] = offer
+    driver.report(
+        "rc-checker",
+        "rc-y",
+        "completed",
+        evidence={"verdict": "passed", "checks": ["date"]},
+    )
+    record.facts["recheck_publisher_after_pass"] = driver.pull("rc-publisher")
 
 
 def _decline(driver: _Driver, roots: Path) -> None:
@@ -672,6 +790,96 @@ def _fence(driver: _Driver, roots: Path, record: Record) -> None:
     )
 
 
+def _who_may_finish(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """Only an agent that was given a card may finish it (2.12.1, #1156).
+
+    The operator tool ``unassign_task`` stands in for a lapsed lease: the
+    agent no longer holds the card and its name is off the board.
+    """
+    project = str(
+        driver.seed(
+            "finish",
+            roots,
+            [
+                {"id": "fin-find", "name": "Find", "task_type": "find"},
+                {
+                    "id": "fin-verify",
+                    "name": "Verify",
+                    "task_type": "verify",
+                    "depends_on": ["fin-find"],
+                },
+            ],
+        )["project_id"]
+    )
+    driver.register("fin-author", project, "")
+    driver.register("fin-checker", project, "")
+    verdict = {"verdict": "supported", "checks": []}
+    record.facts["finish_never_given"] = driver.report(
+        "fin-checker", "fin-find", "completed", evidence={"answer": "a guess"}
+    )
+    driver.pull("fin-author")
+    driver.call("unassign_task", {"task_id": "fin-find", "agent_id": "fin-author"})
+    record.facts["finish_late_work"] = driver.report(
+        "fin-author", "fin-find", "completed", evidence={"answer": "found"}
+    )
+    record.facts["finish_late_author_pulls"] = driver.pull("fin-author")
+    record.facts["finish_own_check"] = driver.report(
+        "fin-author", "fin-verify", "completed", evidence=verdict
+    )
+    record.facts["finish_checker_pulls"] = driver.pull("fin-checker")
+    driver.call("unassign_task", {"task_id": "fin-verify", "agent_id": "fin-checker"})
+    record.facts["finish_late_check"] = driver.report(
+        "fin-checker", "fin-verify", "completed", evidence=verdict
+    )
+    record.facts["finish_closers"] = {
+        row["id"]: (row["status"], row["assigned_to"])
+        for row in _board_rows(data_dir, project)
+        if row["id"].startswith("fin-")
+    }
+
+
+def _offer_order(driver: _Driver, roots: Path, record: Record) -> None:
+    """One agent works a board of mixed priorities (2.15.0, #1163).
+
+    ``routine`` is low and has a card waiting for it, which used to put it
+    before every other card here. ``needed`` is low too, but an urgent card
+    waits for it.
+    """
+
+    def spec(name: str, priority: str, needs: Optional[str] = None) -> Dict[str, Any]:
+        card: Dict[str, Any] = {
+            "id": f"order-{name}",
+            "name": name.capitalize(),
+            "priority": priority,
+        }
+        return {**card, "depends_on": [f"order-{needs}"]} if needs else card
+
+    project = str(
+        driver.seed(
+            "order",
+            roots,
+            [
+                spec("routine", "low"),
+                spec("afterwards", "low", "routine"),
+                spec("ordinary", "medium"),
+                spec("urgent", "urgent"),
+                spec("needed", "low"),
+                spec("emergency", "urgent", "needed"),
+            ],
+            declare=False,
+        )["project_id"]
+    )
+    driver.register("order-worker", project, "")
+    offered = []
+    for _ in range(6):
+        card = str(driver.pull("order-worker")["task"]["id"])
+        offered.append(card.removeprefix("order-"))
+        driver.report("order-worker", card, "completed", evidence={"done": True})
+    record.facts["offer_order"] = offered
+
+
 def _undeclared(driver: _Driver, roots: Path, record: Record) -> None:
     """A find and a verify on a project that declares no types (#941).
 
@@ -708,6 +916,138 @@ def _undeclared(driver: _Driver, roots: Path, record: Record) -> None:
     record.facts["undeclared_verify_close_without_evidence"] = driver.report(
         "plain-author", "plain-verify", "completed"
     )
+
+
+def _castes(driver: _Driver, roots: Path, record: Record) -> None:
+    """Contract 2.7.0 (#1115): a card type may declare who may take it.
+
+    A ``heavy`` card only majors may take, a ``migrate`` card needing two
+    skills, and an undeclared card. A minor with one of the two skills may
+    take only the undeclared card; a major registered with odd case and
+    spaces, and every skill, may take both declared cards. A declaration
+    that names a single role as a string is refused before anything is
+    written.
+    """
+    declaration = {
+        "heavy": {"offered_to_roles": ["major"]},
+        "migrate": {"required_skills": ["sql", "postgres"]},
+    }
+    seeded = driver.call(
+        "create_project",
+        {
+            "project_name": "contract-castes",
+            "description": "Contract suite, castes scenario.",
+            "options": {
+                "mode": "new_project",
+                "provider": "sqlite",
+                "project_root": str(roots / "castes"),
+                "tasks": [
+                    {"id": "caste-heavy", "name": "Heavy", "task_type": "heavy"},
+                    {"id": "caste-migrate", "name": "Migrate", "task_type": "migrate"},
+                    {"id": "caste-open", "name": "Open", "task_type": "chore"},
+                ],
+                "task_type_registrations": declaration,
+            },
+        },
+    )
+    project = str(seeded["project_id"])
+    for agent, role, skills in (
+        ("minor", "minor", ["sql"]),
+        ("major", " Major", ["SQL ", "postgres", "python"]),
+    ):
+        driver.call(
+            "register_agent",
+            {
+                "agent_id": agent,
+                "name": agent,
+                "role": role,
+                "skills": skills,
+                "project_id": project,
+                "vendor": "vendor-a",
+            },
+        )
+    first = driver.pull("minor")
+    record.facts["minor_first_offer"] = first
+    driver.report("minor", "caste-open", "completed")
+    record.facts["minor_with_only_declared_cards_left"] = driver.pull("minor")
+    offered = []
+    for _ in range(2):
+        reply = driver.pull("major")
+        task_id = (reply.get("task") or {}).get("id")
+        offered.append(task_id)
+        if task_id:
+            # A declared type closes with evidence (section 6).
+            driver.report("major", task_id, "completed", evidence={"done": True})
+    record.facts["major_offers"] = offered
+    record.facts["role_as_a_string"] = driver.call(
+        "create_project",
+        {
+            "project_name": "contract-castes-bad",
+            "description": "Contract suite, a role given as a string.",
+            "options": {
+                "mode": "new_project",
+                "provider": "sqlite",
+                "project_root": str(roots / "castes-bad"),
+                "tasks": [{"name": "Heavy", "task_type": "heavy"}],
+                "task_type_registrations": {"heavy": {"offered_to_roles": "major"}},
+            },
+        },
+    )
+
+
+def _no_baseline_handoff(driver: _Driver, roots: Path, record: Record) -> None:
+    """Contract 2.16.0 (#971): the kernel says nothing about where work starts.
+
+    The project's folder is a git repository, where a kernel of contracts
+    2.8.0 to 2.14.0 recorded the commit a claim started from and handed it
+    on. The builder also tries to write that key itself.
+    """
+    root = roots / "baseline-chain"
+    root.mkdir(parents=True, exist_ok=True)
+    git = ["git", "-C", str(root), "-c", "user.name=contract", "-c", "user.email=c@x"]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / "README.md").write_text("baseline\n")
+    subprocess.run([*git, "add", "README.md"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "baseline"], check=True)
+    created = driver.call(
+        "create_project",
+        {
+            "project_name": "contract-baseline-chain",
+            "description": "Contract suite, baseline handoff scenario.",
+            "options": {
+                "mode": "new_project",
+                "provider": "sqlite",
+                "project_root": str(root),
+                "tasks": [
+                    {"id": "gb-build", "name": "Build", "task_type": "build"},
+                    {
+                        "id": "gb-check",
+                        "name": "Check",
+                        "task_type": "check",
+                        "depends_on": ["gb-build"],
+                    },
+                ],
+                "task_type_registrations": {
+                    "build": {
+                        "evidence_schema": {"type": "object", "required": ["done"]}
+                    },
+                    "check": {"verifies_task_type": "build"},
+                },
+            },
+        },
+    )
+    project = str(created["project_id"])
+    driver.register("git-builder", project, "vendor-a")
+    driver.register("git-checker", project, "vendor-b")
+    offer = driver.pull("git-builder")
+    driver.report(
+        "git-builder",
+        "gb-build",
+        "completed",
+        evidence={"done": "built", "baseline_commit.gb-build": "a" * 40},
+        lease_epoch=offer.get("lease_epoch"),
+    )
+    record.facts["baseline_checker_offer"] = driver.pull("git-checker")
 
 
 def _generated_ids(

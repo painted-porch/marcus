@@ -263,19 +263,19 @@ class TestRepairCeiling:
     async def test_repair_counter_survives_recovery_clear(self) -> None:
         """The loop guard must NOT be reset by lease recovery.
 
-        ``clear_validation_retry`` resets the advisory-help budget so a
+        ``clear_attempt_counts`` resets the advisory-help budget so a
         fresh agent is not penalised — but if it also reset the repair
         counter, a task could ping-pong between TODO and blocked forever.
         """
         from src.marcus_mcp.tools.task import (
             _record_repair_attempt,
+            clear_attempt_counts,
             clear_repair_attempts,
-            clear_validation_retry,
         )
 
         clear_repair_attempts("task-loop")
         assert _record_repair_attempt("task-loop", "agent-1") == 1
-        clear_validation_retry("task-loop")
+        clear_attempt_counts("task-loop")
         assert _record_repair_attempt("task-loop", "agent-2") == 2
 
     @pytest.mark.asyncio

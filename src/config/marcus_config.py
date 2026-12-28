@@ -389,7 +389,8 @@ class HybridInferenceSettings:
     min_shared_keywords : int
         Minimum shared keywords for pattern match
     enable_ai_inference : bool
-        Whether to enable AI inference
+        Whether to infer dependencies between cards that name none, by
+        patterns. The kernel no longer asks a model about them (#1198).
     cache_ttl_hours : int
         Cache TTL in hours
     require_component_match : bool
@@ -572,7 +573,7 @@ class MarcusConfig:
         """Let ``MARCUS_AI_ENABLED`` set ``ai.enabled`` over the file.
 
         The variable is the documented switch for ``ai.enabled``
-        (``docs/source/reference/configuration-options.md``), and a $0
+        (``docs/source/work-on-marcus/kernel/configuration.md``), and a $0
         check depends on it: a server started from a config whose AI is on,
         with the key removed from the environment, must start with AI off
         rather than fail validation for the missing key (#942). Only this

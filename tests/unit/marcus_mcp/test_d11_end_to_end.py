@@ -254,7 +254,7 @@ class TestTheCardSurvivesAnEarlyReturn:
         # Assert — accepted, and the card exists however it returned.
         assert result.get("success") is True
         assert len(state.created_cards) == 1
-        assert "marcus/agent-a" in state.created_cards[0]["description"]
+        assert "agent-a" in state.created_cards[0]["description"]
 
 
 class TestHolderKeepsItsEpochAcrossALapse:
@@ -579,7 +579,7 @@ class TestEpochIsRecordedAndEnforced:
         assert len(state.created_cards) == 0
         recorded = (task.source_context or {}).get("refused_attempts") or []
         assert [a["agent_id"] for a in recorded] == ["agent-a"]
-        assert recorded[0]["branch"] == "marcus/agent-a"
+        assert recorded[0]["agent_id"] == "agent-a"
 
     @pytest.mark.asyncio
     async def test_the_card_opens_once_the_replacement_completes(
@@ -612,7 +612,7 @@ class TestEpochIsRecordedAndEnforced:
         assert len(state.created_cards) == 1
         card = state.created_cards[0]
         assert "Reconcile two completions" in card["name"]
-        assert "marcus/agent-a" in card["description"]
+        assert "agent-a" in card["description"]
 
     @pytest.mark.asyncio
     async def test_the_board_is_not_marked_done_by_a_fenced_report(

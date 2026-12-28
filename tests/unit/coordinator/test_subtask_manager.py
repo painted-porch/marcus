@@ -521,8 +521,7 @@ class TestSubtaskAcceptanceCriteria:
     Per-subtask acceptance criteria (#557).
 
     Decomposed subtasks must carry their own acceptance_criteria.
-    Without them WorkAnalyzer auto-passes the subtask, making the
-    validation gate vacuous — stub/placeholder code reaches DONE.
+    Without them no reviewer can judge the subtask's work.
     """
 
     @pytest.fixture

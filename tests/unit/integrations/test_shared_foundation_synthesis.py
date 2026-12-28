@@ -162,7 +162,7 @@ class TestSynthesizeSharedFoundation:
     ) -> None:
         """#557: foundation tasks must carry the LLM's acceptance_criteria.
 
-        Without criteria, WorkAnalyzer auto-passes the foundation task
+        Without criteria, nobody can review the foundation task
         and its subtasks have nothing to be grounded against.
         """
         creator = _make_creator()
@@ -214,18 +214,12 @@ class TestSynthesizeSharedFoundation:
         assert len(result) == 1
         assert result[0].acceptance_criteria == []
 
-    async def test_foundation_tasks_are_recognized_as_validatable(self) -> None:
-        """#557 / Codex P2: foundation tasks must pass should_validate_task.
+    async def test_foundation_tasks_are_labelled_as_implementation(self) -> None:
+        """#557 / Codex P2: foundation work must be reviewed.
 
-        Foundation tasks carry acceptance_criteria, but the validation
-        gate only runs for tasks should_validate_task accepts. A
-        "pre-fork"-only label set is neither implementation nor
-        exclusion, so the filter would skip foundation work entirely.
-        The "implementation" label makes them (and their subtasks)
-        validatable.
+        The verifier (painted-porch/marcus-software) reviews a card by its
+        labels, and "pre-fork" alone does not say that a card makes code.
         """
-        from src.ai.validation.task_filter import should_validate_task
-
         creator = _make_creator()
         creator.prd_parser.llm_client.analyze.return_value = json.dumps(
             {
@@ -246,9 +240,6 @@ class TestSynthesizeSharedFoundation:
         task = result[0]
         assert "implementation" in task.labels
         assert "pre-fork" in task.labels
-        # The validation gate must accept this task — otherwise its
-        # acceptance_criteria are populated but never checked.
-        assert should_validate_task(task) is True
 
     async def test_is_conservative_on_llm_failure(self) -> None:
         """When the LLM call raises, the method returns [] instead of crashing.

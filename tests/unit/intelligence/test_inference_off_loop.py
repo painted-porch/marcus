@@ -268,7 +268,7 @@ class TestSettingsReachTheInferer:
             )
 
         inferer_cls.assert_called_once()
-        assert inferer_cls.call_args.args[1] is config
+        assert inferer_cls.call_args.args[1].max_tasks_for_inference == 7
 
 
 class TestScopedInputAtTheRequestSite:

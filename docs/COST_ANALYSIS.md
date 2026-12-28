@@ -275,7 +275,7 @@ sqlite3 ~/.marcus/costs.db \
 ```
 
 Or call the `get_cost_summary` tool with a `project_id` or `run_id`.
-How calls reach the ledger is described in `docs/source/systems/operations/13-cost-tracking.md`.
+How calls reach the ledger is described in `docs/source/work-on-marcus/kernel/records.md`.
 
 ---
 

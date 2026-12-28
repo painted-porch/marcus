@@ -57,7 +57,7 @@ Marcus needs both — the planner decomposes the project, workers write the code
 Marcus uses a `develop` branch workflow. `main` is protected for releases.
 
 ```bash
-git remote add upstream https://github.com/lwgray/marcus.git
+git remote add upstream https://github.com/painted-porch/marcus.git
 git checkout develop
 git pull upstream develop
 git checkout -b fix/<issue-number>     # or feat/<short-name>
@@ -162,7 +162,7 @@ Newcomers: filter issues by [`good first issue`](https://github.com/lwgray/marcu
 - [ROADMAP.md](ROADMAP.md) — direction
 - [CLAUDE.md](CLAUDE.md) — full coding rules (tests, errors, file management, git)
 - [Local Development Setup](docs/source/developer/local-development.md)
-- [Development Workflow](docs/source/developer/development-workflow.md)
-- [Configuration Reference](docs/source/developer/configuration.md)
+- [Change Marcus safely](docs/source/work-on-marcus/change-safely.md)
+- [Configuration](docs/source/work-on-marcus/kernel/configuration.md)
 
 Every contribution makes Marcus better. Welcome.

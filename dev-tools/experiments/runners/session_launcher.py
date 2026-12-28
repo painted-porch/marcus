@@ -18,8 +18,8 @@ machinery. The launcher deletes it instead of fixing it:
   exits, and the script invokes it again with a fresh context. That loop is
   the per-chore context reset the design calls O5 at minimum.
 - the session keeps **one** worktree and branch for its whole life
-  (``worktrees/<agent_id>``, ADR-0012 D1), pulls ``main`` before each new
-  card, and the script's exit trap removes the worktree when the session
+  (``worktrees/<agent_id>``, ADR-0012 D1), starts each new card on exactly
+  what ``main`` holds, and the script's exit trap removes the worktree when the session
   goes home or is killed (#628),
 - it never restarts a dead worker and has no watchdog; it waits for every
   session to go home, which a worker does when ``request_next_task``
@@ -44,13 +44,27 @@ from typing import Any, Callable, Dict, List, Optional
 
 from runners.harness import HARNESSES
 from runners.marcus_client import MarcusMCPClient
+from runners.verification import (
+    MARCUS_SOFTWARE_SOURCE,
+    REVIEW_MODULE,
+    REVIEW_PROGRAM,
+    VERIFIER_LOG_NAME,
+    VERIFIER_MODULE,
+    build_verifier_script,
+    builder_roles,
+    check_commands,
+    commands_to_check,
+    parse_verification,
+    untested_work,
+    verification_cards_option,
+)
 from runners.worker_host import WorkerHost, check_mcp_health
 
 SESSION_DONE_MARKER = ".marcus_session_done"
 # Written by the worker when it no longer holds a task (completion accepted
-# or task handed back). The script then resets the branch to main before
-# the next chore, so a handed-back task's commits never ride into main with
-# the next task's merge (Codex P1 on PR #779; the #730 hazard).
+# or task handed back). The script then starts the next chore on exactly what
+# main holds, so a handed-back or rejected task's files are never in the next
+# task's work (Codex P1 on PR #779; #969).
 CHORE_DONE_MARKER = ".marcus_chore_done"
 # Written by the worker when request_next_task returned no task: it holds
 # the retry_after_seconds. The script sleeps that long before the next
@@ -73,6 +87,11 @@ REAP_GRACE_SECONDS = 1
 # Seconds between one chore ending and the next starting.
 CHORE_GAP_SECONDS = 2
 CREATE_PROJECT_TIMEOUT_SECONDS = 900.0
+#: What Marcus writes beside ``project_info.json`` when it has finished with the
+#: project's first files, whether it wrote any or failed (#1194).
+STARTING_FILES_NAME = "starting_files.json"
+#: How long to wait for that. A model writes the design documents and the files.
+STARTING_FILES_TIMEOUT_SECONDS = 600.0
 RUNNER_LOG_NAME = "runner.log"
 # The one worker contract. The session header (templates/session_prompt.md)
 # adds only what is specific to a chore and points workers at this file,
@@ -129,7 +148,10 @@ def plan_sessions(
 
 
 def build_create_project_options(
-    project_options: Dict[str, Any], implementation_dir: Path, project_info_file: Path
+    project_options: Dict[str, Any],
+    implementation_dir: Path,
+    project_info_file: Path,
+    verification_cards: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Return the ``create_project`` options for a session run.
 
@@ -147,13 +169,30 @@ def build_create_project_options(
         The experiment's implementation directory.
     project_info_file : Path
         Where ``project_info.json`` must land.
+    verification_cards : Optional[Dict[str, Any]]
+        The kernel's ``verification_cards`` option, built from the run's
+        ``verification`` settings (#967). The launcher always sends one,
+        because the verifier it brings is what puts work on ``main`` (#969).
 
     Returns
     -------
     Dict[str, Any]
         The options dict to send.
+
+    Raises
+    ------
+    ValueError
+        When ``project_options`` names ``verification_cards`` as well, which
+        would leave two sources of the check commands.
     """
     options = dict(project_options or {})
+    if verification_cards is not None:
+        if "verification_cards" in options:
+            raise ValueError(
+                "config.yaml sets verification_cards under project_options; put "
+                "its commands in the verification block instead"
+            )
+        options["verification_cards"] = dict(verification_cards)
     options.setdefault("provider", "sqlite")
     options.setdefault("path", RUN_PATH_LABEL)
     options["project_root"] = str(implementation_dir)
@@ -238,31 +277,33 @@ def build_session_script(
     path cost attribution reads. Worktree count equals session count, with
     no churn.
 
-    Before each new card the script discards anything left uncommitted and
-    pulls ``main``, so the session builds on what other sessions have
-    landed and starts from a tree that holds only committed work. "A new
-    card" means the previous chore ended holding no task (it wrote
+    Before each new card the script clears anything left uncommitted, after
+    keeping it under ``refs/marcus/leftover`` (#970), and makes the files
+    exactly what ``main`` holds, so the session builds on work that has passed
+    its check and on nothing else (#969). Its own earlier commits stay in the
+    branch's history, where the recovery path reads them, but not in its
+    files: a card of its own that was rejected and fixed by another session
+    would otherwise conflict with ``main`` on every later card. "A new card"
+    means the previous chore ended holding no task (it wrote
     ``CHORE_DONE_MARKER``), or this is the first chore. A chore that ended
-    **still holding** its task resumes on the tree as it stands, because
-    both decisions — what to keep and whether to pull — belong to the
-    agent while a card is in flight.
+    **still holding** its task resumes on the tree as it stands, because both
+    decisions — what to keep and whether to pull — belong to the agent while a
+    card is in flight.
 
     The discard matters because the workspace now outlives the chore: a
     worker that hands a task back with a blocker is not asked to commit or
     clean up, and leftovers would otherwise be committed into the next
     card's range and land on ``main`` with it.
 
-    A branch now spans many cards, which is safe only because Marcus merges
-    one card's commit range rather than the whole branch (#730): work from a
-    card whose completion was refused stays on the branch and never rides
-    into ``main`` with the next card.
+    A branch spans many cards, which is safe because the verifier puts one
+    card's changes on ``main`` rather than the whole branch (#730).
 
     The script owns teardown (#628): an exit trap removes the worktree when
     the session goes home, hits the chore cap, or is killed, so no run leaves
-    orphaned worktrees behind. The branch is kept: Marcus's recovery path
-    reads a dead worker's branch so the next agent can inherit its commits.
-    There is no restart of a crashed harness beyond the next iteration and
-    no watchdog.
+    orphaned worktrees behind, except one holding files it could not save. The
+    branch is kept: Marcus's recovery path reads a dead worker's branch so the
+    next agent can inherit its commits. There is no restart of a crashed
+    harness beyond the next iteration and no watchdog.
 
     Parameters
     ----------
@@ -404,6 +445,59 @@ reap_chore() {{
     wait "$CHORE_PID" 2>/dev/null
     CHORE_PID=""
 }}
+# Keep what is uncommitted in the workspace, edits and new files alike, as a
+# commit under refs/marcus/leftover/<session>/<chore> (#970). A close with
+# nothing committed is accepted by Marcus and rejected by its check, and by
+# then this script has cleared the files; whoever redoes the card can bring
+# them back with git cherry-pick. What was staged and is no longer what the
+# files hold is kept beside it, as <chore>-staged. The launcher's own files are
+# left out, and the workspace and its index are not touched.
+# Fails when anything could not be saved; the caller must then not clear it.
+save_leftover() {{
+    # $1: a tree; $2: the ref's last part. Nothing to keep when it is HEAD's.
+    [ -n "$1" ] || return 1
+    [ "$1" = "$(git rev-parse 'HEAD^{{tree}}')" ] && return 0
+    local kept
+    kept=$(git commit-tree "$1" -p HEAD \
+        -m "Left uncommitted by {sid} at the end of chore $2") \
+        && git update-ref "refs/marcus/leftover/{sid}/$2" "$kept" \
+        && echo "[session {sid}] uncommitted files kept at" \
+            "refs/marcus/leftover/{sid}/$2"
+}}
+leftover_trees() {{
+    # Prints the tree of what is staged, then of what the files hold. A merge
+    # left in conflict stages no one version, so its files stand for both.
+    export GIT_INDEX_FILE="$1"
+    local staged=""
+    # It names files in conflict on its standard output, whatever -q says.
+    git reset -q HEAD -- project_info.json ':(glob).marcus_*' >/dev/null \
+        || return 1
+    if [ -z "$(git ls-files -u)" ]; then
+        staged=$(git write-tree) || return 1
+    fi
+    git add -A -- . ':(exclude)project_info.json' ':(exclude).marcus_*' \
+        >/dev/null || return 1
+    local held
+    held=$(git write-tree) || return 1
+    echo "${{staged:-$held}} $held"
+}}
+keep_leftovers() {{
+    cd "$WORKSPACE" 2>/dev/null || return 0
+    local index trees staged held
+    index="$(git rev-parse --absolute-git-dir)/marcus-leftover-index" \
+        && cp "$(git rev-parse --git-path index)" "$index" \
+        && trees=$(leftover_trees "$index" 2>/dev/null)
+    rm -f "$index"
+    read -r staged held <<< "$trees"
+    if save_leftover "$held" "$1" \
+            && {{ [ "$staged" = "$held" ] \
+                || save_leftover "$staged" "$1-staged"; }}; then
+        return 0
+    fi
+    echo "[session {sid}] uncommitted files could not be kept;" \
+        "they stay in $WORKSPACE"
+    return 1
+}}
 cleanup() {{
     trap - EXIT HUP TERM INT
     # Every direct child first (a pause's sleep whose pid was not yet
@@ -412,6 +506,7 @@ cleanup() {{
     pkill -TERM -P $$ >/dev/null 2>&1
     [ -n "$WAIT_PID" ] && kill "$WAIT_PID" >/dev/null 2>&1
     reap_chore
+    keep_leftovers "${{chore:-0}}" || return
     cd "$REPO" 2>/dev/null || exit 0
     git worktree remove --force "$WORKSPACE" >/dev/null 2>&1 || true
     git worktree prune >/dev/null 2>&1 || true
@@ -430,20 +525,51 @@ trap on_signal HUP TERM INT
 # otherwise still be there — and a worker that hands a task back with a
 # blocker is not asked to commit or clean up. Those leftovers would be
 # committed into the NEXT card's range and land on main with it, which is
-# exactly what per-card merging exists to prevent (Codex P1 on PR #791).
+# exactly what per-card landing exists to prevent (Codex P1 on PR #791).
 # Only at a card boundary: a chore that still holds its task keeps its tree.
 clean_tree() {{
     cd "$WORKSPACE" || exit 1
     if [ -n "$(git status --porcelain)" ]; then
-        echo "[session {sid}] discarding uncommitted leftovers before the next card"
+        # The files are the only copy: stop here rather than clear them. No
+        # card is held, so the other sessions go on.
+        keep_leftovers "$((chore - 1))" || exit 1
         git reset -q --hard >/dev/null 2>&1 || true
         git clean -qfd >/dev/null 2>&1 || true
     fi
+}}
+
+# Start a new card on exactly what main holds (#969). No card is held here,
+# so nothing on this branch that is not on main is this session's current
+# work: it was handed back, was rejected, or still waits for its check. The
+# commit made here keeps those commits in the branch's history (the recovery
+# path reads them) and takes none of their files, so main never conflicts
+# with an attempt another session has since redone.
+# The commit the card starts on is then named, refs/marcus/start/<branch>/
+# <chore>, and the verifier measures the card's work from it (#971). It is
+# main's own commit or one made here, never one a card reported: otherwise a
+# card closed with an empty commit would look like one with no commit.
+start_from_main() {{
+    cd "$WORKSPACE" || exit 1
+    local main_at fresh
+    # Read once: main can move while this runs.
+    main_at=$(git rev-parse main)
+    if git merge-base --is-ancestor HEAD "$main_at"; then
+        git merge -q --ff-only "$main_at" >/dev/null 2>&1 || true
+    else
+        fresh=$(git commit-tree "$main_at^{{tree}}" -p HEAD -p "$main_at" \
+            -m "Start the next card from main") \
+            && git reset -q --hard "$fresh"
+    fi
+    if ! git diff --quiet "$main_at" HEAD; then
+        echo "[session {sid}] could not start from main; left for the agent"
+    fi
+    git update-ref "refs/marcus/start/$BRANCH/$chore" HEAD \
+        || echo "[session {sid}] could not record where this card starts"
     cp {project_info_file} ./project_info.json
 }}
 
-# Pull main before starting a new card (ADR-0012 D1). Marcus's mechanical
-# path never resolves a conflict, and neither does this one: a merge that
+# Pull main after a wait (ADR-0012 D1, #1151), when a card might still be
+# held. Nothing mechanical ever resolves a conflict (D2): a merge that
 # conflicts is aborted and left for the agent, which merges main itself as
 # its contract says and resolves deliberately.
 pull_main() {{
@@ -467,6 +593,7 @@ MARCUS_MCP_URL="{marcus_mcp_url}"
 {register_snippet}
 {cost_setup}
 chore=0
+waited=0
 while true; do
     chore=$((chore + 1))
     echo ""
@@ -474,17 +601,23 @@ while true; do
     if [ -f {chore_marker} ] || [ $chore -eq 1 ]; then
         # A new card is starting: the previous chore ended holding no task
         # (accepted, or handed back), or this is the session's first chore.
-        # Take whatever other sessions have landed on main first.
         rm -f {chore_marker}
         clean_tree
-        pull_main
+        start_from_main
         echo "[session {sid}] starting a new card on {branch}"
+    elif [ $waited -eq 1 ]; then
+        # The last chore found no card, so none is held and the next one must
+        # start on what has landed since (#1151). Uncommitted files are left
+        # alone, in case a worker asked to wait while still holding a card.
+        pull_main
+        echo "[session {sid}] no card held; looking again on {branch}"
     else
         # The chore ended while still holding its task (Marcus asked for
         # fixes, or the chore died). Resume on the tree as it stands: pulling
         # main under a half-finished card is the agent's call, not ours.
         echo "[session {sid}] resuming the held task on {branch}"
     fi
+    waited=0
 {cost_before}    # The harness runs as a background job we wait on: a kill of this
     # session is handled at once (bash defers traps while a foreground
     # command runs), and with job control on the job is its own process
@@ -513,6 +646,7 @@ while true; do
         [ "$wait_s" -gt {MAX_RETRY_WAIT_SECONDS} ] && wait_s={MAX_RETRY_WAIT_SECONDS}
         echo "[session {sid}] no task; waiting ${{wait_s}}s before the next chore"
         pause "$wait_s"
+        waited=1
         continue
     fi
     pause {chore_gap_seconds}
@@ -614,6 +748,14 @@ class SessionLauncher:
     contract_path : Optional[Path]
         The worker contract written into the instruction files; defaults to
         ``prompts/Agent_prompt.md`` in the Marcus checkout.
+
+    Notes
+    -----
+    Every run turns the kernel's ``verification_cards`` option on and starts
+    one verifier from marcus-software beside the sessions: it checks each
+    builder's card and puts the work on ``main``, which the kernel does not
+    (#967, #969). ``config.verification`` holds its settings
+    (:func:`runners.verification.parse_verification`).
     """
 
     def __init__(
@@ -648,6 +790,12 @@ class SessionLauncher:
             lambda timeout: MarcusMCPClient(self.host.marcus_mcp_url, timeout=timeout)
         )
         self.project_info: Dict[str, Any] = {}
+        #: Marcus said that it is still writing the project's first files.
+        self.starting_files_pending = False
+        self.verification: Dict[str, Any] = getattr(
+            config, "verification", None
+        ) or parse_verification(None)
+        self.planned: List[Dict[str, Any]] = []
         self.runner_log = Path(self.config.experiment_dir) / "logs" / RUNNER_LOG_NAME
 
     def say(self, message: str) -> None:
@@ -673,7 +821,7 @@ class SessionLauncher:
     # ---------------------------------------------------------------- setup
 
     def preflight(self) -> bool:
-        """Check the harness binary and the Marcus endpoint before anything starts."""
+        """Check the harness, the endpoint and the verifier before anything starts."""
         binary = getattr(self.host.harness_impl, "binary", self.host.harness)
         if shutil.which(binary) is None:
             print(f"Error: harness CLI {binary!r} is not on PATH")
@@ -683,6 +831,41 @@ class SessionLauncher:
         if not check_mcp_health(self.host.marcus_mcp_url):
             print(f"Error: Marcus MCP is not reachable at {self.host.marcus_mcp_url}")
             return False
+        python = self.verification["python"]
+        # The review came with a later version, and an older verifier would
+        # stop at an option it does not know.
+        needed = REVIEW_MODULE if self.verification["review"] else VERIFIER_MODULE
+        try:
+            found = subprocess.run(
+                [python, "-c", f"import {needed}"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+            ok = found.returncode == 0
+            lines = [] if ok else str(found.stderr or "").strip().splitlines()
+            why = lines[-1] if lines else f"exit {found.returncode}"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            ok, why = False, str(exc)
+        if not ok:
+            print(
+                "Error: a run needs marcus-software, whose verifier puts the "
+                f"finished work on main, and {python} cannot import "
+                f"{needed} ({why}). Install its newest version with:\n"
+                f"  {python} -m pip install --upgrade {MARCUS_SOFTWARE_SOURCE}\n"
+                "or set verification.python in config.yaml to an interpreter "
+                "that has it."
+            )
+            return False
+        if self.verification["review"] and shutil.which(REVIEW_PROGRAM) is None:
+            self.say(
+                f"The code will not be reviewed: the review asks a model through "
+                f"Claude Code, and there is no {REVIEW_PROGRAM!r} program on PATH. "
+                "The check commands still run. Set verification.review to false "
+                "in config.yaml to say so on purpose."
+            )
+            self.verification["review"] = False
         return True
 
     def init_git(self) -> None:
@@ -720,14 +903,26 @@ class SessionLauncher:
         else:
             print("[Setup] Git repository already initialized")
 
-    def wait_for_scaffold(self, timeout_seconds: float = 180.0) -> bool:
+    @property
+    def starting_files_marker(self) -> Path:
+        """Where Marcus says that it has finished writing the first files."""
+        return Path(self.config.project_info_file).with_name(STARTING_FILES_NAME)
+
+    def wait_for_scaffold(
+        self, timeout_seconds: float = STARTING_FILES_TIMEOUT_SECONDS
+    ) -> bool:
         """Wait until Marcus's background scaffold generation has settled.
 
         ``create_project`` returns before the design artifacts and the
         scaffold are written; Marcus generates them in the background and
         commits them to ``main`` itself. Cutting worktrees before that
-        lands gives sessions an empty tree (or fails on an unborn HEAD).
-        The repository counts as settled when it has a commit, no
+        lands gives sessions an empty tree (or fails on an unborn HEAD),
+        and the check commands would be tried on a project without its files.
+
+        Marcus says in its reply whether files are still to come, and writes
+        :data:`STARTING_FILES_NAME` when it has finished (#1194). A quiet
+        folder says nothing: while the model writes, nothing changes in it.
+        After that the repository counts as settled when it has a commit, no
         ``index.lock``, and an unchanged ``git status`` across two polls.
 
         Parameters
@@ -745,6 +940,9 @@ class SessionLauncher:
         previous: Optional[str] = None
         print("[Project] waiting for Marcus to finish writing the scaffold...")
         while time.monotonic() < deadline:
+            if self.starting_files_pending and not self.starting_files_marker.exists():
+                self.sleep(2)
+                continue
             head_ok = (
                 subprocess.run(
                     ["git", "rev-parse", "--verify", "HEAD"],
@@ -817,6 +1015,31 @@ class SessionLauncher:
 
     # -------------------------------------------------------------- project
 
+    def create_project_options(self) -> Dict[str, Any]:
+        """Return the ``create_project`` options, with the run's verification.
+
+        Returns
+        -------
+        Dict[str, Any]
+            The options :func:`build_create_project_options` builds, with the
+            kernel's ``verification_cards`` option; builder cards are offered
+            to the planned sessions' roles.
+
+        Raises
+        ------
+        ValueError
+            When the verification settings cannot be used with this run.
+        """
+        option = verification_cards_option(
+            self.verification, builder_roles(self.planned)
+        )
+        return build_create_project_options(
+            self.config.project_options,
+            self.config.implementation_dir,
+            self.config.project_info_file,
+            verification_cards=option,
+        )
+
     def create_project(self) -> bool:
         """Create the project over MCP and make sure ``project_info.json`` exists.
 
@@ -836,11 +1059,7 @@ class SessionLauncher:
             print("Error: could not open an MCP session with Marcus")
             return False
         description = Path(self.config.project_spec_file).read_text()
-        options = build_create_project_options(
-            self.config.project_options,
-            self.config.implementation_dir,
-            self.config.project_info_file,
-        )
+        options = self.create_project_options()
         print(
             f"[Project] create_project '{self.config.project_name}' "
             "(this takes a minute)..."
@@ -864,6 +1083,7 @@ class SessionLauncher:
             "tasks_created": result.get("tasks_created", 0),
             "recommended_agents": result.get("recommended_agents", 0),
         }
+        self.starting_files_pending = result.get("starting_files_pending") is True
         info_file = Path(self.config.project_info_file)
         if not info_file.exists():
             info_file.parent.mkdir(parents=True, exist_ok=True)
@@ -930,6 +1150,94 @@ class SessionLauncher:
         self.say(f"Session {agent['id']} started in pane {pane_id}")
         return pane_id
 
+    def check_the_checks(self) -> bool:
+        """Run the check commands once on ``main`` before any builder starts (#1149).
+
+        A command that fails on the starting project (not installed, the
+        wrong language) would decide every check for the wrong reason, so
+        the run stops here, before a session or the
+        verifier is started and before builders spend anything. The project
+        and its board are left as they are. What no command tests is said
+        first, so a run that checks nothing never looks like one that does.
+
+        A new app has no tests yet, so a test command that finds none is
+        accepted here, and only here: the verifier sends back a finished
+        card on which it finds none (#1168).
+
+        Returns
+        -------
+        bool
+            True when every command exits 0 or finds no tests in a new
+            project, or there is no command.
+        """
+        for gap in untested_work(self.verification):
+            self.say(f"[Verification] {gap}")
+        commands = commands_to_check(self.verification)
+        if not commands:
+            return True
+        self.say(f"[Verification] checking {len(commands)} check command(s) on main")
+        failures = check_commands(Path(self.config.implementation_dir), commands)
+        if not failures:
+            self.say("[Verification] every check command passed on main")
+            return True
+        broken = [f for f in failures if not f.get("no_tests_yet")]
+        for failure in failures:
+            if failure.get("no_tests_yet"):
+                self.say(
+                    f"[Verification] {failure['command']!r} found no tests on main. "
+                    "The project is new, so the run goes on; from now on, a "
+                    "finished card on which it finds no tests is sent back"
+                )
+        if not broken:
+            return True
+        for failure in broken:
+            code = failure["exit_code"]
+            self.say(
+                f"[Verification] {failure['command']!r} "
+                f"{'timed out' if code is None else f'failed with exit {code}'} "
+                "on main:"
+            )
+            for line in str(failure["output_tail"]).splitlines()[-15:]:
+                self.say(f"    {line}")
+        self.say(
+            "[Verification] stopping before any builder starts: a check command "
+            "must pass on the starting project, or every check would be decided "
+            "for the wrong reason. Fix the commands in config.yaml and start a "
+            "new run. Never make a command pass when it finds no tests."
+        )
+        return False
+
+    def launch_verifier(self) -> str:
+        """Start the verifier in its own window, against the new project.
+
+        Returns
+        -------
+        str
+            The tmux pane id running the verifier.
+        """
+        script = build_verifier_script(
+            python=self.verification["python"],
+            marcus_mcp_url=self.host.marcus_mcp_url,
+            project_id=str(self.project_info.get("project_id", "")),
+            repo=Path(self.config.implementation_dir),
+            log_file=Path(self.config.experiment_dir) / "logs" / VERIFIER_LOG_NAME,
+            review=self.verification["review"],
+            review_model=self.verification.get("review_model"),
+        )
+        # Its own folder: sessions write prompts/<agent id>.sh, so a builder
+        # with the id "verifier" would overwrite a script kept there (Codex P2
+        # on #1148).
+        script_file = Path(self.config.experiment_dir) / "verifier" / "verifier.sh"
+        script_file.parent.mkdir(parents=True, exist_ok=True)
+        script_file.write_text(script)
+        script_file.chmod(0o755)
+        pane_id = self.host.start_window(script_file, "Verifier")
+        self.say(
+            f"Verifier started in pane {pane_id}; its log is "
+            f"logs/{VERIFIER_LOG_NAME}"
+        )
+        return pane_id
+
     def board_summary(self) -> Dict[str, Any]:
         """Return the board's status counts from ``get_project_status``, best effort."""
         try:
@@ -967,13 +1275,36 @@ class SessionLauncher:
         ):
             self.say(line)
 
-    def wait_for_sessions(self, pane_ids: List[str]) -> None:
-        """Block until every session pane has exited, reporting now and then."""
+    def wait_for_sessions(
+        self, pane_ids: List[str], verifier_pane: Optional[str] = None
+    ) -> None:
+        """Block until every pane has exited, reporting now and then.
+
+        Parameters
+        ----------
+        pane_ids : List[str]
+            The sessions' panes.
+        verifier_pane : Optional[str]
+            The verifier's pane, when the run has one. It is waited on like a
+            session, and is never restarted; if it exits while sessions are
+            still working, the launcher says so once, because every check it
+            has not closed holds the cards after it.
+        """
+        panes = pane_ids + ([verifier_pane] if verifier_pane else [])
+        warned = False
         while True:
-            alive = self.host.count_live_panes(pane_ids)
+            alive = self.host.count_live_panes(panes)
             if alive == 0:
                 return
-            self.say(f"[Sessions] {alive} of {len(pane_ids)} still working")
+            if verifier_pane and not warned:
+                if self.host.count_live_panes([verifier_pane]) == 0:
+                    warned = True
+                    self.say(
+                        "[Verifier] the verifier has stopped while sessions are "
+                        f"still working; see logs/{VERIFIER_LOG_NAME}. Check cards "
+                        "it has not closed will hold the cards after them."
+                    )
+            self.say(f"[Sessions] {alive} of {len(panes)} still working")
             self.sleep(self.poll_seconds)
 
     def teardown(self) -> None:
@@ -1003,23 +1334,39 @@ class SessionLauncher:
         print(f"Experiment: {self.config.experiment_dir}")
         print(f"Project: {self.config.project_name}")
         print(f"Sessions: {self.sessions}  Harness: {self.host.harness}")
+        # Said every time: without a model named in config.yaml, on the command
+        # line or in Marcus's config, the harness takes its own default, and
+        # three real runs were on the wrong model unnoticed (#1194).
+        model = (
+            self.host.agent_model or f"not set, so {self.host.harness}'s own default"
+        )
+        print(f"Builders' model: {model}")
         if not self.preflight():
+            return False
+        self.planned = plan_sessions(self.config.agents, self.sessions)
+        try:
+            # The options are checked before anything is made: a builder
+            # holding the verifier's role stops the run here (#967).
+            self.create_project_options()
+        except ValueError as exc:
+            print(f"Error: {exc}")
             return False
         self.init_git()
         self.write_instruction_files()
         if Path(self.config.project_info_file).exists():
             Path(self.config.project_info_file).unlink()
+        self.starting_files_marker.unlink(missing_ok=True)
         if not self.create_project():
             return False
         self.wait_for_scaffold()
         self.commit_scaffold()
+        if not self.check_the_checks():
+            return False
         self.host.create_tmux_session()
         if self.host.harness_impl.needs_pretrust_directory:
             self.host.pretrust_directory(Path(self.config.implementation_dir))
-        pane_ids = [
-            self.launch_session(agent)
-            for agent in plan_sessions(self.config.agents, self.sessions)
-        ]
+        verifier_pane = self.launch_verifier()
+        pane_ids = [self.launch_session(agent) for agent in self.planned]
         self.say(
             f"[Sessions] {len(pane_ids)} started; attach with: "
             f"tmux attach -t {self.host.tmux_session}"
@@ -1027,7 +1374,7 @@ class SessionLauncher:
         self.say(f"[Sessions] follow this log with: tail -f {self.runner_log}")
         if not self.wait:
             return True
-        self.wait_for_sessions(pane_ids)
+        self.wait_for_sessions(pane_ids, verifier_pane)
         self.final_report()
         self.say("[Sessions] all sessions have gone home")
         self.teardown()

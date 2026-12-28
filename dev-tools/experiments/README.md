@@ -106,6 +106,33 @@ python runners/run_experiment.py <experiment_dir> --seed templates/seed_tasks.ex
 
 **Seeded boards (fast live checks).** `--seed tasks.yaml` hands `create_project` an explicit task list instead of a spec to decompose: no LLM decomposition, no added integration or README tasks, no subtask splitting. One to three tasks make a launcher run take minutes, which is how fixes to the coordination machinery (drain, teardown, recovery, merge) get live-checked. Each task has a `name` and optionally `description`, `labels`, `depends_on` (other seeded task names), `completion_criteria`, `estimated_hours`, and `priority`. Labels drive Marcus's gates (`implement` runs the validator and the TDD standard). Marcus validates the list and refuses a malformed one before any state is touched. Seeded runs do not exercise decomposition, contract generation, or the scaffold; keep real runs for those.
 
+**The verification rehearsal (free, a few minutes).** Run it after any change to the launcher, the verifier or verification cards.
+It is the real launcher on a seeded board, with the real verifier and a real kernel whose model is off.
+The builder sessions are played by the `scripted` harness, which writes the files a plan gives for each card and calls no model.
+One card's first attempt is broken on purpose, so its check must reject it, send it back, and pass the second attempt.
+Another card's builder forgets to commit the first time, so its check must send it back too, and its files must be kept under `refs/marcus/leftover/`.
+At the end every card's work must be on `main`, and the broken attempt must never have been there.
+The verifier's review runs too, with a stand-in for Claude Code (`rehearsals/verification/claude_stand_in.py`), so no subscription is used.
+
+```bash
+python rehearsals/verification/run.py --out <folder> \
+  --verifier-python <python with marcus-software> --check-python <python with pytest>
+```
+
+Add `--checks-always-pass` to replace the check with one that cannot fail and turn the review off: the rehearsal must then fail, which shows it can tell a check that tests nothing.
+Add `--no-commands` instead to run with no check command at all: the review runs the card's own test, and that alone must catch the broken attempt.
+
+**The code review (#975).** Once the check commands have passed, the verifier runs the tests that belong to an implementation card and asks a model, through Claude Code, whether the code does what the card asks for.
+A failing test sends the card back; the model's word decides only where there is no test.
+It uses your Claude subscription.
+Set `review: false` in the `verification` block of `config.yaml` to turn it off, or `review_model` to choose the model.
+Without the `claude` program there is no review, and `logs/runner.log` says so.
+
+**Files a builder left uncommitted.** Marcus accepts a completion without looking at git; the check after the card sends it back when nothing was committed (#970).
+Before the session starts its next card, its script keeps such files as a commit: `git for-each-ref --sort=-creatordate refs/marcus/leftover` in `implementation/` lists them, and `git cherry-pick <ref>` brings one back.
+
+**marcus-software is required.** Every run starts its verifier, because it is what puts finished work on `main` (#969): `pip install git+https://github.com/painted-porch/marcus-software`, or set `verification.python` in `config.yaml` to an interpreter that has it.
+
 **What it does**:
 - Creates the experiment directory structure from the templates
 - Hands the run to the session launcher (`session_launcher.py`), which creates the project over MCP, starts N persistent worker sessions, waits for them to go home, and tears down
@@ -801,9 +828,9 @@ python analysis/parse_single_agent_timing.py <log_file>
 
 ### Merge conflicts on main
 
-- Rare - Marcus coordinates to prevent this
-- If it happens: manually resolve and commit
-- Agents continue from resolved state
+- The verifier puts each task's work on main once it passes its check, and changes nothing when it conflicts
+- The task goes back to the board with the reason, and a builder resolves it on its own branch
+- You do not need to do anything; `logs/verifier.log` shows each case
 
 ---
 
