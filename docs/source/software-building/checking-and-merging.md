@@ -80,7 +80,7 @@ It logs `ACCEPTED ON SELF-REPORT` each time.
 Marcus checks only proof the agent chooses to send:
 
 - `verifications`, a list of commands, which Marcus runs with `verify_verification_specs` in `src/integrations/product_smoke.py`; one failure refuses the report.
-- `evidence`, such as a page's HTML, which Marcus judges for some kinds of product; after two refusals the next failure blocks the card.
+- `evidence`, such as a page's HTML, which Marcus judges for some kinds of product; after two refusals the next failure ends the card as declined.
 
 `start_command` is accepted by the tool, and its help text calls it required, but the gate no longer runs it.
 The commands run in the project folder, which is `main` without this card's own work.

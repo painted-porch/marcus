@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.21.0**
+**Contract version: 2.22.0**
 
 ## What this is, briefly
 
@@ -46,6 +46,7 @@ Version 2.18.0 (issue #1162) makes the reply that hands out a check follow the r
 Version 2.19.0 (issue #975) writes on each `verify` card, as `checked_card`, what the card it checks asks for, so that a verifier can review the code against it (section 3).
 Version 2.20.0 (issue #976) says that the kernel reviews no code when a card closes: a `completed` report is refused only for the reasons this document names (section 3).
 Version 2.21.0 (issue #1202) gives cards that `create_tasks` adds the check cards the project's other cards have (section 3).
+Version 2.22.0 (issue #978) says what happens to a card whose evidence never comes: at the third refusal it is declined (sections 3 and 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -106,6 +107,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.22.0 | #978 | MINOR. The third `completed` report that an agent sends for its card without the evidence the type requires ends the card as `declined`, with a reply of its own (sections 3 and 6). The kernel always ended it there, which this document did not say, but as `blocked` on the board alone: the agent could still close it afterwards, although it had been told that the card was over. An agent whose claim had ended could also end a card that was on offer to others; only the card's holder can now, and only its refusals count. |
 | 2.21.0 | #1202 | MINOR. On a project made with `verification_cards`, `create_tasks` writes a check for each builder's card it adds, with the commands the project was created with, and a new card that depends on an earlier builder's card also depends on that card's check. Since 2.13.0 only a check's verifier puts work on `main`, so an added card's work never got there. On a project without checks the reply may carry `warnings`, as `create_project`'s does. A project that was made without the option gets the same cards as before. |
 | 2.20.0 | #976 | MINOR. The kernel no longer runs a builder's tests or asks a model about its code when an `implement` card closes. That review was never in this document, although it could refuse a report; with it go the replies `validation_failed`, `validation_escalated` and `validation_unavailable`, which were not in it either. A project that wants code reviewed has a card for it: with `verification_cards` on, the `verify` card, whose verifier (marcus-software from its #15) does it. **Without a verifier nobody reviews the code**, so two things now say when there is none: `create_project` replies with `warnings` when the board holds code cards and no check for them, and with `verification_cards` on, the first card closed whose check no registered agent may take is put in the server log and logged as an `operator_needed` event. `requires_source_tree` is still accepted and kept with the type, and the kernel no longer has a use for it (section 5). |
 | 2.19.0 | #975 | MINOR. With `verification_cards` on, every `verify` card's inputs also carry `checked_card`: the name, description, labels, `completion_criteria` and `acceptance_criteria` of the card it checks, as setup wrote them (section 3). A verifier sees its own `inputs` and nothing else, and a check has no criteria of its own, so it had nothing to review the code against. marcus-software's verifier reads it from its #15. The handoff (section 6) carries the key on to the cards after the check, where it describes a card further up. No other card type gets it. |
@@ -257,10 +259,12 @@ An eligibility refusal is indistinguishable from an empty board, by design (sect
 **Reply when accepted:** `success: true`, `message`, plus `marker` when a `subject` was given and `cost` when a `cost` list was.
 
 **Reply when refused:** `success: false`, `error`, `message`, and for a missing-evidence refusal `status: "evidence_rejected"`, `error: "typed_evidence_missing"`, `task_type`, `missing_fields` and `blocker` (what to send instead); `cost` is present when a `cost` list was.
+The refusal that ends the card has `status: "evidence_rejection_escalated"` and `error: "typed_evidence_escalated"` instead, with `terminal: true` and `escalated: true`.
 
 **Rules.**
 `status` is `"in_progress"`, `"completed"` or `"blocked"`.
 A `completed` report on a card of a declared type must carry `evidence` with every field the type requires (section 5); otherwise it is refused and the card stays with the agent.
+At the third such refusal the card ends as `declined` and the agent holds nothing (section 6).
 The kernel does not judge the work itself: no test is run and no model is asked, except for the software-building checks named below.
 A `completed` report is accepted from the agent that holds the card, or, while nobody else holds it, from an agent that was given it earlier and holds no other card; section 6 says who is refused.
 `subject` turns the report into a counted opinion marker on that subject as well, with `observation` (or `message`) as its text and `why` as its reason; a refused report records no marker.
@@ -325,6 +329,7 @@ A card can be sent back at most three times; the fourth request is refused with 
 **Rules.**
 Only the card's current holder may decline it.
 Declined is terminal and distinct from done (ADR-0013 K5).
+The kernel also declines a card itself, when its evidence never comes (section 6).
 A card that depends on a declined card is never offered, except a best-effort integration card, which treats declined like blocked.
 
 #### Reading the board and writing to it
@@ -699,6 +704,9 @@ Each is a mechanism in the kernel; the policy it applies comes from the project'
 
 **The evidence gate checks shape, never meaning.**
 At close, a card of a declared type must report every field its `evidence_schema` requires, or the close is refused with the missing fields named.
+An agent that holds a card may be refused twice; the third refusal ends the card as `declined`, exactly as `request_task_decline` does, and a comment on the card says that the kernel did it and which fields were missing.
+The count starts again when the card is sent back or its lease lapses.
+A report from an agent that no longer holds the card is refused in the same way, is not counted, and never ends the card.
 The kernel never reads what a field says, so a verify card whose verdict is "rejected" closes exactly as a passing one does.
 Anything that should happen only on a passing verdict is the extension's own action.
 

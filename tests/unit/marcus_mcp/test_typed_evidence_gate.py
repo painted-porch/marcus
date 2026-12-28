@@ -84,7 +84,7 @@ def _declared_state() -> Mock:
     Issue #941: the gate applies only to a type the card's project
     declares, so these tests run against a declaring project.
     """
-    state = Mock()
+    state = Mock(agent_tasks={}, lease_manager=None)
     state.project_registry = declaring_registry(FIND_VERIFY_SYNTHESIZE)
     return state
 
@@ -160,41 +160,6 @@ class TestTypedEvidenceGate:
 
         assert response is None
 
-    @pytest.mark.asyncio
-    async def test_ceiling_escalates_and_terminalizes(self) -> None:
-        """The third identical failure terminalizes instead of looping.
-
-        Reuses the #677 pattern: MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS
-        rejections are retryable; the next one escalates, flips the
-        board state through _terminalize_escalated_smoke_task, and
-        tells the agent not to retry.
-        """
-        task = _make_task("find-9", output_schema=FIND_SCHEMA)
-        state = _declared_state()
-
-        with patch.object(
-            task_module,
-            "_terminalize_escalated_smoke_task",
-            new=AsyncMock(),
-        ) as terminalize:
-            first = await task_module._apply_typed_evidence_gate(
-                task, "finder-pplx-1", None, state
-            )
-            second = await task_module._apply_typed_evidence_gate(
-                task, "finder-pplx-1", None, state
-            )
-            third = await task_module._apply_typed_evidence_gate(
-                task, "finder-pplx-1", None, state
-            )
-
-        assert first is not None and first.get("terminal") is not True
-        assert second is not None and second.get("terminal") is not True
-        assert third is not None
-        assert third["terminal"] is True
-        assert third["error"] == "typed_evidence_escalated"
-        assert third["success"] is False
-        terminalize.assert_awaited_once()
-
 
 async def _registered_state(
     task: Task, task_type_registrations: Dict[str, Dict[str, Any]]
@@ -219,7 +184,7 @@ async def _registered_state(
             task_type_registrations=task_type_registrations,
         )
     )
-    state = Mock()
+    state = Mock(agent_tasks={}, lease_manager=None)
     state.subtask_manager = None
     state.project_tasks = [task]
     state.project_registry = registry
@@ -440,7 +405,7 @@ class TestTypedEvidenceGateEnforcesInjectedChecks:
                 },
             )
         )
-        state = Mock()
+        state = Mock(agent_tasks={}, lease_manager=None)
         state.project_registry = registry
         state.project_tasks = [upstream, downstream]
         state.kanban_client = Mock()
@@ -515,7 +480,7 @@ class TestClaimHandoff:
         synthesize = _make_task(
             "synth-1", task_type="synthesize", dependencies=["verify-1"]
         )
-        state = Mock()
+        state = Mock(agent_tasks={}, lease_manager=None)
         state.project_tasks = [find, verify, synthesize]
         state.kanban_client = Mock()
         state.kanban_client.update_task = AsyncMock()
@@ -612,7 +577,7 @@ class TestGeneralizedHandoff:
         synthesize = _make_task(
             "synth-1", task_type="synthesize", dependencies=["approve-1"]
         )
-        state = Mock()
+        state = Mock(agent_tasks={}, lease_manager=None)
         state.project_tasks = [verify, approve, synthesize]
         state.kanban_client = Mock()
         state.kanban_client.update_task = AsyncMock()
@@ -716,7 +681,7 @@ class TestStdioDispatchCarriesEvidence:
         """The stdio dispatch passes both fields through to the tool."""
         from src.marcus_mcp import handlers
 
-        state = Mock()
+        state = Mock(agent_tasks={}, lease_manager=None)
         state._current_client_id = None
         state._registered_clients = {}
         verifications = [{"signal_id": "s1", "command": "true"}]

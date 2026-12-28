@@ -153,6 +153,17 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
             "blocker": None,
             "cost": _NOT_RECORDED,
         },
+        "refused_for_the_last_time": {
+            "success": {"$value": False},
+            "error": {"$value": "typed_evidence_escalated"},
+            "message": None,
+            "status": {"$value": "evidence_rejection_escalated"},
+            "task_type": None,
+            "missing_fields": None,
+            "blocker": None,
+            "terminal": {"$value": True},
+            "escalated": {"$value": True},
+        },
     },
     "report_blocker": {
         "default": {

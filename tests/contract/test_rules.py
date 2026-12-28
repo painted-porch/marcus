@@ -126,6 +126,51 @@ class TestEvidenceGate:
         assert record.facts["completion"]["success"] is True
 
 
+class TestEvidenceThatNeverComes:
+    """Section 6 (2.22.0, #978): the third refusal declines the holder's card."""
+
+    def test_the_third_refusal_ends_the_card_and_not_the_second(
+        self, record: Record
+    ) -> None:
+        """A check ends as a builder's card does; its report must not hang."""
+        ended = {
+            card: [bool(reply.get("terminal")) for reply in replies]
+            for card, replies in record.facts["noproof_replies"].items()
+        }
+
+        assert ended == {
+            "np-find": [False, False, True],
+            "np-verify": [False, False, True],
+        }
+
+    def test_the_card_is_declined_and_nobodys(self, record: Record) -> None:
+        """The board says so, and the card waiting for the check still waits."""
+        assert record.facts["noproof_board"] == {
+            "np-find": ("declined", None),
+            "np-verify": ("declined", None),
+            "np-publish": ("todo", None),
+        }
+
+    def test_evidence_after_the_end_does_not_reopen_it(self, record: Record) -> None:
+        """The agent was told the card was over, and it is."""
+        reply = record.facts["noproof_too_late"]
+
+        assert (reply["success"], reply["status"]) == (False, "task_declined")
+
+    def test_the_agent_holds_nothing_and_may_ask_again(self, record: Record) -> None:
+        """The board is out of work, which only a free agent is told."""
+        drain = record.facts["noproof_next_pull"]["drain"]
+
+        assert (drain["drained"], drain["tasks_in_flight"]) == (True, 0)
+
+    def test_an_agent_without_the_card_cannot_end_it(self, record: Record) -> None:
+        """Three reports from the agent that lost it leave it on offer."""
+        ended = [bool(r.get("terminal")) for r in record.facts["lapsed_replies"]]
+        offered = (record.facts["lapsed_second_pull"].get("task") or {}).get("id")
+
+        assert (ended, offered) == ([False] * 3, "lp-find")
+
+
 class TestHandoff:
     """Section 6: closing evidence reaches every dependent card's inputs."""
 
