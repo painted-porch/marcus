@@ -2110,6 +2110,39 @@ class MarcusServer:
 
                 return result
 
+        if "request_task_park" in allowed_tools:
+
+            @app.tool()  # type: ignore[misc]
+            async def request_task_park(
+                agent_id: str,
+                task_id: str,
+                reason: str,
+                operator_action: str,
+            ) -> Dict[str, Any]:
+                """Keep a held task while a person puts right what stops it (#979)."""
+                from src.logging.mcp_tool_logger import log_mcp_tool_response
+
+                from .tools.task import request_task_park as impl
+
+                result = await impl(
+                    agent_id=agent_id,
+                    task_id=task_id,
+                    reason=reason,
+                    operator_action=operator_action,
+                    state=server,
+                )
+                log_mcp_tool_response(
+                    tool_name="request_task_park",
+                    arguments={
+                        "agent_id": agent_id,
+                        "task_id": task_id,
+                        "reason": reason,
+                        "operator_action": operator_action,
+                    },
+                    response=result,
+                )
+                return result
+
         if "unassign_task" in allowed_tools:
 
             @app.tool()  # type: ignore[misc]

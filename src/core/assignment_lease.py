@@ -83,6 +83,9 @@ class AssignmentLease:
     # -- in both cases should_recover_expired_lease's project-scoping
     # guard is a no-op and the pre-#859 behavior is unchanged.
     project_id: Optional[str] = None
+    # Issue #979: what a person has been told this card waits for, so they
+    # are told once. Cleared when its agent reports that it works again.
+    parked_reason: Optional[str] = None
 
     @property
     def effective_expiry(self) -> datetime:
@@ -674,6 +677,7 @@ class AssignmentLeaseManager:
             # Update progress
             lease.progress_percentage = progress
             lease.last_progress_message = message
+            lease.parked_reason = None
 
             # Record the activity. ADR-0012 D3: a progress report is a
             # heartbeat; it resets the silence clock and never passes the
@@ -712,13 +716,13 @@ class AssignmentLeaseManager:
     async def park_for_operator(
         self, task_id: str, window_seconds: int = 600
     ) -> Optional[AssignmentLease]:
-        """Hold a lease while Marcus itself cannot proceed, outside the budget.
+        """Hold a lease while a person has to act, outside the budget.
 
-        The smoke gate parks an integration task when it cannot run because
-        of a Marcus-side misconfiguration (no usable ``project_root``): the
-        agent keeps the task and re-reports every few minutes until an
-        operator fixes the configuration. That wait is Marcus's time, not
-        the agent's, so it is the one place the ADR-0012 D3 budget ceiling
+        An agent parks its card when something only a person can put right
+        stops the work (``request_task_park``, issue #979), and so does the
+        smoke gate when it has no usable ``project_root``. The agent keeps
+        the task and tries again every few minutes. That wait is not the
+        agent's time, so it is the one place the ADR-0012 D3 budget ceiling
         is moved rather than enforced: each call sets ``lease_expires`` to
         ``now + window_seconds`` and pushes ``budget_deadline`` out to at
         least that moment (Codex P2 on PR #775). The silence dial still

@@ -80,6 +80,7 @@ The kernel never moves an agent's work onto another branch; [checking and mergin
 | Someone sends finished work back to be redone | `request_task_redo` |
 | The agent concludes the work cannot be done | `request_task_decline` |
 | The agent is stuck | `report_blocker` |
+| A person has to act before anyone can go on | `request_task_park` |
 
 Sending work back also resets the cards that checked it, because their verdicts were about the old version.
 

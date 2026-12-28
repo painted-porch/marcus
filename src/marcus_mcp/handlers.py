@@ -34,6 +34,7 @@ from .tools import (  # Agent tools; Task tools; Project tools; System tools; NL
     report_task_progress,
     request_next_task,
     request_task_decline,
+    request_task_park,
     request_task_redo,
     unassign_task,
 )
@@ -477,6 +478,41 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                     },
                 },
                 "required": ["agent_id", "task_id", "reason"],
+            },
+        ),
+        types.Tool(
+            name="request_task_park",
+            description=(
+                "Keep a task you hold while a person puts right what stops "
+                "the work, such as a program that is not installed or a "
+                "folder that is not there. Use it when neither the work nor "
+                "you are at fault and another agent would meet the same "
+                "thing; report_blocker hands the task on, and "
+                "request_task_decline ends it. The task stays yours, the "
+                "wait is not taken from your time, and the reply says when "
+                "to try again."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "agent_id": {
+                        "type": "string",
+                        "description": "Your agent ID (must hold the task)",
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": "ID of the task to park",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Why the work cannot go on",
+                    },
+                    "operator_action": {
+                        "type": "string",
+                        "description": "What a person has to do about it",
+                    },
+                },
+                "required": ["agent_id", "task_id", "reason", "operator_action"],
             },
         ),
         # Project Monitoring Tools
@@ -1546,6 +1582,16 @@ async def handle_tool_call(
                     task_id=task_id,
                     reason=reason,
                     state=state,
+                )
+
+        elif name == "request_task_park":
+            wanted = ("agent_id", "task_id", "reason", "operator_action")
+            given = {key: (arguments or {}).get(key) for key in wanted}
+            if not all(given.values()):
+                result = {"error": f"{', '.join(wanted)} are required"}
+            else:
+                result = await request_task_park(
+                    **{key: str(value) for key, value in given.items()}, state=state
                 )
 
         # Project monitoring tools

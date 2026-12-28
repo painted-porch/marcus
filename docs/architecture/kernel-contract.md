@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.22.0**
+**Contract version: 2.23.0**
 
 ## What this is, briefly
 
@@ -47,6 +47,7 @@ Version 2.19.0 (issue #975) writes on each `verify` card, as `checked_card`, wha
 Version 2.20.0 (issue #976) says that the kernel reviews no code when a card closes: a `completed` report is refused only for the reasons this document names (section 3).
 Version 2.21.0 (issue #1202) gives cards that `create_tasks` adds the check cards the project's other cards have (section 3).
 Version 2.22.0 (issue #978) says what happens to a card whose evidence never comes: at the third refusal it is declined (sections 3 and 6).
+Version 2.23.0 (issue #979) adds `request_task_park`, with which an agent keeps its card while a person puts right what stops the work (sections 3 and 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -107,6 +108,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 2.23.0 | #979 | MINOR. A new tool, `request_task_park`: the agent that holds a card keeps it while a person has to act, says why and what they have to do, and is told when to try again (section 3). Until now only the kernel could do this, for a check it runs itself, and it told nobody but the server's log; a comment on the card says it now, for both. |
 | 2.22.0 | #978 | MINOR. The third `completed` report that an agent sends for its card without the evidence the type requires ends the card as `declined`, with a reply of its own (sections 3 and 6). The kernel always ended it there, which this document did not say, but as `blocked` on the board alone: the agent could still close it afterwards, although it had been told that the card was over. An agent whose claim had ended could also end a card that was on offer to others; only the card's holder can now, and only its refusals count. |
 | 2.21.0 | #1202 | MINOR. On a project made with `verification_cards`, `create_tasks` writes a check for each builder's card it adds, with the commands the project was created with, and a new card that depends on an earlier builder's card also depends on that card's check. Since 2.13.0 only a check's verifier puts work on `main`, so an added card's work never got there. On a project without checks the reply may carry `warnings`, as `create_project`'s does. A project that was made without the option gets the same cards as before. |
 | 2.20.0 | #976 | MINOR. The kernel no longer runs a builder's tests or asks a model about its code when an `implement` card closes. That review was never in this document, although it could refuse a report; with it go the replies `validation_failed`, `validation_escalated` and `validation_unavailable`, which were not in it either. A project that wants code reviewed has a card for it: with `verification_cards` on, the `verify` card, whose verifier (marcus-software from its #15) does it. **Without a verifier nobody reviews the code**, so two things now say when there is none: `create_project` replies with `warnings` when the board holds code cards and no check for them, and with `verification_cards` on, the first card closed whose check no registered agent may take is put in the server log and logged as an `operator_needed` event. `requires_source_tree` is still accepted and kept with the type, and the kernel no longer has a use for it (section 5). |
@@ -285,6 +287,7 @@ A `completed` report is accepted from the agent that holds the card, or, while n
 **Rules.**
 `severity` is `"low"`, `"medium"` or `"high"`.
 At `low` or `medium` the report is advisory: the agent keeps the card and gets suggestions back, and a fourth advisory report on the same card is treated as `high`.
+When a person has to act first, whoever holds the card, use `request_task_park` instead.
 At `high`, or any other value, the agent hands the card back; it is offered to up to two further agents, within a budget of three hand-backs per card, before it stays blocked.
 A blocker never means "this cannot be done"; that is `request_task_decline`.
 
@@ -331,6 +334,27 @@ Only the card's current holder may decline it.
 Declined is terminal and distinct from done (ADR-0013 K5).
 The kernel also declines a card itself, when its evidence never comes (section 6).
 A card that depends on a declined card is never offered, except a best-effort integration card, which treats declined like blocked.
+
+##### `request_task_park`
+
+| Argument | Type | Required | Default |
+| --- | --- | --- | --- |
+| `agent_id` | string | yes |  |
+| `task_id` | string | yes |  |
+| `reason` | string | yes |  |
+| `operator_action` | string | yes |  |
+
+**Reply:** `success`, `task_id`, `status: "parked"`, `retry_after_seconds`, `held_until` (ISO 8601) and `message`.
+
+**Rules.**
+It is for work that cannot go on until a person puts something right, such as a program that is not installed: another agent would meet the same thing, so the card is not handed on.
+`reason` says why the work cannot go on, and `operator_action` what the person has to do.
+Only the card's current holder may park it.
+The card keeps its status, `in_progress`, and its holder; the claim is held until `held_until`, and that time is not taken from what the agent may spend on the card.
+After `retry_after_seconds` the agent tries its work again, and either reports as usual or parks the card once more, as often as it takes.
+An agent that does neither lets the claim run out, and the card is offered again.
+A person is told once for each `reason`, by a comment on the card, an `operator_needed` event and an error in the server's log; the same `reason` sent again only holds the card.
+While a card is parked the board has work in hand and is not drained, so a run waits for the person.
 
 #### Reading the board and writing to it
 
@@ -765,6 +789,7 @@ The kernel asks the board for the card again at the moment it hands it out, so t
 
 **Leases and fencing.**
 A claim is a lease that expires when the holder goes silent; the card is then offered again with a higher `lease_epoch`.
+An agent that waits for a person holds it with `request_task_park` (section 3).
 A completion carrying an epoch older than the card's current one is refused as stale (ADR-0012 D11).
 A report carrying no epoch cannot be fenced this way and falls back to the rule on who may finish a card, so always send the epoch you were given.
 

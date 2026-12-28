@@ -204,6 +204,16 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
             "message": None,
         },
     },
+    "request_task_park": {
+        "default": {
+            "success": {"$value": True},
+            "task_id": None,
+            "status": {"$value": "parked"},
+            "retry_after_seconds": None,
+            "held_until": None,
+            "message": None,
+        },
+    },
     "get_task_context": {
         "default": {
             "success": {"$value": True},

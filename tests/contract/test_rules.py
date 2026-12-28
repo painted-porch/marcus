@@ -12,6 +12,7 @@ of those promises against what the scenario's real server did.
 
 import json
 import re
+from datetime import datetime, timezone
 from typing import Any, Dict
 
 from tests.contract.scenario import (
@@ -169,6 +170,48 @@ class TestEvidenceThatNeverComes:
         offered = (record.facts["lapsed_second_pull"].get("task") or {}).get("id")
 
         assert (ended, offered) == ([False] * 3, "lp-find")
+
+
+class TestWaitingForAPerson:
+    """Section 3 (2.23.0, #979): an agent parks the card it cannot work on."""
+
+    def test_only_the_holder_may_park_a_card(self, record: Record) -> None:
+        """Not before it is claimed, and not by somebody else."""
+        assert (
+            record.facts["park_unclaimed"].get("error"),
+            record.facts["park_by_another"].get("error"),
+        ) == ("task_not_held", "not_task_holder")
+
+    def test_the_card_stays_with_its_agent(self, record: Record) -> None:
+        """Nobody else is offered it, and the board has not run out of work."""
+        offer = record.facts["park_bystander_pulls"]
+
+        assert (record.facts["park_board"], _no_task(offer), offer["drain"]) == (
+            {"park-verify": ("in_progress", "parker")},
+            True,
+            {**offer["drain"], "drained": False, "tasks_in_flight": 1},
+        )
+
+    def test_the_claim_outlasts_the_wait(self, record: Record) -> None:
+        """An agent that asks again on time finds its card still held."""
+        reply = record.replies[("request_task_park", "default")]
+        held = datetime.fromisoformat(reply["held_until"]) - datetime.now(timezone.utc)
+
+        assert held.total_seconds() > reply["retry_after_seconds"]
+
+    def test_the_card_tells_a_person_once_what_to_do(self, record: Record) -> None:
+        """Parked twice for one reason: one comment, with both sentences."""
+        comments = record.facts["park_comments"]
+
+        assert (
+            len(comments),
+            "the test database does not answer" in comments[0],
+            "start the test database" in comments[0],
+        ) == (1, True, True)
+
+    def test_the_agent_finishes_as_usual_afterwards(self, record: Record) -> None:
+        """Parking leaves nothing behind that a completion trips over."""
+        assert record.facts["park_then_done"]["success"] is True
 
 
 class TestHandoff:

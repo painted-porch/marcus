@@ -246,7 +246,7 @@ class TestSmokeGateUnavailable:
     @pytest.mark.asyncio
     async def test_parking_holds_the_lease_outside_the_budget(self) -> None:
         """The lease manager is asked to park the lease for the wait."""
-        from src.marcus_mcp.tools.task import GATE_UNAVAILABLE_RETRY_SECONDS
+        from src.marcus_mcp.tools.task import PARKED_RETRY_SECONDS
 
         task = _make_task("task-lease")
         state = _make_state(ws_state={})
@@ -264,7 +264,7 @@ class TestSmokeGateUnavailable:
 
         assert result is not None and result["status"] == "smoke_gate_unavailable"
         state.lease_manager.park_for_operator.assert_awaited_once_with(
-            "task-lease", window_seconds=2 * GATE_UNAVAILABLE_RETRY_SECONDS
+            "task-lease", window_seconds=2 * PARKED_RETRY_SECONDS
         )
 
     @pytest.mark.asyncio
