@@ -922,6 +922,11 @@ class TestSQLiteKanbanComments:
         task = await connected_kanban.create_task(_sample_task_data())
         await connected_kanban.add_comment(task.id, "Comment 1")
         await connected_kanban.add_comment(task.id, "Comment 2")
+
+        assert await connected_kanban.get_comments(task.id) == [
+            "Comment 1",
+            "Comment 2",
+        ]
         await connected_kanban.add_comment(task.id, "Comment 3")
 
         conn = sqlite3.connect(db_path)

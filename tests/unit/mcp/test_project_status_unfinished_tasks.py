@@ -212,6 +212,32 @@ class TestUnfinishedReason:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("comments", "said"),
+        [
+            (
+                [
+                    "a note",
+                    "\N{CROSS MARK} DECLINED by v1: could not be verified."
+                    "\n\nReason: x still fails",
+                ],
+                "x still fails",
+            ),
+            ([], "declined (no reason could be read)"),
+        ],
+    )
+    async def test_a_declined_card_says_why(
+        self, comments: List[str], said: str
+    ) -> None:
+        """#982: it was reported as never claimed by an agent."""
+        client = MagicMock()
+        client.get_comments = AsyncMock(return_value=comments)
+
+        task = _task("t", "X", TaskStatus.DECLINED)
+
+        assert await unfinished_reason(task, client) == said
+
+    @pytest.mark.asyncio
     async def test_in_progress_and_todo_have_plain_descriptions(self) -> None:
         """Non-blocked states get a plain, never-empty description."""
         assert (

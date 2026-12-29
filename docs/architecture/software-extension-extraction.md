@@ -258,6 +258,7 @@ The fifth, re-verification after a rejection, does need one small kernel change,
 4. **A run's success signal has to read the verify cards.**
    The experiment runners and `RESULTS.md` records count completed cards today.
    With verification on its own cards, a board of closed `implement` cards and failed `verify` cards would read as a successful run.
+   Done in #982: the launcher judges a run by the board and the verifier's verdicts and keeps the result in `result.json`.
 5. **The landing moves out of the kernel with the verdict.**
    See "Who lands the work" below.
 

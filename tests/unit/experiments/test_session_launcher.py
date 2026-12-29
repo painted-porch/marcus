@@ -12,6 +12,7 @@ The tests in this module that start real processes live in
 (#1020).
 """
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -529,7 +530,7 @@ class TestLauncherRun:
                 return_value=Mock(returncode=0, stdout=""),
             ),
         ):
-            assert launcher.run() is True
+            launcher.run()
 
         create_call = next(
             c for c in mcp.call_tool.call_args_list if c.args[0] == "create_project"
@@ -648,7 +649,7 @@ class TestLauncherRun:
                 return_value=Mock(returncode=0, stdout=""),
             ),
         ):
-            assert launcher.run() is True
+            launcher.run()
 
         assert host.count_live_panes.call_count == 5
         assert host.start_window.call_count == 3  # N sessions and the verifier
@@ -752,7 +753,7 @@ class TestRunnerLog:
                 return_value=Mock(returncode=0, stdout=""),
             ),
         ):
-            assert launcher.run() is True
+            launcher.run()
         text = (Path(config.experiment_dir) / "logs" / "runner.log").read_text()
         assert "started" in text
         assert "tail -f" in text
@@ -805,81 +806,35 @@ class TestCreateProjectTimeout:
         assert seen[0] == CREATE_PROJECT_TIMEOUT_SECONDS
 
 
-class TestUnfinishedReport:
-    """The end-of-run statement of what did and did not get built."""
-
-    def test_clean_run_says_all_complete(self) -> None:
-        """No unfinished tasks: one line, with the count."""
-        from runners.session_launcher import format_unfinished_report
-
-        lines = format_unfinished_report([], total=9)
-        assert len(lines) == 1
-        assert "9/9" in lines[0]
-        assert "complete" in lines[0].lower()
-
-    def test_unfinished_work_is_named_with_reasons(self) -> None:
-        """Every unfinished task is named with its status and reason."""
-        from runners.session_launcher import format_unfinished_report
-
-        text = "\n".join(
-            format_unfinished_report(
-                [
-                    {
-                        "id": "abc123",
-                        "name": "Implement CLI Entry Point",
-                        "status": "blocked",
-                        "reason": "needs a paid API key",
-                    },
-                    {
-                        "id": "def456",
-                        "name": "Write README",
-                        "status": "todo",
-                        "reason": "never claimed by an agent",
-                    },
-                ],
-                total=10,
-            )
-        )
-        assert "8/10" in text
-        assert "2 task(s) did NOT complete" in text
-        assert "Implement CLI Entry Point" in text and "needs a paid API key" in text
-        assert "Write README" in text and "never claimed by an agent" in text
-        assert "missing" in text.lower()
-
-    def test_absent_list_says_it_could_not_verify(self) -> None:
-        """No trustworthy list must never read as success."""
-        from runners.session_launcher import format_unfinished_report
-
-        text = "\n".join(format_unfinished_report(None, total=9)).lower()
-        assert "could not" in text
-        assert "complete" not in text.split("could not")[0]
-
-    def test_zero_total_does_not_claim_all_complete(self) -> None:
-        """A board that reports no tasks is not a finished board."""
-        from runners.session_launcher import format_unfinished_report
-
-        text = "\n".join(format_unfinished_report([], total=0)).lower()
-        assert "all 0/0" not in text
-        assert "could not" in text
-
-
 class TestFinalReport:
-    """The launcher reads the board once at the end and names the gaps."""
+    """The launcher judges its own run and passes the verdict on (#982)."""
 
-    def _run(self, tmp_path: Path, project: Dict[str, Any]) -> str:
+    PASSED = '{"status": "passed", "card": "vc", "detail": {"verdict": "passed"}}'
+
+    def _run(
+        self,
+        tmp_path: Path,
+        project: Dict[str, Any],
+        verifier: str = PASSED,
+        earlier: str = "",
+    ) -> tuple[bool, Path, Mock]:
         config = _config(tmp_path)
         host = _host(tmp_path)
         host.count_live_panes = Mock(return_value=0)
         mcp = _mcp({"success": True, "project_id": "p1", "tasks_created": 3})
-
-        def _call(name: str, arguments: Any = None) -> Any:
-            if name == "create_project":
-                return {"success": True, "project_id": "p1", "tasks_created": 3}
-            if name == "get_project_status":
-                return {"success": True, "project": project}
-            return {}
-
-        mcp.call_tool = Mock(side_effect=_call)
+        replies = {
+            "create_project": {
+                "success": True,
+                "project_id": "p1",
+                "tasks_created": 3,
+            },
+            "get_project_status": {"success": True, "project": project},
+            "query_project_history": {
+                "success": True,
+                "data": [{"task_id": "vc", "name": "Verify: Build the counter"}],
+            },
+        }
+        mcp.call_tool = Mock(side_effect=lambda name, args=None: replies.get(name, {}))
         launcher = SessionLauncher(
             config,
             TEMPLATE.parent,
@@ -888,6 +843,18 @@ class TestFinalReport:
             mcp_factory=lambda t: mcp,
             sleep=lambda s: None,
         )
+        folder = Path(config.experiment_dir)
+        log = folder / "logs" / "verifier.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(earlier)
+
+        def window(script: Path, title: str) -> str:
+            """The verifier writes its log once its window is open."""
+            if title == "Verifier":
+                log.write_text((log.read_text() if log.exists() else "") + verifier)
+            return "%1"
+
+        host.start_window = Mock(side_effect=window)
         with (
             patch("runners.session_launcher.shutil.which", return_value="/x"),
             patch("runners.session_launcher.check_mcp_health", return_value=True),
@@ -896,35 +863,76 @@ class TestFinalReport:
                 return_value=Mock(returncode=0, stdout=""),
             ),
         ):
-            assert launcher.run() is True
-        return (Path(config.experiment_dir) / "logs" / "runner.log").read_text()
+            return launcher.run(), folder, mcp
 
-    def test_names_unfinished_tasks_from_project_status(self, tmp_path: Path) -> None:
-        """The RESULT lines come from get_project_status's unfinished_tasks."""
-        log = self._run(
-            tmp_path,
-            {
-                "total_tasks": 3,
-                "completed": 2,
-                "unfinished_tasks": [
-                    {
-                        "id": "deadbeef",
-                        "name": "Write README",
-                        "status": "todo",
-                        "reason": "never claimed by an agent",
-                    }
-                ],
-            },
+    @pytest.mark.parametrize(
+        ("project", "verifier", "result"),
+        [
+            ({"total_tasks": 3, "unfinished_tasks": []}, PASSED, "success"),
+            (
+                {
+                    "total_tasks": 3,
+                    "unfinished_tasks": [{"id": "vc", "status": "declined"}],
+                },
+                PASSED,
+                "failed",
+            ),
+            ({"total_tasks": 3}, PASSED, "unknown"),
+            ({"total_tasks": 3, "unfinished_tasks": []}, "", "unknown"),
+        ],
+        ids=["success", "a check was declined", "no list", "no verdict"],
+    )
+    def test_only_a_success_is_reported_as_one(
+        self, tmp_path: Path, project: Dict[str, Any], verifier: str, result: str
+    ) -> None:
+        """The run's own answer, its log and ``result.json`` agree."""
+        ok, folder, _ = self._run(tmp_path, project, verifier)
+
+        log = (folder / "logs" / "runner.log").read_text()
+        kept = json.loads((folder / "result.json").read_text())
+        assert (ok, f"RESULT: {result.upper()}" in log, kept["result"]) == (
+            result == "success",
+            True,
+            result,
         )
-        assert "RESULT: 2/3 tasks complete" in log
-        assert "Write README" in log
-        assert "never claimed by an agent" in log
 
-    def test_says_could_not_verify_without_the_list(self, tmp_path: Path) -> None:
-        """A status without the list is reported as unverified, not as done."""
-        log = self._run(tmp_path, {"total_tasks": 3, "completed": 3})
-        assert "could not verify" in log.lower()
-        assert "RESULT: all" not in log
+    def test_an_earlier_runs_verdicts_are_not_its_own(self, tmp_path: Path) -> None:
+        """The same folder is used again; its old log is kept under another name."""
+        ok, folder, _ = self._run(
+            tmp_path,
+            {"total_tasks": 3, "unfinished_tasks": []},
+            verifier="",
+            earlier=self.PASSED,
+        )
+
+        kept = list((folder / "logs").glob("verifier-until-*.log"))
+        assert (ok, [k.read_text() for k in kept]) == (False, [self.PASSED])
+
+    def test_it_asks_about_its_own_project(self, tmp_path: Path) -> None:
+        """Without the id Marcus describes the project another run made active."""
+        _, _, mcp = self._run(tmp_path, {"total_tasks": 3, "unfinished_tasks": []})
+
+        asked = {
+            c.args[0]: c.args[1].get("project_id")
+            for c in mcp.call_tool.call_args_list
+            if c.args[0] in ("get_project_status", "query_project_history")
+        }
+        assert asked == {"get_project_status": "p1", "query_project_history": "p1"}
+
+    def test_work_that_was_sent_back_is_named(self, tmp_path: Path) -> None:
+        """The board gives the card's name, the verifier's log the reason."""
+        rejected = (
+            '{"status": "rejected", "card": "vc", '
+            '"detail": {"reasons": ["pytest exited 1"]}}'
+        )
+        _, folder, _ = self._run(
+            tmp_path,
+            {"total_tasks": 3, "unfinished_tasks": []},
+            f"{rejected}\n{self.PASSED}",
+        )
+
+        log = (folder / "logs" / "runner.log").read_text()
+        assert "Build the counter, 1 time(s): pytest exited 1" in log
 
 
 class TestRetryWaitLivesInTheScript:
@@ -990,7 +998,7 @@ class TestCollisionLine:
                 return_value=Mock(returncode=0, stdout=""),
             ),
         ):
-            assert launcher.run() is True
+            launcher.run()
         return (Path(config.experiment_dir) / "logs" / "runner.log").read_text()
 
     def test_collisions_are_named_when_they_happened(self, tmp_path: Path) -> None:
@@ -1236,6 +1244,13 @@ class TestLauncherStartsTheVerifier:
         log = launcher.runner_log.read_text()
         assert log.count("[Verifier] the verifier has stopped") == 1
 
+    def test_a_verifier_that_went_home_is_no_alarm(self, tmp_path: Path) -> None:
+        """#982: every good run ended by saying that it had stopped."""
+        with patch("runners.session_launcher.went_home", return_value=True):
+            launcher, _, _, _ = self._run(tmp_path, live=[3, 1, 2, 0, 2, 0, 0])
+
+        assert "the verifier has stopped" not in launcher.runner_log.read_text()
+
     @pytest.mark.parametrize(
         ("wanted", "installed", "reviewed", "said"),
         [
@@ -1261,7 +1276,7 @@ class TestLauncherStartsTheVerifier:
             looked_for.append(name)
             return "/x" if installed or len(looked_for) == 1 else None
 
-        launcher, _, _, ok = self._run(
+        launcher, host, _, _ = self._run(
             tmp_path,
             verification=dict(VERIFICATION, review=wanted),
             programs=programs,
@@ -1271,11 +1286,11 @@ class TestLauncherStartsTheVerifier:
             launcher.config.experiment_dir / "verifier" / "verifier.sh"
         ).read_text()
         log = launcher.runner_log.read_text()
-        assert (ok, " --review 2>&1" in script, "will not be reviewed" in log) == (
-            True,
-            reviewed,
-            said,
-        )
+        assert (
+            host.start_window.called,
+            " --review 2>&1" in script,
+            "will not be reviewed" in log,
+        ) == (True, reviewed, said)
 
     def test_no_marcus_software_stops_the_run_before_anything_is_made(
         self, tmp_path: Path
@@ -1450,15 +1465,14 @@ class TestTheChecksAreCheckedFirst:
             "output_tail": "no tests ran",
             "no_tests_yet": True,
         }
-        launcher, host, _, ok = self._run(tmp_path, [new])
+        launcher, host, _, _ = self._run(tmp_path, [new])
 
         log = launcher.runner_log.read_text()
         assert (
-            ok,
             host.start_window.call_count,
             "'pytest -q' found no tests" in log and "is sent back" in log,
             "every check command passed" in log,
-        ) == (True, 3, True, False)
+        ) == (3, True, False)
 
     def test_a_broken_command_stops_a_new_project_too(self, tmp_path: Path) -> None:
         """One command with no tests yet does not excuse another that fails."""
@@ -1479,21 +1493,21 @@ class TestTheChecksAreCheckedFirst:
 
     def test_passing_check_commands_let_the_run_go_on(self, tmp_path: Path) -> None:
         """The verifier and both sessions start."""
-        _, host, _, ok = self._run(tmp_path, [])
+        _, host, _, _ = self._run(tmp_path, [])
 
-        assert (ok, host.start_window.call_count) == (True, 3)
+        assert host.start_window.call_count == 3
 
     def test_with_no_check_command_the_run_says_nothing_tests_the_work(
         self, tmp_path: Path
     ) -> None:
         """No command to try on main; the operator is told what that means (#969)."""
-        launcher, host, _, ok = self._run(
+        launcher, host, _, _ = self._run(
             tmp_path, [], verification=dict(VERIFICATION, commands=[], review=False)
         )
 
         log = launcher.runner_log.read_text()
         assert (
-            ok,
+            host.start_window.called,
             host.checked.call_count,
             "no check command is set" in log and "without testing it" in log,
         ) == (

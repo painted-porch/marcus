@@ -758,6 +758,32 @@ class SQLiteKanban(KanbanInterface):
 
         return await self._read_many_tasks(_query)
 
+    async def get_comments(self, task_id: str) -> List[str]:
+        """Return the comments on a card, oldest first.
+
+        Parameters
+        ----------
+        task_id : str
+            The card.
+
+        Returns
+        -------
+        List[str]
+            Their texts; empty when there are none.
+        """
+        if not self.connected:
+            await self.connect()
+
+        def _query(conn: sqlite3.Connection) -> List[sqlite3.Row]:
+            return conn.execute(
+                "SELECT content FROM comments WHERE task_id = ? "
+                "ORDER BY created_at ASC, rowid ASC",
+                (task_id,),
+            ).fetchall()
+
+        rows = await self._run_in_executor(lambda: self._with_connection(_query))
+        return [str(row["content"]) for row in rows]
+
     async def get_task_blockers(self, task_id: str) -> List[Dict[str, Any]]:
         """Return the blocker records recorded against a task.
 
