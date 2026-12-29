@@ -1169,17 +1169,12 @@ class SessionLauncher:
         str
             The tmux pane id running the verifier.
         """
-        log = Path(self.config.experiment_dir) / "logs" / VERIFIER_LOG_NAME
-        if log.exists():
-            # An earlier run in this folder: its verdicts are not this one's.
-            stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(log.stat().st_mtime))
-            log.replace(log.with_name(f"{log.stem}-until-{stamp}{log.suffix}"))
         script = build_verifier_script(
             python=self.verification["python"],
             marcus_mcp_url=self.host.marcus_mcp_url,
             project_id=str(self.project_info.get("project_id", "")),
             repo=Path(self.config.implementation_dir),
-            log_file=log,
+            log_file=Path(self.config.experiment_dir) / "logs" / VERIFIER_LOG_NAME,
             review=self.verification["review"],
             review_model=self.verification.get("review_model"),
         )
@@ -1207,6 +1202,20 @@ class SessionLauncher:
         except Exception:  # noqa: BLE001 - a report must never fail the run
             return {}
         return reply if isinstance(reply, dict) else {}
+
+    def set_aside_earlier_run(self) -> None:
+        """Rename what an earlier run in this folder left of its verdict.
+
+        Done before anything can stop the run: a launch that fails has no
+        result, and must not be read as the last one that had (Codex P2 on
+        #1209). The names end in when the files were last written.
+        """
+        folder = Path(self.config.experiment_dir)
+        for left in (folder / RESULT_FILE_NAME, folder / "logs" / VERIFIER_LOG_NAME):
+            if left.exists():
+                written = time.localtime(left.stat().st_mtime)
+                stamp = time.strftime("%Y%m%d-%H%M%S", written)
+                left.replace(left.with_name(f"{left.stem}-until-{stamp}{left.suffix}"))
 
     def _verifier_log(self) -> str:
         """Return the verifier's log, or an empty string when it wrote none."""
@@ -1334,6 +1343,7 @@ class SessionLauncher:
             self.host.agent_model or f"not set, so {self.host.harness}'s own default"
         )
         print(f"Builders' model: {model}")
+        self.set_aside_earlier_run()
         if not self.preflight():
             return False
         self.planned = plan_sessions(self.config.agents, self.sessions)

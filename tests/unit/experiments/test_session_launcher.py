@@ -908,6 +908,21 @@ class TestFinalReport:
         kept = list((folder / "logs").glob("verifier-until-*.log"))
         assert (ok, [k.read_text() for k in kept]) == (False, [self.PASSED])
 
+    def test_a_launch_that_fails_leaves_no_result_to_read(self, tmp_path: Path) -> None:
+        """Codex P2 on #1209: the last run's success would have been reported."""
+        config = _config(tmp_path)
+        result = Path(config.experiment_dir) / "result.json"
+        result.write_text('{"result": "success"}')
+        launcher = SessionLauncher(
+            config, TEMPLATE.parent, sessions=1, host=_host(tmp_path)
+        )
+
+        with patch.object(launcher, "preflight", return_value=False):
+            ok = launcher.run()
+
+        kept = [p.read_text() for p in result.parent.glob("result-until-*.json")]
+        assert (ok, result.exists(), kept) == (False, False, ['{"result": "success"}'])
+
     def test_it_asks_about_its_own_project(self, tmp_path: Path) -> None:
         """Without the id Marcus describes the project another run made active."""
         _, _, mcp = self._run(tmp_path, {"total_tasks": 3, "unfinished_tasks": []})
