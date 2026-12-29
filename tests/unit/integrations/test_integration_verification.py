@@ -7,6 +7,7 @@ completes to verify the project actually builds, starts, and works.
 
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -916,11 +917,8 @@ class TestIntegrationTaskOutcomesWiring:
     """``create_integration_task`` + ``enhance_project_with_integration``
     accept user outcomes and surface them on the integration task.
 
-    Issue #523 Slice B: in-scope outcomes are stored on
-    ``task.source_context["in_scope_outcome_ids"]`` so the smoke gate
-    can require a matching ``VerificationSpec`` per outcome at
-    completion time, and the description gains a "Verifications
-    required" section so the agent knows what to declare.
+    Issue #523 Slice B: the description names what a user must be able to
+    do, for the outcomes that are in scope.
     """
 
     @pytest.fixture
@@ -938,28 +936,8 @@ class TestIntegrationTaskOutcomesWiring:
             ),
         ]
 
-    def test_in_scope_outcome_ids_stored_on_source_context(
-        self, sample_tasks: list[Task]
-    ) -> None:
-        from src.integrations.integration_verification import (
-            IntegrationTaskGenerator,
-        )
-
-        outcomes = [
-            _user_outcome("outcome_play", "user can play", "snake moves"),
-            _user_outcome("outcome_score", "user can see score", "score updates"),
-        ]
-        task = IntegrationTaskGenerator.create_integration_task(
-            sample_tasks, project_name="Snake", outcomes=outcomes
-        )
-
-        assert task is not None
-        assert task.source_context is not None
-        ids = task.source_context.get("in_scope_outcome_ids")
-        assert ids == ["outcome_play", "outcome_score"]
-
     def test_out_of_scope_outcomes_filtered(self, sample_tasks: list[Task]) -> None:
-        """Out-of-scope outcomes don't gate completion or grow description."""
+        """Out-of-scope outcomes don't grow the description."""
         from src.integrations.integration_verification import (
             IntegrationTaskGenerator,
         )
@@ -978,78 +956,27 @@ class TestIntegrationTaskOutcomesWiring:
         )
 
         assert task is not None
-        ids = (task.source_context or {}).get("in_scope_outcome_ids")
-        assert ids == ["outcome_play"]
         # Description names the in-scope outcome's user-facing action but not
         # the out-of-scope one (the self-verify prompt lists outcomes by
         # action — success_signal, the spine of "done means").
         assert "user can play" in task.description
         assert "admin can do X" not in task.description
 
-    def test_no_outcomes_leaves_description_unchanged_default(
-        self, sample_tasks: list[Task]
+    @pytest.mark.parametrize("outcomes", [None, []])
+    def test_with_no_outcomes_the_project_description_is_the_measure(
+        self, sample_tasks: list[Task], outcomes: Any
     ) -> None:
-        """``outcomes=None`` preserves the legacy description shape.
-
-        Legacy callers (feature-based path until follow-up wiring) get
-        no Verifications section and no ``in_scope_outcome_ids``.  Issue
-        #677 added a ``structural_category`` key to ``source_context``
-        (defaulting to ``"unknown"``) so the smoke gate can judge
-        behavior evidence — but with no behavior contract for the
-        default category, the description is otherwise unchanged and the
-        outcome-coverage key stays absent.
-        """
+        """The extractor found none, or did not run."""
         from src.integrations.integration_verification import (
             IntegrationTaskGenerator,
         )
 
-        task = IntegrationTaskGenerator.create_integration_task(
-            sample_tasks, project_name="Snake"
-        )
-        assert task is not None
-        # in_scope_outcome_ids must remain absent — the coverage rule
-        # only applies when outcomes were wired (gate uses .get()).
-        assert "in_scope_outcome_ids" not in (task.source_context or {})
-        assert (task.source_context or {}).get("structural_category") == "unknown"
-        assert "Verifications required" not in task.description
-        assert "Behavior evidence required" not in task.description
-
-    def test_empty_outcomes_list_stores_empty_list_not_none(
-        self, sample_tasks: list[Task]
-    ) -> None:
-        """``outcomes=[]`` (extractor ran, no outcomes) stores empty list.
-
-        Distinguishes "wiring present, nothing in scope" from "wiring
-        absent" — the smoke gate's coverage check at completion needs
-        this distinction to know whether to apply the rule.
-        """
-        from src.integrations.integration_verification import (
-            IntegrationTaskGenerator,
-        )
-
-        task = IntegrationTaskGenerator.create_integration_task(
-            sample_tasks, project_name="Snake", outcomes=[]
-        )
-        assert task is not None
-        assert task.source_context is not None
-        assert task.source_context.get("in_scope_outcome_ids") == []
-
-    def test_all_outcomes_out_of_scope_stores_empty_list(
-        self, sample_tasks: list[Task]
-    ) -> None:
-        """All-out-of-scope input → empty in_scope_outcome_ids list."""
-        from src.integrations.integration_verification import (
-            IntegrationTaskGenerator,
-        )
-
-        outcomes = [
-            _user_outcome("o_oos", "user does X", "X visible", scope="out_of_scope"),
-        ]
         task = IntegrationTaskGenerator.create_integration_task(
             sample_tasks, project_name="Snake", outcomes=outcomes
         )
+
         assert task is not None
-        assert (task.source_context or {}).get("in_scope_outcome_ids") == []
+        assert "what the project description asks for" in task.description
 
     def test_enhance_project_with_integration_forwards_outcomes(
         self, sample_tasks: list[Task]
@@ -1069,68 +996,13 @@ class TestIntegrationTaskOutcomesWiring:
 
         integration_task = next((t for t in result if "integration" in t.labels), None)
         assert integration_task is not None
-        assert (integration_task.source_context or {}).get("in_scope_outcome_ids") == [
-            "outcome_play"
-        ]
-
-
-class TestBehaviorEvidenceThreading:
-    """Issue #677: the integration task carries the per-type behavior contract.
-
-    The description must require the agent to RUN the assembled product and
-    capture *behavior evidence* against the per-type bar, and the task must
-    stash ``structural_category`` on ``source_context`` so the product smoke
-    gate can judge that evidence.  Non-web types must NOT be told to curl an
-    HTTP endpoint — Marcus builds any software, not just web apps.
-    """
-
-    def test_stashes_structural_category_on_source_context(
-        self, all_sample_tasks: list[Task]
-    ) -> None:
-        from src.integrations.integration_verification import (
-            IntegrationTaskGenerator,
-        )
-
-        task = IntegrationTaskGenerator.create_integration_task(
-            all_sample_tasks, "Dashboard", structural_category="web app"
-        )
-        assert task is not None
-        assert task.source_context is not None
-        assert task.source_context["structural_category"] == "web app"
-
-    def test_fuzzy_type_has_no_behavior_section(
-        self, all_sample_tasks: list[Task]
-    ) -> None:
-        from src.integrations.integration_verification import (
-            IntegrationTaskGenerator,
-        )
-
-        task = IntegrationTaskGenerator.create_integration_task(
-            all_sample_tasks, "Misc", structural_category="other"
-        )
-        assert task is not None
-        assert "Behavior evidence required" not in task.description
-        # ...but the category is still stashed for the gate's fallback logic.
-        assert (task.source_context or {}).get("structural_category") == "other"
-
-    def test_default_category_is_backward_compatible(
-        self, all_sample_tasks: list[Task]
-    ) -> None:
-        from src.integrations.integration_verification import (
-            IntegrationTaskGenerator,
-        )
-
-        task = IntegrationTaskGenerator.create_integration_task(
-            all_sample_tasks, "Dashboard"
-        )
-        assert task is not None
-        assert "Behavior evidence required" not in task.description
+        assert "user can play" in integration_task.description
 
 
 class TestSelfVerifyPrompt:
     """Issue #677 rework: the integration prompt is short, generic, and
     criteria-based — it empowers the agent to RUN and self-verify the product
-    with whatever tools, and states Marcus only runs the build."""
+    with whatever tools, and states that Marcus runs nothing for it."""
 
     def _outcomes(self):
         return [
@@ -1138,7 +1010,7 @@ class TestSelfVerifyPrompt:
             _user_outcome("o_score", "see their score", "a score counter is visible"),
         ]
 
-    def _desc(self, category="game", contract=None):
+    def _desc(self, contract=None):
         from src.integrations.integration_verification import (
             IntegrationTaskGenerator,
         )
@@ -1147,7 +1019,6 @@ class TestSelfVerifyPrompt:
             [create_test_task("impl-1", "Build engine", labels=["implement"])],
             project_name="Snake",
             outcomes=self._outcomes(),
-            structural_category=category,
             contract_file=contract,
         )
         assert task is not None

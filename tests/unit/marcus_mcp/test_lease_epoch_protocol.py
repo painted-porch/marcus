@@ -168,18 +168,7 @@ class TestMcpSchemaIsHonest:
         text = self._lease_epoch_description().lower()
         assert "reconciliation" not in text
 
-    def test_it_does_not_promise_the_completion_is_refused(self) -> None:
-        """A superseded completion is still applied today.
-
-        Promising otherwise lets an operator assume duplicate DONE writes
-        and merges are prevented when they are not.
-        """
+    def test_it_says_that_a_superseded_completion_is_refused(self) -> None:
+        """``_fence_stale_epoch`` refuses it, so an agent is told to carry it."""
         text = self._lease_epoch_description().lower()
-        assert "rather than applied" not in text
-        assert "is preserved" not in text
-
-    def test_it_states_that_the_epoch_is_recorded_only(self) -> None:
-        """The honest contract has to be stated, not merely not-lied."""
-        text = self._lease_epoch_description().lower()
-        assert "records this" in text
-        assert "does not enforce" in text
+        assert ("refused" in text, "does not enforce" in text) == (True, False)

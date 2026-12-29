@@ -271,14 +271,13 @@ def _validate_project_root_option(
 ) -> Optional[Dict[str, Any]]:
     """Enforce ``options.project_root`` for the sqlite provider (issue #588).
 
-    ``project_root`` is where agents write code and where Marcus runs the
-    integration smoke gate. It was documented as REQUIRED and never
+    ``project_root`` is where agents write code and where Marcus writes
+    a project's first files. It was documented as REQUIRED and never
     checked: a project created without it carried ``project_root: null``
     in the registry, its design artifacts went to a default under
-    ``~/.marcus``, and the first consumer that could not proceed was the
-    smoke gate on the final task, a failure the agent cannot repair. The
-    check runs before any state is touched. Providers other than sqlite
-    keep their legacy behaviour and only log a warning.
+    ``~/.marcus``, and nothing said so until the last card. The check
+    runs before any state is touched. Providers other than sqlite keep
+    their legacy behaviour and only log a warning.
 
     Parameters
     ----------
@@ -319,7 +318,7 @@ def _validate_project_root_option(
                 "options": {
                     "project_root": (
                         "/absolute/path/to/project/implementation (required: "
-                        "agents write code here and the smoke gate runs here)"
+                        "agents write code here)"
                     )
                 }
             },
@@ -329,8 +328,7 @@ def _validate_project_root_option(
         if not raw_root:
             logger.warning(
                 f"[create_project] '{project_name}' on provider {provider!r} has "
-                "no options.project_root; the smoke gate and design artifacts "
-                "need one (#588)."
+                "no options.project_root; the design artifacts need one (#588)."
             )
         return None
     if not raw_root or not isinstance(raw_root, str) or not raw_root.strip():

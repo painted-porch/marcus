@@ -14,16 +14,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The agent now calls `request_task_park` with the reason and what a person has to do.
   It keeps the card, the wait is not taken from its time, and the reply says when to try again.
   Handing the card on with `report_blocker` would only have sent the next agent into the same wall, and used up the card's attempts.
-  Until now only Marcus's own product check could do this; the verifier in marcus-software needs it to take that check over.
-  The person is told once, by a comment on the card; Marcus used to say it in its server log alone.
+  Until now only Marcus's own product check could do this, and it told nobody but its server log; a comment on the card says it now, once for each reason.
 
 ### Changed
+
+- **Marcus no longer checks the finished product; the verifier starts it** (#981, step 48 of the modularization program, kernel contract 3.0.0, MAJOR).
+  Marcus had a check of its own on the card that puts a product together, the smoke gate.
+  It ran commands the builder sent, on `main`, where that card's work was not yet, and judged the builder's own account of what the product did.
+  In the recorded real runs it refused work three times and never for a fault in the product.
+  It is deleted, about 2,700 lines with what only it used, and with it goes the last place where Marcus itself ran any of a project's code after setting the project up.
+  The builder of that card is now asked for `start_command` in its evidence, and told how the command is used; marcus-software's verifier starts the product with it, from its #22, in a clean checkout of the builder's commit.
+  The old instructions said that `start_command` was an argument of `report_task_progress`, that Marcus ran it and that a report without it was refused; none of that was true any more.
+  `start_command`, `readiness_probe` and `verifications` are no longer arguments of `report_task_progress`.
+  No extension sent them; a caller that still does is not refused, and the argument is dropped.
+  **Upgrading:** for software, install marcus-software from its #22 or later. An older verifier passes the card without starting the product.
 
 - **A card whose evidence never comes is declined, and that is final** (#978, step 45 of the modularization program, kernel contract 2.22.0, MINOR).
   A card of a declared type closes only with the evidence its type asks for, and the third report without it ends the card.
   It used to end as `blocked`, on the board alone: the agent was told that the card was over, and could still close it with its next report, which released the cards waiting for it.
   Now it ends as `declined`, the status for work that cannot be verified, through the same code as `request_task_decline`, and a comment on the card says that Marcus did it and what was missing.
-  The product check of an integration card, which refuses evidence that the product runs, ends its card the same way.
 
 ### Fixed
 

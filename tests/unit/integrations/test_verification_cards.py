@@ -306,6 +306,30 @@ class TestTheCards:
         verify = next(c for c in cards if c.task_type == "verify")
         assert verify.inputs["verification_commands"] == ["pytest -q"]
 
+    def test_an_integration_card_says_how_its_product_is_started(self) -> None:
+        """#981: its close must carry the command, and its text explains it.
+
+        No other card is asked, since only that one sees the whole product.
+        """
+        declared = vc.registrations(_config())
+        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+
+        asked = {
+            kind
+            for kind, rules in declared.items()
+            if "start_command" in rules["evidence_schema"]["required"]
+        }
+        told = {
+            card.id
+            for card in cards.values()
+            if "`start_command` is how" in (card.description or "")
+        }
+        assert (asked, told, "clean checkout" in cards["i"].description) == (
+            {"integration"},
+            {"i"},
+            True,
+        )
+
     def test_every_integration_card_has_a_verify_product_card(self) -> None:
         """The product check carries the product commands and names its card."""
         cards = vc.add_verification_cards(_board(), _config())

@@ -216,6 +216,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _decline(driver, roots)
     _evidence_never_comes(driver, roots, data_dir, record)
     _park(driver, roots, data_dir, record)
+    _commands_a_builder_names(driver, roots, record)
     _blocker(driver, roots)
     _fence(driver, roots, record)
     _who_may_finish(driver, roots, data_dir, record)
@@ -834,6 +835,29 @@ def _park(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None:
         "completed",
         evidence={"verdict": "passed", "checks": []},
     )
+
+
+def _commands_a_builder_names(driver: _Driver, roots: Path, record: Record) -> None:
+    """A caller still sends the arguments that 3.0.0 took away (#981)."""
+    project = str(
+        driver.seed(
+            "named",
+            roots,
+            [{"id": "nm-i", "name": "Integrate", "labels": ["type:integration"]}],
+            declare=False,
+        )["project_id"]
+    )
+    driver.register("nm-builder", project, "vendor-a")
+    driver.pull("nm-builder")
+    mark = roots / "a-command-was-run"
+    record.facts["named_reply"] = driver.report(
+        "nm-builder",
+        "nm-i",
+        "completed",
+        start_command=f"touch {mark}",
+        verifications=[{"signal_id": "s", "command": f"touch {mark}; exit 1"}],
+    )
+    record.facts["named_was_run"] = mark.exists()
 
 
 def _blocker(driver: _Driver, roots: Path) -> None:

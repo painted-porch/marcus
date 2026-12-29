@@ -724,8 +724,7 @@ class AssignmentLeaseManager:
         """Hold a lease while a person has to act, outside the budget.
 
         An agent parks its card when something only a person can put right
-        stops the work (``request_task_park``, issue #979), and so does the
-        smoke gate when it has no usable ``project_root``. The agent keeps
+        stops the work (``request_task_park``, issue #979). The agent keeps
         the task and tries again every few minutes. That wait is not the
         agent's time, so it is the one place the ADR-0012 D3 budget ceiling
         is moved rather than enforced (Codex P2 on PR #775): what was left of
@@ -811,12 +810,9 @@ class AssignmentLeaseManager:
     ) -> Optional[AssignmentLease]:
         """Extend a lease by a validation window after the agent reports completion.
 
-        When an agent reports ``status=completed``, Marcus's smoke
-        gate runs (install, build, run app, hit endpoints, contract
-        verifications) and may reject the completion. If rejected,
-        the agent is expected to remediate and re-report. The total
-        validation + remediation cycle routinely exceeds the
-        progressive-timeout phase-4 ceiling of 7m30s.
+        When an agent reports ``status=completed``, Marcus may refuse
+        the report, for evidence that is missing. The agent is expected
+        to put that right and report again, and needs the card meanwhile.
 
         Before this method existed, ``report_task_progress`` skipped
         lease renewal entirely on ``status=completed`` (see

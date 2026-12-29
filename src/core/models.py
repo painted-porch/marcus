@@ -320,8 +320,8 @@ class Task:
         evidence minus the ``raw`` field.
     output_schema : Optional[Dict[str, Any]]
         The contract the task's evidence must match before the board
-        accepts a completion. None means no typed-evidence requirement
-        (the implement type keeps the existing smoke gate instead).
+        accepts a completion. None leaves it to the declaration of the
+        card's type.
 
     Notes
     -----

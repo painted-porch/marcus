@@ -1921,9 +1921,6 @@ class MarcusServer:
                 status: str,
                 progress: int = 0,
                 message: str = "",
-                start_command: Optional[str] = None,
-                readiness_probe: Optional[str] = None,
-                verifications: Optional[List[Dict[str, Any]]] = None,
                 evidence: Optional[Dict[str, Any]] = None,
                 lease_epoch: Optional[int] = None,
                 subject: Optional[str] = None,
@@ -1933,22 +1930,8 @@ class MarcusServer:
             ) -> Dict[str, Any]:
                 """Report progress on a task.
 
-                For integration verification tasks (type:integration
-                label), the agent MUST declare either ``verifications``
-                (preferred, #523 Slice B) OR ``start_command`` (legacy)
-                when marking the task complete.  Marcus runs each
-                declared command as a subprocess and rejects the
-                completion if any exits non-zero.  ``verifications``
-                takes precedence over ``start_command`` when both are
-                provided.
-
-                ``evidence`` (issue #677): for app types with a
-                behavior-evidence contract, submit evidence captured by
-                running the assembled product (web → ``dom`` +
-                ``console_errors``; pipeline → ``output``; CLI →
-                ``exit_code`` + ``stdout``).  Marcus judges the evidence
-                against the per-type bar.  See the report_task_progress
-                docstring in tools/task.py for the full contract.
+                ``evidence`` (issue #737): what a card of a declared type
+                must carry to close, every field its type asks for.
 
                 ``cost`` (issue #742): the model calls this work made, one
                 object per call, recorded in the cost ledger when the
@@ -1970,9 +1953,6 @@ class MarcusServer:
                     progress=progress,
                     message=message,
                     state=server,
-                    start_command=start_command,
-                    readiness_probe=readiness_probe,
-                    verifications=verifications,
                     evidence=evidence,
                     lease_epoch=lease_epoch,
                     subject=subject,
@@ -1990,9 +1970,6 @@ class MarcusServer:
                         "status": status,
                         "progress": progress,
                         "message": message,
-                        "start_command": start_command,
-                        "readiness_probe": readiness_probe,
-                        "verifications": verifications,
                         "evidence": evidence,
                         "subject": subject,
                         "lease_epoch": lease_epoch,

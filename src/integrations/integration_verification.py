@@ -21,7 +21,6 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from src.core.models import Priority, Task, TaskStatus
-from src.integrations.behavior_evidence import behavior_evidence_contract
 from src.integrations.nlp_task_utils import TaskType
 
 if TYPE_CHECKING:
@@ -62,7 +61,6 @@ class IntegrationTaskGenerator:
         project_name: str = "Project",
         contract_file: Optional[str] = None,
         outcomes: Optional[List["UserOutcome"]] = None,
-        structural_category: str = "unknown",
     ) -> Optional[Task]:
         """
         Create an integration verification task.
@@ -87,26 +85,9 @@ class IntegrationTaskGenerator:
             editing the contract, breaking the invariant that made
             contract-first decomposition work in the first place.
         outcomes : Optional[List[UserOutcome]]
-            Issue #523 Slice B: in-scope user outcomes the integration
-            task must verify.  When provided:
-
-            * Each outcome's ``id`` is stored on
-              ``task.source_context["in_scope_outcome_ids"]`` so the
-              smoke gate's coverage check can require a matching
-              ``VerificationSpec`` per outcome at completion time.
-            * The task description grows a "Verifications required"
-              section listing each outcome's ``id``,
-              ``success_signal``, and ``action`` so the agent knows
-              what to declare in the ``verifications`` field of
-              ``report_task_progress``.
-
-            Out-of-scope outcomes are filtered out — they exist in
-            the extractor output for audit only and must not gate
-            completion.
-
-            When ``None`` or empty after filtering, the integration
-            task behaves like the legacy single-``start_command``
-            contract (no coverage requirement, no description section).
+            What a user must be able to do with the product (issue #523).
+            The description names each one that is in scope. The others
+            are kept by the extractor for audit only.
 
         Returns
         -------
@@ -154,7 +135,6 @@ class IntegrationTaskGenerator:
             project_name,
             contract_file=contract_file,
             in_scope_outcomes=in_scope_outcomes,
-            structural_category=structural_category,
         )
 
         acceptance_criteria = [
@@ -175,22 +155,6 @@ class IntegrationTaskGenerator:
             "Re-verification passes after fixes",
         ]
 
-        # Slice B: stash the in-scope outcome IDs on source_context so
-        # the smoke gate's coverage check at completion time can verify
-        # the agent declared at least one VerificationSpec per outcome.
-        # Empty list when no outcomes — distinguishes "outcomes wired
-        # but none in scope" from "wiring not present at all," which
-        # matters for the gate's decision to apply the coverage rule.
-        # Issue #677: always stash the structural category so the product
-        # smoke gate can judge submitted behavior evidence against the
-        # per-type bar (web=rendered DOM, pipeline=output, …), even when
-        # no UserOutcomes were extracted.
-        source_context: Dict[str, Any] = {
-            "structural_category": structural_category,
-        }
-        if outcomes is not None:
-            source_context["in_scope_outcome_ids"] = [o.id for o in in_scope_outcomes]
-
         task = Task(
             id=f"integration_verify_{uuid.uuid4().hex[:8]}",
             name=(f"Integration verification for {project_name}"),
@@ -208,7 +172,6 @@ class IntegrationTaskGenerator:
             assigned_to=None,
             due_date=None,
             acceptance_criteria=acceptance_criteria,
-            source_context=source_context,
         )
 
         return task
@@ -296,7 +259,6 @@ class IntegrationTaskGenerator:
         project_name: str,
         contract_file: Optional[str] = None,
         in_scope_outcomes: Optional[List["UserOutcome"]] = None,
-        structural_category: str = "unknown",
     ) -> str:
         """
         Generate the integration task description.
@@ -315,13 +277,8 @@ class IntegrationTaskGenerator:
             preamble is prepended to the description so the integration
             agent treats the contract as read-only.
         in_scope_outcomes : Optional[List[UserOutcome]]
-            Issue #523 Slice B: in-scope user outcomes the agent must
-            declare verifications for at completion.  When non-empty,
-            a "Verifications required (#523)" section is appended
-            naming each outcome's ``id``, ``action``, and
-            ``success_signal`` along with a worked example of the
-            ``verifications`` payload to pass to
-            ``report_task_progress``.
+            What a user must be able to do with the product (issue #523):
+            each one's ``action`` and ``success_signal`` are named.
 
         Returns
         -------
@@ -361,10 +318,9 @@ class IntegrationTaskGenerator:
         # leaves integration mistakes; the job is to find and fix them — and
         # to close the unit-test loophole explicitly (tests pass in isolation
         # while the assembled product is dead).  The in-scope outcomes are the
-        # spine; HOW to run/observe stays the agent's (Invariant #2).  Marcus's
-        # only hard floor is the build (mechanically detected, run by Marcus,
-        # no browser needed); proving the outcomes behave is the agent's
-        # self-verification.
+        # spine; HOW to run/observe stays the agent's (Invariant #2).  Marcus
+        # runs nothing for it. The check card that follows starts the product
+        # once more, with the command the agent reports (#981).
         if in_scope_outcomes:
             bullets = "\n".join(
                 f"- {o.action} — {o.success_signal}" for o in in_scope_outcomes
@@ -421,168 +377,6 @@ class IntegrationTaskGenerator:
             "last resort, after the redo cap (3)."
         )
 
-    @staticmethod
-    def _render_behavior_evidence_section(structural_category: str) -> str:
-        """Render the per-app-type behavior-evidence block (issue #677).
-
-        The integration agent verifies the product *builds and starts*;
-        this section additionally requires it to RUN the assembled
-        product and capture *behavior evidence* (a rendered DOM, produced
-        output, stdout, …) proving it actually works.  Marcus's product
-        smoke gate judges the submitted evidence against the per-type bar
-        — a build that exits 0 and a server that returns 200 do not pass.
-
-        Marcus authors WHAT evidence proves the outcome (tool-agnostic);
-        the agent picks HOW to capture it (Invariant #2, and the
-        ``VerificationSpec`` "coordination, not a tooling registry"
-        principle).  Fuzzy types (``other``, ``automation``, unknown)
-        have no behavior contract and get an empty section — they fall
-        back to the legacy build/serve verification only.
-
-        Parameters
-        ----------
-        structural_category : str
-            Marcus's setup-time classification (e.g. ``"web app"``).
-
-        Returns
-        -------
-        str
-            Markdown-formatted section, or ``""`` when this app type has
-            no behavior contract.
-        """
-        contract = behavior_evidence_contract(structural_category)
-        if not contract:
-            return ""
-        return f"""
-
----
-
-## Behavior evidence required (#677)
-
-Building and starting the product is NOT enough — a build that exits 0
-and a server that returns 200 can still ship a blank page or empty
-output (the snake-pr667-5 / #463 / #636 failure mode).  After you have
-the assembled product running, capture evidence that it actually
-**behaves**, and submit it in the ``evidence`` field of
-``report_task_progress``.  Marcus judges the evidence you submit, not a
-command's exit code.
-
-{contract}
-
-**CRITICAL — WHERE the evidence goes.** Marcus reads ONLY the structured
-``evidence`` argument. It does NOT read your ``message`` text for
-verification. Pasting the rendered HTML / output into ``message`` (or
-just describing it in prose) will be treated as "no evidence submitted"
-and your completion will be rejected. Put the captured proof in
-``evidence``, not in ``message``.
-
-**How to submit** (alongside any ``verifications`` you declare):
-
-```python
-report_task_progress(
-    task_id=task_id,
-    status="completed",
-    progress=100,
-    message="short human summary only — NOT the proof",
-    evidence={{
-        # Use exactly the keys the contract above names for THIS app
-        # type — paste the real captured values here, do not describe
-        # them. Do not invent keys for other app types.
-    }},
-)
-```
-
-If the captured evidence does not meet the bar, FIX the composition
-until it does before reporting complete.  Marcus's product smoke gate
-will reject a completion whose evidence is empty or shows errors.
-"""
-
-    @staticmethod
-    def _render_outcomes_section(
-        outcomes: List["UserOutcome"],
-    ) -> str:
-        """Render the per-outcome "Verifications required" description block.
-
-        Issue #523 Slice B: when in-scope user outcomes exist, the
-        integration task description ends with this section so the
-        agent knows exactly which outcomes Marcus's smoke gate will
-        require ``VerificationSpec`` entries for at completion time.
-
-        Each outcome is listed with its ``id`` (the ``signal_id`` the
-        agent must reference), the user-facing ``action``, and the
-        observable ``success_signal`` the verification command must
-        prove was satisfied.  A worked ``report_task_progress`` call
-        example shows the structure of the ``verifications`` payload.
-
-        Parameters
-        ----------
-        outcomes
-            In-scope outcomes only (caller has filtered).  Empty list
-            is unexpected here — callers should skip the section.
-
-        Returns
-        -------
-        str
-            Markdown-formatted section appended to the description.
-        """
-        bullets = []
-        for o in outcomes:
-            bullets.append(
-                f"- **`{o.id}`** — {o.action}\n"
-                f"  - Success signal: {o.success_signal}"
-            )
-        bullets_block = "\n".join(bullets)
-
-        first_id = outcomes[0].id
-        return f"""
-
----
-
-## Verifications required (#523 Slice B)
-
-Marcus's smoke gate at completion time runs every ``VerificationSpec``
-you declare in the ``verifications`` field of ``report_task_progress``,
-and **rejects the completion** if any in-scope user outcome below has
-no matching spec.  You must declare at least one spec per outcome.
-
-**In-scope outcomes for this project:**
-
-{bullets_block}
-
-**Each spec is a shell command** whose exit code reflects whether the
-outcome's ``success_signal`` is observable in the running deliverable.
-Pick the tool that fits the deliverable shape — `curl` for HTTP,
-`npx playwright test` for browser UI, `pytest` for CLI assertions,
-etc.  Marcus does not care which tool you use; only that the command
-exits 0 when the signal is satisfied.
-
-**Worked example** (matching the first outcome above):
-
-```python
-report_task_progress(
-    task_id=task_id,
-    status="completed",
-    progress=100,
-    message="...",
-    verifications=[
-        {{
-            "signal_id": "{first_id}",
-            "command": "<the shell command you wrote>",
-            "description": "<short human label>",
-            # Optional, only when the command is a long-running server:
-            # "readiness_probe": "curl -f http://localhost:5173",
-        }},
-        # ... one entry per in-scope outcome above ...
-    ],
-)
-```
-
-Coverage check: every ``signal_id`` listed above must appear in your
-``verifications`` list, OR the smoke gate will reject your completion
-with a missing-coverage blocker.  See ``report_task_progress``
-documentation for the full schema.
-"""
-
 
 def enhance_project_with_integration(
     tasks: List[Task],
@@ -591,7 +385,6 @@ def enhance_project_with_integration(
     contract_file: Optional[str] = None,
     functional_requirements: Optional[List[Dict[str, Any]]] = None,
     outcomes: Optional[List["UserOutcome"]] = None,
-    structural_category: str = "unknown",
 ) -> List[Task]:
     """
     Add integration verification task to project if appropriate.
@@ -623,13 +416,8 @@ def enhance_project_with_integration(
         UI because the integration agent had no reference back to
         the user's "display weather" ask.
     outcomes : Optional[List[UserOutcome]]
-        Issue #523 Slice B: extracted ``UserOutcome`` records from
-        the outcome extractor.  Forwarded to
-        :meth:`IntegrationTaskGenerator.create_integration_task` which
-        filters to in-scope, stores ``in_scope_outcome_ids`` on
-        ``Task.source_context``, and appends a "Verifications
-        required" section to the description so the agent knows what
-        the smoke gate's coverage check will demand at completion.
+        What a user must be able to do with the product (issue #523).
+        The integration card's description names those that are in scope.
 
     Returns
     -------
@@ -645,7 +433,6 @@ def enhance_project_with_integration(
         project_name,
         contract_file=contract_file,
         outcomes=outcomes,
-        structural_category=structural_category,
     )
 
     if task:

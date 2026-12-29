@@ -367,6 +367,11 @@ The three Agent Invariants are unaffected: the verifier self-selects its card, d
 
 ## 3. The product smoke gate
 
+**Done in #978 to #981 (steps 45 to 48).**
+The gate, its runner and its evidence judge are deleted from the kernel.
+They were not moved: in the recorded real runs the gate had refused work three times and never for a fault in the product, so marcus-software's verifier got a check of its own that starts the product (`marcus_software/product.py`).
+What follows is the plan as it was written, and its line numbers are of that time.
+
 **Code:** `_run_product_smoke_gate` (`task.py:2289-2598`, 310 lines) plus `src/integrations/product_smoke.py` (~1180 lines, the subprocess/server/probe runner).
 **Sizing: 6-9 engineer-days**, on top of concerns 3 and 7 (§2), and including roughly a day to migrate `_terminalize_escalated_smoke_task` onto the existing `DECLINED` status, done in #978.
 Revised from a flat 8 days, which assumed an in-process shim stayed at the completion call site.
