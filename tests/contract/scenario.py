@@ -215,6 +215,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _redo(driver, roots, record)
     _decline(driver, roots)
     _evidence_never_comes(driver, roots, data_dir, record)
+    _park(driver, roots, data_dir, record)
     _blocker(driver, roots)
     _fence(driver, roots, record)
     _who_may_finish(driver, roots, data_dir, record)
@@ -792,6 +793,49 @@ def _evidence_never_comes(
     record.facts["lapsed_second_pull"] = driver.pull("lp-second")
 
 
+def _park(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None:
+    """The holder waits for a person, twice for one problem (2.23.0, #979)."""
+    project = str(
+        driver.seed(
+            "park",
+            roots,
+            [{"id": "park-verify", "name": "Verify", "task_type": "verify"}],
+        )["project_id"]
+    )
+    driver.register("parker", project, "vendor-a")
+    driver.register("bystander", project, "vendor-b")
+
+    def park(agent: str, reason: str = "the test database does not answer") -> Any:
+        return driver.call(
+            "request_task_park",
+            {
+                "agent_id": agent,
+                "task_id": "park-verify",
+                "reason": reason,
+                "operator_action": "start the test database",
+            },
+        )
+
+    record.facts["park_unclaimed"] = park("parker")
+    driver.pull("parker")
+    record.facts["park_by_another"] = park("bystander")
+    record.replies[("request_task_park", "default")] = park("parker")
+    park("parker")
+    record.facts["park_bystander_pulls"] = driver.pull("bystander")
+    record.facts["park_board"] = {
+        row["id"]: (row["status"], row["assigned_to"])
+        for row in _board_rows(data_dir, project)
+        if row["id"] == "park-verify"
+    }
+    record.facts["park_comments"] = _comments(data_dir, "park-verify")
+    record.facts["park_then_done"] = driver.report(
+        "parker",
+        "park-verify",
+        "completed",
+        evidence={"verdict": "passed", "checks": []},
+    )
+
+
 def _blocker(driver: _Driver, roots: Path) -> None:
     """The holder reports an advisory blocker."""
     project = str(
@@ -1185,6 +1229,15 @@ def _board_rows(data_dir: Path, project: str) -> List[Dict[str, Any]]:
             (project,),
         ).fetchall()
     return [{"id": r[0], "status": r[1], "assigned_to": r[2]} for r in rows]
+
+
+def _comments(data_dir: Path, card: str) -> List[str]:
+    """A card's comments, oldest first, read straight from the board file."""
+    with sqlite3.connect(f"file:{data_dir / 'kanban.db'}?mode=ro", uri=True) as conn:
+        rows = conn.execute(
+            "SELECT content FROM comments WHERE task_id = ? ORDER BY rowid", (card,)
+        ).fetchall()
+    return [str(row[0]) for row in rows]
 
 
 def _edges_by_name(data_dir: Path, project: str) -> Dict[str, List[str]]:

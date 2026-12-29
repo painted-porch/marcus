@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **An agent can keep its card while a person puts something right** (#979, step 46 of the modularization program, kernel contract 2.23.0, MINOR).
+  Some work cannot go on through nobody's fault, for example a check whose program is not installed.
+  The agent now calls `request_task_park` with the reason and what a person has to do.
+  It keeps the card, the wait is not taken from its time, and the reply says when to try again.
+  Handing the card on with `report_blocker` would only have sent the next agent into the same wall, and used up the card's attempts.
+  Until now only Marcus's own product check could do this; the verifier in marcus-software needs it to take that check over.
+  The person is told once, by a comment on the card; Marcus used to say it in its server log alone.
+
 ### Changed
 
 - **A card whose evidence never comes is declined, and that is final** (#978, step 45 of the modularization program, kernel contract 2.22.0, MINOR).

@@ -83,6 +83,12 @@ class AssignmentLease:
     # -- in both cases should_recover_expired_lease's project-scoping
     # guard is a no-op and the pre-#859 behavior is unchanged.
     project_id: Optional[str] = None
+    # Issue #979: what a person has been told this card waits for, so they
+    # are told once. Cleared when its agent reports that it works again.
+    parked_reason: Optional[str] = None
+    # The budget the agent had left when it began to wait, given back when it
+    # works again. None while the card is not parked, or has no ceiling.
+    parked_budget_left: Optional[timedelta] = None
 
     @property
     def effective_expiry(self) -> datetime:
@@ -681,6 +687,9 @@ class AssignmentLeaseManager:
             # reports as often as it likes, and the ceiling, not a count,
             # is what ends an overlong hold.
             now = datetime.now(timezone.utc)
+            if lease.parked_budget_left is not None:
+                lease.budget_deadline = now + lease.parked_budget_left
+            lease.parked_budget_left = lease.parked_reason = None
             lease.update_timestamps.append(now)
             lease.last_renewed = now
             lease.lease_expires = self._expiry_after_activity(lease, now)
@@ -712,17 +721,18 @@ class AssignmentLeaseManager:
     async def park_for_operator(
         self, task_id: str, window_seconds: int = 600
     ) -> Optional[AssignmentLease]:
-        """Hold a lease while Marcus itself cannot proceed, outside the budget.
+        """Hold a lease while a person has to act, outside the budget.
 
-        The smoke gate parks an integration task when it cannot run because
-        of a Marcus-side misconfiguration (no usable ``project_root``): the
-        agent keeps the task and re-reports every few minutes until an
-        operator fixes the configuration. That wait is Marcus's time, not
-        the agent's, so it is the one place the ADR-0012 D3 budget ceiling
-        is moved rather than enforced: each call sets ``lease_expires`` to
-        ``now + window_seconds`` and pushes ``budget_deadline`` out to at
-        least that moment (Codex P2 on PR #775). The silence dial still
-        applies in full: an agent that stops re-reporting is recovered as
+        An agent parks its card when something only a person can put right
+        stops the work (``request_task_park``, issue #979), and so does the
+        smoke gate when it has no usable ``project_root``. The agent keeps
+        the task and tries again every few minutes. That wait is not the
+        agent's time, so it is the one place the ADR-0012 D3 budget ceiling
+        is moved rather than enforced (Codex P2 on PR #775): what was left of
+        the budget at the first park is set aside, the ceiling stays that far
+        past the end of the window, and the next progress report starts the
+        rest of the budget again (Codex P2 on PR #1207). The silence dial
+        still applies in full: an agent that stops trying is recovered as
         usual, and the window is anchored on ``now`` so repeated parks do
         not stack.
 
@@ -753,8 +763,10 @@ class AssignmentLeaseManager:
             window_end = now + timedelta(seconds=window_seconds)
             lease.last_renewed = now
             lease.lease_expires = window_end
-            if lease.budget_deadline is not None and lease.budget_deadline < window_end:
-                lease.budget_deadline = window_end
+            if lease.budget_deadline is not None:
+                if lease.parked_budget_left is None:
+                    lease.parked_budget_left = lease.budget_deadline - now
+                lease.budget_deadline = window_end + lease.parked_budget_left
             lease.update_timestamps.append(now)
 
             await self._persist_lease(lease)
@@ -777,6 +789,22 @@ class AssignmentLeaseManager:
                 }
             )
             return lease
+
+    async def person_told(self, task_id: str, reason: str) -> None:
+        """Remember what a person has been told that a parked card waits for.
+
+        Parameters
+        ----------
+        task_id : str
+            The parked task.
+        reason : str
+            The reason they were given; the same one is not told again.
+        """
+        async with self.lease_lock:
+            lease = self.active_leases.get(task_id)
+            if lease is not None:
+                lease.parked_reason = reason
+                await self._persist_lease(lease)
 
     async def extend_for_validation(
         self, task_id: str, window_seconds: int = 600
@@ -1664,6 +1692,13 @@ class AssignmentLeaseManager:
                 # Issue #859: lets should_recover_expired_lease tell a
                 # project mismatch from a genuinely missing task.
                 "project_id": lease.project_id,
+                # Issue #979: a person is often told to restart Marcus.
+                "parked_reason": lease.parked_reason,
+                "parked_budget_left_seconds": (
+                    lease.parked_budget_left.total_seconds()
+                    if lease.parked_budget_left is not None
+                    else None
+                ),
             },
             create_if_absent=is_live,
         )
@@ -1746,6 +1781,12 @@ class AssignmentLeaseManager:
                 # -- should_recover_expired_lease's scoping guard is a
                 # no-op for that lease, same as pre-#859 behavior.
                 project_id=assignment.get("project_id"),
+                parked_reason=assignment.get("parked_reason"),
+                parked_budget_left=(
+                    timedelta(seconds=assignment["parked_budget_left_seconds"])
+                    if assignment.get("parked_budget_left_seconds") is not None
+                    else None
+                ),
             )
 
             # Seed the per-task high-water mark so the next claim of this

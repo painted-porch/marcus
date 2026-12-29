@@ -84,11 +84,10 @@ from src.marcus_mcp.utils import safe_serialize_task, serialize_for_mcp
 
 logger = logging.getLogger(__name__)
 
-# Seconds an agent waits before re-reporting a completion that the smoke
-# gate could not evaluate because of a Marcus-side misconfiguration (the
-# task is parked, not rejected). Long enough for an operator to act, short
-# enough that every re-report keeps the lease alive under ADR-0012 D3.
-GATE_UNAVAILABLE_RETRY_SECONDS = 300
+# Seconds an agent waits before it tries again on a card it has parked for a
+# person. Long enough for the person to act, short enough that every new try
+# keeps the lease alive under ADR-0012 D3.
+PARKED_RETRY_SECONDS = 300
 
 
 # Smoke-gate missing-verifications retry ceiling (issue #676). The product
@@ -2221,21 +2220,6 @@ async def _run_product_smoke_gate(
     # verification system), not for resolvable configuration failures.
     async def _gate_unavailable(reason: str) -> Dict[str, Any]:
         project_id = getattr(getattr(state, "kanban_client", None), "project_id", None)
-        # Hold the lease outside the D3 budget while the operator acts:
-        # the wait is Marcus's time, not the agent's (Codex P2 on PR #775).
-        lease_manager = getattr(state, "lease_manager", None)
-        if lease_manager is not None:
-            try:
-                parked = lease_manager.park_for_operator(
-                    task.id, window_seconds=2 * GATE_UNAVAILABLE_RETRY_SECONDS
-                )
-                if inspect.isawaitable(parked):
-                    await parked
-            except Exception as park_error:  # noqa: BLE001 - never break the reply
-                logger.warning(
-                    f"Could not park the lease for {task.id} while the gate is "
-                    f"unavailable: {park_error}"
-                )
         operator_action = (
             f"Set provider_config.project_root for project {project_id or '?'} "
             "in the project registry (data/marcus_state/projects.json, or the "
@@ -2243,32 +2227,20 @@ async def _run_product_smoke_gate(
             "the workspace, then restart or re-select the project. Until then "
             f"task {task.id} is parked with agent {agent_id}."
         )
-        logger.error(
-            f"OPERATOR NEEDED: smoke gate unavailable for task {task.id} "
-            f"({reason}). {operator_action}"
+        await _park_card(
+            state,
+            task.id,
+            agent_id,
+            reason=f"Marcus could not run the product smoke gate: {reason}",
+            operator_action=operator_action,
+            source="smoke_gate",
         )
-        log_event = getattr(state, "log_event", None)
-        if callable(log_event):
-            try:
-                log_event(
-                    "operator_needed",
-                    {
-                        "task_id": task.id,
-                        "agent_id": agent_id,
-                        "project_id": project_id,
-                        "reason": reason,
-                        "operator_action": operator_action,
-                        "source": "smoke_gate",
-                    },
-                )
-            except Exception:  # noqa: BLE001 - an alert must not break the reply
-                pass
         return {
             "success": False,
             "status": "smoke_gate_unavailable",
             "error": "smoke_gate_unavailable",
             "operator_needed": True,
-            "retry_after_seconds": GATE_UNAVAILABLE_RETRY_SECONDS,
+            "retry_after_seconds": PARKED_RETRY_SECONDS,
             "agent_id": agent_id,
             "task_id": task.id,
             "failure_summary": reason,
@@ -2283,7 +2255,7 @@ async def _run_product_smoke_gate(
                 f"integration task: {reason}. This is NOT a problem with your "
                 "work and there is nothing in the workspace for you to fix. "
                 "Do NOT file a blocker and do NOT give the task up. Keep the "
-                f"task, wait {GATE_UNAVAILABLE_RETRY_SECONDS} seconds, and "
+                f"task, wait {PARKED_RETRY_SECONDS} seconds, and "
                 "re-report completion with the same evidence; an operator has "
                 "been alerted to fix the configuration."
             ),
@@ -3269,7 +3241,7 @@ def jittered_retry_seconds(base: int = RETRY_AFTER_SECONDS) -> int:
     Notes
     -----
     The operator-facing waits are deliberately not jittered: a parked
-    task's ``GATE_UNAVAILABLE_RETRY_SECONDS`` is a stated interval an
+    task's ``PARKED_RETRY_SECONDS`` is a stated interval an
     operator reads, not a poll cadence to spread.
     """
     spread = base * RETRY_JITTER_FRACTION
@@ -8340,6 +8312,270 @@ async def request_task_redo(
     }
 
 
+def _refusal_unless_held(
+    task: Task, agent_id: str, state: Any, done_to_it: str
+) -> Optional[Dict[str, Any]]:
+    """Refuse a call that only the current holder of a card may make.
+
+    It takes positive ownership of a card in progress (ADR-0013 K12's "no
+    one acts on work they don't hold", Codex P1 on PR #834): an unclaimed
+    card has no holder, and a settled one must not be touched. A lease
+    manager that has no lease for the card says that nobody holds it; it is
+    never a reason to look at ``assigned_to`` instead.
+
+    Parameters
+    ----------
+    task : Task
+        The card.
+    agent_id : str
+        The agent that called.
+    state : Any
+        Marcus server state.
+    done_to_it : str
+        What the call does to the card, for the message, such as
+        ``declined``.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        None when the agent holds the card, else the reply: ``task_not_held``
+        or ``not_task_holder``.
+    """
+    if task.status != TaskStatus.IN_PROGRESS:
+        return {
+            "success": False,
+            "error": "task_not_held",
+            "message": (
+                f"Task {task.id} is {task.status.value}, not in progress "
+                f"— only a task currently being worked on can be {done_to_it}."
+            ),
+        }
+    if hasattr(state, "lease_manager") and state.lease_manager:
+        active_lease = state.lease_manager.active_leases.get(task.id)
+        if active_lease is None or active_lease.agent_id != agent_id:
+            holder = active_lease.agent_id if active_lease is not None else "no one"
+            return {
+                "success": False,
+                "error": "not_task_holder",
+                "message": (
+                    f"Task {task.id} is held by {holder}, not {agent_id}. "
+                    "Request your next task to continue contributing."
+                ),
+            }
+    elif not task.assigned_to or task.assigned_to != agent_id:
+        return {
+            "success": False,
+            "error": "not_task_holder",
+            "message": (
+                f"Task {task.id} is assigned to "
+                f"{task.assigned_to or 'no one'}, not {agent_id}."
+            ),
+        }
+    return None
+
+
+def _held_until(lease: Any) -> datetime:
+    """Return the moment a lease that was just parked runs out."""
+    until: datetime = lease.lease_expires
+    return until
+
+
+async def _park_card(
+    state: Any,
+    task_id: str,
+    agent_id: str,
+    *,
+    reason: str,
+    operator_action: str,
+    source: str,
+) -> Optional[datetime]:
+    """Hold a card for its agent while a person has to put something right.
+
+    The wait is not the agent's doing, so its lease is held for two retry
+    intervals and the time is not taken from its budget
+    (``AssignmentLeaseManager.park_for_operator``). A person is told once for
+    each reason: in the server's log, as an ``operator_needed`` event, and
+    with a comment on the card. The next try with the same reason only holds
+    the card longer, unless the comment could not be written.
+
+    Nothing here fails the call that asked for it.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task_id : str
+        The card.
+    agent_id : str
+        The agent that holds it.
+    reason : str
+        Why the work cannot go on.
+    operator_action : str
+        What a person has to do.
+    source : str
+        Who found out, for the event: ``smoke_gate``, or ``agent``.
+
+    Returns
+    -------
+    Optional[datetime]
+        Until when the card is held; None when its claim has run out, or when
+        this server keeps no leases.
+    """
+    parked = None
+    lease_manager = getattr(state, "lease_manager", None)
+    if lease_manager is not None:
+        try:
+            parked = await lease_manager.park_for_operator(
+                task_id, window_seconds=2 * PARKED_RETRY_SECONDS
+            )
+            if parked is None:
+                # The claim ran out. Whoever takes the card next meets the
+                # same thing, and tells the person then.
+                return None
+        except Exception as error:  # noqa: BLE001 - never break the reply
+            logger.warning("Could not park the lease for %s: %s", task_id, error)
+    if parked is not None:
+        if parked.parked_reason == reason:
+            return _held_until(parked)
+    logger.error(
+        "OPERATOR NEEDED: task %s is parked with agent %s. %s. %s",
+        task_id,
+        agent_id,
+        reason.rstrip("."),
+        operator_action,
+    )
+    log_event = getattr(state, "log_event", None)
+    if callable(log_event):
+        try:
+            card = _find_card(state, task_id)
+            log_event(
+                "operator_needed",
+                {
+                    "task_id": task_id,
+                    "agent_id": agent_id,
+                    "project_id": getattr(card, "project_id", None),
+                    "reason": reason,
+                    "operator_action": operator_action,
+                    "source": source,
+                },
+            )
+        except Exception as error:  # noqa: BLE001 - an alert must not break it
+            logger.warning("operator_needed not logged for %s: %s", task_id, error)
+    told = False
+    try:
+        told = await state.kanban_client.add_comment(
+            task_id,
+            f"\N{RAISED HAND} WAITING FOR A PERSON ({agent_id} keeps the card)"
+            f"\n\nWhy: {reason}\n\nWhat to do: {operator_action}",
+        )
+    except Exception as error:  # noqa: BLE001 - best effort
+        logger.warning("Park: kanban comment failed for %s: %s", task_id, error)
+    if parked is None:
+        return None
+    if not told:
+        logger.warning("Park: %s has no comment yet; the next try writes it", task_id)
+    elif lease_manager is not None:
+        try:
+            await lease_manager.person_told(task_id, reason)
+        except Exception as error:  # noqa: BLE001 - at worst they are told twice
+            logger.warning("Park: not remembered for %s: %s", task_id, error)
+    return _held_until(parked)
+
+
+async def request_task_park(
+    agent_id: str,
+    task_id: str,
+    reason: str,
+    operator_action: str,
+    state: Any,
+) -> Dict[str, Any]:
+    """
+    Keep a card while a person puts right what stops the work (issue #979).
+
+    For work that cannot go on through no fault of the work or the agent: a
+    check whose program is not installed, a folder that is not there. It is
+    not :func:`report_blocker`, which hands the card to another agent that
+    would meet the same thing, nor :func:`request_task_decline`, which ends
+    the card. On a card that checks another the call runs under the card's
+    close lock, so it never interleaves with a redo resetting the card
+    (issue #963).
+
+    Parameters
+    ----------
+    agent_id : str
+        The agent, which must hold the card.
+    task_id : str
+        The card.
+    reason : str
+        Why the work cannot go on.
+    operator_action : str
+        What a person has to do, as an instruction to them.
+    state : Any
+        Marcus server state.
+
+    Returns
+    -------
+    Dict[str, Any]
+        ``success``, ``task_id``, ``status: "parked"``,
+        ``retry_after_seconds``, ``held_until`` and ``message``; or
+        ``success: False`` with ``error``: ``reason_required``,
+        ``operator_action_required``, ``task_not_found``, ``task_not_held``
+        or ``not_task_holder``.
+    """
+    for name, value in (("reason", reason), ("operator_action", operator_action)):
+        if not value or not value.strip():
+            return {
+                "success": False,
+                "error": f"{name}_required",
+                "message": (
+                    f"{name} must not be empty: a person reads why the work "
+                    "cannot go on and what they have to do about it."
+                ),
+            }
+    async with _verifier_write_lock(state, task_id):
+        task = _find_card(state, task_id)
+        if task is None:
+            return {
+                "success": False,
+                "error": "task_not_found",
+                "message": f"Task {task_id} not found in the current project.",
+            }
+        refusal = _refusal_unless_held(task, agent_id, state, "parked")
+        if refusal is not None:
+            return refusal
+        held_until = await _park_card(
+            state,
+            task_id,
+            agent_id,
+            reason=reason.strip(),
+            operator_action=operator_action.strip(),
+            source="agent",
+        )
+    if held_until is None and getattr(state, "lease_manager", None):
+        return {
+            "success": False,
+            "error": "not_task_holder",
+            "message": (
+                f"Your claim on task {task_id} has run out, so it could not be "
+                "held. Request your next task."
+            ),
+        }
+    return {
+        "success": True,
+        "task_id": task_id,
+        "status": "parked",
+        "retry_after_seconds": PARKED_RETRY_SECONDS,
+        "held_until": held_until.isoformat() if held_until else None,
+        "message": (
+            f"Task {task_id} stays with you, and a person has been told what "
+            f"to do. Wait {PARKED_RETRY_SECONDS} seconds, then try the work "
+            "again. If it goes on, report progress as usual. If it still cannot, "
+            "call request_task_park again with the same reason: that keeps the "
+            "card yours."
+        ),
+    }
+
+
 async def _close_card_as_declined(
     state: Any,
     task_id: str,
@@ -8556,45 +8792,9 @@ async def _request_task_decline_body(
             "message": f"Task {task_id} not found in the current project.",
         }
 
-    # Guard: a decline requires positive ownership of a claimable-held
-    # task (ADR-0013 K12's "no one acts on work they don't hold",
-    # applied to decline -- Codex P1 on PR #834). Only IN_PROGRESS is
-    # claimable-held: an unclaimed TODO has no holder to decline it,
-    # and a DONE/BLOCKED/already-DECLINED task is settled and must not
-    # be overwritten. A lease-manager miss is never a pass-through --
-    # it means no one currently holds this task, not "check assigned_to
-    # instead".
-    if task.status != TaskStatus.IN_PROGRESS:
-        return {
-            "success": False,
-            "error": "task_not_held",
-            "message": (
-                f"Task {task_id} is {task.status.value}, not in progress "
-                "— only a task currently being worked on can be declined."
-            ),
-        }
-
-    if hasattr(state, "lease_manager") and state.lease_manager:
-        active_lease = state.lease_manager.active_leases.get(task_id)
-        if active_lease is None or active_lease.agent_id != agent_id:
-            holder = active_lease.agent_id if active_lease is not None else "no one"
-            return {
-                "success": False,
-                "error": "not_task_holder",
-                "message": (
-                    f"Task {task_id} is held by {holder}, not {agent_id}. "
-                    "Request your next task to continue contributing."
-                ),
-            }
-    elif not task.assigned_to or task.assigned_to != agent_id:
-        return {
-            "success": False,
-            "error": "not_task_holder",
-            "message": (
-                f"Task {task_id} is assigned to "
-                f"{task.assigned_to or 'no one'}, not {agent_id}."
-            ),
-        }
+    refusal = _refusal_unless_held(task, agent_id, state, "declined")
+    if refusal is not None:
+        return refusal
 
     _board_persisted = await _close_card_as_declined(
         state,

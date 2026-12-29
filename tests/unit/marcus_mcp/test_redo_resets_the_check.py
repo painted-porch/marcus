@@ -903,6 +903,16 @@ _STATUS_TOOLS = [
         ),
     ),
     (
+        "request_task_park",
+        lambda state: task_module.request_task_park(
+            agent_id="checker",
+            task_id="y",
+            reason="no database",
+            operator_action="start it",
+            state=state,
+        ),
+    ),
+    (
         "unassign_task",
         lambda state: task_module.unassign_task(
             task_id="y", agent_id="checker", state=state

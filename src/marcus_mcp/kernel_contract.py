@@ -38,7 +38,7 @@ from typing import Dict, FrozenSet
 #: argument or a reply field is added. PATCH: the specification's wording is
 #: corrected without changing behaviour. A kernel release states the version
 #: it implements.
-KERNEL_CONTRACT_VERSION = "2.22.0"
+KERNEL_CONTRACT_VERSION = "2.23.0"
 
 CONTRACT_TOOLS: FrozenSet[str] = frozenset(
     {
@@ -52,6 +52,7 @@ CONTRACT_TOOLS: FrozenSet[str] = frozenset(
         "report_blocker",
         "request_task_redo",
         "request_task_decline",
+        "request_task_park",
         # Reading the board and writing to it.
         "get_task_context",
         "get_project_status",
