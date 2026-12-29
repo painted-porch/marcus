@@ -433,15 +433,11 @@ async def test_a_close_waiting_on_a_reset_is_refused_once_the_reset_lands() -> N
 async def test_a_reset_verifier_gets_a_fresh_retry_budget() -> None:
     """Codex P2 on #1145: the next verifier is not charged the last one's rejections."""
     _, state = _board()
-    task_module._smoke_behavior_evidence_attempts["y"] = 2
-    task_module._smoke_missing_verification_attempts["y"] = 2
+    task_module._evidence_refusals["y"] = 2
 
     await _redo(state)
 
-    assert (
-        "y" in task_module._smoke_behavior_evidence_attempts,
-        "y" in task_module._smoke_missing_verification_attempts,
-    ) == (False, False)
+    assert "y" not in task_module._evidence_refusals
 
 
 def _failing_board(state: Mock, refuses: set, times: int = 10**6) -> List[tuple]:

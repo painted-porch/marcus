@@ -155,8 +155,8 @@ def build_create_project_options(
 ) -> Dict[str, Any]:
     """Return the ``create_project`` options for a session run.
 
-    ``project_root`` is the implementation directory (where the smoke gate
-    runs and where workers' branches merge), ``project_info_path`` makes
+    ``project_root`` is the implementation directory (where
+    checked work reaches ``main``), ``project_info_path`` makes
     Marcus write ``project_info.json`` itself, and ``path`` labels the run's
     entry point in the cost store (``runs.path``) unless the config already
     says otherwise.

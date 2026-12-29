@@ -290,7 +290,7 @@ async def add_project(server: Any, arguments: Dict[str, Any]) -> Dict[str, Any]:
         # project that comes back less capable than one created
         # through create_project's own auto-register path: project_root
         # is what log_artifact's filesystem mode resolves paths
-        # against, and what the software smoke gate needs too.
+        # against.
         project_root = config.get("project_root")
         if project_root:
             registered = await server.project_registry.get_project(project_id)

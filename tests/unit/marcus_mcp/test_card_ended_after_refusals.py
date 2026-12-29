@@ -26,9 +26,9 @@ CARD = "find-1"
 @pytest.fixture(autouse=True)
 def _fresh_counts() -> Iterator[None]:
     """No refusal is left over from another test."""
-    task_module._smoke_behavior_evidence_attempts.clear()
+    task_module._evidence_refusals.clear()
     yield
-    task_module._smoke_behavior_evidence_attempts.clear()
+    task_module._evidence_refusals.clear()
 
 
 @pytest.fixture
@@ -208,30 +208,4 @@ async def test_whatever_fails_the_agent_is_freed(
         True,
         {},
         {},
-    )
-
-
-async def test_the_product_check_ends_its_card_the_same_way(
-    card: Task, state: Mock, events: Mock
-) -> None:
-    """The other caller: evidence that the product runs, below the bar."""
-    rejection = {"success": False, "error": "behavior_evidence_failed", "blocker": "b"}
-    replies = [
-        await task_module._refuse_or_end_card(
-            state,
-            CARD,
-            HOLDER,
-            rejection,
-            task_module._escalate_behavior_evidence_response,
-            "the evidence that the product runs did not meet the bar",
-        )
-        for _ in range(3)
-    ]
-
-    assert (
-        [r["error"] for r in replies],
-        card.status,
-    ) == (
-        ["behavior_evidence_failed"] * 2 + ["behavior_evidence_escalated"],
-        TaskStatus.DECLINED,
     )

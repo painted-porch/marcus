@@ -24,7 +24,7 @@ from contextlib import (
 )
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
 
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.event_loop_utils import finish_even_if_cancelled
@@ -54,17 +54,11 @@ from src.core.task_claimability import (
     build_slug_to_id,
 )
 from src.core.task_claimability import deps_allow_claim as _deps_allow_claim
-from src.core.task_claimability import is_integration_task as _is_integration_task
 from src.core.task_claimability import (
     resolve_dependency_ids,
 )
 from src.core.task_classification import get_task_type
 from src.cost_tracking.report_cost import record_report_cost, resolve_report_run
-from src.integrations.behavior_evidence import (
-    behavior_evidence_contract,
-    has_behavior_contract,
-    judge_behavior_evidence,
-)
 from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
@@ -90,32 +84,12 @@ logger = logging.getLogger(__name__)
 PARKED_RETRY_SECONDS = 300
 
 
-# Smoke-gate missing-verifications retry ceiling (issue #676). The product
-# smoke gate rejects an integration completion that declares no
-# ``verifications`` for its in-scope outcomes. That rejection is retryable
-# (the agent can add verifications and re-report), but with NO ceiling an
-# agent that keeps re-sending the same incomplete report loops forever ->
-# lease expiry -> BLOCKED -> project gridlock (snake-pr667-5 hit 6 identical
-# rejections). After this many identical rejections the rejection is
-# converted to a TERMINAL escalation so the agent stops retrying and the
-# failure is surfaced with its remediation payload instead of looping.
-MAX_SMOKE_MISSING_VERIFICATION_ATTEMPTS = 2
-_smoke_missing_verification_attempts: Dict[str, int] = {}
-
-
-# Smoke-gate behavior-evidence retry ceiling (issue #677). The product smoke
-# gate rejects an integration completion whose project has a behavior-evidence
-# contract (web/pipeline/cli/…) when the agent submits no ``evidence`` or
-# evidence that fails the per-type bar. Like the missing-verifications
-# rejection above, this is retryable but loops forever without a ceiling.
-# Observed failure (snake-composition-verification-loop, 2026-05-30): the agent
-# CAPTURED real rendered HTML but wrote it into the free-text ``message`` field
-# instead of ``evidence``, so the gate saw nothing and rejected 10 times ->
-# gridlock at 81.8%. After this many identical rejections the rejection becomes
-# a TERMINAL escalation so the agent stops and the failure surfaces with its
-# remediation payload.
-MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS = 2
-_smoke_behavior_evidence_attempts: Dict[str, int] = {}
+# How often an agent may report its card completed without the evidence the
+# card's type asks for (issues #677, #737). One more, and the card is declined
+# (#978): the same report sent again and again would otherwise hold the card
+# until its claim ran out.
+MAX_EVIDENCE_REFUSALS = 2
+_evidence_refusals: Dict[str, int] = {}
 
 
 # Redo ceiling (issue #627). ``request_task_redo`` lets a downstream agent
@@ -536,135 +510,27 @@ def _reconciliation_lock(task_id: str) -> asyncio.Lock:
         return lock
 
 
-def _record_missing_verification_attempt(task_id: str) -> int:
-    """Increment and return the missing-verifications rejection count.
+def _count_evidence_refusal(task_id: str) -> int:
+    """Count one more refusal for missing evidence and return the total.
 
     Parameters
     ----------
     task_id : str
-        The integration task being rejected for missing verifications.
+        The card.
 
     Returns
     -------
     int
-        The cumulative number of missing-verifications rejections seen for
-        this task (1 on the first call).
+        Its refusals since the last time they were cleared.
     """
-    count = _smoke_missing_verification_attempts.get(task_id, 0) + 1
-    _smoke_missing_verification_attempts[task_id] = count
+    count = _evidence_refusals.get(task_id, 0) + 1
+    _evidence_refusals[task_id] = count
     return count
 
 
-def _record_behavior_evidence_attempt(task_id: str) -> int:
-    """Increment and return the behavior-evidence rejection count.
-
-    Parameters
-    ----------
-    task_id : str
-        The integration/composition task being rejected for missing or
-        failing behavior evidence (issue #677).
-
-    Returns
-    -------
-    int
-        The cumulative number of behavior-evidence rejections seen for
-        this task (1 on the first call).
-    """
-    count = _smoke_behavior_evidence_attempts.get(task_id, 0) + 1
-    _smoke_behavior_evidence_attempts[task_id] = count
-    return count
-
-
-def _clear_smoke_attempts(task_id: str) -> None:
-    """Reset the missing-verifications and behavior-evidence counts for a task."""
-    _smoke_missing_verification_attempts.pop(task_id, None)
-    _smoke_behavior_evidence_attempts.pop(task_id, None)
-
-
-def _escalate_missing_verifications_response(
-    smoke_response: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Convert a repeatable missing-verifications rejection into a terminal one.
-
-    After ``MAX_SMOKE_MISSING_VERIFICATION_ATTEMPTS`` identical rejections the
-    agent is plainly not going to add verifications by re-sending the same
-    call, so we stop the loop (issue #676): re-tag the rejection with a
-    distinct, non-retryable ``error`` plus ``terminal``/``escalated`` flags
-    while preserving the remediation payload (``blocker``,
-    ``missing_outcome_ids``) so the failure is actionable rather than a silent
-    gridlock. The input dict is not mutated.
-
-    Parameters
-    ----------
-    smoke_response : Dict[str, Any]
-        The ``verifications_required_but_missing`` rejection to escalate.
-
-    Returns
-    -------
-    Dict[str, Any]
-        A new dict tagged terminal/escalated, remediation fields intact.
-    """
-    escalated = dict(smoke_response)
-    # Set success explicitly rather than inheriting it from the copied
-    # input: an escalation is always a refusal, and a caller that passes
-    # a payload lacking ``success`` must still get an explicit flag.
-    escalated["success"] = False
-    escalated["status"] = "smoke_verification_escalated"
-    escalated["error"] = "verifications_required_escalated"
-    escalated["terminal"] = True
-    escalated["escalated"] = True
-    escalated["message"] = (
-        "Marcus has rejected this completion "
-        f"{MAX_SMOKE_MISSING_VERIFICATION_ATTEMPTS} times for the same "
-        "reason: no ``verifications`` for the task's required in-scope "
-        "outcomes. Do NOT retry the same call. This integration task is "
-        "escalated for remediation -- the outcome IDs that need coverage are "
-        "in ``missing_outcome_ids`` and the fix is in ``blocker``."
-    )
-    return escalated
-
-
-def _escalate_behavior_evidence_response(
-    smoke_response: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Convert a repeatable behavior-evidence rejection into a terminal one.
-
-    After ``MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS`` identical rejections the
-    agent is plainly not going to satisfy the behavior-evidence bar by
-    re-sending the same call (issue #677), so we stop the loop: re-tag the
-    rejection with a distinct, non-retryable ``error`` plus
-    ``terminal``/``escalated`` flags while preserving the remediation payload
-    (``blocker``, ``structural_category``) so the failure surfaces with its
-    cause instead of gridlocking the project. The input dict is not mutated.
-
-    Parameters
-    ----------
-    smoke_response : Dict[str, Any]
-        The ``behavior_evidence_missing`` / ``behavior_evidence_failed``
-        rejection to escalate.
-
-    Returns
-    -------
-    Dict[str, Any]
-        A new dict tagged terminal/escalated, remediation fields intact.
-    """
-    escalated = dict(smoke_response)
-    # Set success explicitly rather than inheriting it from the copied
-    # input: an escalation is always a refusal, and a caller that passes
-    # a payload lacking ``success`` must still get an explicit flag.
-    escalated["success"] = False
-    escalated["status"] = "smoke_verification_escalated"
-    escalated["error"] = "behavior_evidence_escalated"
-    escalated["terminal"] = True
-    escalated["escalated"] = True
-    escalated["message"] = (
-        "Marcus has rejected this completion "
-        f"{MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS + 1} times for the same reason: "
-        "the submitted behavior evidence is missing or does not meet the bar. "
-        "The card is now declined, which is final, and is no longer yours. "
-        "Do NOT report on it again. Request your next task."
-    )
-    return escalated
+def _clear_evidence_refusals(task_id: str) -> None:
+    """Let the next completion of a card be the first that is refused."""
+    _evidence_refusals.pop(task_id, None)
 
 
 def _task_type_requires_typed_evidence(
@@ -772,8 +638,7 @@ def _escalate_typed_evidence_response(
 ) -> Dict[str, Any]:
     """Convert a repeated typed-evidence rejection into a terminal one.
 
-    Mirrors :func:`_escalate_behavior_evidence_response` (issue #677):
-    after ``MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS`` identical rejections
+    Issue #677: after ``MAX_EVIDENCE_REFUSALS`` identical rejections
     the agent is plainly not going to produce the evidence by
     re-sending the same call, so the loop stops with a non-retryable
     error that still names the missing fields.
@@ -800,7 +665,7 @@ def _escalate_typed_evidence_response(
     escalated["escalated"] = True
     escalated["message"] = (
         "Marcus has rejected this completion "
-        f"{MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS + 1} times for the same reason: "
+        f"{MAX_EVIDENCE_REFUSALS + 1} times for the same reason: "
         "the typed evidence this task must return is missing or incomplete "
         "(``missing_fields``). The card is now declined, which is final, and "
         "is no longer yours. Do NOT report on it again. Request your next task."
@@ -824,7 +689,7 @@ async def _apply_typed_evidence_gate(
     requires; with neither, any non-empty dict passes. The rejection
     names the missing fields.
     Repeated failure reuses the #677 retry ceiling: after
-    ``MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS`` rejections the next one ends
+    ``MAX_EVIDENCE_REFUSALS`` rejections the next one ends
     the card (:func:`_refuse_or_end_card`) instead of looping to lease
     expiry.
 
@@ -886,7 +751,6 @@ async def _apply_typed_evidence_gate(
         task.id,
         agent_id,
         rejection,
-        _escalate_typed_evidence_response,
         "a completion of this card needs evidence with "
         f"{', '.join(sorted(missing)) or 'at least one field'}",
     )
@@ -1332,7 +1196,6 @@ async def _refuse_or_end_card(
     task_id: str,
     agent_id: str,
     rejection: Dict[str, Any],
-    escalate: Callable[[Dict[str, Any]], Dict[str, Any]],
     missing: str,
 ) -> Dict[str, Any]:
     """Refuse a completion, and end the card at the refusal past the limit.
@@ -1356,8 +1219,6 @@ async def _refuse_or_end_card(
         The agent that reported it completed.
     rejection : Dict[str, Any]
         The refusal to send back while the limit is not reached.
-    escalate : Callable[[Dict[str, Any]], Dict[str, Any]]
-        Makes the final refusal from ``rejection``.
     missing : str
         What the completions lacked, for the record on the board.
 
@@ -1368,8 +1229,8 @@ async def _refuse_or_end_card(
     """
     if _live_holder(state, task_id) != agent_id:
         return rejection
-    attempts = _record_behavior_evidence_attempt(task_id)
-    if attempts <= MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS:
+    attempts = _count_evidence_refusal(task_id)
+    if attempts <= MAX_EVIDENCE_REFUSALS:
         return rejection
     logger.warning(
         "Task %s: completion by %s refused %d times (%s); the card is declined.",
@@ -1391,15 +1252,15 @@ async def _refuse_or_end_card(
         ),
         reason=missing,
     )
-    _clear_smoke_attempts(task_id)
-    return escalate(rejection)
+    _clear_evidence_refusals(task_id)
+    return _escalate_typed_evidence_response(rejection)
 
 
 def clear_attempt_counts(task_id: str) -> None:
     """Let a card's next agent start with none of the last one's refusals.
 
     Called when a lease is recovered and when a card is sent back. It clears
-    the smoke gate's refusals (issue #676) and the requests for help
+    the refusals for missing evidence (issue #677) and the requests for help
     (issue #719). It does not clear ``_blocker_repair_agents``, the guard
     against a card that goes round for ever.
 
@@ -1408,7 +1269,7 @@ def clear_attempt_counts(task_id: str) -> None:
     task_id : str
         The card.
     """
-    _clear_smoke_attempts(task_id)
+    _clear_evidence_refusals(task_id)
     clear_blocker_attempts(task_id)
 
 
@@ -1771,11 +1632,8 @@ def _is_composition_task(task: Task) -> bool:
 
     Notes
     -----
-    Used by ``report_task_progress`` to stamp composition-task
-    completions as self-reported (issue #677 self-verify mode: Marcus
-    no longer runs an independent build check on these — verification
-    lives with the agent; see the honesty stamp at the completion
-    site).
+    Used by ``build_tiered_instructions``, which words the responsibility
+    of these cards differently.
     """
     labels = getattr(task, "labels", None) or []
     try:
@@ -1784,614 +1642,6 @@ def _is_composition_task(task: Task) -> bool:
     except TypeError:
         pass
     return getattr(task, "source_type", None) == "composition_synthesis"
-
-
-def _missing_verifications_for_required_outcomes_response(
-    *,
-    task: Task,
-    agent_id: str,
-    required_outcome_ids: List[str],
-) -> Dict[str, Any]:
-    """Reject completion when the task has outcomes but agent sent no specs.
-
-    Slice B (#523) escape-hatch closure (Kaia review on PR #525).
-
-    The smoke gate's existing coverage check fires only inside the
-    ``if verifications:`` branch.  Without this preliminary check an
-    agent could send ``verifications=None`` (or empty list) plus a
-    valid legacy ``start_command``, fall through to
-    ``verify_deliverable``, and ship a project whose user-observable
-    outcomes were never verified — the exact failure mode Slice B
-    targets.
-
-    Rejection shape mirrors :func:`_missing_coverage_response` so
-    Cato / log analyzers can treat both as the same "missing
-    coverage" category, distinguished by ``error`` ("verifications_
-    required_but_missing" here vs "verifications_missing_coverage"
-    for partial coverage inside the verifications branch).
-
-    Parameters
-    ----------
-    task
-        Integration task being completed.
-    agent_id
-        Agent reporting completion.
-    required_outcome_ids
-        In-scope outcome IDs the task carries on
-        ``source_context["in_scope_outcome_ids"]``.  Listed in the
-        blocker so the agent knows the full set they must cover.
-    """
-    blocker = (
-        "## Verifications required for this integration task\n\n"
-        "Marcus rejected this completion because the integration task "
-        "was created with in-scope user outcomes, but the agent did "
-        "not declare any ``verifications``.  When user outcomes are "
-        "in scope, the legacy ``start_command`` alone is not "
-        "sufficient — Marcus cannot prove the deliverable produced "
-        "each outcome's ``success_signal`` without per-outcome "
-        "verification commands.\n\n"
-        f"**In-scope outcomes** ({len(required_outcome_ids)}, all "
-        "required):\n\n"
-        + "\n".join(f"- `{oid}`" for oid in required_outcome_ids)
-        + "\n\n"
-        "**What to do**: look up each outcome's ``action`` and "
-        "``success_signal`` in the integration task description's "
-        "*Verifications required* section.  Write a shell command "
-        "whose exit code reflects whether the signal is observable "
-        "in the running deliverable (pick the tool that fits — "
-        "`curl`, `playwright`, `pytest`, etc.).  Call "
-        "``report_task_progress`` again with a ``verifications`` "
-        "list containing one entry per outcome above.\n\n"
-        "Retrying with the same call (omitting ``verifications``) "
-        "will fail with the same rejection — the legacy "
-        "``start_command`` path is closed for tasks that carry "
-        "declared outcomes."
-    )
-    return {
-        "success": False,
-        "status": "smoke_verification_failed",
-        "error": "verifications_required_but_missing",
-        "agent_id": agent_id,
-        "task_id": task.id,
-        "failure_summary": (
-            f"integration task carries {len(required_outcome_ids)} "
-            "in-scope outcome(s) but the agent did not declare a "
-            "verifications list"
-        ),
-        "blocker": blocker,
-        "missing_outcome_ids": list(required_outcome_ids),
-        "required_outcome_ids": list(required_outcome_ids),
-        "declared_signal_ids": [],
-        "message": (
-            "Marcus rejected this integration-task completion: the "
-            "task carries declared in-scope user outcomes and the "
-            "agent did not provide a ``verifications`` list.  See "
-            "the ``blocker`` field for the outcome IDs that need "
-            "coverage."
-        ),
-    }
-
-
-def _missing_coverage_response(
-    *,
-    task: Task,
-    agent_id: str,
-    required_outcome_ids: List[str],
-    declared_signal_ids: List[str],
-    missing_outcome_ids: List[str],
-) -> Dict[str, Any]:
-    """Build the smoke-gate rejection for missing verification coverage.
-
-    Slice B (#523) acceptance criterion: when an integration task has
-    declared in-scope user outcomes, every outcome must be covered by
-    at least one ``VerificationSpec`` whose ``signal_id`` matches.  The
-    rejection blocker lists which outcomes lacked a matching spec so
-    the agent knows exactly what to add to their next
-    ``report_task_progress`` call — they do not have to re-derive the
-    coverage map themselves.
-
-    The fix is structural, not retry-friendly: re-running the same
-    completion with the same incomplete ``verifications`` list will
-    fail again.  The agent must add the missing entries.
-
-    Parameters
-    ----------
-    task
-        Integration task being completed (for the rejection's
-        ``task_id`` field).
-    agent_id
-        Agent reporting completion (for the rejection's ``agent_id``
-        field).
-    required_outcome_ids
-        All in-scope outcome IDs the task carries on
-        ``source_context["in_scope_outcome_ids"]``.  Listed for the
-        agent's full reference.
-    declared_signal_ids
-        ``signal_id`` values the agent did declare (sorted for stable
-        rendering).  Listed so the agent can see what they HAD
-        provided and diff against the required set.
-    missing_outcome_ids
-        The subset of ``required_outcome_ids`` with no matching
-        ``signal_id`` in the declared list.  Drives the
-        ``failure_summary`` field and is the primary fix target.
-    """
-    blocker = (
-        "## Verification coverage FAILED\n\n"
-        "Marcus rejected this integration-task completion because at "
-        "least one in-scope user outcome has no matching "
-        "``VerificationSpec`` in the ``verifications`` list.  Every "
-        "in-scope outcome must be covered by at least one spec whose "
-        "``signal_id`` matches the outcome's ``id``.\n\n"
-        f"**Missing coverage** ({len(missing_outcome_ids)} outcome(s)):\n\n"
-        + "\n".join(f"- `{oid}`" for oid in missing_outcome_ids)
-        + "\n\n"
-        f"**Required in-scope outcomes** ({len(required_outcome_ids)} "
-        "from the task's source_context):\n\n"
-        + "\n".join(f"- `{oid}`" for oid in required_outcome_ids)
-        + "\n\n"
-        f"**Verifications you declared** "
-        f"({len(declared_signal_ids)} signal_id(s)):\n\n"
-        + (
-            "\n".join(f"- `{sid}`" for sid in declared_signal_ids)
-            if declared_signal_ids
-            else "- (none)"
-        )
-        + "\n\n"
-        "**What to do**: for each missing outcome, look up its "
-        "``action`` and ``success_signal`` in the integration task "
-        "description's *Verifications required* section.  Write a "
-        "shell command whose exit code reflects whether the signal "
-        "is observable in the running deliverable (pick the tool that "
-        "fits — `curl`, `playwright`, `pytest`, etc.).  Add one entry "
-        "per missing outcome to the ``verifications`` list and "
-        "re-call ``report_task_progress`` with the complete set.\n\n"
-        "Retrying with the same incomplete list will fail with the "
-        "same rejection — this is a structural coverage check, not a "
-        "subprocess-level failure."
-    )
-    return {
-        "success": False,
-        "status": "smoke_verification_failed",
-        "error": "verifications_missing_coverage",
-        "agent_id": agent_id,
-        "task_id": task.id,
-        "failure_summary": (
-            f"verifications missing coverage for "
-            f"{len(missing_outcome_ids)} outcome(s): "
-            f"{', '.join(missing_outcome_ids)}"
-        ),
-        "blocker": blocker,
-        "missing_outcome_ids": missing_outcome_ids,
-        "required_outcome_ids": required_outcome_ids,
-        "declared_signal_ids": declared_signal_ids,
-        "message": (
-            "Marcus rejected this integration-task completion: the "
-            "``verifications`` list is missing entries for one or more "
-            "in-scope user outcomes.  See the ``blocker`` field for "
-            "the specific outcome IDs that need coverage."
-        ),
-    }
-
-
-# Markers that strongly indicate rendered HTML / a captured DOM is present in
-# a free-text string (used to detect the "agent narrated the proof into
-# ``message`` instead of submitting ``evidence``" misfiling, issue #677).
-_RENDER_MARKUP_MARKERS = (
-    "<!doctype",
-    "<html",
-    "<body",
-    "<div",
-    "<canvas",
-    "<span",
-    "<svg",
-    "<main",
-    "<section",
-)
-
-
-def _text_contains_render_markup(text: Optional[str]) -> bool:
-    """Return True if free text appears to embed rendered HTML / a DOM.
-
-    Heuristic used only to make the behavior-evidence rejection *diagnostic*
-    (issue #677): when the agent captured render proof but put it in the
-    free-text ``message`` field instead of the structured ``evidence`` field
-    the gate reads, the rejection can tell it precisely what went wrong
-    instead of repeating a generic "submit evidence" that it has already
-    ignored.  This does NOT accept the markup as evidence — it only steers
-    the correction (the structured ``evidence`` field stays the only judged
-    channel, keeping the gate ungameable).
-
-    Parameters
-    ----------
-    text : Optional[str]
-        The agent-supplied free text (typically ``message``).
-
-    Returns
-    -------
-    bool
-        ``True`` if at least one HTML element marker is present.
-    """
-    if not text:
-        return False
-    lowered = text.lower()
-    return any(marker in lowered for marker in _RENDER_MARKUP_MARKERS)
-
-
-def _behavior_evidence_rejection(
-    *,
-    task: Task,
-    agent_id: str,
-    structural_category: str,
-    reason: str,
-    evidence_missing: bool,
-    misfiled_in_message: bool = False,
-) -> Dict[str, Any]:
-    """Build a smoke-gate rejection for failing/absent behavior evidence.
-
-    Issue #677: for app types with a behavior-evidence contract, Marcus
-    judges the *evidence the agent captured by running the assembled
-    product* — not a build exit code or an HTTP 200.  This helper renders
-    the rejection the agent receives when the evidence is missing or does
-    not meet the per-type bar, telling it exactly what evidence to capture
-    and resubmit in the ``evidence`` field of ``report_task_progress``.
-
-    Parameters
-    ----------
-    task : Task
-        The integration/composition task being completed.
-    agent_id : str
-        Agent reporting completion.
-    structural_category : str
-        Marcus's setup-time classification, used to surface the
-        per-type contract text in the blocker message.
-    reason : str
-        Human-readable reason the evidence failed (from the judge) or a
-        "no evidence submitted" message.
-    evidence_missing : bool
-        ``True`` when no ``evidence`` payload was submitted at all (vs.
-        submitted-but-failed-the-bar).  Distinguishes the two error
-        strings so the agent knows whether to start capturing evidence
-        or to fix the product.
-    misfiled_in_message : bool
-        ``True`` when no ``evidence`` was submitted but the agent's
-        free-text ``message`` appears to contain the render proof
-        (issue #677 forcing function).  When set, the blocker LEADS with a
-        targeted correction — "you put your proof in ``message``; I only
-        read ``evidence``; re-send it as ``evidence={...}``" — because a
-        generic "submit evidence" has demonstrably been ignored (the agent
-        narrated real HTML into ``message`` 10× in one run).
-
-    Returns
-    -------
-    Dict[str, Any]
-        A rejection dict the caller returns directly to the agent.
-    """
-    contract = behavior_evidence_contract(structural_category)
-    error = (
-        "behavior_evidence_missing" if evidence_missing else "behavior_evidence_failed"
-    )
-    # Forcing function (issue #677): when the proof is sitting in ``message``,
-    # lead the blocker with the exact correction so the captured HTML lands in
-    # the field the gate actually judges.  A worked instruction ("move it to
-    # evidence={...}") beats repeating the generic ask that was ignored.
-    misfile_prefix = ""
-    if misfiled_in_message:
-        misfile_prefix = (
-            "STOP — you put your render proof (HTML/output) in the ``message`` "
-            "field. Marcus does NOT read ``message`` for verification; it only "
-            "judges the structured ``evidence`` field, which you left empty. "
-            "Do not re-describe the proof in prose. Re-call report_task_progress "
-            "with the SAME proof in ``evidence`` instead, e.g. "
-            '``evidence={"dom": "<paste the rendered HTML you captured>", '
-            '"console_errors": []}``. '
-        )
-    return {
-        "success": False,
-        "status": "smoke_verification_failed",
-        "error": error,
-        "agent_id": agent_id,
-        "task_id": task.id,
-        "structural_category": structural_category,
-        "failure_summary": reason,
-        "evidence_misfiled_in_message": misfiled_in_message,
-        "blocker": (
-            f"{misfile_prefix}"
-            f"Marcus rejected this completion: the product did not pass the "
-            f"behavior-evidence bar for a {structural_category!r} project. "
-            f"{reason}. A build that exits 0 and a server that returns 200 "
-            f"do NOT prove the product behaves. {contract} Capture this "
-            f"evidence by actually running the assembled product and submit "
-            f"it in the ``evidence`` field of report_task_progress."
-        ),
-        "message": (
-            f"Marcus rejected this integration-task completion: behavior "
-            f"evidence "
-            f"{'was not submitted' if evidence_missing else 'did not meet the bar'}"
-            f". {reason}. See the ``blocker`` field for what to capture."
-        ),
-    }
-
-
-async def _run_product_smoke_gate(
-    task: Task,
-    agent_id: str,
-    state: Any,
-    start_command: Optional[str],
-    readiness_probe: Optional[str],
-    verifications: Optional[List[Dict[str, Any]]] = None,
-    evidence: Optional[Dict[str, Any]] = None,
-    message: str = "",
-) -> Optional[Dict[str, Any]]:
-    """Run deliverable verification for a completing integration task.
-
-    Resolves the project root from the kanban workspace state, runs
-    the agent-declared verification command(s) as subprocess(es), and
-    returns either ``None`` (verification passed — completion may
-    proceed) or a rejection dict that the caller returns directly to
-    the agent.
-
-    **Strict enforcement**: integration tasks MUST declare either
-    ``verifications`` OR ``start_command``.  Completions that omit
-    both are rejected with the missing-declaration blocker message.
-    Locked in Simon decision 967555f6 (no fallback auto-detection;
-    agents own stack knowledge) and extended in #523 Slice B.
-
-    Parameters
-    ----------
-    task : Task
-        The integration verification task being completed.
-    agent_id : str
-        Agent reporting completion.
-    state : Any
-        Marcus server state (provides kanban_client for workspace
-        state lookup).
-    start_command : Optional[str]
-        Legacy single-command field.  When ``verifications`` is also
-        provided, ``start_command`` is ignored (the list is canonical).
-        When ``verifications`` is ``None``, ``start_command`` is
-        wrapped as a single legacy :class:`VerificationSpec` and the
-        gate runs in 1:1 backward-compat mode.  Either path produces
-        the same rejection behavior on failure.
-    readiness_probe : Optional[str]
-        Companion to legacy ``start_command``.  Ignored when
-        ``verifications`` is provided (each verification carries its
-        own ``readiness_probe`` field).
-    verifications : Optional[List[Dict[str, Any]]]
-        Issue #523 Slice B: agent-declared verifications, one per
-        in-scope user outcome.  Each dict carries ``signal_id``,
-        ``command``, optional ``description``, and optional
-        ``readiness_probe``.  Marcus runs every declared command via
-        the same subprocess primitive ``start_command`` uses — exit 0
-        means the outcome's success_signal was observed.  Empty list
-        is rejected upstream (caller should pass ``None`` for legacy
-        mode); non-empty list takes precedence over ``start_command``.
-    evidence : Optional[Dict[str, Any]]
-        Issue #677: behavior evidence the agent captured by running the
-        assembled product.  When ``task.source_context`` carries a
-        ``structural_category`` with a behavior contract
-        (:func:`has_behavior_contract`), this payload is judged against
-        the per-type bar via :func:`judge_behavior_evidence` before any
-        subprocess runs.  Missing or failing evidence rejects the
-        completion.  A passing behavior judgment satisfies the gate on
-        its own (no legacy ``start_command`` additionally required),
-        while outcome-bearing tasks still run their ``verifications``
-        coverage path.  Ignored for app types with no behavior contract.
-
-    Returns
-    -------
-    Optional[Dict[str, Any]]
-        ``None`` if verification passed. A rejection dict with
-        ``success=False``, ``status="smoke_verification_failed"``,
-        and a ``blocker`` payload if verification failed or both
-        ``verifications`` and ``start_command`` were missing. When the
-        gate itself cannot run (no usable ``project_root``), a parked
-        response with ``status="smoke_gate_unavailable"``,
-        ``operator_needed=True`` and ``retry_after_seconds``: the task
-        stays with the agent and an operator is alerted.
-
-    Notes
-    -----
-    Verification system errors (programmer errors in the runner
-    itself, not deliverable failures) propagate as exceptions so the
-    caller can log-and-continue. Deliverable failures return a
-    rejection dict.
-    """
-    from pathlib import Path as _Path
-
-    from src.integrations.product_smoke import (
-        VerificationSpec,
-        verify_verification_specs,
-    )
-
-    # Resolve project root via the kanban client's workspace state.
-    # Helper: PARK the task when the gate itself cannot run. Integration
-    # tasks MUST be verifiable, so "cannot run the gate" is never a pass
-    # (Codex P2-2), but it is not the agent's failure either: under
-    # Invariant #2 (v2) verification is Marcus's job, and a gate Marcus
-    # cannot run is Marcus's misconfiguration. The old response told the
-    # agent to "fix the workspace state" (it cannot) and the per-task
-    # instructions told it to file a blocker, so in the 2026-11-02
-    # calculator run two high blockers spent two of the lane's three repair
-    # requeues on a missing project_root. Now: the completion is refused
-    # with its own status, the task stays IN_PROGRESS with the lease
-    # intact, the agent is told to wait and re-report, and an operator is
-    # alerted with the exact key to fix. The caller's log-and-continue
-    # except clause stays reserved for exceptions (programmer errors in the
-    # verification system), not for resolvable configuration failures.
-    async def _gate_unavailable(reason: str) -> Dict[str, Any]:
-        project_id = getattr(getattr(state, "kanban_client", None), "project_id", None)
-        operator_action = (
-            f"Set provider_config.project_root for project {project_id or '?'} "
-            "in the project registry (data/marcus_state/projects.json, or the "
-            "project_root option of create_project) to the absolute path of "
-            "the workspace, then restart or re-select the project. Until then "
-            f"task {task.id} is parked with agent {agent_id}."
-        )
-        await _park_card(
-            state,
-            task.id,
-            agent_id,
-            reason=f"Marcus could not run the product smoke gate: {reason}",
-            operator_action=operator_action,
-            source="smoke_gate",
-        )
-        return {
-            "success": False,
-            "status": "smoke_gate_unavailable",
-            "error": "smoke_gate_unavailable",
-            "operator_needed": True,
-            "retry_after_seconds": PARKED_RETRY_SECONDS,
-            "agent_id": agent_id,
-            "task_id": task.id,
-            "failure_summary": reason,
-            "operator_action": operator_action,
-            "blocker": (
-                f"Marcus could not run the product smoke gate: {reason}. "
-                "This is a Marcus-side misconfiguration, not a defect in the "
-                "deliverable. " + operator_action
-            ),
-            "message": (
-                "Marcus could not run its own verification gate for this "
-                f"integration task: {reason}. This is NOT a problem with your "
-                "work and there is nothing in the workspace for you to fix. "
-                "Do NOT file a blocker and do NOT give the task up. Keep the "
-                f"task, wait {PARKED_RETRY_SECONDS} seconds, and "
-                "re-report completion with the same evidence; an operator has "
-                "been alerted to fix the configuration."
-            ),
-        }
-
-    project_root: Optional[str] = None
-    if hasattr(state, "kanban_client") and state.kanban_client:
-        try:
-            ws_state = state.kanban_client._load_workspace_state()
-            if ws_state and "project_root" in ws_state:
-                project_root = ws_state["project_root"]
-        except Exception as ws_err:
-            logger.warning(
-                f"PRODUCT SMOKE GATE: Failed to load workspace state "
-                f"for {task.id}: {ws_err}. Rejecting completion."
-            )
-            return await _gate_unavailable(f"workspace state load failed: {ws_err}")
-
-    if not project_root:
-        logger.warning(
-            f"PRODUCT SMOKE GATE: No project_root resolved for "
-            f"{task.id}. Rejecting completion."
-        )
-        return await _gate_unavailable("project_root not found in workspace state")
-
-    project_root_path = _Path(project_root)
-    if not project_root_path.is_dir():
-        logger.warning(
-            f"PRODUCT SMOKE GATE: project_root {project_root!r} is "
-            f"not a directory. Rejecting completion for {task.id}."
-        )
-        return await _gate_unavailable(
-            f"project_root {project_root!r} is not a directory"
-        )
-
-    # ---- Self-verify-mode gate (issue #677 rework) ----
-    # Marcus is NOT a tool-using agent harness — its only executor is this
-    # Python process (subprocess), and it has no browser.  We deliberately do
-    # NOT run our own build here: a Marcus-authored build command is BOTH
-    # tech-specific (``npm run build`` etc. — Marcus owning a language ontology
-    # it should not) AND less capable than the agent (the snake-skeptic-1 run
-    # gridlocked because Marcus's fixed ``npm install`` failed on a peer-dep
-    # conflict the agent had already worked around with ``--legacy-peer-deps``).
-    # A floor that is tech-specific, weaker than the agent, and uncorrelated
-    # with "the product works" (every shipped-broken run still *built*) is a
-    # net-negative tripwire.  So verification lives with the agent: it runs the
-    # assembled product with whatever tools it needs and fixes until the
-    # outcomes work (see ``_generate_integration_description``).  Marcus only
-    # checks the agent-VOLUNTEERED proof if any is submitted, and stamps the
-    # completion as self-reported (caller surfaces ``independently_verified``).
-    # The eventual objective check is a separate, stack-discovering "borrow
-    # hands" verifier agent — not a hardcoded build command bolted on here.
-    structural_category_raw = (task.source_context or {}).get("structural_category")
-    structural_category = (
-        structural_category_raw
-        if isinstance(structural_category_raw, str)
-        else "unknown"
-    )
-
-    # Optional agent-volunteered checks (NOT required in self-verify mode).
-    # If the agent chose to declare verification commands or capture behavior
-    # evidence, Marcus still runs/judges them as a bonus catch — but their
-    # ABSENCE never blocks completion, because the agent's own run is the
-    # outcome verification for now.
-    if evidence and has_behavior_contract(structural_category):
-        passed, judge_reason = judge_behavior_evidence(structural_category, evidence)
-        if not passed:
-            logger.warning(
-                "PRODUCT SMOKE GATE: volunteered behavior evidence FAILED for "
-                "%s (%s): %s. Rejecting.",
-                task.id,
-                structural_category,
-                judge_reason,
-            )
-            return _behavior_evidence_rejection(
-                task=task,
-                agent_id=agent_id,
-                structural_category=structural_category,
-                reason=judge_reason,
-                evidence_missing=False,
-            )
-        logger.info(
-            "PRODUCT SMOKE GATE: volunteered behavior evidence PASSED for " "%s (%s).",
-            task.id,
-            structural_category,
-        )
-
-    if verifications:
-        specs = [
-            VerificationSpec(
-                signal_id=str(v.get("signal_id", "")),
-                command=str(v.get("command", "")),
-                description=str(v.get("description", "") or ""),
-                readiness_probe=(
-                    str(v["readiness_probe"]) if v.get("readiness_probe") else None
-                ),
-            )
-            for v in verifications
-        ]
-        logger.info(
-            "PRODUCT SMOKE GATE: running %d volunteered verification(s) for %s",
-            len(specs),
-            task.id,
-        )
-        specs_result = await verify_verification_specs(
-            specs=specs, cwd=project_root_path
-        )
-        if not specs_result.success:
-            logger.warning(
-                "PRODUCT SMOKE GATE: volunteered verification FAILED for %s: "
-                "%s. Rejecting.",
-                task.id,
-                specs_result.failure_summary,
-            )
-            return {
-                "success": False,
-                "status": "smoke_verification_failed",
-                "error": "verifications_failed",
-                "agent_id": agent_id,
-                "task_id": task.id,
-                "failure_summary": specs_result.failure_summary,
-                "blocker": specs_result.blocker_message,
-                "smoke_result": specs_result.to_dict(),
-                "message": (
-                    "Marcus rejected this integration-task completion: a "
-                    "verification command you declared did not pass. See the "
-                    "``blocker`` field. Fix the deliverable and re-report."
-                ),
-            }
-
-    logger.info(
-        "PRODUCT SMOKE GATE: %s passed (build floor + self-verify; "
-        "outcome behavior verified by the agent's own run).",
-        task.id,
-    )
-    return None
 
 
 def _parse_contract_metadata(task: Task) -> Dict[str, str]:
@@ -2696,39 +1946,6 @@ def build_tiered_instructions(
     if task_type == "implementation":
         workflow_prompt = _build_mandatory_workflow_prompt(task)
         instructions_parts.append(workflow_prompt)
-
-    # Layer 0.1: Integration task smoke gate reminder.
-    # Integration tasks must declare start_command (and readiness_probe
-    # for long-running servers) when calling report_task_progress with
-    # status="completed". Without start_command, Marcus rejects the
-    # completion with smoke_verification_failed and the agent is stuck
-    # retrying until its lease expires.
-    if _is_integration_task(task):
-        instructions_parts.append(
-            "\n\n⚠️ INTEGRATION TASK — SMOKE GATE REQUIRED ⚠️\n\n"
-            "When calling report_task_progress with status='completed' you "
-            "MUST include:\n\n"
-            "  start_command: the shell command that starts (or builds) the "
-            "deliverable.\n"
-            "    • One-shot (build/type-check): e.g. 'npm run build' or "
-            "'tsc --noEmit'\n"
-            "    • Long-running server: e.g. 'npm run dev' (pair with "
-            "readiness_probe)\n\n"
-            "  readiness_probe (if server): a curl/wget command that exits 0 "
-            "when the server is ready.\n"
-            "    • e.g. 'curl -f http://localhost:5173' or "
-            "'curl -f http://localhost:3000'\n\n"
-            "Marcus will run start_command as a subprocess and reject your "
-            "completion if it fails or if start_command is missing.\n\n"
-            "If the smoke gate cannot be satisfied (e.g. the product is "
-            "genuinely broken), call report_blocker instead of retrying "
-            "report_task_progress — retrying without fixing the issue will "
-            "cause your lease to expire.\n\n"
-            "If instead Marcus replies with status 'smoke_gate_unavailable', "
-            "the gate itself could not run (a Marcus-side misconfiguration, "
-            "not your work): do NOT file a blocker, keep the task, wait the "
-            "returned retry_after_seconds and re-report the same completion."
-        )
 
     # Layer 0.2: the ADR-0012 D8 checkpoint duty, in Marcus's own numbers.
     # Partial work is only salvageable if it was committed, so the cadence
@@ -5921,9 +5138,6 @@ async def report_task_progress(
     progress: int,
     message: str,
     state: Any,
-    start_command: Optional[str] = None,
-    readiness_probe: Optional[str] = None,
-    verifications: Optional[List[Dict[str, Any]]] = None,
     evidence: Optional[Dict[str, Any]] = None,
     lease_epoch: Optional[int] = None,
     subject: Optional[str] = None,
@@ -5988,9 +5202,6 @@ async def report_task_progress(
         progress=progress,
         message=message,
         state=state,
-        start_command=start_command,
-        readiness_probe=readiness_probe,
-        verifications=verifications,
         evidence=evidence,
         lease_epoch=lease_epoch,
     )
@@ -6037,9 +5248,6 @@ async def _record_progress(
     progress: int,
     message: str,
     state: Any,
-    start_command: Optional[str] = None,
-    readiness_probe: Optional[str] = None,
-    verifications: Optional[List[Dict[str, Any]]] = None,
     evidence: Optional[Dict[str, Any]] = None,
     lease_epoch: Optional[int] = None,
 ) -> Dict[str, Any]:
@@ -6063,87 +5271,13 @@ async def _record_progress(
         Progress update message
     state : Any
         Marcus server state instance
-    start_command : Optional[str]
-        Shell-style command that Marcus should run to verify the
-        deliverable actually starts. REQUIRED when completing an
-        integration verification task (``"type:integration"`` label);
-        ignored on all other tasks. Examples:
-
-        - ``"npm run build"`` for a Node build
-        - ``"python -m mypackage --help"`` for a Python CLI
-        - ``"tsc --noEmit"`` for a TypeScript type check
-        - ``"uvicorn main:app --port 8000"`` for a long-running server
-          (pair with a ``readiness_probe``)
-
-        When the agent declares this on an integration task, Marcus
-        runs it as a subprocess with a 60s timeout (one-shot mode) or
-        15s readiness window (server mode). Missing on an integration
-        task completion → the completion is rejected.
-    readiness_probe : Optional[str]
-        Optional shell-style command that Marcus polls to detect when
-        a long-running server is ready. When provided alongside
-        ``start_command``, Marcus starts the command in the background
-        and polls the probe every 1s for up to 15s. Pass requires the
-        probe to return exit 0 at least once within that window.
-        Marcus always kills the background process before accepting
-        the completion. Examples:
-
-        - ``"curl -f http://localhost:8000/health"``
-        - ``"curl -f http://localhost:3000/"``
-
-        Absent ``readiness_probe``, Marcus treats the start_command as
-        a one-shot that must exit 0 within 60s.
-    verifications : Optional[List[Dict[str, Any]]]
-        Issue #523 Slice B: per-outcome verification list.  When
-        completing an integration task with declared user outcomes,
-        pass one entry per in-scope ``UserOutcome`` so Marcus can
-        verify each outcome's ``success_signal`` was observed in the
-        running deliverable.  Each entry is a dict:
-
-        - ``signal_id`` (str, required) — the ``UserOutcome.id`` this
-          command verifies
-        - ``command`` (str, required) — shell command Marcus runs as a
-          subprocess; exit 0 means the signal was observed
-        - ``description`` (str, optional) — short human label
-        - ``readiness_probe`` (str, optional) — per-spec probe for
-          server-mode verifications
-
-        Takes precedence over ``start_command`` when present:
-        Marcus runs every declared verification (in input order) via
-        the same subprocess primitive ``start_command`` uses.  Any
-        non-zero exit rejects the completion; the agent-facing
-        blocker names the failing ``signal_id``, ``description``,
-        ``command``, exit code, and stderr tail.
-
-        Backward compat: when ``verifications`` is ``None`` and only
-        ``start_command`` is provided, the legacy single-command
-        smoke gate runs unchanged.  When both are provided,
-        ``verifications`` wins and ``start_command`` is ignored.
     evidence : Optional[Dict[str, Any]]
-        Issue #677: behavior evidence captured by actually RUNNING the
-        assembled product.  Required when completing an integration or
-        composition task whose project Marcus classified with a
-        behavior-evidence contract (web, data pipeline, CLI tool,
-        library, API service, ML/AI).  The expected keys depend on the
-        app type and are stated in the task description:
-
-        - web app / game → ``dom`` (rendered HTML of the body) +
-          ``console_errors`` (list)
-        - data pipeline → ``output`` (produced output) or
-          ``output_rows`` (int)
-        - CLI tool → ``exit_code`` (int) + ``stdout`` (str)
-        - library → ``import_ok`` (bool) + ``call_result``
-        - API service → ``status`` (int) + ``body``
-        - ML/AI → ``prediction``
-
-        Marcus judges this evidence against the per-type bar — a build
-        that exits 0 and a server that returns 200 do not pass.  Unlike
-        ``verifications`` (where the agent chooses the command and
-        Marcus trusts exit 0), Marcus judges the *evidence itself*,
-        which is what keeps the behavior check ungameable.  App types
-        with no behavior contract (``other``/``automation``/unknown)
-        ignore this field and fall back to ``verifications``/
-        ``start_command``.
+        What a card of a declared type must report to close (issue #737):
+        every field its type asks for. It is kept with the card and handed
+        to the cards that depend on it. What a field says is never judged
+        here; a check card's agent does that.
+    lease_epoch : Optional[int]
+        The epoch of the claim this report is made under (ADR-0012 D11).
 
     Returns
     -------
@@ -6188,7 +5322,7 @@ async def _record_progress(
     # early-return path that puts the task in a terminal state (DONE or
     # BLOCKED in kanban) frees its file locks. The function has several
     # early returns inside the outer ``try:`` — gate-rejection paths
-    # (evidence / smoke) leave the task IN_PROGRESS and must NOT release;
+    # (evidence, approval) leave the task IN_PROGRESS and must NOT release;
     # terminal-state paths (stub-warning success, normal success) MUST
     # release. The ``finally:`` at the bottom of the function reads this
     # flag and releases under ``asyncio`` safely.
@@ -6463,16 +5597,10 @@ async def _record_progress(
 
         _timer.mark("stale_guard")
 
-        # Issue #667 Fix 1: extend the lease into the validation
-        # window BEFORE the smoke gate runs. Codex P1 on
-        # PR #668: if this fires after the gates, the smoke gate has
-        # already run under the prior lease (which expires mid-gate
-        # for slow integration tasks), and on a successful completion
-        # the lease has been deleted by the time we'd attempt to
-        # extend it. Both Fix 1 paths must be anchored before the
-        # downstream completion machinery so the entire
-        # validation + remediation cycle runs under the validation
-        # window.
+        # Issue #667 Fix 1: hold the lease while the completion is dealt
+        # with, before anything below can refuse it: an agent that is told
+        # what its evidence lacks needs time to send it. A completion that
+        # is accepted has no lease left to extend.
         if (
             status == "completed"
             and hasattr(state, "lease_manager")
@@ -6482,7 +5610,7 @@ async def _record_progress(
             if extended:
                 logger.info(
                     f"Extended lease for task {task_id} into "
-                    f"validation window before smoke gate "
+                    f"validation window "
                     f"(expires: {extended.lease_expires.isoformat()})"
                 )
             # If extension returned None, the lease was already
@@ -6522,7 +5650,7 @@ async def _record_progress(
             # Guard: an already-DONE *parent* task is refused before the
             # gates. A re-sent completion -- a duplicate report,
             # or a second agent on a task that already closed -- must not
-            # re-run the typed-evidence, approval or smoke pipeline
+            # re-run the evidence and approval gates
             # on work that was already accepted. Mirrors the ``blocked``
             # branch below and report_blocker, which short-circuit a DONE
             # task the same way.
@@ -6530,7 +5658,7 @@ async def _record_progress(
             # Subtasks are excluded: a subtask's status is set to DONE by
             # update_subtask_status() BEFORE the gates below accept the
             # completion, so a subtask can be DONE in memory while its
-            # completion was rejected (e.g. by the smoke gate).
+            # completion was rejected (e.g. for missing evidence).
             # Refusing here would permanently block the legitimate retry
             # after the agent fixes it (Codex P1 on PR #780). The in-flight
             # guard below still dedupes overlapping subtask retries; making
@@ -6609,7 +5737,7 @@ async def _record_progress(
                     "retry; returning a pending, retryable response."
                 )
                 # Do NOT return task_already_complete here: the in-flight
-                # original may still be REFUSED (the smoke gate), so telling
+                # original may still be REFUSED (missing evidence), so telling
                 # this caller to move on would make it miss that rejection and
                 # its remediation, while request_next_task refuses a new task
                 # that is still active (Codex P2 on PR #780). Return an
@@ -6645,7 +5773,6 @@ async def _record_progress(
             # declared task type cannot close without the evidence its
             # schema requires; the rejection names the missing
             # fields and the #677 ceiling terminalizes a stuck agent.
-            # Runs BEFORE the smoke gate.
             if task is not None:
                 typed_gate_response = await _apply_typed_evidence_gate(
                     task, agent_id, evidence, state
@@ -6661,95 +5788,6 @@ async def _record_progress(
                 approval_response = _apply_approval_gate(task, agent_id, state)
                 if approval_response is not None:
                     return approval_response
-
-            # PRODUCT SMOKE GATE (Layer 1 of the systemic
-            # integration-verification fix). Integration verification
-            # tasks have label "type:integration". Their entire job
-            # is to assemble the deliverable and prove it works —
-            # so the right gate for them is a deterministic
-            # Marcus-side check that the declared start_command
-            # actually runs. This catches the dashboard-v71 class
-            # of bug where the integration agent self-reports
-            # success but the assembled deliverable fails to boot
-            # (e.g. missing public/index.html).
-            #
-            # The smoke gate runs ``verify_deliverable`` as a
-            # subprocess-level check against the agent-declared
-            # start_command + optional readiness_probe. If the
-            # start_command is missing (strict enforcement) or the
-            # declared command fails, the task is rejected.
-            if task is not None and _is_integration_task(task):
-                try:
-                    smoke_response = await _run_product_smoke_gate(
-                        task=task,
-                        agent_id=agent_id,
-                        state=state,
-                        start_command=start_command,
-                        readiness_probe=readiness_probe,
-                        verifications=verifications,
-                        evidence=evidence,
-                        message=message,
-                    )
-                    if smoke_response is not None:
-                        # Self-verify mode (#677 rework) no longer rejects for
-                        # missing agent-authored proof, so the original
-                        # gridlock sources (verifications_required_but_missing,
-                        # behavior_evidence_missing) can't occur. The remaining
-                        # rejections — ``build_failed`` and a failed
-                        # agent-VOLUNTEERED check — are all fixable by the agent
-                        # (fix the build / fix the deliverable), so they stay
-                        # retryable; persistent failure is handled by the lease.
-                        # We keep one ceiling: a volunteered behavior-evidence
-                        # check that keeps failing escalates cleanly rather than
-                        # looping to lease expiry.
-                        smoke_error = smoke_response.get("error")
-                        if smoke_error == "behavior_evidence_failed":
-                            return await _refuse_or_end_card(
-                                state,
-                                task_id,
-                                agent_id,
-                                smoke_response,
-                                _escalate_behavior_evidence_response,
-                                "the evidence that the product runs did not "
-                                "meet the bar",
-                            )
-                        return smoke_response
-                except Exception as smoke_err:
-                    # Smoke verification system error (not a smoke
-                    # failure — those return a response above). Log
-                    # and allow completion to proceed rather than
-                    # blocking on infrastructure problems we don't
-                    # understand.
-                    logger.error(
-                        f"Product smoke verification system error "
-                        f"for task {task_id}: {smoke_err}"
-                    )
-                    logger.exception("Smoke verification exception details:")
-
-            # Self-verify-mode honesty stamp (#677, Kaia review).  Marcus no
-            # longer runs an independent build/behavior check on composition or
-            # integration tasks — the old composer build gate was tech-specific
-            # (``npm run build``: Marcus owning a language ontology), weaker than
-            # the agent (it gridlocked snake-skeptic-1 on a peer-dep conflict the
-            # agent had already worked around), and uncorrelated with "the
-            # product works" (every shipped-broken run still built).  So
-            # verification lives with the agent.  We accept the completion on the
-            # agent's self-report, but we do NOT let "done" silently read as
-            # "independently verified" — that would erode the observability
-            # Marcus competes on.  Stamp it: a WARNING log + a response flag the
-            # caller propagates.  The objective check, when we add it, is a
-            # separate stack-discovering verifier agent ("borrow hands").
-            if task is not None and (
-                _is_composition_task(task) or _is_integration_task(task)
-            ):
-                logger.warning(
-                    "ACCEPTED ON SELF-REPORT: task %s (%s) completed with NO "
-                    "independent Marcus verification — the agent ran and "
-                    "verified the product; Marcus did not (self-verify mode, "
-                    "#677). independently_verified=False.",
-                    task_id,
-                    ("composition" if _is_composition_task(task) else "integration"),
-                )
 
         _timer.mark("validation")
 
@@ -6798,7 +5836,7 @@ async def _record_progress(
                 and evidence
             ):
                 update_data["source_context"] = {"evidence": evidence}
-                _clear_smoke_attempts(task_id)
+                _clear_evidence_refusals(task_id)
                 await _handoff_evidence_to_dependents(task, evidence, state)
 
             # Handle subtask completion
@@ -7192,12 +6230,8 @@ async def _record_progress(
         #
         # ``status == "completed"`` — handled earlier (right after
         # the stale-completion guard) by ``extend_for_validation``
-        # so the smoke gate and any rejection-driven
-        # remediation run under lease coverage. Codex P1 on PR #668:
-        # this used to live here, after the smoke gate had already
-        # run and ``active_leases[task_id]`` had been deleted by the
-        # completion path. Moved upstream so the window actually
-        # covers the work it's meant to cover.
+        # so that an agent whose completion is refused still holds
+        # the card while it puts that right (Codex P1 on PR #668).
         #
         # ``status != "completed"`` — normal progress milestone.
         # ``renew_lease`` resets the D3 silence clock (ADR-0012).
@@ -7344,8 +6378,8 @@ async def _record_progress(
         # ALL exits — normal success, early returns at terminal-state
         # points, and the outer except. ``_release_locks_on_exit`` is
         # set True at each path where the task is now in DONE or
-        # BLOCKED state in kanban; gate-rejection paths (evidence /
-        # smoke) leave the flag False so
+        # BLOCKED state in kanban; gate-rejection paths (evidence,
+        # approval) leave the flag False so
         # the agent's in-progress lock holdings are preserved across
         # the retry. Release is idempotent (FileLockRegistry.release
         # returns 0 for a task that held nothing) and wrapped in a
@@ -7961,7 +6995,7 @@ async def _commit_verifier_resets(
         # The next verifier starts with a fresh budget, as the redone
         # card does.
         clear_attempt_counts(card.id)
-        _clear_smoke_attempts(card.id)
+        _clear_evidence_refusals(card.id)
     for card in to_reset:
         # Only a card someone holds now has a claim to release; a
         # closed card's assignee is history and may hold another card.
@@ -8387,7 +7421,6 @@ async def _park_card(
     *,
     reason: str,
     operator_action: str,
-    source: str,
 ) -> Optional[datetime]:
     """Hold a card for its agent while a person has to put something right.
 
@@ -8412,8 +7445,6 @@ async def _park_card(
         Why the work cannot go on.
     operator_action : str
         What a person has to do.
-    source : str
-        Who found out, for the event: ``smoke_gate``, or ``agent``.
 
     Returns
     -------
@@ -8456,7 +7487,7 @@ async def _park_card(
                     "project_id": getattr(card, "project_id", None),
                     "reason": reason,
                     "operator_action": operator_action,
-                    "source": source,
+                    "source": "agent",
                 },
             )
         except Exception as error:  # noqa: BLE001 - an alert must not break it
@@ -8549,7 +7580,6 @@ async def request_task_park(
             agent_id,
             reason=reason.strip(),
             operator_action=operator_action.strip(),
-            source="agent",
         )
     if held_until is None and getattr(state, "lease_manager", None):
         return {

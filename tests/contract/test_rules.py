@@ -214,6 +214,17 @@ class TestWaitingForAPerson:
         assert record.facts["park_then_done"]["success"] is True
 
 
+class TestTheKernelRunsNothing:
+    """Section 3 (3.0.0, #981): a builder's command is a verifier's to run."""
+
+    def test_a_command_in_a_report_is_dropped_and_not_run(self, record: Record) -> None:
+        """An older caller is not refused, and the server starts no process."""
+        assert (
+            record.facts["named_reply"]["success"],
+            record.facts["named_was_run"],
+        ) == (True, False)
+
+
 class TestHandoff:
     """Section 6: closing evidence reaches every dependent card's inputs."""
 

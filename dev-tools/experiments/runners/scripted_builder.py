@@ -194,6 +194,7 @@ def play_chore(
     }
     if task.get("task_type") == "integration":
         evidence["composition"] = sorted(files)
+        evidence["start_command"] = attempt.get("start_command")
     arguments: Dict[str, Any] = {
         "agent_id": identity.agent_id,
         "task_id": card_id,

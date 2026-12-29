@@ -179,12 +179,20 @@ class TestPlayChore:
         )
 
     def test_an_integration_card_names_its_composition(self, tmp_path: Path) -> None:
-        """Its close carries the files it assembled."""
+        """Its close carries the files it assembled, and how they are started.
+
+        The plan names no command here: the field is there all the same, as
+        null, because the card's type requires it (#981).
+        """
         client = FakeClient(_task("Integrate the app", "integration", "i"))
 
         play_chore(client, tmp_path, IDENTITY, "p1", PLAN, _counter({}), FakeGit())
 
-        assert _report(client)["evidence"]["composition"] == ["app.py"]
+        evidence = _report(client)["evidence"]
+        assert (evidence["composition"], evidence["start_command"]) == (
+            ["app.py"],
+            None,
+        )
 
     def test_a_card_the_plan_does_not_name_gets_an_empty_commit(
         self, tmp_path: Path

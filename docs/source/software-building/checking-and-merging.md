@@ -13,7 +13,7 @@ The **verifier** is a separate agent, from [marcus-software](https://github.com/
 | Write the starting files | the kernel, in the decomposer | [#992](https://github.com/painted-porch/marcus/issues/992) |
 | Compare the interface documents | the kernel, before the cards are written | [#992](https://github.com/painted-porch/marcus/issues/992) |
 | Review a builder's code | the verifier | already out, since [#976](https://github.com/painted-porch/marcus/issues/976) |
-| Check a finished product: the smoke gate | the kernel | [#981](https://github.com/painted-porch/marcus/issues/981) |
+| Start the finished product | the verifier | already out, since [#981](https://github.com/painted-porch/marcus/issues/981) |
 | Reject a card whose builder committed nothing | the verifier | already out, since [#970](https://github.com/painted-porch/marcus/issues/970) |
 | Run the check commands | the verifier | already out |
 | Put the work on `main` | the verifier | already out, since [#969](https://github.com/painted-porch/marcus/issues/969) |
@@ -61,7 +61,6 @@ The general checks, such as whether the agent still holds the card, come first a
 | Step | Applies to | Where |
 | --- | --- | --- |
 | Typed evidence is complete | cards of a declared type | `_apply_typed_evidence_gate` in `src/marcus_mcp/tools/task.py` |
-| The smoke gate | the integration card | `_run_product_smoke_gate` in `src/marcus_mcp/tools/task.py` |
 
 **The kernel does not check that anything was committed.**
 A report with no commits is accepted, and the verifier rejects the card afterwards.
@@ -71,20 +70,13 @@ It runs none of the builder's tests and asks no model about them; the review bel
 **In a project with no verifier nobody does**: a card closes on its agent's word.
 Marcus says so when it can tell; [Without the launcher](#without-the-launcher) shows how to start one.
 
-### The smoke gate
+### The finished product
 
-The name promises more than the gate does.
-The integration card tells its agent to run the whole product and fix what is broken, and Marcus takes the agent's word for it.
-It logs `ACCEPTED ON SELF-REPORT` each time.
-
-Marcus checks only proof the agent chooses to send:
-
-- `verifications`, a list of commands, which Marcus runs with `verify_verification_specs` in `src/integrations/product_smoke.py`; one failure refuses the report.
-- `evidence`, such as a page's HTML, which Marcus judges for some kinds of product; after two refusals the next failure ends the card as declined.
-
-`start_command` is accepted by the tool, and its help text calls it required, but the gate no longer runs it.
-The commands run in the project folder, which is `main` without this card's own work.
-If the project folder cannot be found, the card is parked with its agent, the reply says `smoke_gate_unavailable`, and an operator is asked to fix the setting.
+The integration card tells its agent to run the whole product and fix what is broken.
+Its evidence must carry `start_command`, the command that starts the product, or null when there is nothing to start; a server also needs `readiness_probe`, a command that succeeds once the server answers.
+The verifier then starts the product with it, in a clean checkout of that card's commit, after the commands of the check card.
+A product that does not start is sent back.
+`_start_sentence` in `src/integrations/verification_cards.py` is what the agent is told, and `marcus_software/product.py` in marcus-software is what starts the product.
 
 ## Check cards
 

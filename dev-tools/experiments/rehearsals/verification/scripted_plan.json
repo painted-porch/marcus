@@ -34,12 +34,23 @@
   "Integrate the app": [
    {
     "files": {
+     "app.py": "import sys\n\nfrom counter import count\n\n\ndef main(argv):\n    print(count(argv[0]))\n    return 0\n\n\nif __name__ == '__main__':\n    sys.exit(start(sys.argv[1:]))  # broken on purpose: no test sees it\n",
+     "test_app.py": "from app import main\n\n\ndef test_main_prints_the_count(capsys):\n    assert main(['a,b']) == 0\n    assert capsys.readouterr().out.strip() == '2'\n"
+    },
+    "tests_run": [
+     "test_app.py"
+    ],
+    "start_command": "python3 app.py a,b,c"
+   },
+   {
+    "files": {
      "app.py": "import sys\n\nfrom counter import count\n\n\ndef main(argv):\n    print(count(argv[0]))\n    return 0\n\n\nif __name__ == '__main__':\n    sys.exit(main(sys.argv[1:]))\n",
      "test_app.py": "from app import main\n\n\ndef test_main_prints_the_count(capsys):\n    assert main(['a,b']) == 0\n    assert capsys.readouterr().out.strip() == '2'\n"
     },
     "tests_run": [
      "test_app.py"
-    ]
+    ],
+    "start_command": "python3 app.py a,b,c"
    }
   ],
   "Write the README": [
