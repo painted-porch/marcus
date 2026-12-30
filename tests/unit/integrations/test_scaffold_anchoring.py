@@ -56,8 +56,8 @@ def _make_task(name: str, source_context: Optional[dict[str, Any]] = None) -> Ta
         due_date=None,
         estimated_hours=2.0,
         labels=["implementation"],
-        source_context=source_context or {},
-        responsibility="implements " + name,
+        source_context={"responsibility": "implements " + name}
+        | (source_context or {}),
     )
 
 

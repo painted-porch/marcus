@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A card that names no type is a plain card, `task`, and no longer an `implement` card** (#1057, step 57 of the modularization program, kernel contract 4.0.0, MAJOR).
+  `implement` is a word of software building, and the kernel put it on every extension's cards.
+  Only a project that declares `implement` itself and seeds cards without a type has to act: name the type on the card, or it closes without evidence.
+  Projects made from a description, and projects with `verification_cards`, get the same types as before, except that the About card is a plain card.
+  Cards already on a board keep theirs.
+- The kernel's record of a card no longer has the fields `responsibility` and `validation_spec` (#1057).
+  The first always travelled in the card's `source_context`; nothing ever wrote the second.
 - The planner no longer borrows private functions from the kernel's context tool (#983, step 50 of the modularization program).
   Writing a project's objective to the board is kernel work, and is now `record_project_objective` in `src/marcus_mcp/tools/context.py`.
   Nothing behaves differently.

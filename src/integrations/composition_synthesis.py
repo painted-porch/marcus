@@ -241,8 +241,4 @@ def build_composition_task(
         dependencies=[t.id for t in impl_tasks],
         labels=["composition", "marcus_synthesized"],
         source_type="composition_synthesis",
-        # responsibility surfaces in build_tiered_instructions as the
-        # CONTRACT RESPONSIBILITY layer so the agent prompt frames
-        # this as a coordination boundary, not a prescriptive spec.
-        responsibility="Wires the application entry point",
     )

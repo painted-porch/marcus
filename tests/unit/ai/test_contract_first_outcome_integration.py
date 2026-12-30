@@ -101,7 +101,9 @@ def _contract_task(task_id: str = "t_engine") -> Task:
         due_date=None,
         estimated_hours=4.0,
         provides="GameStateUpdate",
-        responsibility="implements GameEngine from src/contracts/GameState.ts",
+        source_context={
+            "responsibility": "implements GameEngine from src/contracts/GameState.ts"
+        },
         project_id="proj_1",
         project_name="Snake",
     )

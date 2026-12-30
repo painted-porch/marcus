@@ -1649,30 +1649,22 @@ def _parse_contract_metadata(task: Task) -> Dict[str, str]:
     """
     Resolve contract-first metadata from a task across storage layers.
 
-    GH-320 PR 2 introduces the ``Task.responsibility`` field and
-    stores ``contract_file`` in ``Task.source_context``. Some kanban
-    providers don't persist these fields through their round-trip:
-
-    - SQLite (``src/integrations/providers/sqlite_kanban.py``) persists
-      ``source_context`` but not ``responsibility`` as a top-level
-      column.
-    - Planka (``src/integrations/kanban_client.py``) persists neither
-      — the provider's ``_card_to_task`` mapping constructs ``Task``
-      with a minimal field set.
+    The planner stores ``responsibility`` and ``contract_file`` in
+    ``Task.source_context`` (GH-320 PR 2). SQLite persists it. Planka
+    (``src/integrations/kanban_client.py``) does not: its
+    ``_card_to_task`` mapping constructs ``Task`` with a minimal field
+    set.
 
     To make the CONTRACT RESPONSIBILITY layer work for tasks reloaded
     from any kanban provider, ``decompose_by_contract`` also embeds
     the metadata as a structured HTML comment marker in the task
     description (which every provider round-trips as the core field).
 
-    This helper looks in three places, in priority order:
+    This helper looks in two places, in priority order:
 
-    1. ``task.responsibility`` + ``task.source_context["contract_file"]``
-       / ``["product_intent"]`` (set by fresh decomposer output, best
-       signal)
-    2. ``task.source_context["responsibility"]`` + ``["contract_file"]``
-       / ``["product_intent"]`` (belt-and-suspenders for SQLite)
-    3. Parsed from the ``MARCUS_CONTRACT_FIRST`` marker in
+    1. ``task.source_context["responsibility"]`` + ``["contract_file"]``
+       / ``["product_intent"]``
+    2. Parsed from the ``MARCUS_CONTRACT_FIRST`` marker in
        ``task.description`` — last-resort fallback for providers that
        only persist description, like Planka. The marker carries
        responsibility, contract_file, and (when present) product_intent.
@@ -1702,18 +1694,9 @@ def _parse_contract_metadata(task: Task) -> Dict[str, str]:
     from the user's perspective alongside WHAT the contract
     boundary is.
     """
-    # Priority 1: direct Task.responsibility field
-    responsibility = getattr(task, "responsibility", None)
     source_context = getattr(task, "source_context", None) or {}
 
-    if responsibility:
-        return {
-            "responsibility": str(responsibility),
-            "contract_file": str(source_context.get("contract_file", "") or ""),
-            "product_intent": str(source_context.get("product_intent", "") or ""),
-        }
-
-    # Priority 2: responsibility stored in source_context
+    # Priority 1: responsibility stored in source_context
     sc_responsibility = source_context.get("responsibility")
     if sc_responsibility:
         return {
@@ -1722,7 +1705,7 @@ def _parse_contract_metadata(task: Task) -> Dict[str, str]:
             "product_intent": str(source_context.get("product_intent", "") or ""),
         }
 
-    # Priority 3: parse HTML comment marker from description
+    # Priority 2: parse HTML comment marker from description
     description = getattr(task, "description", "") or ""
     marker_start = description.find("<!-- MARCUS_CONTRACT_FIRST")
     if marker_start == -1:
@@ -2008,10 +1991,10 @@ def build_tiered_instructions(
     # considering the task's subtask-vs-standalone status.
     #
     # Metadata is resolved via ``_parse_contract_metadata`` which
-    # checks Task.responsibility, Task.source_context, and the
+    # checks Task.source_context and then the
     # MARCUS_CONTRACT_FIRST description marker in priority order.
     # This makes the layer robust to kanban providers that don't
-    # round-trip Task.responsibility or source_context — Codex P1
+    # round-trip source_context — Codex P1
     # from PR #327 review.
     contract_meta = _parse_contract_metadata(task)
     responsibility = contract_meta["responsibility"]
@@ -3629,7 +3612,7 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                         # output_schema to close — all three belong in
                         # the assignment itself, not behind a second
                         # context call.
-                        "task_type": getattr(optimal_task, "task_type", "implement"),
+                        "task_type": optimal_task.task_type,
                         "inputs": dict(getattr(optimal_task, "inputs", {}) or {}),
                         "output_schema": getattr(optimal_task, "output_schema", None),
                         # ADR-0013 K4 (issue #847): a required check the
@@ -3643,7 +3626,7 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                         # (ADR-0013 K6; see issue #849 for the same gap
                         # still open elsewhere in this response).
                         "injected_checks": injected_checks_for_task_type(
-                            getattr(optimal_task, "task_type", "implement"),
+                            optimal_task.task_type,
                             state,
                             getattr(optimal_task, "project_id", None),
                         ),

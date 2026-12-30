@@ -576,7 +576,7 @@ class TestRolloupIdempotenceAndTelemetry:
         """Codex P2 on #611: contract-first gap dicts carry a
         ``responsibility`` field ("implements <Iface> from <path>") that
         the pre-step-4 ``_build_contract_gap_fill_task`` projected onto
-        ``Task.responsibility`` / contract labels / source_context.
+        contract labels / source_context.
 
         Step 4 routes contract gaps to existing tasks' criteria instead
         of new Tasks. The criterion text must carry the contract
@@ -623,7 +623,9 @@ class TestRolloupIdempotenceAndTelemetry:
             estimated_hours=2.0,
             project_id="proj_1",
             project_name="Snake",
-            responsibility="implements SnakeState from contracts/state.ts",
+            source_context={
+                "responsibility": "implements SnakeState from contracts/state.ts"
+            },
         )
 
         result = await apply_outcome_coverage_to_contract_graph(
@@ -880,8 +882,6 @@ class TestSynthesizedTaskContractRoundTrip:
             }
         )
         assert task is not None
-        # Native field (SQLite)
-        assert task.responsibility == "implements GameEngine from engine.ts"
         # source_context (JSON-capable providers, via build_task_data)
         assert task.source_context is not None
         assert (
@@ -902,15 +902,12 @@ class TestSynthesizedTaskContractRoundTrip:
             {"name": "Implement collision", "description": "end on collision"}
         )
         assert task is not None
-        assert task.responsibility is None
         assert "MARCUS_CONTRACT_FIRST" not in task.description
         assert not (task.source_context or {})
 
     def test_parse_contract_metadata_recovers_after_field_loss(self) -> None:
         """Simulate the kanban round-trip dropping the native field: metadata
-        must still resolve from source_context (Codex P1 scenario)."""
-        from dataclasses import replace
-
+        must resolve from source_context (Codex P1 scenario)."""
         from src.marcus_mcp.coordinator.outcome_coverage import (
             _build_impl_task_from_gap,
         )
@@ -924,7 +921,5 @@ class TestSynthesizedTaskContractRoundTrip:
             }
         )
         assert task is not None
-        # Drop the SQLite-native field to mimic a non-SQLite provider.
-        round_tripped = replace(task, responsibility=None)
-        meta = _parse_contract_metadata(round_tripped)
+        meta = _parse_contract_metadata(task)
         assert meta["responsibility"] == "implements GameEngine from engine.ts"

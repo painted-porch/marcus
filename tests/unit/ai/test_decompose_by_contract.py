@@ -16,7 +16,7 @@ Test strategy
 - Mock ``AIAnalysisEngine.generate_structured_response`` to return
   controlled task lists. Never call real LLMs from unit tests.
 - Exercise the happy path, the empty-contracts fallback, the
-  LLM-failure path, and the Task.responsibility plumbing.
+  LLM-failure path, and the responsibility plumbing.
 """
 
 from datetime import datetime, timezone
@@ -199,13 +199,13 @@ class TestDecomposeByContract:
 
         engine_task = tasks[0]
         assert engine_task.name == "Implement GameEngine"
-        assert engine_task.responsibility == (
-            "implements GameEngine interface from types.ts"
-        )
         assert engine_task.status == TaskStatus.TODO
         assert engine_task.source_type == "contract_first"
         assert engine_task.source_context is not None
         assert engine_task.source_context.get("contract_file") == "docs/api/types.ts"
+        assert engine_task.source_context["responsibility"] == (
+            "implements GameEngine interface from types.ts"
+        )
         assert engine_task.provides == "GameState transitions, tick() implementation"
         # "None" maps to Python None for requires
         assert engine_task.requires is None
@@ -215,7 +215,11 @@ class TestDecomposeByContract:
         assert "docs/api/types.ts" in engine_task.description
 
         ui_task = tasks[1]
-        assert ui_task.responsibility == "consumes GameState, implements UI layer"
+        assert ui_task.source_context is not None
+        assert (
+            ui_task.source_context["responsibility"]
+            == "consumes GameState, implements UI layer"
+        )
         assert ui_task.requires == "GameEngine tick() output"
 
     @pytest.mark.asyncio
@@ -491,8 +495,7 @@ class TestDecomposeByContract:
         """
         decompose_by_contract stores responsibility in source_context
         so providers that persist source_context (e.g. SQLite) can
-        round-trip contract metadata even though Task.responsibility
-        isn't a top-level kanban column. Codex P1 on PR #327.
+        round-trip contract metadata. Codex P1 on PR #327.
         """
         parser = _make_parser()
         prd_analysis = _make_prd_analysis()
@@ -525,9 +528,7 @@ class TestDecomposeByContract:
             tasks = result.augmented_tasks
 
         task = tasks[0]
-        assert task.responsibility == "implements Thing interface"
         assert task.source_context is not None
-        # Responsibility also stored in source_context as belt-and-suspenders
         assert task.source_context["responsibility"] == "implements Thing interface"
         assert task.source_context["contract_file"] == "docs/api/types.ts"
 

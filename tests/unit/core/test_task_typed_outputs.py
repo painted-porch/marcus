@@ -7,7 +7,8 @@ the claim a verify task checks), and an ``output_schema`` (the contract
 evidence must match before the task may close).  These tests pin three
 contracts: the model defaults keep every existing caller working, the
 SQLite provider round-trips the new fields, and a board created before
-this change loads unchanged with ``task_type`` defaulting to implement.
+this change loads unchanged, and its cards are ``implement`` cards: only
+software was built on boards that old.
 """
 
 import sqlite3
@@ -17,7 +18,7 @@ from typing import Any, Dict
 
 import pytest
 
-from src.core.models import Priority, Task, TaskStatus
+from src.core.models import DEFAULT_TASK_TYPE, Priority, Task, TaskStatus
 from src.integrations.providers.sqlite_kanban import SQLiteKanban
 
 pytestmark = pytest.mark.unit
@@ -45,7 +46,7 @@ def _make_task(**overrides: Any) -> Task:
 class TestTaskTypedOutputModelFields:
     """Test suite for the new Task model fields."""
 
-    def test_task_defaults_to_implement_type(self) -> None:
+    def test_task_defaults_to_a_plain_card(self) -> None:
         """A Task built without the new fields gets safe defaults.
 
         Every existing caller constructs Task without task_type,
@@ -53,7 +54,7 @@ class TestTaskTypedOutputModelFields:
         """
         task = _make_task()
 
-        assert task.task_type == "implement"
+        assert task.task_type == DEFAULT_TASK_TYPE == "task"
         assert task.inputs == {}
         assert task.output_schema is None
 
@@ -145,7 +146,7 @@ class TestTaskTypedOutputSqliteRoundTrip:
         assert loaded.output_schema == schema
 
     @pytest.mark.asyncio
-    async def test_task_without_type_defaults_to_implement(
+    async def test_task_without_type_is_a_plain_card(
         self, kanban: SQLiteKanban
     ) -> None:
         """A task created without the new fields loads with defaults."""
@@ -155,7 +156,7 @@ class TestTaskTypedOutputSqliteRoundTrip:
         loaded = await kanban.get_task_by_id(created.id)
 
         assert loaded is not None
-        assert loaded.task_type == "implement"
+        assert loaded.task_type == DEFAULT_TASK_TYPE
         assert loaded.inputs == {}
         assert loaded.output_schema is None
 

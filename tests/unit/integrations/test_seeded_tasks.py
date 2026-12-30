@@ -369,9 +369,9 @@ class TestTypedSeedSpecs:
         assert task.inputs == {"case_id": "tow-0001", "query": "who said it"}
 
     def test_defaults_are_unchanged_when_the_fields_are_absent(self) -> None:
-        """A spec without the new keys builds exactly as before #911."""
+        """A spec that names no type is a plain card, and nothing is guessed."""
         (task,) = build_seeded_tasks([_spec()], "demo")
-        assert task.task_type == "implement"
+        assert task.task_type == "task"
         assert task.inputs == {}
         assert task.id.startswith("seed-1-")
         assert task.source_context == {"seeded": True}
@@ -574,11 +574,17 @@ class TestACardThatStartsDone:
 
         assert error.startswith("tasks[0] cannot start done: ")
 
-    def test_a_card_that_names_no_type_is_an_implement_card(self) -> None:
-        """So it cannot start done where ``implement`` is declared."""
-        assert validate_seed_specs(
-            [_spec(status="done")], declared_types={"implement": {}}
+    def test_where_types_are_declared_it_must_name_its_own(self) -> None:
+        """Or nobody can tell whether something had to be shown for it."""
+        (error,) = validate_seed_specs(
+            [_spec(status="done")], declared_types={"find": {}}
         )
+
+        assert error == (
+            "tasks[0] cannot start done without a task_type: this project "
+            "declares types, so say which one it is"
+        )
+        assert validate_seed_specs([_spec(status="done")]) == []
 
     def test_a_type_nobody_declared_can_start_done(self) -> None:
         """Nothing is asked of such a card at its close either."""

@@ -1326,12 +1326,11 @@ def _gap_dict_to_criterion(gap_dict: Dict[str, Any]) -> str:
     Contract-first gap dicts carry an additional ``responsibility``
     field ("implements <Iface> from <path>") that the pre-step-4
     ``_build_contract_gap_fill_task`` projected onto
-    ``Task.responsibility`` / contract source_context. The rollup path
-    no longer materializes that Task field, so when ``responsibility``
-    is present it is appended to the criterion text — the only channel
-    that surfaces contract ownership for gap-driven contract work
-    after the rollup (Codex P2 on PR #611). Agents reading the
-    criterion still see the contract framing even though Task-field
+    the task's source_context. The rollup path makes no such task, so
+    when ``responsibility`` is present it is appended to the criterion
+    text — the only channel that surfaces contract ownership for
+    gap-driven contract work after the rollup (Codex P2 on PR #611).
+    Agents reading the criterion still see the contract framing even though Task-field
     rendering (Layer 1.3 of ``build_tiered_instructions``) no longer
     fires for these gaps.
 
@@ -1377,20 +1376,14 @@ def _gap_contract_round_trip(
     """Make a synthesized gap task's contract ownership survive the board.
 
     Codex P1 on PR #687. A contract-first gap carries ``responsibility``.
-    Setting it only on the top-level ``Task.responsibility`` field is not
-    enough: that field is the SQLite-native column, but the kanban
-    conversion path (``TaskBuilder.build_task_data``) persists
-    ``source_context`` and the description, NOT arbitrary top-level
-    fields. So on the production round-trip the synthesized task loses
-    its contract ownership before ``request_next_task`` and the
-    contract-responsibility instruction layer never fires for exactly
-    these tasks.
+    The kanban conversion path (``TaskBuilder.build_task_data``) persists
+    ``source_context`` and the description, so it goes there.
 
     ``_parse_contract_metadata`` in ``marcus_mcp/tools/task.py`` reads
-    contract metadata from three sources in priority order: the native
-    attribute, ``source_context["responsibility"]``, then the
+    contract metadata from two sources in priority order:
+    ``source_context["responsibility"]``, then the
     ``<!-- MARCUS_CONTRACT_FIRST: responsibility | contract_file -->``
-    description marker. We populate sources 2 and 3 here so the metadata
+    description marker. We populate both here so the metadata
     round-trips through every provider (source_context for JSON-capable
     providers, the marker as the universal fallback for ones like Planka
     that drop arbitrary fields).
@@ -1452,7 +1445,6 @@ def _build_impl_task_from_gap(gap: Dict[str, Any]) -> Optional[Task]:
         labels=labels,
         provides=gap.get("provides"),
         requires=gap.get("requires"),
-        responsibility=responsibility,
         source_context=source_context or None,
     )
 
@@ -1503,8 +1495,7 @@ def _materialize_gap_dicts_as_rescue_tasks(
             labels.append("contract")
         # Round-trip contract ownership via source_context + description
         # marker so it survives the kanban conversion (Codex P1 on PR
-        # #687) — the top-level responsibility field alone is dropped by
-        # TaskBuilder.build_task_data on non-SQLite providers.
+        # #687).
         description, source_context = _gap_contract_round_trip(
             gap, gap.get("description", "")
         )
@@ -1525,7 +1516,6 @@ def _materialize_gap_dicts_as_rescue_tasks(
                 labels=labels,
                 provides=gap.get("provides"),
                 requires=gap.get("requires"),
-                responsibility=responsibility,
                 source_context=source_context or None,
             )
         )
@@ -2532,9 +2522,9 @@ async def apply_outcome_coverage_to_contract_graph(
 
     # Issue #607 step 4: gap-fill output rolls up onto existing tasks'
     # completion_criteria instead of synthesizing new contract gap_fill
-    # tasks. The contract-first ``responsibility`` field that the
-    # pre-step-4 ``_build_contract_gap_fill_task`` path projected onto
-    # ``Task.responsibility`` is now embedded in the criterion text via
+    # tasks. The contract-first ``responsibility`` that the
+    # pre-step-4 ``_build_contract_gap_fill_task`` path put on the
+    # task is now embedded in the criterion text via
     # ``_gap_dict_to_criterion`` (Codex P2 on PR #611) — the only
     # post-step-4 channel that surfaces contract ownership for gap-
     # driven contract work.

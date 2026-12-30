@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 3.2.0**
+**Contract version: 4.0.0**
 
 ## What this is, briefly
 
@@ -54,6 +54,7 @@ Version 3.0.2 (issue #1216) says that a card is found in its own project, whiche
 Version 3.0.3 (issue #985) says that a project that cannot be registered is refused (section 3).
 Version 3.1.0 (issue #988) lets a seeded card carry `acceptance_criteria` (section 4).
 Version 3.2.0 (issue #989) lets a seeded card say where it comes from, and lets one with nothing left to do start done (section 4).
+Version 4.0.0 (issue #1057) makes a card that names no `task_type` a plain card of type `task`, where it was an `implement` card (section 4).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -114,6 +115,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 4.0.0 | #1057 | MAJOR. A card that names no `task_type` has the type `task`; it had `implement`, the software builder's word, which this document did not say. It matters only to a project that declares `implement` itself and seeds cards without a type: those cards needed its evidence to close and do not now, so name the type on the card. `verification_cards` types such a card as before, and so does the software-building decomposer its own. A card stored before this version keeps the type it was stored with. |
 | 3.2.0 | #989 | MINOR. The seed spec takes `source_type` and `source_context`, the caller's own record of where a card comes from, and `status`, `todo` or `done`. A card may start done only when nothing had to be shown for it: its type is not declared and is not `approve`, and everything it depends on is done. |
 | 3.1.0 | #988 | MINOR. The seed spec takes `acceptance_criteria`, a list of strings: what the work on the card is checked against. `request_next_task` has always replied with that field, and only Marcus's own planner could fill it. |
 | 3.0.3 | #985 | PATCH. When a new project could not be entered in the registry, for example because the disk refused the write, `create_project` replied with `success` and the `project_id` of whichever project was active. That broke section 3, where `project_id` is the new project's. The call is refused now, with `error_code: "project_not_registered"`. |
@@ -688,7 +690,7 @@ The validator is `validate_seed_specs` in `src/integrations/seeded_tasks.py`.
 | `name` | string | yes | the card's name, unique in the call |
 | `description` | string | no | what the card asks for |
 | `id` | string over `[A-Za-z0-9_-]` | no | the card's final id; unique in the call and not already on the board |
-| `task_type` | non-empty string | no | which kernel rules apply to the card (sections 5 and 6) |
+| `task_type` | non-empty string | no | which kernel rules apply to the card (sections 5 and 6); default `task`, a plain card (4.0.0) |
 | `inputs` | object | no | what the board hands the worker that claims the card |
 | `depends_on` | list of strings | no | other cards, by name or id, in the call or already on the board |
 | `labels` | list of strings | no | free labels; `case:<id>` groups cards for `export_case` |
@@ -715,7 +717,7 @@ They leave with Track C, so an extension uses words of its own.
 It is for a card that holds something to read and asks for no work, such as a note about the project.
 No agent is offered it, and a card that depends on it does not wait.
 A card closes only with what its type asks for (section 6), and one that starts done has shown nothing, so it is refused for a type the project declares (section 5) and for `approve`, which a person closes.
-A card that names no `task_type` is an `implement` card, so it is refused where the project declares `implement`, as `verification_cards` does.
+On a project that declares types it has to name its `task_type`, so that it is plain which it is.
 It is refused too when it depends on a card that is not done, in the call or on the board, or, on a project made with `verification_cards`, on a card whose check is not done.
 
 Example, from a citation case:

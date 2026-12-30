@@ -368,7 +368,6 @@ class TestContractFirstFallback:
                 "contract_file": "docs/api/main-interface-contracts.md",
                 "responsibility": "implements Auth interface",
             },
-            responsibility="implements Auth interface",
         )
 
         with (
@@ -519,7 +518,7 @@ class TestContractFirstCompositionTaskSynthesis:
             estimated_hours=2.0,
             labels=["contract_first", "implementation"],
             source_type="contract_first",
-            responsibility="implements Auth interface",
+            source_context={"responsibility": "implements Auth interface"},
         )
         impl_b = Task(
             id="contract_task_b",
@@ -534,7 +533,7 @@ class TestContractFirstCompositionTaskSynthesis:
             estimated_hours=2.0,
             labels=["contract_first", "implementation"],
             source_type="contract_first",
-            responsibility="implements User interface",
+            source_context={"responsibility": "implements User interface"},
         )
 
         with (
@@ -641,7 +640,7 @@ class TestContractFirstCompositionTaskSynthesis:
             estimated_hours=2.0,
             labels=["contract_first", "implementation"],
             source_type="contract_first",
-            responsibility="implements Auth interface",
+            source_context={"responsibility": "implements Auth interface"},
         )
 
         with (
@@ -736,7 +735,7 @@ class TestContractFirstCompositionTaskSynthesis:
             estimated_hours=2.0,
             labels=["contract_first", "implementation"],
             source_type="contract_first",
-            responsibility="implements Auth interface",
+            source_context={"responsibility": "implements Auth interface"},
         )
         # Synthesized gap-fill task (mimics
         # apply_outcome_coverage_to_contract_graph output shape)
@@ -753,7 +752,7 @@ class TestContractFirstCompositionTaskSynthesis:
             estimated_hours=1.5,
             labels=["gap_fill", "intent_fidelity", "contract"],
             source_type="gap_fill_contract",
-            responsibility="implements RenderingAgent",
+            source_context={"responsibility": "implements RenderingAgent"},
         )
 
         with (

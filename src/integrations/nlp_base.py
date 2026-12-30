@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any, Dict, FrozenSet, List, Optional
 
-from src.core.models import Task, is_seeded
+from src.core.models import DEFAULT_TASK_TYPE, Task, is_seeded
 from src.core.paths import marcus_db_path
 from src.core.task_graph_validator import TaskGraphValidator
 from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
@@ -153,6 +153,14 @@ class NaturalLanguageTaskCreator(ABC):
                 ),
             )
 
+        # The planner's own untyped cards are builders' cards, and it says so:
+        # the kernel's default means nothing to software (issue #1057).
+        from src.integrations.verification_cards import IMPLEMENT
+
+        for task in tasks:
+            if task.task_type == DEFAULT_TASK_TYPE and not is_seeded(task):
+                task.task_type = IMPLEMENT
+
         created_tasks = []
         failed_tasks = []
 
@@ -196,7 +204,7 @@ class NaturalLanguageTaskCreator(ABC):
                                 # typed chain seeded over MCP renders
                                 # as find/verify/... and not as a row of
                                 # untyped cards.
-                                "task_type": task_data.get("task_type", "implement"),
+                                "task_type": task_data["task_type"],
                                 "created_at": datetime.now(timezone.utc).isoformat(),
                             },
                         )

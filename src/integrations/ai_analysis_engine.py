@@ -568,11 +568,9 @@ Identify risks and provide JSON:
         #
         # Uses ``_parse_contract_metadata`` so the detection works
         # regardless of whether the task was freshly constructed from
-        # the decomposer (``Task.responsibility`` set) or reloaded from
-        # a kanban provider that stripped the field during persistence
-        # (falls back to source_context and then to the
-        # MARCUS_CONTRACT_FIRST description marker). Codex P1 from
-        # PR #327 review.
+        # the decomposer or reloaded from a kanban provider that keeps
+        # no source_context (falls back to the MARCUS_CONTRACT_FIRST
+        # description marker). Codex P1 from PR #327 review.
         from src.marcus_mcp.tools.task import _parse_contract_metadata
 
         contract_meta = _parse_contract_metadata(task)

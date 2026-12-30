@@ -53,9 +53,9 @@ class TestTypedFieldsReachTheBoard:
         assert data["inputs"] == {"case_id": "c1", "query": "q"}
 
     def test_defaults_are_the_providers_defaults(self) -> None:
-        """An untyped task converts to the same card the provider minted before."""
+        """An untyped task converts to the plain card the provider makes."""
         data = TaskBuilder.build_task_data(_task())
-        assert data["task_type"] == "implement"
+        assert data["task_type"] == "task"
         assert data["inputs"] == {}
         assert "id" not in data
 

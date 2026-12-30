@@ -11,7 +11,7 @@ to complete, and verifies the contract-first invariants:
    to the same topology-coupling failure mode contract-first is
    supposed to solve — the Experiment is vacuous on a 1-domain
    project).
-2. Implementation tasks carry ``Task.responsibility`` set (or have
+2. Implementation tasks carry a ``responsibility`` (or have
    the ``MARCUS_CONTRACT_FIRST`` marker embedded in their
    description as the persistence fallback).
 3. The integration verification task's description includes the
@@ -890,7 +890,7 @@ async def main() -> int:
             tasks = _read_sqlite_tasks_for_project(project_id)
             print(f"  Loaded {len(tasks)} tasks from kanban.db")
 
-            # ---- Invariant 2: Task.responsibility set on impl tasks ----
+            # ---- Invariant 2: a responsibility on impl tasks ----
             print("\n" + "-" * 70)
             print("🧪 Invariant 2: implementation tasks carry contract-first metadata")
             print("-" * 70)

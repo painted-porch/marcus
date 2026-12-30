@@ -184,14 +184,6 @@ class TestCompositionTaskStructure:
         assert task.estimated_hours is not None
         assert 0.5 <= task.estimated_hours <= 3.0
 
-    def test_responsibility_set(self) -> None:
-        """``responsibility`` field set so ``build_tiered_instructions``
-        surfaces the contract-responsibility framing in the agent prompt.
-        """
-        task = self._build()
-        assert task.responsibility is not None
-        assert "entry point" in task.responsibility.lower()
-
 
 # ---------------------------------------------------------------------------
 # Dependencies: hard deps on every impl task, no foundation deps

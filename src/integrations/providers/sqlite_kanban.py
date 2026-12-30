@@ -26,7 +26,13 @@ from typing import Any, Callable, Dict, List, Optional, Set, TypeVar, Union
 
 from src.core.error_framework import ErrorContext, StateConflictError, ValidationError
 from src.core.event_loop_utils import EventLoopLockManager
-from src.core.models import Priority, RecoveryInfo, Task, TaskStatus
+from src.core.models import (
+    DEFAULT_TASK_TYPE,
+    Priority,
+    RecoveryInfo,
+    Task,
+    TaskStatus,
+)
 from src.core.paths import resolve_data_path
 from src.integrations.kanban_interface import KanbanInterface, KanbanProvider
 
@@ -168,13 +174,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     source_context TEXT,
     completion_criteria TEXT,
     acceptance_criteria TEXT,
-    validation_spec TEXT,
     provides TEXT,
     requires TEXT,
     recovery_info TEXT,
     completed_at TEXT,
     original_id TEXT,
-    task_type TEXT NOT NULL DEFAULT 'implement',
+    task_type TEXT NOT NULL DEFAULT 'task',
     inputs TEXT,
     output_schema TEXT
 );
@@ -644,7 +649,7 @@ class SQLiteKanban(KanbanInterface):
                         parent_task_id, subtask_index, source_type,
                         source_context, completion_criteria,
                         acceptance_criteria,
-                        validation_spec, provides, requires,
+                        provides, requires,
                         original_id, task_type, inputs,
                         output_schema
                     ) VALUES (
@@ -655,7 +660,7 @@ class SQLiteKanban(KanbanInterface):
                         ?,
                         ?, ?, ?,
                         ?, ?,
-                        ?, ?, ?,
+                        ?, ?,
                         ?, ?, ?,
                         ?
                     )
@@ -702,11 +707,10 @@ class SQLiteKanban(KanbanInterface):
                             if task_data.get("acceptance_criteria")
                             else None
                         ),
-                        task_data.get("validation_spec"),
                         task_data.get("provides"),
                         task_data.get("requires"),
                         task_data.get("original_id"),
-                        task_data.get("task_type", "implement"),
+                        task_data.get("task_type", DEFAULT_TASK_TYPE),
                         (
                             json.dumps(
                                 task_data["inputs"],
@@ -1855,8 +1859,9 @@ class SQLiteKanban(KanbanInterface):
         """
         migrations = [
             "ALTER TABLE tasks ADD COLUMN acceptance_criteria TEXT",
-            # System-of-record fields (issue #737); the default keeps
-            # every board created before the change loading unchanged.
+            # System-of-record fields (issue #737). A board without the
+            # column is older than card types, and only software was built
+            # then, so its cards are the planner's ``implement`` cards.
             "ALTER TABLE tasks ADD COLUMN task_type TEXT "
             "NOT NULL DEFAULT 'implement'",
             "ALTER TABLE tasks ADD COLUMN inputs TEXT",
@@ -2111,7 +2116,7 @@ class SQLiteKanban(KanbanInterface):
         # columns on connect, so they exist on every board this provider
         # has opened; the guards keep hydration total even on a corrupt
         # or hand-edited row.
-        task_type = "implement"
+        task_type = DEFAULT_TASK_TYPE
         try:
             if row["task_type"]:
                 task_type = row["task_type"]
@@ -2168,7 +2173,6 @@ class SQLiteKanban(KanbanInterface):
             recovery_info=recovery_info,
             completion_criteria=completion_criteria,
             acceptance_criteria=acceptance_criteria,
-            validation_spec=row["validation_spec"],
             is_subtask=bool(row["is_subtask"]),
             parent_task_id=row["parent_task_id"],
             subtask_index=row["subtask_index"],

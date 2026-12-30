@@ -1370,9 +1370,9 @@ def _a_card_that_starts_done(
     project = str(driver.seed("starts-done", roots, [note, work])["project_id"])
     record.facts["starts_done_cards"] = _sources(data_dir, project)
     driver.register("sd-agent", project, "vendor-a")
-    record.facts["starts_done_offers"] = [
-        (driver.pull("sd-agent").get("task") or {}).get("id"),
-    ]
+    offered = driver.pull("sd-agent").get("task") or {}
+    record.facts["starts_done_offers"] = [offered.get("id")]
+    record.facts["type_of_an_untyped_card"] = offered.get("task_type")
 
     def refused(**card: Any) -> Any:
         options = {"tasks": [{"id": "sd-no", "name": "No", **card}]}
@@ -1388,6 +1388,7 @@ def _a_card_that_starts_done(
     record.facts["starts_done_refusals"] = {
         "declared type": refused(status="done", task_type="find"),
         "approve": refused(status="done", task_type="approve"),
+        "no type": refused(status="done"),
         "unfinished work": refused(
             status="done", task_type="note", depends_on=["sd-work"]
         ),
