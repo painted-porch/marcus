@@ -1262,7 +1262,7 @@ class SQLiteKanban(KanbanInterface):
             Task to update.
         progress_data : Dict[str, Any]
             Progress info with keys:
-            - progress (int): 0-100 percentage
+            - progress (int): 0-100 percentage, kept in the comment only
             - status (str): "in_progress", "blocked", "completed"
             - message (str): Progress description
 
@@ -1285,10 +1285,7 @@ class SQLiteKanban(KanbanInterface):
         # Conditional status changes
         if status == "blocked":
             await self.move_task_to_column(task_id, "blocked")
-        elif progress >= 100 or status in (
-            "completed",
-            "done",
-        ):
+        elif status in ("completed", "done"):
             await self.move_task_to_column(task_id, "done")
 
         return True

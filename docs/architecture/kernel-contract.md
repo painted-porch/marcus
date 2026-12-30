@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 3.0.0**
+**Contract version: 3.0.1**
 
 ## What this is, briefly
 
@@ -49,6 +49,7 @@ Version 2.21.0 (issue #1202) gives cards that `create_tasks` adds the check card
 Version 2.22.0 (issue #978) says what happens to a card whose evidence never comes: at the third refusal it is declined (sections 3 and 6).
 Version 2.23.0 (issue #979) adds `request_task_park`, with which an agent keeps its card while a person puts right what stops the work (sections 3 and 6).
 Version 3.0.0 (issue #981) takes `start_command`, `readiness_probe` and `verifications` out of `report_task_progress`: the kernel runs nothing that a builder names (section 3).
+Version 3.0.1 (issue #1210) says that `progress` closes nothing: only a `completed` report does, and the kernel now keeps to it (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -109,6 +110,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 3.0.1 | #1210 | PATCH. The kernel closed a card at any report with `progress` 100, also an `in_progress` one. A card that needs evidence was then done without it, the cards behind it were offered, and the `completed` report that carried the evidence was refused as already complete. That broke section 6, which this document had right; section 3 now says it too. |
 | 3.0.0 | #981 | MAJOR. `report_task_progress` no longer takes `start_command`, `readiness_probe` and `verifications`. They were for software building alone, and this document said since 1.0.0 that they would leave. The kernel ran the commands in `verifications` when the builder of an `integration` card sent them, judged some of its evidence by the kind of product, and ignored `start_command`; all of that is gone, with the replies `smoke_verification_failed`, `smoke_verification_escalated` and `smoke_gate_unavailable`, which were never in this document. With `verification_cards` on, an `integration` card's evidence must now carry `start_command` (it may be null), and marcus-software's verifier starts the product with it from its #22. Who had to change: nobody. No extension sent the three arguments, and a caller that still sends one is not refused; the argument is dropped. |
 | 2.23.0 | #979 | MINOR. A new tool, `request_task_park`: the agent that holds a card keeps it while a person has to act, says why and what they have to do, and is told when to try again (section 3). Until now only the kernel could do this, for a check it runs itself, and it told nobody but the server's log; a comment on the card says it now, for both. |
 | 2.22.0 | #978 | MINOR. The third `completed` report that an agent sends for its card without the evidence the type requires ends the card as `declined`, with a reply of its own (sections 3 and 6). The kernel always ended it there, which this document did not say, but as `blocked` on the board alone: the agent could still close it afterwards, although it had been told that the card was over. An agent whose claim had ended could also end a card that was on offer to others; only the card's holder can now, and only its refusals count. |
@@ -264,6 +266,7 @@ The refusal that ends the card has `status: "evidence_rejection_escalated"` and 
 
 **Rules.**
 `status` is `"in_progress"`, `"completed"` or `"blocked"`.
+Only `"completed"` closes a card. `progress` is a percentage for people to read, and 100 closes nothing.
 A `completed` report on a card of a declared type must carry `evidence` with every field the type requires (section 5); otherwise it is refused and the card stays with the agent.
 At the third such refusal the card ends as `declined` and the agent holds nothing (section 6).
 The kernel does not judge the work itself: no command is run and no model is asked.

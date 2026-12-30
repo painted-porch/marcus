@@ -13,7 +13,8 @@ as ``templates/session_prompt.md`` describes it:
    the wait to ``.marcus_retry_after``;
 4. with a card, merge ``main`` (the worker contract's first step for every
    task), write the files the plan gives for that card and this attempt,
-   commit them on the session's branch, and close the card with the
+   commit them on the session's branch, report progress of 100 percent, and
+   close the card with the
    evidence a builder's card carries (``files_changed``, ``tests_run``,
    ``branch``, ``commit``, and ``composition`` on an integration card);
 5. when the close is accepted, write ``.marcus_chore_done``.
@@ -205,6 +206,10 @@ def play_chore(
     }
     if reply.get("lease_epoch") is not None:
         arguments["lease_epoch"] = reply["lease_epoch"]
+    # Real builders say "100%" before they say "completed". That closed the
+    # card without its evidence once (#1210), so every rehearsal does it.
+    nearly = {k: v for k, v in arguments.items() if k != "evidence"}
+    client.call_tool("report_task_progress", {**nearly, "status": "in_progress"})
     closed = client.call_tool("report_task_progress", arguments) or {}
     if closed.get("success") is True:
         (workspace / CHORE_DONE_MARKER).touch()

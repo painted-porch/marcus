@@ -214,6 +214,28 @@ class TestWaitingForAPerson:
         assert record.facts["park_then_done"]["success"] is True
 
 
+class TestAHundredPercent:
+    """Section 6 (3.0.1, #1210): only ``completed`` closes a card."""
+
+    def test_the_card_stays_open_and_the_next_one_waits(self, record: Record) -> None:
+        """Nobody has shown the work yet."""
+        assert (
+            record.facts["hundred_board"],
+            _no_task(record.facts["hundred_early_pull"]),
+        ) == ({"hp-find": "in_progress", "hp-use": "todo"}, True)
+
+    def test_the_report_that_follows_closes_it_with_its_evidence(
+        self, record: Record
+    ) -> None:
+        """It was refused as already complete, and its evidence was lost."""
+        offered = record.facts["hundred_late_pull"]["task"]
+
+        assert (record.facts["hundred_close"]["success"], offered["id"]) == (
+            True,
+            "hp-use",
+        )
+
+
 class TestTheKernelRunsNothing:
     """Section 3 (3.0.0, #981): a builder's command is a verifier's to run."""
 

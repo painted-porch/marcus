@@ -164,7 +164,12 @@ def judge(
             continue
         last[card] = outcome
         if outcome["status"] == "rejected":
-            reasons = _detail(outcome).get("reasons") or ["no reason was logged"]
+            # Work sent back before any check could be made has a sentence
+            # where the evidence would be.
+            said = outcome.get("detail")
+            reasons = _detail(outcome).get("reasons") or [
+                said if isinstance(said, str) and said else "no reason was logged"
+            ]
             returned.setdefault(card, []).append("; ".join(map(str, reasons)))
     passed = [o for o in last.values() if o["status"] == "passed"]
     products = [_detail(o) for o in passed if "probes" in _detail(o)]

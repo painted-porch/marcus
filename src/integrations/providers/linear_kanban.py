@@ -418,8 +418,8 @@ class LinearKanban(KanbanInterface):
 
         await self.add_comment(task_id, comment)
 
-        # Update state based on progress
-        if progress >= 100:
+        # The status decides, never the number (#1210).
+        if status in ("completed", "done"):
             await self.move_task_to_column(task_id, "Done")
         elif progress > 0 and status == "in_progress":
             await self.move_task_to_column(task_id, "In Progress")

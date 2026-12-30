@@ -216,6 +216,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _decline(driver, roots)
     _evidence_never_comes(driver, roots, data_dir, record)
     _park(driver, roots, data_dir, record)
+    _a_hundred_percent(driver, roots, data_dir, record)
     _commands_a_builder_names(driver, roots, record)
     _blocker(driver, roots)
     _fence(driver, roots, record)
@@ -835,6 +836,36 @@ def _park(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None:
         "completed",
         evidence={"verdict": "passed", "checks": []},
     )
+
+
+def _a_hundred_percent(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """An agent reports 100 percent before it reports its evidence (#1210)."""
+    project = str(
+        driver.seed(
+            "hundred",
+            roots,
+            [
+                {"id": "hp-find", "name": "Find", "task_type": "find"},
+                {"id": "hp-use", "name": "Use it", "depends_on": ["hp-find"]},
+            ],
+        )["project_id"]
+    )
+    driver.register("hp-a", project, "vendor-a")
+    driver.register("hp-b", project, "vendor-b")
+    driver.pull("hp-a")
+    driver.report("hp-a", "hp-find", "in_progress", progress=100)
+    record.facts["hundred_board"] = {
+        row["id"]: row["status"]
+        for row in _board_rows(data_dir, project)
+        if row["id"].startswith("hp-")
+    }
+    record.facts["hundred_early_pull"] = driver.pull("hp-b")
+    record.facts["hundred_close"] = driver.report(
+        "hp-a", "hp-find", "completed", evidence={"answer": "found"}
+    )
+    record.facts["hundred_late_pull"] = driver.pull("hp-b")
 
 
 def _commands_a_builder_names(driver: _Driver, roots: Path, record: Record) -> None:
