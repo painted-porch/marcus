@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 3.0.3**
+**Contract version: 3.1.0**
 
 ## What this is, briefly
 
@@ -52,6 +52,7 @@ Version 3.0.0 (issue #981) takes `start_command`, `readiness_probe` and `verific
 Version 3.0.1 (issue #1210) says that `progress` closes nothing: only a `completed` report does, and the kernel now keeps to it (section 3).
 Version 3.0.2 (issue #1216) says that a card is found in its own project, whichever project is open, and that the reason and the count of redos stay with a card that changes hands (section 3).
 Version 3.0.3 (issue #985) says that a project that cannot be registered is refused (section 3).
+Version 3.1.0 (issue #988) lets a seeded card carry `acceptance_criteria` (section 4).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -112,6 +113,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 3.1.0 | #988 | MINOR. The seed spec takes `acceptance_criteria`, a list of strings: what the work on the card is checked against. `request_next_task` has always replied with that field, and only Marcus's own planner could fill it. |
 | 3.0.3 | #985 | PATCH. When a new project could not be entered in the registry, for example because the disk refused the write, `create_project` replied with `success` and the `project_id` of whichever project was active. That broke section 3, where `project_id` is the new project's. The call is refused now, with `error_code: "project_not_registered"`. |
 | 3.0.2 | #1216 | PATCH. When another project was opened while an agent held a card, the kernel no longer found the card. A `completed` report closed it without its evidence and handed nothing on, and `request_task_park`, `request_task_decline` and `get_task_context` answered that it does not exist. So did `request_task_redo`. All but the first did it after a restart too, until somebody asked for work. The reason a card was sent back for, and how often, were kept in the server's memory alone: a restart lost both, and so did a builder that gave the card up or fell silent, so the next one was not told what was wrong and a card could be sent back without end. The SQLite board keeps them now. All of that broke sections 3 and 6, which had it right. A `completed` report whose card cannot be read at all is refused now, with `error: "task_not_found"`; it was accepted unchecked. |
 | 3.0.1 | #1210 | PATCH. The kernel closed a card at any report with `progress` 100, also an `in_progress` one. A card that needs evidence was then done without it, the cards behind it were offered, and the `completed` report that carried the evidence was refused as already complete. A status that is none of the three, such as `done`, closed a card too and was never asked for evidence; it is refused now with `error: "invalid_status"`. Both broke section 6, which this document had right; section 3 now says it too. |
@@ -689,6 +691,7 @@ The validator is `validate_seed_specs` in `src/integrations/seeded_tasks.py`.
 | `depends_on` | list of strings | no | other cards, by name or id, in the call or already on the board |
 | `labels` | list of strings | no | free labels; `case:<id>` groups cards for `export_case` |
 | `completion_criteria` | list of strings | no | what done means, in words |
+| `acceptance_criteria` | list of strings | no | what the work is checked against, in words (3.1.0) |
 | `estimated_hours` | positive number | no | default `1.0` |
 | `priority` | `low`, `medium`, `high` or `urgent` | no | which card is offered first (section 6); default `medium` |
 

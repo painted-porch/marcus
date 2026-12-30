@@ -863,10 +863,14 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                                             "type": "array",
                                             "items": {"type": "string"},
                                         },
+                                        "acceptance_criteria": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
                                         "estimated_hours": {"type": "number"},
                                         "priority": {
                                             "type": "string",
-                                            "enum": ["high", "medium", "low"],
+                                            "enum": ["urgent", "high", "medium", "low"],
                                         },
                                         "task_type": {"type": "string"},
                                         "inputs": {"type": "object"},

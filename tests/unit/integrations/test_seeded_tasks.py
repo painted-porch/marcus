@@ -61,6 +61,7 @@ class TestBuildSeededTasks:
         assert task.labels == []
         assert task.dependencies == []
         assert task.completion_criteria is None
+        assert task.acceptance_criteria == []
         assert task.source_type == SEEDED_SOURCE_TYPE
         assert task.project_name == "demo"
 
@@ -106,6 +107,7 @@ class TestBuildSeededTasks:
                     description="Return 1 + 1.",
                     labels=["implement", "python"],
                     completion_criteria=["add_one_plus_one() returns 2"],
+                    acceptance_criteria=["1 + 1 is never 3"],
                     estimated_hours=0.5,
                     priority="high",
                 )
@@ -115,6 +117,7 @@ class TestBuildSeededTasks:
         assert task.description == "Return 1 + 1."
         assert task.labels == ["implement", "python"]
         assert task.completion_criteria == ["add_one_plus_one() returns 2"]
+        assert task.acceptance_criteria == ["1 + 1 is never 3"]
         assert task.estimated_hours == 0.5
         assert task.priority == Priority.HIGH
 
@@ -160,6 +163,13 @@ class TestValidatorEdges:
         """``depends_on: 7`` yields the list-type problem and nothing crashes."""
         errors = validate_seed_specs([{"name": "A", "depends_on": 7}])
         assert errors == ["tasks[0].depends_on must be a list of non-empty strings"]
+
+    @pytest.mark.parametrize("given", ["one sentence", [""], [1], {"a": 1}, None])
+    def test_acceptance_criteria_are_a_list_of_sentences(self, given: object) -> None:
+        """Anything else is named, as for the completion criteria (#988)."""
+        assert validate_seed_specs([_spec(acceptance_criteria=given)]) == [
+            "tasks[0].acceptance_criteria must be a list of non-empty strings"
+        ]
 
     def test_dependency_cycle_is_rejected(self) -> None:
         """A -> B -> A is named as a cycle (the board's auto-fixer no longer runs)."""

@@ -14,6 +14,8 @@ from typing import Any, Dict
 
 import pytest
 
+from src.core.models import Priority
+
 pytestmark = pytest.mark.unit
 
 
@@ -46,6 +48,13 @@ class TestSeedSpecIsAdvertised:
         assert items["task_type"] == {"type": "string"}
         assert items["inputs"] == {"type": "object"}
         assert items["id"] == {"type": "string"}
+
+    @pytest.mark.parametrize("role", ["agent", "human"])
+    def test_every_priority_the_board_takes_is_named(self, role: str) -> None:
+        """``urgent`` was missing, though the validator accepted it (#988)."""
+        items = _create_project_options(role)["tasks"]["items"]["properties"]
+
+        assert set(items["priority"]["enum"]) == {p.value for p in Priority}
 
     @pytest.mark.parametrize("role", ["agent", "human"])
     def test_task_type_registrations_is_a_mapping_of_objects(self, role: str) -> None:

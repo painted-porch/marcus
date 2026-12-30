@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A card written from outside Marcus can carry `acceptance_criteria`** (#988, step 55 of the modularization program, kernel contract 3.1.0, MINOR).
+  They say what the work on the card is checked against, and the agent that takes the card gets them with it.
+  Until now only Marcus's own planner could write them.
+
 ### Changed
 
 - The planner no longer borrows private functions from the kernel's context tool (#983, step 50 of the modularization program).
@@ -25,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The description of `create_project` named three priorities for a card and left out `urgent`, which the board has always taken (#988).
 - **A project that cannot be registered is no longer reported as created** (#985, kernel contract 3.0.3, PATCH).
   When the registry could not be written, for example because the disk was full, `create_project` replied with success and the id of whichever project was active.
   The launcher would have sent the new project's agents to that one, and the new project's objective was written on its board.
