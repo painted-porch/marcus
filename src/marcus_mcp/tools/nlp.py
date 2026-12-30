@@ -20,7 +20,8 @@ from src.marcus_mcp.project_board import (
     open_board_for_new_project,
     serve_active_board,
 )
-from src.marcus_mcp.project_registration import register_new_project
+from src.marcus_mcp.project_creation_log import CreationLog
+from src.marcus_mcp.project_registration import open_new_project, register_new_project
 from src.marcus_mcp.tools.context import record_project_objective
 
 logger = logging.getLogger(__name__)
@@ -1338,8 +1339,8 @@ async def _create_project_inner(
             _recent_create_project_calls.pop(dedup_key, None)
             return _verification_rejection
 
-        # Log before calling the function
-        state.log_event("create_project_calling", {"project_name": project_name})
+        log = CreationLog(state, project_name)
+        log.planning_starts()
 
         # Get subtask_manager if available
         subtask_manager = getattr(state, "subtask_manager", None)
@@ -1402,40 +1403,10 @@ async def _create_project_inner(
                 options=options or {},
             )
         except Exception as e:
-            state.log_event(
-                "create_project_exception",
-                {
-                    "project_name": project_name,
-                    "error": str(e),
-                    "error_type": type(e).__name__,
-                },
-            )
+            log.planning_failed(e)
             # Re-raise to be handled by outer try/catch
             raise
-        else:
-            # Log after function returns
-            state.log_event(
-                "create_project_returned",
-                {
-                    "project_name": project_name,
-                    "success": result.get("success", False) if result else False,
-                    "task_count": result.get("tasks_created", 0) if result else 0,
-                },
-            )
-
-        # Log immediately before returning to MCP
-        state.log_event(
-            "create_project_returning_to_mcp",
-            {
-                "project_name": project_name,
-                "result_keys": (
-                    list(result.keys()) if isinstance(result, dict) else "not_dict"
-                ),
-                "success": (
-                    result.get("success", False) if isinstance(result, dict) else False
-                ),
-            },
-        )
+        log.planning_returned(result)
 
         if result.get("success"):
             try:
@@ -1473,89 +1444,8 @@ async def _create_project_inner(
             if "tasks_created" in result and "task_count" not in result:
                 result["task_count"] = result["tasks_created"]
 
-        # Final log before return
-        state.log_event(
-            "create_project_final_return",
-            {
-                "project_name": project_name,
-                "returning": True,
-                "result_type": type(result).__name__,
-            },
-        )
-
-        # No need to wait for background tasks
-        # They are fire-and-forget for tracking purposes
-
-        # Auto-select the newly created project
-        if result.get("success") and result.get("project_id"):
-            from .project_management import select_project
-
-            logger.info(
-                f"🔄 AUTO-SELECT STARTING for project '{project_name}' "
-                f"(ID: {result['project_id']})"
-            )
-            state.log_event(
-                "create_project_auto_select_starting",
-                {
-                    "project_name": project_name,
-                    "project_id": result["project_id"],
-                },
-            )
-
-            select_result = await select_project(
-                state, {"project_id": result["project_id"]}
-            )
-
-            # Log result - success or failure
-            if select_result.get("success"):
-                logger.info(
-                    f"✅ AUTO-SELECT SUCCEEDED for project '{project_name}' "
-                    f"(ID: {result['project_id']})"
-                )
-                state.log_event(
-                    "create_project_auto_select_succeeded",
-                    {
-                        "project_name": project_name,
-                        "project_id": result["project_id"],
-                    },
-                )
-            else:
-                # Log if selection failed, but don't fail the whole operation
-                logger.warning(
-                    f"⚠️  AUTO-SELECT FAILED for project '{project_name}' "
-                    f"(ID: {result['project_id']}): {select_result.get('error')}"
-                )
-                state.log_event(
-                    "create_project_auto_select_failed",
-                    {
-                        "project_name": project_name,
-                        "project_id": result["project_id"],
-                        "error": select_result.get("error"),
-                    },
-                )
-        else:
-            # Log why auto-select was skipped
-            has_success = result.get("success") if isinstance(result, dict) else False
-            has_project_id = (
-                "project_id" in result if isinstance(result, dict) else False
-            )
-            logger.warning(
-                f"⚠️  AUTO-SELECT SKIPPED for project '{project_name}': "
-                f"has_success={has_success}, has_project_id={has_project_id}"
-            )
-            state.log_event(
-                "create_project_auto_select_skipped",
-                {
-                    "project_name": project_name,
-                    "has_success": (
-                        result.get("success") if isinstance(result, dict) else False
-                    ),
-                    "has_project_id": (
-                        "project_id" in result if isinstance(result, dict) else False
-                    ),
-                    "result_type": type(result).__name__,
-                },
-            )
+        log.registration_done(result)
+        await open_new_project(state, project_name, result, log)
 
         # Phase B registration is no longer wired here — it runs
         # inside the background design closure in
