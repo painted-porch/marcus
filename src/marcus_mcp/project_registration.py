@@ -13,6 +13,7 @@ from typing import Any, Dict, Mapping, Optional
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.project_registry import ProjectConfig
 from src.marcus_mcp.project_board import serve_active_board
+from src.marcus_mcp.project_creation_log import CreationLog
 
 logger = logging.getLogger(__name__)
 
@@ -186,3 +187,50 @@ async def register_new_project(
     # The new project's subtasks have not been read into memory yet.
     state._subtasks_migrated = False
     return project_id
+
+
+async def open_new_project(
+    state: Any, project_name: str, result: Dict[str, Any], log: CreationLog
+) -> None:
+    """
+    Open the project that was just made, and read its cards into memory.
+
+    A project that cannot be opened stays made: whoever wants it can open it
+    with ``select_project``.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    project_name : str
+        The project, for the server's own log.
+    result : Dict[str, Any]
+        The reply to be given, with ``success`` and ``project_id`` when there
+        is a project to open.
+    log : CreationLog
+        The event log's account of this project.
+    """
+    from src.marcus_mcp.tools.project_management import select_project
+
+    project_id = result.get("project_id")
+    if not result.get("success") or not project_id:
+        logger.warning(
+            f"⚠️  AUTO-SELECT SKIPPED for project '{project_name}': "
+            f"has_success={result.get('success')}, "
+            f"has_project_id={'project_id' in result}"
+        )
+        log.nothing_to_open(result)
+        return
+    log.opening(project_id)
+    selected = await select_project(state, {"project_id": project_id})
+    if selected.get("success"):
+        logger.info(
+            f"✅ AUTO-SELECT SUCCEEDED for project '{project_name}' (ID: {project_id})"
+        )
+        log.opened(project_id)
+    else:
+        logger.warning(
+            f"⚠️  AUTO-SELECT FAILED for project '{project_name}' "
+            f"(ID: {project_id}): {selected.get('error')}"
+        )
+        log.not_opened(project_id, selected.get("error"))

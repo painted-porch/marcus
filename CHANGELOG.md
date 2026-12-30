@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A lock around the opening of the board is gone with it: since #610 one project is made at a time, and it protected nothing any more.
 
 - The planner no longer registers a new project or makes it the active one; the kernel does, in `src/marcus_mcp/project_registration.py` (#985, step 52 of the modularization program).
+- The planner no longer writes to the server's event log; the kernel does, in `src/marcus_mcp/project_creation_log.py` (#986, step 53 of the modularization program).
+  The events, their fields and their order are the same.
 
 ### Fixed
 
