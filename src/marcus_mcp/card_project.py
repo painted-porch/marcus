@@ -23,16 +23,23 @@ from src.marcus_mcp.kanban_task_sync import sync_on_write
 logger = logging.getLogger(__name__)
 
 
+#: What a view has of its own: everything on the server's state that says which
+#: project is open. The id is also the key of what is cached for each project.
+_OWN = ("project_tasks", "kanban_client", "current_project_id", "current_project_name")
+
+
 class ProjectView:
-    """The server's state, with one other project's board and cards in it.
+    """The server's state, as it would be with another project open.
 
     Leases, agents, locks and everything else are the server's own, read and
-    written through. Only ``kanban_client`` and ``project_tasks`` differ, so a
-    tool that runs on a view does to a card's own project what it otherwise
-    does to the active one.
+    written through. Only the four in ``_OWN`` differ, so a tool that runs on
+    a view does to a card's own project what it otherwise does to the active
+    one.
     """
 
-    def __init__(self, state: Any, client: Any, tasks: List[Task]) -> None:
+    def __init__(
+        self, state: Any, project_id: str, name: str, client: Any, tasks: List[Task]
+    ) -> None:
         """
         Put another project's board in front of the server's state.
 
@@ -40,13 +47,19 @@ class ProjectView:
         ----------
         state : Any
             Marcus server state.
+        project_id : str
+            The other project.
+        name : str
+            Its name.
         client : Any
-            The kanban client of the other project.
+            Its kanban client.
         tasks : List[Task]
-            That project's cards, read just now.
+            Its cards, read just now.
         """
         # Past __setattr__ below, which writes everything else to the server.
         object.__setattr__(self, "_state", state)
+        object.__setattr__(self, "current_project_id", project_id)
+        object.__setattr__(self, "current_project_name", name)
         object.__setattr__(self, "project_tasks", tasks)
         object.__setattr__(
             self, "kanban_client", sync_on_write(client, lambda: self.project_tasks)
@@ -57,8 +70,8 @@ class ProjectView:
         return getattr(self._state, name)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        """Write to the server's state, except to the two that differ."""
-        if name in ("project_tasks", "kanban_client"):
+        """Write to the server's state, except to the four that differ."""
+        if name in _OWN:
             object.__setattr__(self, name, value)
             return
         setattr(self._state, name, value)
@@ -197,13 +210,16 @@ async def state_for_card(state: Any, agent_id: str, task_id: str) -> Any:
         return state
     project_id = _project_of(state, agent_id, task_id)
     resolve = getattr(
-        getattr(state, "project_manager", None), "get_kanban_client_for_project", None
+        getattr(state, "project_manager", None), "get_project_board", None
     )
     if project_id is None or resolve is None:
         return state
     try:
-        client = await resolve(project_id)
-        tasks = await client.get_all_tasks() if client is not None else []
+        board = await resolve(project_id)
+        if board is None:
+            return state
+        client, project_name = board
+        tasks = await client.get_all_tasks()
     except Exception as error:  # noqa: BLE001 - the tool says it has no card
         logger.warning(
             "Could not read project %s to find card %s: %s", project_id, task_id, error
@@ -217,4 +233,4 @@ async def state_for_card(state: Any, agent_id: str, task_id: str) -> Any:
         task_id,
         project_id,
     )
-    return ProjectView(state, client, list(tasks))
+    return ProjectView(state, project_id, project_name, client, list(tasks))

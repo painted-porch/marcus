@@ -20,6 +20,10 @@ from src.marcus_mcp.card_project import (
     load_open_project,
     state_for_card,
 )
+from src.marcus_mcp.tools.context import (
+    _collect_foundation_contract,
+    invalidate_foundation_contract_cache,
+)
 from src.marcus_mcp.tools.task import (
     report_task_progress,
     request_task_decline,
@@ -66,7 +70,7 @@ def mine() -> Mock:
 @pytest.fixture
 def state(mine: Mock) -> SimpleNamespace:
     """A server whose active project is ``open``; ``worker`` holds ``m-1``."""
-    boards: Dict[str, Mock] = {"mine": mine}
+    boards = {"mine": (mine, "Mine - Main Board")}
     server = SimpleNamespace(
         project_tasks=[_card("o-1", "open")],
         kanban_client=_board("open", []),
@@ -74,8 +78,10 @@ def state(mine: Mock) -> SimpleNamespace:
         lease_manager=None,
         subtask_manager=None,
         project_manager=SimpleNamespace(
-            get_kanban_client_for_project=AsyncMock(side_effect=boards.get)
+            get_project_board=AsyncMock(side_effect=boards.get)
         ),
+        current_project_id="open",
+        current_project_name="Open - Main Board",
         refresh_project_state=AsyncMock(),
         agent_tasks={},
         agent_status={},
@@ -87,7 +93,7 @@ async def test_a_card_in_memory_costs_nothing_more(state: Any) -> None:
     """The usual case reads no board."""
     assert (
         await state_for_card(state, "worker", "o-1") is state,
-        state.project_manager.get_kanban_client_for_project.await_count,
+        state.project_manager.get_project_board.await_count,
         state.refresh_project_state.await_count,
     ) == (True, 0, 0)
 
@@ -114,6 +120,46 @@ async def test_a_view_shares_the_rest_of_the_server(state: Any) -> None:
     view.epoch_collision_count = 3
 
     assert (state.agent_tasks, state.epoch_collision_count) == ({"worker": "claim"}, 3)
+
+
+async def test_a_view_says_which_project_it_is(state: Any) -> None:
+    """What is kept for each project is looked up by these two."""
+    view = await state_for_card(state, "worker", "m-1")
+
+    assert (view.current_project_id, view.current_project_name) == (
+        "mine",
+        "Mine - Main Board",
+    )
+
+
+async def test_two_projects_design_documents_are_never_mixed(
+    state: Any, mine: Mock
+) -> None:
+    """Codex P2 on #1217: they are kept in a cache under the project's id."""
+    invalidate_foundation_contract_cache()
+    shared = {"o-0": "open.md", "m-0": "mine.md"}
+    for card_id, cards in (
+        ("o-0", state.project_tasks),
+        ("m-0", mine.get_all_tasks.return_value),
+    ):
+        foundation = _card(card_id, "")
+        foundation.source_type = "pre_fork_synthesis"
+        cards.append(foundation)
+    state.task_artifacts = {
+        card_id: [{"filename": name, "artifact_type": "architecture"}]
+        for card_id, name in shared.items()
+    }
+    view = await state_for_card(state, "worker", "m-1")
+
+    found = [
+        [artifact["filename"] for artifact in contract["artifacts"]]
+        for contract in [
+            await _collect_foundation_contract(place) for place in (state, view, state)
+        ]
+    ]
+    invalidate_foundation_contract_cache()
+
+    assert found == [["open.md"], ["mine.md"], ["open.md"]]
 
 
 async def test_a_write_through_a_view_shows_in_its_cards(state: Any) -> None:
@@ -189,7 +235,7 @@ async def test_a_subtask_is_looked_for_nowhere_else(state: Any) -> None:
 
     assert (
         await state_for_card(state, "worker", "m-1_sub_1") is state,
-        state.project_manager.get_kanban_client_for_project.await_count,
+        state.project_manager.get_project_board.await_count,
     ) == (True, 0)
 
 
