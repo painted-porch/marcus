@@ -8,7 +8,8 @@ sphinx-autodoc-typehints
 myst-parser
 sphinx-tabs
 sphinxcontrib-mermaid
-linkify-it-py
+# 3.0.0 (2026-12-30) took away `pretest`, which markdown-it-py 4.4.0 still calls.
+linkify-it-py<3
 
 # Project dependencies (needed for autodoc to import modules)
 mcp==1.10.0
