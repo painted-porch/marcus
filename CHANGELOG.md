@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A card written from outside Marcus can carry `acceptance_criteria`** (#988, step 55 of the modularization program, kernel contract 3.1.0, MINOR).
   They say what the work on the card is checked against, and the agent that takes the card gets them with it.
   Until now only Marcus's own planner could write them.
+- **A card written from outside Marcus can say where it comes from, and can start out done** (#989, step 56 of the modularization program, kernel contract 3.2.0, MINOR).
+  `source_type` and `source_context` are the caller's own record and stay on the card as given.
+  `status: done` is for a card that holds something to read and asks for no work.
+  It is refused for a card type that closes on evidence or on a person's word, and for a card that depends on unfinished work, so starting done is no way around either.
 
 ### Changed
 

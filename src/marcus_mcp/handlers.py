@@ -844,7 +844,12 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                                     "what the board hands the worker "
                                     "that pulls it, and 'id' is the "
                                     "card's final id ([A-Za-z0-9_-], "
-                                    "unique)."
+                                    "unique). Issue #989: 'source_type' "
+                                    "and 'source_context' are your own "
+                                    "record of where the card comes from; "
+                                    "'status' done is for a card with "
+                                    "nothing left to do, of a type the "
+                                    "project does not declare."
                                 ),
                                 "items": {
                                     "type": "object",
@@ -875,6 +880,12 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                                         "task_type": {"type": "string"},
                                         "inputs": {"type": "object"},
                                         "id": {"type": "string"},
+                                        "source_type": {"type": "string"},
+                                        "source_context": {"type": "object"},
+                                        "status": {
+                                            "type": "string",
+                                            "enum": ["todo", "done"],
+                                        },
                                     },
                                     "required": ["name"],
                                 },

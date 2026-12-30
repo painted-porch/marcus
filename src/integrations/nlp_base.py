@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any, Dict, FrozenSet, List, Optional
 
-from src.core.models import Task
+from src.core.models import Task, is_seeded
 from src.core.paths import marcus_db_path
 from src.core.task_graph_validator import TaskGraphValidator
 from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
@@ -100,7 +100,7 @@ class NaturalLanguageTaskCreator(ABC):
         # would rewrite it (for example make a lone README task depend on
         # itself as the "final" task). Its dependencies were validated when
         # the seed was built (names, self-reference, cycles).
-        if tasks and all(getattr(t, "source_type", None) == "seeded" for t in tasks):
+        if tasks and all(is_seeded(t) for t in tasks):
             if not skip_validation:
                 logger.info("Seeded board: task graph taken as given, no auto-fix")
             skip_validation = True
@@ -287,9 +287,7 @@ class NaturalLanguageTaskCreator(ABC):
         # board's actual state; they are not removed here.
         from src.integrations.verification_cards import under_verification_contract
 
-        seeded = bool(tasks) and all(
-            getattr(t, "source_type", None) == "seeded" for t in tasks
-        )
+        seeded = bool(tasks) and all(is_seeded(t) for t in tasks)
         verified = any(under_verification_contract(t) for t in tasks)
         if failed_tasks and (seeded or verified):
             from src.core.error_framework import ErrorContext, KanbanIntegrationError
@@ -548,7 +546,7 @@ class NaturalLanguageTaskCreator(ABC):
             # name, the same lookup already used to build
             # slug_to_uuid above.
             original = orig_by_name.get(_get(task, "name", ""))
-            is_seeded = _get(original, "source_type") == "seeded"
+            taken_as_given = is_seeded(original)
             remapped: List[str] = []
             for dep_id in deps:
                 if dep_id in slug_to_uuid:
@@ -579,7 +577,7 @@ class NaturalLanguageTaskCreator(ABC):
                     dropped.append(
                         {"task": task_name, "missing_dependency": missing_name}
                     )
-                elif is_seeded or dep_id in self.cards_on_the_board:
+                elif taken_as_given or dep_id in self.cards_on_the_board:
                     # Issue #1202: a feature's card can build on one that is
                     # there already; its link used to be dropped as unknown.
                     # Issue #841: a seeded task's depends_on may
@@ -691,7 +689,7 @@ class NaturalLanguageTaskCreator(ABC):
                 continue
 
             # A seeded task is exactly what the caller asked for: never split it.
-            if getattr(original_task, "source_type", None) == "seeded":
+            if is_seeded(original_task):
                 logger.info(f"Seeded task '{original_task.name}' is not decomposed")
                 continue
             if under_verification_contract(original_task):

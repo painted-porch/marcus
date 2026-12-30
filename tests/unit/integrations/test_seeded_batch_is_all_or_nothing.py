@@ -67,17 +67,21 @@ class TestSeededBatchAtomicity:
     """One failed card refuses the seeded batch; a decomposed batch keeps going."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("own", [{}, {"source_type": "planner"}])
     async def test_a_failed_seeded_card_raises_and_names_both_sides(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, own: dict
     ) -> None:
-        """The error names the failed card and the cards already on the board."""
+        """The error names the failed card and the cards already on the board.
+
+        Also when the cards name a source of their own (issue #989).
+        """
         monkeypatch.setattr(
             "src.integrations.nlp_base.marcus_db_path", lambda *a, **k: ":memory:"
         )
         seeded = build_seeded_tasks(
             [
-                {"name": "Find", "id": "c1-find"},
-                {"name": "Verify", "id": "c1-verify", "depends_on": ["Find"]},
+                {"name": "Find", "id": "c1-find", **own},
+                {"name": "Verify", "id": "c1-verify", "depends_on": ["Find"], **own},
             ],
             "p",
         )

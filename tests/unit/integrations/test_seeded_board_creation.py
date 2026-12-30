@@ -140,14 +140,18 @@ class TestSeededTasksAreNotSplit:
     """The subtask decomposer leaves seeded tasks alone."""
 
     @pytest.mark.asyncio
-    async def test_decompose_skips_seeded_tasks(self) -> None:
-        """A seeded task that would otherwise qualify is never decomposed."""
+    @pytest.mark.parametrize("own", [{}, {"source_type": "planner"}])
+    async def test_decompose_skips_seeded_tasks(self, own: dict) -> None:
+        """A seeded task that would otherwise qualify is never decomposed.
+
+        Nor one that names a source of its own (issue #989).
+        """
         from src.integrations.seeded_tasks import build_seeded_tasks
 
         creator = _creator()
         creator.ai_engine = MagicMock()
         (seeded,) = build_seeded_tasks(
-            [{"name": "Implement a large thing", "estimated_hours": 8}], "demo"
+            [{"name": "Implement a large thing", "estimated_hours": 8, **own}], "demo"
         )
         created = Task(
             id="k1",
@@ -162,12 +166,12 @@ class TestSeededTasksAreNotSplit:
             estimated_hours=seeded.estimated_hours,
         )
         with patch(
-            "src.marcus_mcp.coordinator.decompose_task",
-            new=AsyncMock(
-                side_effect=AssertionError("must not decompose a seeded task")
-            ),
-        ):
+            "src.marcus_mcp.coordinator.decompose_task", new=AsyncMock()
+        ) as split:
             await creator._decompose_and_add_subtasks([created], [seeded])
+
+        # Counted here: an error raised inside is caught by the code under test.
+        split.assert_not_called()
 
 
 class TestSeededGraphIsNotRewritten:
@@ -178,12 +182,15 @@ class TestSeededGraphIsNotRewritten:
     """
 
     @pytest.mark.asyncio
-    async def test_validate_and_fix_is_skipped_for_seeded_tasks(self) -> None:
+    @pytest.mark.parametrize("own", [{}, {"source_type": "planner"}])
+    async def test_validate_and_fix_is_skipped_for_seeded_tasks(
+        self, own: dict
+    ) -> None:
         """A seeded list reaches the kanban client with its graph untouched."""
         from src.integrations.seeded_tasks import build_seeded_tasks
 
         creator = _creator()
-        seeded = build_seeded_tasks([{"name": "Write the README"}], "demo")
+        seeded = build_seeded_tasks([{"name": "Write the README", **own}], "demo")
         created = Task(
             id="k1",
             name="Write the README",
@@ -254,6 +261,18 @@ class TestRemapDependenciesTrustsAnExistingBoardTask:
         await creator._remap_dependencies([original], [created])
 
         assert created.dependencies == [board_task_id]
+
+    @pytest.mark.asyncio
+    async def test_it_is_kept_when_the_card_names_its_own_source(self) -> None:
+        """The mark in ``source_context`` says seeded, not the word (#989)."""
+        creator = _creator()
+        original = self._task("seed-1-t", "Torches", ["wall"], source_type="planner")
+        original.source_context = {"seeded": True}
+        created = self._task("k-77", "Torches", ["wall"], source_type="planner")
+
+        await creator._remap_dependencies([original], [created])
+
+        assert created.dependencies == ["wall"]
 
     @pytest.mark.asyncio
     async def test_a_genuinely_unknown_dependency_on_a_non_seeded_task_is_still_dropped(

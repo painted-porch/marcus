@@ -59,6 +59,20 @@ class TestBoardIsSeeded:
         """All cards came from a seed spec."""
         assert board_is_seeded([_task("a", True), _task("b", True)]) is True
 
+    def test_a_seeded_card_with_a_source_of_its_own_is_seeded(self) -> None:
+        """The mark says so, whatever word the caller gave (issue #989)."""
+        card = _task("a", False)
+        card.source_type, card.source_context = "planner", {"seeded": True}
+
+        assert board_is_seeded([card, _task("b", True)]) is True
+
+    def test_a_seeded_card_may_use_the_about_cards_word(self) -> None:
+        """Only the kernel's own About card, which carries no mark, is left out."""
+        card = _task("a", False)
+        card.source_type, card.source_context = "project_about", {"seeded": True}
+
+        assert board_is_seeded([card]) is True
+
     def test_one_card_not_seeded_is_not_a_seeded_board(self) -> None:
         """A card from anywhere else may have unwritten dependencies."""
         assert board_is_seeded([_task("a", True), _task("b", False)]) is False

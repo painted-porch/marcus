@@ -57,6 +57,17 @@ class TestSeedSpecIsAdvertised:
         assert set(items["priority"]["enum"]) == {p.value for p in Priority}
 
     @pytest.mark.parametrize("role", ["agent", "human"])
+    def test_the_two_statuses_a_card_may_start_with_are_named(self, role: str) -> None:
+        """The advertised words are the ones the validator takes (#989)."""
+        from src.integrations.seeded_tasks import START_STATUSES
+
+        items = _create_project_options(role)["tasks"]["items"]["properties"]
+
+        assert items["status"] == {"type": "string", "enum": list(START_STATUSES)}
+        assert items["source_type"] == {"type": "string"}
+        assert items["source_context"] == {"type": "object"}
+
+    @pytest.mark.parametrize("role", ["agent", "human"])
     def test_task_type_registrations_is_a_mapping_of_objects(self, role: str) -> None:
         """The K2 declaration is an object whose values are objects."""
         declaration = _create_project_options(role)["task_type_registrations"]

@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
-from src.core.models import Task
+from src.core.models import Task, TaskStatus
 from src.core.task_claimability import (
     COORDINATOR_ASSIGNEE,
     RECONCILIATION_TYPE,
@@ -594,6 +594,32 @@ def option_of_board(board: Sequence[Task]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def checks_on_board(board: Sequence[Task]) -> Dict[str, str]:
+    """
+    Say which card checks which, on a board whose cards are checked.
+
+    Parameters
+    ----------
+    board : Sequence[Task]
+        One project's cards.
+
+    Returns
+    -------
+    Dict[str, str]
+        The id of each checked card, with the id of its check. Empty when the
+        project was made without :data:`OPTION`.
+    """
+    if parse_option(option_of_board(board)) is None:
+        return {}
+    checks: Dict[str, str] = {}
+    for check in board:
+        for check_type, key in CHECK_OF.values():
+            if check.task_type == check_type:
+                # The handoff carries the other checks' keys down as well.
+                checks[str((check.inputs or {}).get(key))] = check.id
+    return checks
+
+
 def add_checks_to_added(tasks: List[Task], board: Sequence[Task]) -> List[Task]:
     """
     Add checks for cards that join a board whose cards are checked (#1202).
@@ -619,12 +645,7 @@ def add_checks_to_added(tasks: List[Task], board: Sequence[Task]) -> List[Task]:
     if config is None:
         return tasks
     cards = add_verification_cards(tasks, config, board)
-    earlier: Dict[str, str] = {}
-    for check in board:
-        for check_type, key in CHECK_OF.values():
-            if check.task_type == check_type:
-                # The handoff carries the other checks' keys down as well.
-                earlier[str((check.inputs or {}).get(key))] = check.id
+    earlier = checks_on_board(board)
     for card in cards:
         extra = [earlier[dep] for dep in card.dependencies if dep in earlier]
         card.dependencies.extend(c for c in extra if c not in card.dependencies)
@@ -697,7 +718,12 @@ def no_checks_warning(
     ):
         return ""
     seeded = bool(options.get("tasks"))
-    count = sum(1 for card in tasks if _holds_code(card, seeded))
+    count = sum(
+        1
+        for card in tasks
+        # Nobody works on a card that started done (#989).
+        if card.status != TaskStatus.DONE and _holds_code(card, seeded)
+    )
     if not count:
         return ""
     cards = "1 card holds" if count == 1 else f"{count} cards hold"
