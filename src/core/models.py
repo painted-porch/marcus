@@ -745,6 +745,7 @@ def board_is_seeded(tasks: Sequence["Task"]) -> bool:
     work = [
         task
         for task in tasks
-        if getattr(task, "source_type", None) != ABOUT_SOURCE_TYPE
+        # A caller's card may use the About card's word (Codex P2 on #1229).
+        if is_seeded(task) or getattr(task, "source_type", None) != ABOUT_SOURCE_TYPE
     ]
     return bool(work) and all(is_seeded(task) for task in work)
