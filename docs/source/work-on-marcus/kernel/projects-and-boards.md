@@ -75,7 +75,7 @@ The planner, `src/marcus_mcp/tools/nlp.py`, never assigns `state.kanban_client` 
 
 | Tool | What it does | Function |
 | --- | --- | --- |
-| `create_project` | Makes a new board, adds the cards, registers the project and makes it active | `create_project` in `src/marcus_mcp/tools/nlp.py` |
+| `create_project` | Makes a new board, adds the cards, registers the project and makes it active | `create_project` in `src/marcus_mcp/tools/nlp.py`; the last two are `register_new_project` in `src/marcus_mcp/project_registration.py` |
 | `add_project` | Registers a board that already exists, and makes it active unless told not to | `add_project` in `src/marcus_mcp/tools/project_management.py` |
 | `switch_project` | Makes a known project active, by id or exact name | `switch_project` in `src/marcus_mcp/tools/project_management.py` |
 | `select_project` | The same, then reloads the cards. It suggests near matches for a name it does not find. | `select_project` in `src/marcus_mcp/tools/project_management.py` |

@@ -149,55 +149,10 @@ async def test_create_project_registers_with_project_registry() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_project_handles_missing_registry_gracefully(
+async def test_a_project_that_cannot_be_registered_is_not_reported_as_created(
     tmp_path: Path,
 ) -> None:
-    """Test that create_project works even if project_registry is not available."""
-    from src.marcus_mcp.tools.nlp import create_project
-
-    # Mock state without project_registry
-    state = Mock(spec=["log_event", "kanban_client", "ai_engine", "subtask_manager"])
-    state.log_event = Mock()
-    state.kanban_client = Mock()
-    state.kanban_client.project_id = "1670692878487127607"
-    state.kanban_client.board_id = "1670692878621345337"
-    state.ai_engine = Mock()
-    state.subtask_manager = Mock()
-    # No project_registry attribute (spec prevents it from existing)
-
-    mock_creator_result: Dict[str, Any] = {
-        "success": True,
-        "project_name": "Flight Simulator",
-        "tasks_created": 29,
-    }
-
-    with patch(
-        "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-    ) as MockCreator:
-        mock_instance = MockCreator.return_value
-        mock_instance.create_project_from_description = AsyncMock(
-            return_value=mock_creator_result
-        )
-
-        # Call create_project - should not crash
-        result = await create_project(
-            description="Build a flight simulator game",
-            project_name="Flight Simulator",
-            # #588: the sqlite default now requires a project_root up front;
-            # these tests are about registry failures, not that rule.
-            options={"project_root": str(tmp_path)},
-            state=state,
-        )
-
-        # Should still return success
-        assert result["success"] is True
-        # But no project_id added since registry unavailable
-        assert "project_id" not in result
-
-
-@pytest.mark.asyncio
-async def test_create_project_handles_registration_errors(tmp_path: Path) -> None:
-    """Test that create_project continues even if registration fails."""
+    """It was, with the id of whichever project was active (#985)."""
     from src.marcus_mcp.tools.nlp import create_project
 
     # Mock state with failing project_registry
@@ -215,7 +170,8 @@ async def test_create_project_handles_registration_errors(tmp_path: Path) -> Non
     state.project_registry.add_project = AsyncMock(
         side_effect=Exception("Database error")
     )
-    state.project_registry.get_active_project = AsyncMock(return_value=None)
+    state.project_registry.get_active_project = AsyncMock(return_value=Mock(id="other"))
+    state.project_manager.get_kanban_client = AsyncMock(return_value=None)
 
     mock_creator_result: Dict[str, Any] = {
         "success": True,
@@ -231,7 +187,6 @@ async def test_create_project_handles_registration_errors(tmp_path: Path) -> Non
             return_value=mock_creator_result
         )
 
-        # Call create_project - should not crash despite registration error
         result = await create_project(
             description="Build a flight simulator game",
             project_name="Flight Simulator",
@@ -241,8 +196,12 @@ async def test_create_project_handles_registration_errors(tmp_path: Path) -> Non
             state=state,
         )
 
-        # Should still return success (registration failure doesn't fail the operation)
-        assert result["success"] is True
+        assert (
+            result["success"],
+            result["error_code"],
+            "project_id" in result,
+            "Database error" in result["error"],
+        ) == (False, "project_not_registered", False, True)
 
 
 @pytest.mark.asyncio

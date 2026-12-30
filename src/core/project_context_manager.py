@@ -199,10 +199,11 @@ class ProjectContextManager:
             # Load or create context
             await self._get_or_create_context(project)
 
-            # Update active project
+            # Update active project, once it is stored: a write that fails
+            # leaves the one before active (#985).
+            await self.registry.set_active_project(project_id)
             self.active_project_id = project_id
             self.active_project_name = project.name
-            await self.registry.set_active_project(project_id)
 
             # Update global context's project_id if it exists
             if self._global_context is not None:

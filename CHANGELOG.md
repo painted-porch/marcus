@@ -15,8 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The planner no longer replaces the server's board; the kernel does, in `src/marcus_mcp/project_board.py` (#984, step 51 of the modularization program).
   A lock around the opening of the board is gone with it: since #610 one project is made at a time, and it protected nothing any more.
 
+- The planner no longer registers a new project or makes it the active one; the kernel does, in `src/marcus_mcp/project_registration.py` (#985, step 52 of the modularization program).
+
 ### Fixed
 
+- **A project that cannot be registered is no longer reported as created** (#985, kernel contract 3.0.3, PATCH).
+  When the registry could not be written, for example because the disk was full, `create_project` replied with success and the id of whichever project was active.
+  The launcher would have sent the new project's agents to that one, and the new project's objective was written on its board.
+  The call is refused now with `project_not_registered`, and says what to put right.
+  When only the last write fails, the one that says which project is active, the project before stays active and the new one is taken out of the registry again.
 - **A new project that fails no longer stops the work on the running one** (#984).
   The server took up the new project's board before the project existed, and kept it when nothing came of the project.
   When the planning failed, for example because the model could not be reached, the running project's agents were told that there was no work, although cards were waiting.

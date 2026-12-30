@@ -20,6 +20,7 @@ from src.marcus_mcp.project_board import (
     open_board_for_new_project,
     serve_active_board,
 )
+from src.marcus_mcp.project_registration import register_new_project
 from src.marcus_mcp.tools.context import record_project_objective
 
 logger = logging.getLogger(__name__)
@@ -878,6 +879,73 @@ def _resolve_project_info_path(options: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _not_registered(project_name: str, why: Exception) -> Dict[str, Any]:
+    """Refuse a project whose cards were made but that Marcus cannot keep.
+
+    It used to be reported as created, with the id of whichever project was
+    active: its runner sent the agents to that one (issue #985).
+
+    Parameters
+    ----------
+    project_name : str
+        The project.
+    why : Exception
+        What kept it from being registered.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The reply, with ``error_code: "project_not_registered"``.
+    """
+    return {
+        "success": False,
+        "error": (
+            f"Project {project_name!r} was not created: its cards are on the "
+            f"board, but it could not be registered ({why}). Those cards belong "
+            "to no project and are offered to nobody. Put right what is named "
+            "here and create the project again; cards you gave ids of your own "
+            "need new ones."
+        ),
+        "error_code": "project_not_registered",
+        "error_type": type(why).__name__,
+    }
+
+
+async def _name_the_project_on_its_cards(
+    result: Dict[str, Any], project_id: str
+) -> None:
+    """Write the project's id on the records of its cards.
+
+    The records are written with the cards, before the project has its id. A
+    failure is logged and goes no further.
+
+    Parameters
+    ----------
+    result : Dict[str, Any]
+        What the planner returned, with ``task_ids`` or ``created_tasks``.
+    project_id : str
+        The registered project.
+    """
+    try:
+        from src.config.marcus_config import get_config
+        from src.core.persistence import SQLitePersistence
+
+        records = SQLitePersistence(db_path=marcus_db_path(get_config().data_dir))
+        task_ids = result.get("task_ids") or [
+            str(t.get("id", t) if isinstance(t, dict) else getattr(t, "id", t))
+            for t in result.get("created_tasks", [])
+        ]
+        for task_id in task_ids:
+            existing = await records.retrieve("task_metadata", str(task_id))
+            if existing:
+                existing["project_id"] = project_id
+                await records.store("task_metadata", str(task_id), existing)
+        if task_ids:
+            logger.info(f"Backfilled project_id on {len(task_ids)} tasks")
+    except Exception as e:  # noqa: BLE001 - best effort
+        logger.warning(f"Failed to backfill project_id: {e}")
+
+
 async def _create_project_inner(
     description: str, project_name: str, options: Optional[Dict[str, Any]], state: Any
 ) -> Dict[str, Any]:
@@ -1369,196 +1437,41 @@ async def _create_project_inner(
             },
         )
 
-        # Register project with Marcus registry
-        # (restored from deleted pipeline_tracked_nlp.py)
-        if result.get("success") and hasattr(state, "kanban_client"):
+        if result.get("success"):
             try:
-                from src.config.marcus_config import get_config
-                from src.core.project_registry import ProjectConfig
-
-                # Default from config, experiment options can override
-                default_prov = get_config().kanban.provider or "sqlite"
-                provider = (
-                    options.get("provider", default_prov) if options else default_prov
+                marcus_project_id = await register_new_project(
+                    state,
+                    board,
+                    provider=requested_provider,
+                    project_name=project_name,
+                    board_names=(
+                        result.get("board") if requested_provider == "planka" else None
+                    ),
+                    task_type_registrations=(options or {}).get(
+                        "task_type_registrations"
+                    ),
                 )
-
-                # Get provider-specific project name
-                # (may differ from Marcus project name)
-                provider_project_name = project_name
-                provider_board_name = "Main Board"
-
-                # For Planka, extract actual names if available
-                if provider == "planka" and result.get("board"):
-                    board_info = result["board"]
-                    provider_project_name = board_info.get("project_name", project_name)
-                    provider_board_name = board_info.get("board_name", "Main Board")
-
-                # Build provider_config based on provider type
-                if provider == "sqlite":
-                    kanban_config = get_config().kanban
-                    from src.integrations.providers.sqlite_kanban import (
-                        default_sqlite_provider_paths,
-                    )
-
-                    paths = default_sqlite_provider_paths(
-                        db_path=kanban_config.sqlite_db_path,
-                        attachments_dir=kanban_config.sqlite_attachments_dir,
-                    )
-                    prov_config: Dict[str, Any] = {
-                        "db_path": paths["db_path"],
-                        "project_name": provider_project_name,
-                        "attachments_dir": paths["attachments_dir"],
-                    }
-                    # Include project/board IDs and project_root from
-                    # the client so project scoping and workspace state
-                    # work after project switch creates a new client
-                    if hasattr(state.kanban_client, "project_id"):
-                        prov_config["project_id"] = state.kanban_client.project_id
-                    if hasattr(state.kanban_client, "board_id"):
-                        prov_config["board_id"] = state.kanban_client.board_id
-                    if hasattr(state.kanban_client, "_project_root"):
-                        prov_config["project_root"] = state.kanban_client._project_root
-                    can_register = True
-                elif (
-                    hasattr(state.kanban_client, "project_id")
-                    and state.kanban_client.project_id
-                    and hasattr(state.kanban_client, "board_id")
-                    and state.kanban_client.board_id
-                ):
-                    prov_config = {
-                        "project_id": str(state.kanban_client.project_id),
-                        "project_name": provider_project_name,
-                        "board_id": str(state.kanban_client.board_id),
-                        "board_name": provider_board_name,
-                    }
-                    can_register = True
-                else:
-                    can_register = False
-
-                if can_register:
-                    # Use the kanban project ID as the single source
-                    # of truth (GH-306: dual project ID mismatch).
-                    # This ensures decisions/artifacts are stored under
-                    # the same ID that tasks reference.
-                    kanban_project_id = prov_config.get(
-                        "project_id",
-                        getattr(state.kanban_client, "project_id", ""),
-                    )
-                    # Issue #911 (ADR-0013 K2): the caller's task-type
-                    # declaration, validated before any state was
-                    # touched, is stamped on the record it belongs to.
-                    declared_types: Dict[str, Dict[str, Any]] = dict(
-                        (options or {}).get("task_type_registrations") or {}
-                    )
-                    project_config = ProjectConfig(
-                        id=str(kanban_project_id) if kanban_project_id else "",
-                        name=f"{provider_project_name} - {provider_board_name}",
-                        provider=provider,
-                        provider_config=prov_config,
-                        created_at=datetime.now(timezone.utc),
-                        last_used=datetime.now(timezone.utc),
-                        tags=["auto-created", provider],
-                        task_type_registrations=declared_types,
-                    )
-
-                    # Register with Marcus registry
-                    if hasattr(state, "project_registry"):
-                        marcus_project_id = await state.project_registry.add_project(
-                            project_config
-                        )
-                        logger.info(
-                            f"Registered new project in registry: {marcus_project_id}"
-                        )
-
-                        # Switch to new project
-                        # (this also refreshes state and wires dependencies)
-                        if hasattr(state, "project_manager"):
-                            await state.project_manager.switch_project(
-                                marcus_project_id
-                            )
-                            await serve_active_board(state, otherwise=board)
-
-                            # Reset migration flag for new project
-                            if hasattr(state, "_subtasks_migrated"):
-                                state._subtasks_migrated = False
-
-                        # Add Marcus project_id to result for auto-select functionality
-                        result["project_id"] = marcus_project_id
-
-                        # Store immutable config snapshot
-                        await _store_config_snapshot(
-                            state,
-                            marcus_project_id,
-                            project_name,
-                            provider,
-                            complexity,
-                            options,
-                        )
-
-                        # Backfill project_id on tasks just created
-                        # (tasks are persisted before registration)
-                        try:
-                            from src.core.persistence import SQLitePersistence
-
-                            cfg = get_config()
-                            db_path = marcus_db_path(cfg.data_dir)
-                            persistence = SQLitePersistence(db_path=db_path)
-                            task_ids = result.get("task_ids", [])
-                            if not task_ids:
-                                created = result.get("created_tasks", [])
-                                task_ids = [
-                                    str(
-                                        t.get("id", t)
-                                        if isinstance(t, dict)
-                                        else getattr(t, "id", t)
-                                    )
-                                    for t in created
-                                ]
-                            for tid in task_ids:
-                                existing = await persistence.retrieve(
-                                    "task_metadata", str(tid)
-                                )
-                                if existing:
-                                    existing["project_id"] = marcus_project_id
-                                    await persistence.store(
-                                        "task_metadata", str(tid), existing
-                                    )
-                            if task_ids:
-                                logger.info(
-                                    f"Backfilled project_id on "
-                                    f"{len(task_ids)} tasks"
-                                )
-                        except Exception as backfill_err:
-                            logger.warning(
-                                f"Failed to backfill project_id: " f"{backfill_err}"
-                            )
-                    else:
-                        logger.warning(
-                            "ProjectRegistry not available - project not registered"
-                        )
-                else:
-                    logger.warning(
-                        "Could not extract project/board IDs from kanban_client - "
-                        "project not registered in Marcus"
-                    )
-            except Exception as e:
-                # Log but don't fail the operation
-                logger.warning(f"Failed to register project with Marcus: {str(e)}")
+            except Exception as e:  # noqa: BLE001 - told to the caller below
+                logger.error(
+                    f"Failed to register project '{project_name}' with Marcus: {e}"
+                )
+                _recent_create_project_calls.pop(dedup_key, None)
+                return _not_registered(project_name, e)
+            result["project_id"] = marcus_project_id
+            await _store_config_snapshot(
+                state,
+                marcus_project_id,
+                project_name,
+                requested_provider,
+                complexity,
+                options,
+            )
+            await _name_the_project_on_its_cards(result, marcus_project_id)
 
         # Normalize result to include task_count
         if isinstance(result, dict):
             if "tasks_created" in result and "task_count" not in result:
                 result["task_count"] = result["tasks_created"]
-
-            # Add Marcus project_id from registry for auto-select
-            if result.get("success") and "project_id" not in result:
-                if hasattr(state, "project_registry"):
-                    active_project = await state.project_registry.get_active_project()
-                    if active_project:
-                        result["project_id"] = active_project.id
-                        logger.info(
-                            f"Added project_id to result: {result['project_id']}"
-                        )
 
         # Final log before return
         state.log_event(
