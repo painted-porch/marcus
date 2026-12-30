@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-29
+
+A card closes only with its evidence, and a finished product is started by somebody other than its builder.
+It implements **kernel contract 3.0.1** (`docs/architecture/kernel-contract.md`).
+
+**Everybody on 0.5.0 or earlier should move to it**: there, a report of "in progress, 100 percent" closed a card without the evidence it needs, and the cards behind it were handed out (#1210).
+
+For software, Marcus no longer runs any of a project's code after it has written the first files.
+The verifier from [marcus-software](https://github.com/painted-porch/marcus-software) starts the finished product with the command its builder reports, and a run ends by saying whether it was a success.
+
+**Upgrading**
+
+| If you | Then |
+| --- | --- |
+| use the launcher (`/marcus`, `run_experiment.py`, Posidonius) | update [marcus-software](https://github.com/painted-porch/marcus-software) to its #22 or later: an older verifier passes the last card without starting the product. The launcher now exits 1 when a run has failed or its result cannot be read |
+| have your own worker prompt for software | take out what it says about `smoke_gate_unavailable`; the last card's own text tells the builder to report `start_command` in its evidence |
+| write `integration` cards yourself with `verification_cards` on | the evidence of such a card must carry `start_command`; null is an answer when there is nothing to start |
+| run any other extension | change the pin. If yours looks for `blocked` cards whose evidence never came, look for `declined` |
+
+Contract versions since 0.5.0, and who had to change:
+
+| Contract | Kind | Change | Consumers that had to change |
+| --- | --- | --- | --- |
+| 2.22.0 | MINOR | The third completion without its evidence declines the card, for good, and only the card's holder can bring that about (#978). | none |
+| 2.23.0 | MINOR | A new tool, `request_task_park`: an agent keeps its card while a person puts right what stops the work (#979). | none; marcus-software's verifier uses it |
+| 3.0.0 | MAJOR | `report_task_progress` no longer takes `start_command`, `readiness_probe` and `verifications` (#981). | none: no extension sent them, and a caller that still does is not refused |
+| 3.0.1 | PATCH | Only a `completed` report closes a card; a status that is none of the three is refused (#1210). | none |
+
 ### Added
 
 - **An agent can keep its card while a person puts something right** (#979, step 46 of the modularization program, kernel contract 2.23.0, MINOR).
