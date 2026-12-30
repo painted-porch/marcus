@@ -17,12 +17,9 @@ PLANNER = (
     Path(__file__).resolve().parents[3] / "src" / "marcus_mcp" / "tools" / "nlp.py"
 )
 
-#: Still borrowed, for what the planner records about a run, which #987 takes out.
-LEFT = {"src.marcus_mcp.server._LOCAL_LLM_PROVIDERS"}
 
-
-def test_the_planner_imports_nothing_more_that_is_private() -> None:
-    """Imports inside functions count: both that #983 removed were there."""
+def test_the_planner_imports_nothing_private() -> None:
+    """Imports inside functions count: that is where they all were."""
     borrowed = {
         f"{node.module}.{name.name}"
         for node in ast.walk(ast.parse(PLANNER.read_text()))
@@ -31,4 +28,4 @@ def test_the_planner_imports_nothing_more_that_is_private() -> None:
         if name.name.startswith("_")
     }
 
-    assert borrowed == LEFT
+    assert borrowed == set()

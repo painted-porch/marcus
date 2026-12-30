@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.core.events import EventTypes
+from src.marcus_mcp.plan_recorder import ServerPlanRecorder
 
 pytestmark = pytest.mark.unit
 
@@ -43,7 +44,7 @@ def _make_creator(state: Any = None) -> Any:
         creator = NaturalLanguageProjectCreator(
             kanban_client=mock_kanban,
             ai_engine=mock_ai_engine,
-            state=state,
+            recorder=ServerPlanRecorder(state) if state is not None else None,
         )
     return creator
 

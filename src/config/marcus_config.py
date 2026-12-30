@@ -27,6 +27,10 @@ from src.core.paths import resolve_data_subdir
 
 logger = logging.getLogger(__name__)
 
+#: The ``ai.provider`` settings whose model runs on this machine. Two records
+#: say whether a run used one, and both have to mean the same by it.
+LOCAL_LLM_PROVIDERS: frozenset[str] = frozenset({"ollama", "local"})
+
 
 @dataclass
 class MCPSettings:

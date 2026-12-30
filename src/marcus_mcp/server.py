@@ -30,6 +30,7 @@ from mcp.server.fastmcp import FastMCP  # noqa: E402
 from mcp.server.stdio import stdio_server  # noqa: E402
 
 from src.config.marcus_config import (  # noqa: E402
+    LOCAL_LLM_PROVIDERS,
     TaskLeaseSettings,
     get_config,
     setup_logging,
@@ -3307,11 +3308,6 @@ async def run_multi_endpoint_server(server: MarcusServer) -> None:
         print("✅ All endpoints stopped")
 
 
-#: Providers that run a local LLM rather than a hosted API.  Used for
-#: the ``is_local_llm`` field on the ``session_started`` telemetry event.
-_LOCAL_LLM_PROVIDERS: frozenset[str] = frozenset({"ollama", "local"})
-
-
 #: Allowed ``runner`` values for the ``session_started`` event.  The
 #: discriminator tells the dashboard which entry point produced the
 #: session (interactive MCP, /marcus meta-runner, or Posidonius batch).
@@ -3376,7 +3372,7 @@ def _build_session_started_properties(server: Any) -> Dict[str, Any]:
         # both keys carry the same value, which is the honest answer.
         "planner_model": ai_model,
         "agent_model": ai_model,
-        "is_local_llm": ai_provider in _LOCAL_LLM_PROVIDERS,
+        "is_local_llm": ai_provider in LOCAL_LLM_PROVIDERS,
         "runner": os.environ.get("MARCUS_RUNNER", _RUNNER_DEFAULT),
     }
 

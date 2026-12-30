@@ -127,9 +127,13 @@ Direct, no-tool-boundary writes to kernel state, found while reading `nlp.py` fo
 - `state.project_registry.add_project` (`nlp.py:1575`) — K2's own registration record, written in-process.
 - `state.project_manager.switch_project` (`nlp.py:1585`) — mutates the server's active project as a side effect of creating one. Done in step 52 (#985), with the line above: both are in `register_new_project`, `src/marcus_mcp/project_registration.py`.
 - `state.log_event` — nine direct writes into the kernel's event log (`nlp.py:1351, 1450, 1462, 1472, 1675, 1695, 1713, 1726, 1744`). Done in step 53 (#986): they are in `CreationLog`, `src/marcus_mcp/project_creation_log.py`.
-- `src.marcus_mcp.tools.context._about_card_id` / `_persist_decision_to_history` — two *private* functions imported from a sibling kernel tool module (`nlp.py:863`, `915`). Done in step 50 (#983): the function that used them, which writes the project's objective to the board, is `record_project_objective` in `tools/context.py`, and the two stay private to it. One private name is still imported, `_LOCAL_LLM_PROVIDERS` (step 54, #987); `tests/unit/marcus_mcp/test_the_planner_borrows_nothing_private.py` lists it and fails for any other.
+- `src.marcus_mcp.tools.context._about_card_id` / `_persist_decision_to_history` — two *private* functions imported from a sibling kernel tool module (`nlp.py:863`, `915`). Done in step 50 (#983): the function that used them, which writes the project's objective to the board, is `record_project_objective` in `tools/context.py`, and the two stay private to it. No private name is imported any more; `tests/unit/marcus_mcp/test_the_planner_borrows_nothing_private.py` fails if one is.
 
 None of this is a defect; it is simply why `_create_project_inner` cannot be lifted as one unit — the kernel writes have to be separated from the decomposition logic before either can move independently.
+
+**Status update, 2026-12-30:** they are separated (steps 50 to 54, #983 to #987).
+`NaturalLanguageProjectCreator` is given its board, the model, the subtask store and a `PlanRecorder` (`src/integrations/plan_recorder.py`), and no server state; `tests/unit/marcus_mcp/test_plan_recorder.py` fails if it reaches for it.
+What it still takes from the kernel in-process is the subtask store and the coordinator's functions (step 7.3, #990) and the board it writes its cards to (step 7.4, #991).
 
 ### The reverse coupling: the kernel borrows the extension's vocabulary
 

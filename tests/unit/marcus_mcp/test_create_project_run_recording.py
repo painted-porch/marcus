@@ -380,7 +380,7 @@ class TestPhase0LocalProviderTaxonomy:
         Codex P2: the Phase 0 cost row used ``provider == "local"``,
         so ``ai.provider = "ollama"`` runs were stamped is_local_llm
         False — disagreeing with the ``session_started`` event, which
-        treats both as local. Both must use ``_LOCAL_LLM_PROVIDERS``.
+        treats both as local. Both must use ``LOCAL_LLM_PROVIDERS``.
 
         Falsification recipe: revert to ``provider == "local"`` — the
         ``ollama`` case fails.

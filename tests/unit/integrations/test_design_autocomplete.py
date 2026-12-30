@@ -4,7 +4,7 @@ Unit tests for design task auto-completion (GH-297).
 Tests the two-phase approach:
 - Phase A (_generate_design_content): Separate LLM calls per artifact
   document, writes files to disk, sets task status=DONE.
-- Phase B (_register_design_via_mcp): Registers artifacts + decisions
+- Phase B (register_design): Registers artifacts + decisions
   via MCP tools after state is available.
 
 See: https://github.com/lwgray/marcus/issues/297
@@ -19,9 +19,9 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.integrations.nlp_tools import (
     _generate_design_content,
-    _register_design_via_mcp,
     _run_design_phase,
 )
+from src.marcus_mcp.plan_recorder import ServerPlanRecorder, register_design
 
 pytestmark = pytest.mark.unit
 
@@ -392,7 +392,7 @@ class TestRegisterDesignViaMcp:
             "decision_id": "d1",
         }
 
-        result = await _register_design_via_mcp(
+        result = await register_design(
             state=mock_state,
             design_content=sample_content,
             project_root="/var/folders/test",  # nosec B108
@@ -419,7 +419,7 @@ class TestRegisterDesignViaMcp:
             "decision_id": "d1",
         }
 
-        result = await _register_design_via_mcp(
+        result = await register_design(
             state=mock_state,
             design_content=sample_content,
             project_root="/var/folders/test",  # nosec B108
@@ -434,7 +434,7 @@ class TestRegisterDesignViaMcp:
     @pytest.mark.asyncio
     async def test_empty_content_returns_zeros(self, mock_state):
         """No content -> no MCP calls."""
-        result = await _register_design_via_mcp(state=mock_state, design_content={})
+        result = await register_design(state=mock_state, design_content={})
         assert result["tasks_completed"] == 0
 
     @pytest.mark.asyncio
@@ -454,7 +454,7 @@ class TestRegisterDesignViaMcp:
         }
 
         with patch("src.marcus_mcp.tools.task.report_task_progress") as mock_prog:
-            await _register_design_via_mcp(
+            await register_design(
                 state=mock_state,
                 design_content=sample_content,
                 project_root="/var/folders/test",  # nosec B108
@@ -483,7 +483,7 @@ class TestRunDesignPhaseHandoff:
     The unit tests in :class:`TestRegisterDesignViaMcp` mock
     ``design_content`` directly and cannot catch a broken handoff.
     These tests exercise the full chain inside ``_run_design_phase``:
-    ``_generate_design_content`` → ``_register_design_via_mcp`` →
+    ``_generate_design_content`` → ``register_design`` →
     ``state.task_artifacts`` populated → kanban DONE update.
     """
 
@@ -556,7 +556,7 @@ class TestRunDesignPhaseHandoff:
         on day one if it had existed.
         """
         # Arrange: state.project_tasks must contain the created design
-        # task so _register_design_via_mcp can match by name.
+        # task so register_design can match by name.
         state.project_tasks = tasks["created"]
         kanban = state.kanban_client
 
@@ -601,7 +601,7 @@ class TestRunDesignPhaseHandoff:
 
             # Act
             await _run_design_phase(
-                state=state,
+                recorder=ServerPlanRecorder(state),
                 kanban_client=kanban,
                 safe_tasks=tasks["safe"],
                 created_tasks=tasks["created"],
@@ -683,7 +683,7 @@ class TestRunDesignPhaseHandoff:
             kanban.update_task.side_effect = track_kanban_update
 
             await _run_design_phase(
-                state=state,
+                recorder=ServerPlanRecorder(state),
                 kanban_client=kanban,
                 safe_tasks=tasks["safe"],
                 created_tasks=tasks["created"],
@@ -752,7 +752,7 @@ class TestRunDesignPhaseHandoff:
             mock_gen.side_effect = RuntimeError("LLM timeout")
 
             await _run_design_phase(
-                state=state,
+                recorder=ServerPlanRecorder(state),
                 kanban_client=kanban,
                 safe_tasks=tasks["safe"],
                 created_tasks=tasks["created"],
@@ -792,7 +792,7 @@ class TestRunDesignPhaseHandoff:
             mock_gen.return_value = {}
 
             await _run_design_phase(
-                state=state,
+                recorder=ServerPlanRecorder(state),
                 kanban_client=kanban,
                 safe_tasks=tasks["safe"],
                 created_tasks=tasks["created"],
@@ -809,7 +809,7 @@ class TestRunDesignPhaseHandoff:
         self, mock_design_content, tasks
     ):
         """
-        Legacy backward-compat path: state=None skips Phase B cleanly.
+        Without a recorder Phase B is skipped cleanly.
 
         Callers that don't pass state (e.g. add_task's add_feature path
         that doesn't have a state reference in scope) must still get
@@ -840,7 +840,7 @@ class TestRunDesignPhaseHandoff:
             mock_gen.return_value = mock_design_content
 
             await _run_design_phase(
-                state=None,  # legacy caller with no state reference
+                recorder=None,
                 kanban_client=kanban,
                 safe_tasks=tasks["safe"],
                 created_tasks=tasks["created"],
@@ -907,12 +907,12 @@ class TestRunDesignPhaseHandoff:
             mock_gen.return_value = mock_design_content
 
             # log_artifact should NOT be called because
-            # _register_design_via_mcp iterates empty state.project_tasks
+            # register_design iterates empty state.project_tasks
             # and matches zero tasks. We let the real
-            # _register_design_via_mcp run (not mocked) so the
+            # register_design run (not mocked) so the
             # zero-count path is exercised end-to-end.
             await _run_design_phase(
-                state=state,
+                recorder=ServerPlanRecorder(state),
                 kanban_client=kanban,
                 safe_tasks=tasks["safe"],
                 created_tasks=tasks["created"],
@@ -971,7 +971,7 @@ class TestRunDesignPhaseHandoff:
             }
 
             await _run_design_phase(
-                state=state,
+                recorder=ServerPlanRecorder(state),
                 kanban_client=kanban,
                 safe_tasks=tasks["safe"],
                 created_tasks=tasks["created"],
@@ -1035,7 +1035,7 @@ class TestRunDesignPhaseHandoff:
 
             # Must not raise IndexError or any exception
             await _run_design_phase(
-                state=state,
+                recorder=ServerPlanRecorder(state),
                 kanban_client=kanban,
                 safe_tasks=long_safe,
                 created_tasks=short_created,
@@ -1178,7 +1178,7 @@ class TestRunDesignPhasePreGeneratedContent:
             ),
         ):
             await _run_design_phase(
-                state=state,
+                recorder=ServerPlanRecorder(state),
                 kanban_client=kanban,
                 safe_tasks=contract_first_tasks["safe"],
                 created_tasks=contract_first_tasks["created"],
@@ -1239,7 +1239,7 @@ class TestRunDesignPhasePreGeneratedContent:
             mock_log_decision.return_value = {"success": True}
 
             await _run_design_phase(
-                state=state,
+                recorder=ServerPlanRecorder(state),
                 kanban_client=kanban,
                 safe_tasks=contract_first_tasks["safe"],
                 created_tasks=contract_first_tasks["created"],
@@ -1295,7 +1295,7 @@ class TestRunDesignPhasePreGeneratedContent:
             ),
         ):
             await _run_design_phase(
-                state=state,
+                recorder=ServerPlanRecorder(state),
                 kanban_client=kanban,
                 safe_tasks=contract_first_tasks["safe"],
                 created_tasks=contract_first_tasks["created"],
@@ -1392,7 +1392,7 @@ class TestRunDesignPhaseCostAttribution:
                 ),
             ):
                 await _run_design_phase(
-                    state=state,
+                    recorder=ServerPlanRecorder(state),
                     kanban_client=kanban,
                     safe_tasks=[],
                     created_tasks=[],
@@ -1443,7 +1443,7 @@ class TestRunDesignPhaseCostAttribution:
             # Should not raise — the isinstance guard prevents the
             # MagicMock from being used as a project_id.
             await _run_design_phase(
-                state=state,
+                recorder=ServerPlanRecorder(state),
                 kanban_client=kanban,
                 safe_tasks=[],
                 created_tasks=[],
@@ -1528,7 +1528,7 @@ class TestRunDesignPhaseCostAttribution:
                 ),
             ):
                 await _run_design_phase(
-                    state=state,
+                    recorder=ServerPlanRecorder(state),
                     kanban_client=kanban,
                     safe_tasks=[],
                     created_tasks=[],
