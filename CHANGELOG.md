@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.5.1] - 2026-12-29
+## [0.5.1] - 2026-12-30
 
 A card closes only with its evidence, and a finished product is started by somebody other than its builder.
 It implements **kernel contract 3.0.2** (`docs/architecture/kernel-contract.md`).
@@ -48,7 +48,7 @@ Contract versions since 0.5.0, and who had to change:
 - **A run says what it came to: success, failed or unknown** (#982, step 49 of the modularization program).
   The launcher used to end with a count of finished cards and exit 0 whatever had happened.
   It now judges the run by the board and by the verifier's verdicts, and exits 0 only when every card is done and checked.
-  It names work that was sent back and why, says whether anybody except its builder started the finished product, and lists code that nobody reviewed.
+  It names work that was sent back, by whom and why, whether the verifier or another builder asked for it, says whether anybody except its builder started the finished product, and lists code that nobody reviewed.
   The same is kept in `result.json` in the experiment's folder.
 
 ### Changed

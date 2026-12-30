@@ -4,8 +4,8 @@ Issue #982 (modularization step 49). A run used to end by counting finished
 cards. Since checking is done by cards of its own, a count says little: work
 can be sent back until it is given up, and a finished board does not say
 whether anybody but its builder ever started the product. So the end of a run
-is read from two places. The board says which cards are done, and the
-verifier's log says what each check found.
+is read from two places. The board says which cards are done and how often
+each was sent back, and the verifier's log says what each check found.
 
 A run is a **success** only when every card is done and the verifier's log
 holds a passing verdict. It has **failed** when any card is not done, which
@@ -41,11 +41,15 @@ class SentBack:
         How often.
     reason : str
         Why, the last time.
+    by : str
+        Who sent it back the last time; empty when only the verifier's log
+        could be read.
     """
 
     card: str
     times: int
     reason: str
+    by: str = ""
 
 
 @dataclass(frozen=True)
@@ -67,7 +71,8 @@ class RunResult:
     checks_passed : int
         Checks whose last verdict was a pass.
     sent_back : List[SentBack]
-        Work that a check sent back, whatever became of it.
+        Work that was sent back, by a check or by another builder, whatever
+        became of it.
     product_checked : bool
         A check of the finished product passed.
     product_started : List[str]
@@ -136,6 +141,7 @@ def judge(
     project: Optional[Mapping[str, Any]],
     outcomes: List[Dict[str, Any]],
     names: Optional[Mapping[str, str]] = None,
+    notes: Optional[Mapping[str, Any]] = None,
 ) -> RunResult:
     """
     Decide what a run came to.
@@ -149,6 +155,9 @@ def judge(
     names : Optional[Mapping[str, str]]
         The cards' names by id, for the report; an id stands in for one that
         is missing.
+    notes : Optional[Mapping[str, Any]]
+        The builders' cards' ``recovery_info`` by id, as ``get_task_context``
+        gives it. A redo that a builder asks for is in no other place.
 
     Returns
     -------
@@ -177,10 +186,7 @@ def judge(
     done_reviews = [r for r in reviews if r.get("result") != "not_done"]
     facts: Dict[str, Any] = {
         "checks_passed": len(passed),
-        "sent_back": [
-            SentBack(_builders_card(card, names), len(reasons), reasons[-1])
-            for card, reasons in returned.items()
-        ],
+        "sent_back": _all_sent_back(returned, names, notes or {}),
         "product_checked": bool(products),
         "product_started": [
             str(check.get("command"))
@@ -215,6 +221,57 @@ def judge(
     return RunResult(SUCCESS, "", total, done, **facts)
 
 
+def _all_sent_back(
+    returned: Mapping[str, List[str]],
+    names: Mapping[str, str],
+    notes: Mapping[str, Any],
+) -> List[SentBack]:
+    """
+    Name every card whose work was sent back, whoever asked for it.
+
+    The verifier's log has only what the verifier sent back. A builder may do
+    it too, when it finds a fault in work that had passed its check: in the
+    run on the 0.5.1 candidate, 2026-12-29, one of two redos was such a one,
+    and the report said that there was one.
+
+    Parameters
+    ----------
+    returned : Mapping[str, List[str]]
+        The reasons in the verifier's log, by the check's id.
+    names : Mapping[str, str]
+        The cards' names by id.
+    notes : Mapping[str, Any]
+        The builders' cards' notes by id. A note has every redo of its card,
+        and the last reason; a card without one has what the log says.
+
+    Returns
+    -------
+    List[SentBack]
+        One for each card, those in the log first.
+    """
+    found = {
+        _builders_card(check, names): SentBack(
+            _builders_card(check, names), len(reasons), reasons[-1]
+        )
+        for check, reasons in returned.items()
+    }
+    for card_id, note in notes.items():
+        times = note.get("redo_count") if isinstance(note, dict) else None
+        if not isinstance(times, int) or times < 1:
+            continue
+        card = names.get(card_id) or card_id
+        logged = found.get(card)
+        # The verifier's own words when nobody else sent it back.
+        reason = (
+            logged.reason
+            if logged and logged.times >= times
+            else str(note.get("redo_reason") or "no reason was logged")
+        )
+        times = max(times, logged.times if logged else 0)
+        found[card] = SentBack(card, times, reason, str(note.get("requested_by") or ""))
+    return list(found.values())
+
+
 def _detail(outcome: Mapping[str, Any]) -> Dict[str, Any]:
     """Return an outcome's evidence, or an empty dict when it has none."""
     detail = outcome.get("detail")
@@ -246,7 +303,10 @@ def lines_for(result: RunResult) -> List[str]:
         f"{sum(s.times for s in result.sent_back)} time(s)"
     ]
     for card in result.sent_back:
-        lines.append(f"  - {card.card}, {card.times} time(s): {card.reason[:300]}")
+        last = f", last by {card.by}" if card.by else ""
+        lines.append(
+            f"  - {card.card}, {card.times} time(s){last}: {card.reason[:300]}"
+        )
     if result.product_started:
         lines.append(
             "[Product] the verifier started it with: "

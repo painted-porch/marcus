@@ -106,6 +106,69 @@ def test_a_reason_that_is_a_sentence_is_kept() -> None:
     assert [s.reason for s in result.sent_back] == ["names no commit"]
 
 
+def _note(times: int, by: str, why: str) -> Dict[str, Any]:
+    return {"redo_count": times, "requested_by": by, "redo_reason": why}
+
+
+def test_a_redo_that_a_builder_asked_for_counts_too() -> None:
+    """The run of the 0.5.1 candidate: the board had two, the summary said one."""
+    names = {**NAMES, "c": "Build the counter", "a": "Integrate the app"}
+    outcomes = [
+        _outcome("passed", "vc"),
+        _outcome("passed", "vc"),
+        _outcome("rejected", "vp", reasons=["'npm start' exited 2"]),
+        _product("npm start"),
+    ]
+    notes = {
+        "c": _note(1, "builder-1", "long titles spoil the list"),
+        "a": _note(1, "verifier", "Verification failed: 'npm start' exited 2"),
+    }
+
+    lines = lines_for(judge(ALL_DONE, outcomes, names, notes))
+
+    assert lines[:3] == [
+        "[Checks] 2 passed; work was sent back 2 time(s)",
+        "  - Integrate the app, 1 time(s), last by verifier: 'npm start' exited 2",
+        "  - Build the counter, 1 time(s), last by builder-1: long titles spoil the "
+        "list",
+    ]
+
+
+def test_a_card_sent_back_by_both_is_counted_once_for_each() -> None:
+    """The card's note has the whole count and the last reason."""
+    names = {**NAMES, "c": "Build the counter"}
+    outcomes = [
+        _outcome("rejected", "vc", reasons=["'pytest' exited 1"]),
+        _outcome("passed", "vc"),
+        _outcome("passed", "vc"),
+    ]
+
+    result = judge(ALL_DONE, outcomes, names, {"c": _note(2, "builder-1", "no help")})
+
+    assert [(s.card, s.times, s.reason, s.by) for s in result.sent_back] == [
+        ("Build the counter", 2, "no help", "builder-1")
+    ]
+
+
+@pytest.mark.parametrize(
+    "note",
+    [None, "unreadable", {}, {"redo_count": 0}, {"redo_count": "x"}],
+)
+def test_without_a_note_the_verifiers_log_still_counts(note: Any) -> None:
+    """A card recovered from a silent agent has a note, and no redo in it."""
+    names = {**NAMES, "c": "Build the counter", "d": "Write the parser"}
+    outcomes = [
+        _outcome("rejected", "vc", reasons=["'pytest' exited 1"]),
+        _outcome("passed", "vc"),
+    ]
+
+    result = judge(ALL_DONE, outcomes, names, {"c": note, "d": note})
+
+    assert [(s.card, s.times, s.by) for s in result.sent_back] == [
+        ("Build the counter", 1, "")
+    ]
+
+
 @pytest.mark.parametrize(
     ("outcomes", "said"),
     [

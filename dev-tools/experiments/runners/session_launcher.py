@@ -45,6 +45,7 @@ from typing import Any, Callable, Dict, List, Optional
 from runners.harness import HARNESSES
 from runners.marcus_client import MarcusMCPClient
 from runners.run_report import (
+    CHECK_PREFIX,
     SUCCESS,
     RunResult,
     judge,
@@ -1203,6 +1204,32 @@ class SessionLauncher:
             return {}
         return reply if isinstance(reply, dict) else {}
 
+    def _notes_on(self, names: Dict[str, str]) -> Dict[str, Any]:
+        """Return the note each builder's card carries for its next agent.
+
+        It says how often the card was sent back, by whom and why. A check
+        card has none of its own: it only goes back with the work it checks.
+
+        Parameters
+        ----------
+        names : Dict[str, str]
+            The run's cards, by id.
+
+        Returns
+        -------
+        Dict[str, Any]
+            ``recovery_info`` by card id, for the cards that have one.
+        """
+        notes: Dict[str, Any] = {}
+        for card, name in names.items():
+            if name.startswith(CHECK_PREFIX):
+                continue
+            context = self._ask("get_task_context", {"task_id": card}).get("context")
+            note = context.get("recovery_info") if isinstance(context, dict) else None
+            if note:
+                notes[card] = note
+        return notes
+
     def set_aside_earlier_run(self) -> None:
         """Rename what an earlier run in this folder left of its verdict.
 
@@ -1263,6 +1290,7 @@ class SessionLauncher:
             project if isinstance(project, dict) else None,
             read_outcomes(self._verifier_log()),
             names,
+            self._notes_on(names),
         )
         for line in lines_for(result):
             self.say(line)
