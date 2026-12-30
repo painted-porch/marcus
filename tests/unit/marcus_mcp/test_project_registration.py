@@ -13,6 +13,10 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from src.core.error_framework import KanbanIntegrationError
+from src.core.persistence import FilePersistence, Persistence
+from src.core.project_context_manager import ProjectContextManager
+from src.core.project_registry import ProjectRegistry
+from src.marcus_mcp.project_board import serve_active_board
 from src.marcus_mcp.project_registration import register_new_project
 from src.marcus_mcp.tools import nlp
 
@@ -158,3 +162,92 @@ def test_the_planner_neither_registers_nor_switches() -> None:
     }
 
     assert called & {"add_project", "switch_project", "set_active_project"} == set()
+
+
+class TestTheActiveProjectCannotBeSaved:
+    """Codex P2s on #1224: registered, and then the next write fails.
+
+    The registry and the project manager are the real ones, on files of their
+    own; only the writing of which project is active is made to fail.
+    """
+
+    @pytest.fixture
+    async def server(self, tmp_path: Path, config: Any) -> Any:
+        """A server whose active project is ``older``."""
+        registry = ProjectRegistry(Persistence(FilePersistence(tmp_path / "state")))
+        manager = ProjectContextManager(registry)
+        clients = {"older": Mock(name="older"), "newer": Mock(name="newer")}
+
+        async def context(project: Any) -> Any:
+            manager.contexts.setdefault(
+                project.id, Mock(kanban_client=clients[project.id])
+            )
+            return manager.contexts[project.id]
+
+        manager._get_or_create_context = context  # type: ignore[method-assign]
+        manager._save_project_state = AsyncMock()  # type: ignore[method-assign]
+        server = SimpleNamespace(
+            project_registry=registry, project_manager=manager, kanban_client=None
+        )
+        await register_new_project(
+            server, _board(project_id="older"), provider="sqlite", project_name="Older"
+        )
+        server.clients = clients
+        return server
+
+    @staticmethod
+    def _fail_on_the_active_project(server: Any) -> Any:
+        """Let every write through but that of the active project's id."""
+        persistence = server.project_registry.persistence
+        store = persistence.store
+
+        async def full(collection: str, key: str, data: Any) -> None:
+            if key == ProjectRegistry.ACTIVE_PROJECT_KEY:
+                raise OSError("the disk is full")
+            await store(collection, key, data)
+
+        return patch.object(persistence, "store", side_effect=full)
+
+    async def test_the_one_before_stays_active_and_the_new_one_is_unknown(
+        self, server: Any
+    ) -> None:
+        """In memory, and for a server that starts from the same files."""
+        with self._fail_on_the_active_project(server), pytest.raises(OSError):
+            await register_new_project(
+                server,
+                _board(project_id="newer"),
+                provider="sqlite",
+                project_name="Newer",
+            )
+        await serve_active_board(server, otherwise=None)
+
+        restarted = ProjectRegistry(server.project_registry.persistence)
+        await restarted.initialize()
+        seen = []
+        for registry in (server.project_registry, restarted):
+            active = await registry.get_active_project()
+            seen.append(
+                (active and active.id, [p.id for p in await registry.list_projects()])
+            )
+        assert (
+            seen,
+            server.project_manager.active_project_id,
+            server.kanban_client is server.clients["older"],
+        ) == ([("older", ["older"])] * 2, "older", True)
+
+    async def test_an_undo_that_fails_does_not_hide_the_reason(
+        self, server: Any
+    ) -> None:
+        """The caller is told about the first fault, not about the second."""
+        server.project_registry.delete_project = AsyncMock(side_effect=ValueError("x"))
+
+        with (
+            self._fail_on_the_active_project(server),
+            pytest.raises(OSError, match="disk is full"),
+        ):
+            await register_new_project(
+                server,
+                _board(project_id="newer"),
+                provider="sqlite",
+                project_name="Newer",
+            )

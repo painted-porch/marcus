@@ -552,8 +552,6 @@ class ProjectRegistry:
         if not project:
             return False
 
-        self._active_project_id = project_id
-
         # Update last_used timestamp
         await self.update_project(project_id, {"last_used": datetime.now(timezone.utc)})
 
@@ -561,6 +559,10 @@ class ProjectRegistry:
         await self.persistence.store(
             self.COLLECTION, self.ACTIVE_PROJECT_KEY, {"project_id": project_id}
         )
+
+        # Last: when a write fails, the one before is still the active one, here
+        # as it is for a server that starts from what was stored (#985).
+        self._active_project_id = project_id
 
         return True
 

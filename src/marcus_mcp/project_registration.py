@@ -96,6 +96,24 @@ def _provider_config(
     }
 
 
+async def _forget(state: Any, project_id: str) -> None:
+    """
+    Take a project out of the registry again, as far as that can be done.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    project_id : str
+        The project, which may not have got there. Whatever goes wrong is
+        logged: the caller is told why the project was not registered.
+    """
+    try:
+        await state.project_registry.delete_project(project_id)
+    except Exception as e:  # noqa: BLE001 - the first fault is the one to report
+        logger.error(f"Project {project_id} is still in the registry: {e}")
+
+
 async def register_new_project(
     state: Any,
     board: Any,
@@ -137,27 +155,33 @@ async def register_new_project(
     ------
     Exception
         Whatever kept the project from being registered or made active. The
-        caller must then not report it as created.
+        project before it is then still the active one, the new one is not in
+        the registry, and the caller must not report it as created.
     """
     names = board_names or {}
     name = names.get("project_name", project_name)
     board_name = names.get("board_name", _MAIN_BOARD)
     config = _provider_config(board, provider, name, board_name)
     now = datetime.now(timezone.utc)
-    project_id: str = await state.project_registry.add_project(
-        ProjectConfig(
-            id=str(config.get("project_id") or ""),
-            name=f"{name} - {board_name}",
-            provider=provider,
-            provider_config=config,
-            created_at=now,
-            last_used=now,
-            tags=["auto-created", provider],
-            task_type_registrations=dict(task_type_registrations or {}),
-        )
+    record = ProjectConfig(
+        id=str(config.get("project_id") or ""),
+        name=f"{name} - {board_name}",
+        provider=provider,
+        provider_config=config,
+        created_at=now,
+        last_used=now,
+        tags=["auto-created", provider],
+        task_type_registrations=dict(task_type_registrations or {}),
     )
-    logger.info(f"Registered new project in registry: {project_id}")
-    await state.project_manager.switch_project(project_id)
+    try:
+        project_id: str = await state.project_registry.add_project(record)
+        logger.info(f"Registered new project in registry: {project_id}")
+        await state.project_manager.switch_project(project_id)
+    except Exception:
+        # Half done is not done (Codex P2 on #1224): a project that is known
+        # and not active would be left behind each time it is tried again.
+        await _forget(state, record.id)
+        raise
     await serve_active_board(state, otherwise=board)
     # The new project's subtasks have not been read into memory yet.
     state._subtasks_migrated = False
