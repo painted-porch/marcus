@@ -273,6 +273,41 @@ def _resolve_board_path(configured: Optional[str], default_name: str) -> Path:
     return resolve_data_path(configured, default_name)
 
 
+def default_sqlite_provider_paths(
+    db_path: Optional[str] = None,
+    attachments_dir: Optional[str] = None,
+) -> Dict[str, str]:
+    """Build the sqlite provider's paths, absolute, for the registry.
+
+    The registry persists this config, so a relative path here is a path
+    that resolves against whatever directory the server happens to start
+    in next time. That is how a project created at runtime became
+    unreadable immediately afterwards: creation wrote through the
+    startup client, and the client rebuilt from the registry read a
+    different file (issue #792).
+
+    Parameters
+    ----------
+    db_path : Optional[str]
+        Configured board path, if any.
+    attachments_dir : Optional[str]
+        Configured attachments directory, if any.
+
+    Returns
+    -------
+    Dict[str, str]
+        ``db_path`` and ``attachments_dir``, both absolute.
+    """
+    # No .resolve() here: _resolve_board_path already returns an absolute
+    # path, and resolving again would rewrite symlinks, so the registry
+    # would record a different string from the one the startup client is
+    # already using for the same file.
+    return {
+        "db_path": str(_resolve_board_path(db_path, "kanban.db")),
+        "attachments_dir": str(_resolve_board_path(attachments_dir, "attachments")),
+    }
+
+
 #: How many card ids go into one query for labels or dependencies. SQLite
 #: limits the bound values of a statement (999 in older builds).
 _RELATION_BATCH = 500

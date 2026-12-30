@@ -59,7 +59,7 @@ async def _call(
             patch(
                 "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
                 side_effect=RuntimeError("stop before the rest of the pipeline"),
-            ),
+            ) as creator,
         ):
             try:
                 result = await nlp_module.create_project(
@@ -69,10 +69,10 @@ async def _call(
                     state=state,
                 )
             except RuntimeError:
-                # The client is already built and assigned to
-                # state.kanban_client by this point; everything after
-                # it is irrelevant to this test.
+                # The planner was handed the client by this point; what
+                # comes after it is irrelevant to this test.
                 result = {"success": False}
+        state.handed_to_the_planner = creator.call_args.kwargs["kanban_client"]
     finally:
         nlp_module._recent_create_project_calls.pop(dedup_key, None)
     return result, state, new_client
@@ -96,8 +96,9 @@ class TestCreateProjectBuildsAFreshKanbanClient:
         )
 
         assert result["success"] is False  # stopped early by design
-        assert state.kanban_client is new_client
-        assert state.kanban_client is not old_client
+        assert state.handed_to_the_planner is new_client
+        # Nothing came of the project, so the old board is served (#984).
+        assert state.kanban_client is old_client
 
     @pytest.mark.asyncio
     async def test_the_old_clients_scoping_fields_are_never_touched(self) -> None:
