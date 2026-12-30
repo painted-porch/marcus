@@ -114,20 +114,22 @@ class TestPersistingRequiresAnExplicitProject:
 
         assert project_param.default is inspect.Parameter.empty
 
-    @pytest.mark.asyncio
-    async def test_both_callers_pass_one(self) -> None:
-        """Neither `log_decision` nor `give_opinion` relies on a default."""
+    def test_every_caller_names_the_project(self) -> None:
+        """`log_decision`, `give_opinion` and the project's objective do."""
+        import ast
         import inspect
 
         from src.marcus_mcp.tools import context
 
-        source = inspect.getsource(context)
-        calls = source.count("_persist_decision_to_history(")
-        passes = source.count("project_id=project_id")
+        calls = [
+            node
+            for node in ast.walk(ast.parse(inspect.getsource(context)))
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) == "_persist_decision_to_history"
+        ]
+        named = [c for c in calls if any(k.arg == "project_id" for k in c.keywords)]
 
-        # One definition plus two call sites.
-        assert calls == 3
-        assert passes >= 2
+        assert (len(calls), len(named)) == (3, 3)
 
 
 class TestLogDecisionFilesUnderTheAgentsProject:

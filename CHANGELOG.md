@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The planner no longer borrows private functions from the kernel's context tool (#983, step 50 of the modularization program).
+  Writing a project's objective to the board is kernel work, and is now `record_project_objective` in `src/marcus_mcp/tools/context.py`.
+  Nothing behaves differently.
+
 ## [0.5.1] - 2026-12-30
 
 A card closes only with its evidence, and a finished product is started by somebody other than its builder.

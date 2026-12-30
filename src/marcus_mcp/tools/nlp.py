@@ -17,6 +17,7 @@ from src.core.event_loop_utils import EventLoopLockManager
 from src.core.paths import marcus_db_path
 from src.integrations.nlp_tools import add_feature_natural_language
 from src.marcus_mcp.coordinator.caller_project import resolve_caller_project
+from src.marcus_mcp.tools.context import record_project_objective
 
 logger = logging.getLogger(__name__)
 
@@ -714,14 +715,7 @@ async def _reject_seed_ids_already_on_the_board(
     }
 
 
-#: The subject slug every project's objective primer is filed under.
-OBJECTIVE_SUBJECT = "project.objective"
-#: The ``Decision.kind`` of the primer; distinct from ``"assessment"`` so the
-#: opinions read never counts it as agent corroboration.
-OBJECTIVE_KIND = "objective"
-#: Who the relayed primer is attributed to on the board. The text is the
-#: project author's; Marcus only carries it.
-OBJECTIVE_AUTHOR = "marcus"
+#: The longest ``options.objective`` that is taken.
 _OBJECTIVE_MAX_CHARS = 4000
 
 
@@ -883,107 +877,6 @@ def _validate_objective_option(
         "error_type": "InvalidConfigurationError",
         "problems": [problem],
     }
-
-
-async def _record_project_objective(
-    state: Any, project_id: str, project_name: str, objective: str
-) -> bool:
-    """Relay the author's objective to the board as the project's primer.
-
-    Writes one project-level ``Decision`` (``task_id=None``,
-    ``kind="objective"``, subject ``project.objective``) stamped with
-    ``project_id``, persists it to project history so
-    ``query_project_history(project_id, "opinions", kind="objective")``
-    returns it, and leaves a comment on the board's About card for a human
-    watching. The text is recorded verbatim (stripped), never rewritten:
-    Marcus says what and why only when the author did (Invariant 2 v2).
-
-    Best-effort by design: a failure here is logged and reported as
-    ``False``; it never fails ``create_project``.
-
-    Parameters
-    ----------
-    state : Any
-        Marcus server state, after the new project is registered and active.
-    project_id : str
-        The Marcus project id the primer belongs to.
-    project_name : str
-        Used to find the About card for the board comment.
-    objective : str
-        The author's objective, as given in ``options.objective``.
-
-    Returns
-    -------
-    bool
-        True when the Decision was recorded, else False.
-    """
-    from src.marcus_mcp.tools.context import (
-        _about_card_id,
-        _persist_decision_to_history,
-    )
-
-    context = getattr(state, "context", None)
-    if not context:
-        logger.warning(
-            f"[create_project] Context system not enabled; objective for "
-            f"{project_name!r} not recorded"
-        )
-        return False
-    try:
-        decision = await context.log_decision(
-            agent_id=OBJECTIVE_AUTHOR,
-            task_id=None,
-            what=objective.strip(),
-            why="stated by the project's author at create_project",
-            impact="Not specified",
-            subject=OBJECTIVE_SUBJECT,
-            kind=OBJECTIVE_KIND,
-            project_id=project_id,
-        )
-        await _persist_decision_to_history(decision, state, project_id=project_id)
-    except Exception as e:  # noqa: BLE001 - the primer never blocks project creation
-        logger.warning(
-            f"[create_project] Could not record objective for {project_name!r}: {e}"
-        )
-        return False
-
-    # "Recorded" means readable where the agents read. Both writes above
-    # tolerate a failed persistence silently (Codex P2 on PR #820), so the
-    # primer is read back from the history store query_project_history
-    # serves from before success is claimed.
-    history = getattr(state, "project_history_persistence", None)
-    try:
-        stored = await history.load_decisions(project_id) if history else []
-        readable = any(
-            getattr(d, "kind", None) == OBJECTIVE_KIND
-            and getattr(d, "subject", None) == OBJECTIVE_SUBJECT
-            for d in stored
-        )
-    except Exception as e:  # noqa: BLE001 - an unreadable store is a failed record
-        logger.warning(f"[create_project] Could not read the objective back: {e}")
-        readable = False
-    if not readable:
-        logger.warning(
-            f"[create_project] Objective for {project_name!r} was not found in "
-            "project history after writing it; reporting objective_recorded=False"
-        )
-        return False
-
-    board_client = getattr(state, "kanban_client", None)
-    target_id = _about_card_id(
-        list(getattr(state, "project_tasks", None) or []), project_name
-    )
-    if board_client and target_id:
-        try:
-            await board_client.add_comment(
-                target_id,
-                f"🎯 OBJECTIVE (stated by the project's author)\n{objective.strip()}",
-            )
-        except (
-            Exception
-        ) as e:  # noqa: BLE001 - the comment is a courtesy, the record is the primer
-            logger.warning(f"Failed to add kanban comment for objective: {e}")
-    return True
 
 
 def _resolve_project_info_path(options: Dict[str, Any]) -> Optional[str]:
@@ -1877,7 +1770,7 @@ async def _create_project_inner(
             and isinstance(options.get("objective"), str)
             and result.get("project_id")
         ):
-            result["objective_recorded"] = await _record_project_objective(
+            result["objective_recorded"] = await record_project_objective(
                 state, str(result["project_id"]), project_name, options["objective"]
             )
 

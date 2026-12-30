@@ -153,14 +153,14 @@ class TestRecordProjectObjective:
 
     @pytest.mark.asyncio
     async def test_writes_a_project_level_objective_decision(self) -> None:
-        from src.marcus_mcp.tools.nlp import _record_project_objective
+        from src.marcus_mcp.tools.context import record_project_objective
 
         state = _recording_state()
         with patch(
             "src.marcus_mcp.tools.context._persist_decision_to_history",
             new=AsyncMock(),
         ) as persist:
-            ok = await _record_project_objective(
+            ok = await record_project_objective(
                 state,
                 "p-new",
                 "Camp",
@@ -180,7 +180,7 @@ class TestRecordProjectObjective:
     @pytest.mark.asyncio
     async def test_marcus_relays_the_text_verbatim(self) -> None:
         """Marcus never rewrites the author's objective (Invariant 2 v2)."""
-        from src.marcus_mcp.tools.nlp import _record_project_objective
+        from src.marcus_mcp.tools.context import record_project_objective
 
         state = _recording_state()
         text = "  Keep every chest within 15 blocks of camp.  "
@@ -188,26 +188,26 @@ class TestRecordProjectObjective:
             "src.marcus_mcp.tools.context._persist_decision_to_history",
             new=AsyncMock(),
         ):
-            await _record_project_objective(state, "p-new", "Camp", text)
+            await record_project_objective(state, "p-new", "Camp", text)
 
         assert state.context.log_decision.call_args.kwargs["what"] == text.strip()
 
     @pytest.mark.asyncio
     async def test_a_failing_relay_reports_false_and_does_not_raise(self) -> None:
-        from src.marcus_mcp.tools.nlp import _record_project_objective
+        from src.marcus_mcp.tools.context import record_project_objective
 
         state = _recording_state()
         state.context.log_decision = AsyncMock(side_effect=RuntimeError("db down"))
-        ok = await _record_project_objective(state, "p-new", "Camp", "Build a camp.")
+        ok = await record_project_objective(state, "p-new", "Camp", "Build a camp.")
         assert ok is False
 
     @pytest.mark.asyncio
     async def test_no_context_system_reports_false(self) -> None:
-        from src.marcus_mcp.tools.nlp import _record_project_objective
+        from src.marcus_mcp.tools.context import record_project_objective
 
         state = _recording_state()
         state.context = None
-        ok = await _record_project_objective(state, "p-new", "Camp", "Build a camp.")
+        ok = await record_project_objective(state, "p-new", "Camp", "Build a camp.")
         assert ok is False
 
 
@@ -229,7 +229,7 @@ class TestObjectiveRecordedMeansReadable:
 
     @pytest.mark.asyncio
     async def test_reports_false_when_the_history_store_has_no_primer(self) -> None:
-        from src.marcus_mcp.tools.nlp import _record_project_objective
+        from src.marcus_mcp.tools.context import record_project_objective
 
         state = _recording_state()
         state.project_history_persistence = self._history([])
@@ -237,14 +237,12 @@ class TestObjectiveRecordedMeansReadable:
             "src.marcus_mcp.tools.context._persist_decision_to_history",
             new=AsyncMock(),  # "succeeds" without writing anything
         ):
-            ok = await _record_project_objective(
-                state, "p-new", "Camp", "Build a camp."
-            )
+            ok = await record_project_objective(state, "p-new", "Camp", "Build a camp.")
         assert ok is False
 
     @pytest.mark.asyncio
     async def test_reports_true_only_when_the_primer_reads_back(self) -> None:
-        from src.marcus_mcp.tools.nlp import _record_project_objective
+        from src.marcus_mcp.tools.context import record_project_objective
 
         stored = Mock()
         stored.kind = "objective"
@@ -256,7 +254,5 @@ class TestObjectiveRecordedMeansReadable:
             "src.marcus_mcp.tools.context._persist_decision_to_history",
             new=AsyncMock(),
         ):
-            ok = await _record_project_objective(
-                state, "p-new", "Camp", "Build a camp."
-            )
+            ok = await record_project_objective(state, "p-new", "Camp", "Build a camp.")
         assert ok is True
