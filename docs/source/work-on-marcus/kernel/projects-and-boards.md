@@ -60,6 +60,17 @@ Otherwise it returns a `ProjectView`: the same state, with the board and the car
 It also reads the active project's cards when the server has just restarted and has none in memory.
 A tool that looks in `state.project_tasks` without it finds no card in those two cases (#1216).
 
+### Replacing the server's board
+
+Only two functions put a board in place while a project is made, both in `src/marcus_mcp/project_board.py`:
+
+- `open_board_for_new_project` opens a new board and serves it once it is connected.
+- `serve_active_board` serves the active project's board again.
+
+A new board belongs to no project yet, so it shows the cards of every project in the file.
+Call `serve_active_board` whenever nothing comes of the project; `create_project` does.
+The planner, `src/marcus_mcp/tools/nlp.py`, never assigns `state.kanban_client` itself, and a unit test fails if it does.
+
 ## Creating, adding and switching
 
 | Tool | What it does | Function |

@@ -12,6 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The planner no longer borrows private functions from the kernel's context tool (#983, step 50 of the modularization program).
   Writing a project's objective to the board is kernel work, and is now `record_project_objective` in `src/marcus_mcp/tools/context.py`.
   Nothing behaves differently.
+- The planner no longer replaces the server's board; the kernel does, in `src/marcus_mcp/project_board.py` (#984, step 51 of the modularization program).
+  A lock around the opening of the board is gone with it: since #610 one project is made at a time, and it protected nothing any more.
+
+### Fixed
+
+- **A new project that fails no longer stops the work on the running one** (#984).
+  The server took up the new project's board before the project existed, and kept it when nothing came of the project.
+  When the planning failed, for example because the model could not be reached, the running project's agents were told that there was no work, although cards were waiting.
+  When a card's id was already taken, `get_all_board_tasks` listed the cards of every project.
+  Both lasted until something else, such as `get_project_status`, reset the board.
+  Now the active project's board is served again, and a board that cannot be opened is never served at all.
 
 ## [0.5.1] - 2026-12-30
 

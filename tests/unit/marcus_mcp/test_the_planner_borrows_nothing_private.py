@@ -17,12 +17,8 @@ PLANNER = (
     Path(__file__).resolve().parents[3] / "src" / "marcus_mcp" / "tools" / "nlp.py"
 )
 
-#: Still borrowed. The first belongs to the choice of the board, which #984 takes
-#: out; the second to what the planner records about a run, which #987 does.
-LEFT = {
-    "src.integrations.providers.sqlite_kanban._resolve_board_path",
-    "src.marcus_mcp.server._LOCAL_LLM_PROVIDERS",
-}
+#: Still borrowed, for what the planner records about a run, which #987 takes out.
+LEFT = {"src.marcus_mcp.server._LOCAL_LLM_PROVIDERS"}
 
 
 def test_the_planner_imports_nothing_more_that_is_private() -> None:

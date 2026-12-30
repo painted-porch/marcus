@@ -130,7 +130,9 @@ class TestTheBoardPathIsAbsolute:
         on the next project switch resolved it against the process's
         working directory instead of the data directory.
         """
-        from src.marcus_mcp.tools.nlp import default_sqlite_provider_paths
+        from src.integrations.providers.sqlite_kanban import (
+            default_sqlite_provider_paths,
+        )
 
         monkeypatch.setenv("MARCUS_DATA_DIR", str(tmp_path / "state"))
         paths = default_sqlite_provider_paths()
@@ -224,8 +226,10 @@ class TestTheDataDirPrefixIsAppliedOnce:
         startup client has to stay readable when the client is rebuilt
         from the registry.
         """
-        from src.integrations.providers.sqlite_kanban import SQLiteKanban
-        from src.marcus_mcp.tools.nlp import default_sqlite_provider_paths
+        from src.integrations.providers.sqlite_kanban import (
+            SQLiteKanban,
+            default_sqlite_provider_paths,
+        )
 
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("MARCUS_DATA_DIR", "scratch/state")

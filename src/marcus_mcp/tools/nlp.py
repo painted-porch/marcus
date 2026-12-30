@@ -13,25 +13,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from src.core.event_loop_utils import EventLoopLockManager
 from src.core.paths import marcus_db_path
 from src.integrations.nlp_tools import add_feature_natural_language
 from src.marcus_mcp.coordinator.caller_project import resolve_caller_project
+from src.marcus_mcp.project_board import (
+    open_board_for_new_project,
+    serve_active_board,
+)
 from src.marcus_mcp.tools.context import record_project_objective
 
 logger = logging.getLogger(__name__)
-
-# Serializes concurrent kanban_client initialization in create_project.
-# Without this, simultaneous batch-experiment calls race to overwrite
-# state.kanban_client with their own freshly-built client, leaving
-# earlier callers with orphaned connections and triggering the dedup-guard
-# loop (~720s stall).
-#
-# Uses EventLoopLockManager so each event loop gets its own lock — HTTP
-# transport may run requests on different event loops, and a module-level
-# asyncio.Lock would bind to the first loop that touches it and raise
-# "is bound to a different event loop" on the second loop.
-_kanban_init_lock_manager: EventLoopLockManager = EventLoopLockManager()
 
 #: Process-wide mutex that serializes the entire ``create_project``
 #: body across both event loops AND threads. Issue #610:
@@ -348,43 +339,6 @@ def _validate_project_root_option(
     return None
 
 
-def default_sqlite_provider_paths(
-    db_path: Optional[str] = None,
-    attachments_dir: Optional[str] = None,
-) -> Dict[str, str]:
-    """Build the sqlite provider's paths, absolute, for the registry.
-
-    The registry persists this config, so a relative path here is a path
-    that resolves against whatever directory the server happens to start
-    in next time. That is how a project created at runtime became
-    unreadable immediately afterwards: creation wrote through the
-    startup client, and the client rebuilt from the registry read a
-    different file (issue #792).
-
-    Parameters
-    ----------
-    db_path : Optional[str]
-        Configured board path, if any.
-    attachments_dir : Optional[str]
-        Configured attachments directory, if any.
-
-    Returns
-    -------
-    Dict[str, str]
-        ``db_path`` and ``attachments_dir``, both absolute.
-    """
-    from src.integrations.providers.sqlite_kanban import _resolve_board_path
-
-    # No .resolve() here: _resolve_board_path already returns an absolute
-    # path, and resolving again would rewrite symlinks, so the registry
-    # would record a different string from the one the startup client is
-    # already using for the same file.
-    return {
-        "db_path": str(_resolve_board_path(db_path, "kanban.db")),
-        "attachments_dir": str(_resolve_board_path(attachments_dir, "attachments")),
-    }
-
-
 async def create_project(
     description: str, project_name: str, options: Optional[Dict[str, Any]], state: Any
 ) -> Dict[str, Any]:
@@ -492,6 +446,8 @@ async def create_project(
     # loop concurrency (multiple uvicorn workers) is also covered —
     # Codex P1 on PR #613.
     await _acquire_create_project_lock()
+    served = getattr(state, "kanban_client", None)
+    result: Dict[str, Any] = {}
     try:
         with get_recorder().planner_context(
             PlannerContext(
@@ -504,7 +460,14 @@ async def create_project(
                 description, project_name, options, state
             )
     finally:
-        _create_project_serialization_lock.release()
+        try:
+            # Nothing came of the project: its board has no project, and shows
+            # the cards of every one (#984).
+            if not (isinstance(result, dict) and result.get("success")):
+                if getattr(state, "kanban_client", None) is not served:
+                    await serve_active_board(state, otherwise=served)
+        finally:
+            _create_project_serialization_lock.release()
 
     # Phase 2: on success, record the runs row (now that we know the
     # real project_id) and rebind every placeholder project_id row.
@@ -1319,70 +1282,34 @@ async def _create_project_inner(
         if options:
             complexity = options.get("complexity", "standard")
 
-        # Initialize or replace kanban client to match requested provider
+        # The new project's own board, of the requested kind
         from src.config.marcus_config import get_config
-        from src.integrations.kanban_factory import KanbanFactory
-        from src.integrations.kanban_interface import KanbanProvider
 
         cfg_provider = get_config().kanban.provider or "sqlite"
         requested_provider = (
             options.get("provider", cfg_provider) if options else cfg_provider
         )
 
-        # Always build a brand-new client for this project, under the
-        # per-loop kanban init lock so concurrent create_project calls
-        # don't race to overwrite state.kanban_client with partially-
-        # initialized instances. Resolved at call time so each event loop
-        # gets its own lock (HTTP transport may use multiple loops).
-        #
-        # Issue #856 Codex P1: this used to reuse ``state.kanban_client``
-        # whenever the requested provider matched the currently-active
-        # one, clearing only ``project_id``/``board_id`` in place. That
-        # object is frequently the SAME instance ProjectContextManager
-        # has cached for the active project (project.py stamps
-        # ``state.kanban_client = await project_manager.get_kanban_client()``).
-        # Mutating it in place to point at a brand-new project/board
-        # corrupted that cache entry: selecting the old project again
-        # returned a client now wired to the new project's board, still
-        # stamping its tasks with the OLD project's registry id (#854),
-        # so the old project's agents could see and claim the new
-        # project's work. A fresh, unshared instance can never alias a
-        # cached context, so there is nothing to corrupt and nothing to
-        # evict.
-        async with _kanban_init_lock_manager.get_lock():
-            current_provider = None
-            if state.kanban_client and hasattr(state.kanban_client, "provider"):
-                current_provider = (
-                    state.kanban_client.provider.value
-                    if isinstance(state.kanban_client.provider, KanbanProvider)
-                    else str(state.kanban_client.provider)
-                )
-
-            try:
-                state.kanban_client = KanbanFactory.create(requested_provider)
-                if hasattr(state.kanban_client, "connect"):
-                    await state.kanban_client.connect()
-                logger.info(
-                    f"Initialized kanban client "
-                    f"(provider={requested_provider}, "
-                    f"was={current_provider}) "
-                    f"for new project '{project_name}'"
-                )
-            except Exception as e:
-                logger.error(f"Failed to initialize kanban client: {e}")
-                return {
-                    "success": False,
-                    "error": (
-                        f"Failed to initialize kanban provider "
-                        f"'{requested_provider}': {e}"
-                    ),
-                }
+        try:
+            board = await open_board_for_new_project(
+                state, requested_provider, project_name
+            )
+        except Exception as e:
+            logger.error(f"Failed to initialize kanban client: {e}")
+            _recent_create_project_calls.pop(dedup_key, None)
+            return {
+                "success": False,
+                "error": (
+                    f"Failed to initialize kanban provider "
+                    f"'{requested_provider}': {e}"
+                ),
+            }
 
         # Codex P2 on PR #919: a seeded card's id already held by another
         # project's card on the shared board is refused here, before the
         # creator runs, not discovered as one failed insert mid-batch.
         _collision = await _reject_seed_ids_already_on_the_board(
-            state.kanban_client, options, project_name
+            board, options, project_name
         )
         if _collision is not None:
             _recent_create_project_calls.pop(dedup_key, None)
@@ -1392,7 +1319,7 @@ async def _create_project_inner(
 
         # Initialize project creator
         creator = NaturalLanguageProjectCreator(
-            kanban_client=state.kanban_client,
+            kanban_client=board,
             ai_engine=state.ai_engine,
             subtask_manager=subtask_manager,
             complexity=complexity,
@@ -1469,6 +1396,10 @@ async def _create_project_inner(
                 # Build provider_config based on provider type
                 if provider == "sqlite":
                     kanban_config = get_config().kanban
+                    from src.integrations.providers.sqlite_kanban import (
+                        default_sqlite_provider_paths,
+                    )
+
                     paths = default_sqlite_provider_paths(
                         db_path=kanban_config.sqlite_db_path,
                         attachments_dir=kanban_config.sqlite_attachments_dir,
@@ -1545,9 +1476,7 @@ async def _create_project_inner(
                             await state.project_manager.switch_project(
                                 marcus_project_id
                             )
-                            state.kanban_client = (
-                                await state.project_manager.get_kanban_client()
-                            )
+                            await serve_active_board(state, otherwise=board)
 
                             # Reset migration flag for new project
                             if hasattr(state, "_subtasks_migrated"):

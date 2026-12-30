@@ -8,8 +8,6 @@ that concurrent create_project calls are serialized via asyncio.Lock to
 prevent the 807s stall caused by concurrent kanban_client mutation.
 """
 
-import asyncio
-
 import pytest
 
 pytestmark = pytest.mark.unit
@@ -127,80 +125,3 @@ class TestEnvVarPassingToSubprocess:
         instance = {"url": "http://localhost:4299/mcp", "db_path": "./data/exp_1.db"}
         env = self._build_env(instance)
         assert "MARCUS_BOARD_ID" not in env
-
-
-class TestKanbanInitLock:
-    """Per-event-loop lock must serialize concurrent kanban_client init.
-
-    Without serialization, three simultaneous create_project calls all
-    evaluate need_new_client=True, all call KanbanFactory.create
-    concurrently, and the last one to finish overwrites state.kanban_client
-    — leaving the first two holding references to orphaned, disconnected
-    clients. The dedup guard then detects the stalled call as "still
-    running" and loops for ~720s.
-
-    The lock is scoped per event loop via EventLoopLockManager because
-    HTTP transport may run requests on different event loops; a module-
-    level asyncio.Lock would bind to the first loop and raise "is bound
-    to a different event loop" on the second.
-    """
-
-    def test_kanban_init_lock_manager_exists_at_module_level(self) -> None:
-        """_kanban_init_lock_manager must be an EventLoopLockManager."""
-        from src.core.event_loop_utils import EventLoopLockManager
-        from src.marcus_mcp.tools import nlp
-
-        assert hasattr(nlp, "_kanban_init_lock_manager"), (
-            "_kanban_init_lock_manager not found in nlp module — concurrent "
-            "create_project calls will corrupt state.kanban_client"
-        )
-        assert isinstance(nlp._kanban_init_lock_manager, EventLoopLockManager), (
-            "_kanban_init_lock_manager must be an EventLoopLockManager so "
-            "each event loop gets its own lock"
-        )
-
-    @pytest.mark.asyncio
-    async def test_lock_serializes_concurrent_access(self) -> None:
-        """Lock must prevent concurrent entry — no interleaving of start/end."""
-        from src.marcus_mcp.tools.nlp import _kanban_init_lock_manager
-
-        lock = _kanban_init_lock_manager.get_lock()
-        results: list[str] = []
-
-        async def acquire_and_work() -> None:
-            async with lock:
-                results.append("start")
-                await asyncio.sleep(0.01)
-                results.append("end")
-
-        await asyncio.gather(*[acquire_and_work() for _ in range(3)])
-
-        # Correct serialization: start,end,start,end,start,end
-        # Concurrent (broken): start,start,end,end,...
-        for i in range(0, len(results), 2):
-            assert results[i] == "start", f"Expected 'start' at index {i}: {results}"
-            assert (
-                results[i + 1] == "end"
-            ), f"Lock not serializing — interleaved access detected: {results}"
-
-    def test_distinct_locks_per_event_loop(self) -> None:
-        """Each event loop must get its own lock object (no cross-loop binding)."""
-        from src.marcus_mcp.tools.nlp import _kanban_init_lock_manager
-
-        async def fetch_lock() -> int:
-            # Return id() of the lock returned in this loop
-            return id(_kanban_init_lock_manager.get_lock())
-
-        # Run twice in two separate event loops via asyncio.run, which
-        # creates and tears down a fresh loop each call.
-        lock_id_loop_a = asyncio.run(fetch_lock())
-        lock_id_loop_b = asyncio.run(fetch_lock())
-
-        # Different loops → different lock instances. If the manager
-        # returned the same lock, asyncio would raise "bound to a
-        # different event loop" when the second loop tried to acquire.
-        assert lock_id_loop_a != lock_id_loop_b, (
-            "EventLoopLockManager returned the same lock object for two "
-            "different event loops — this would cause cross-loop binding "
-            "errors under HTTP transport"
-        )
