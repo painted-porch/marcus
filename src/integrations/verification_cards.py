@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
-from src.core.models import Task
+from src.core.models import Task, TaskStatus
 from src.core.task_claimability import (
     COORDINATOR_ASSIGNEE,
     RECONCILIATION_TYPE,
@@ -697,7 +697,12 @@ def no_checks_warning(
     ):
         return ""
     seeded = bool(options.get("tasks"))
-    count = sum(1 for card in tasks if _holds_code(card, seeded))
+    count = sum(
+        1
+        for card in tasks
+        # Nobody works on a card that started done (#989).
+        if card.status != TaskStatus.DONE and _holds_code(card, seeded)
+    )
     if not count:
         return ""
     cards = "1 card holds" if count == 1 else f"{count} cards hold"

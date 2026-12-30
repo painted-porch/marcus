@@ -8,7 +8,7 @@ import logging
 from enum import Enum
 from typing import Any, Dict, FrozenSet, List
 
-from src.core.models import Task
+from src.core.models import Task, is_seeded
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +252,7 @@ class TaskBuilder:
         # remap replaces, and must keep being replaced.
         result["task_type"] = getattr(task, "task_type", "implement") or "implement"
         result["inputs"] = dict(getattr(task, "inputs", None) or {})
-        if source_type == "seeded" and (source_context or {}).get("caller_id"):
+        if is_seeded(task) and (source_context or {}).get("caller_id"):
             result["id"] = task.id
 
         # DEBUG: Verify status is in result for About tasks

@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 3.1.0**
+**Contract version: 3.2.0**
 
 ## What this is, briefly
 
@@ -53,6 +53,7 @@ Version 3.0.1 (issue #1210) says that `progress` closes nothing: only a `complet
 Version 3.0.2 (issue #1216) says that a card is found in its own project, whichever project is open, and that the reason and the count of redos stay with a card that changes hands (section 3).
 Version 3.0.3 (issue #985) says that a project that cannot be registered is refused (section 3).
 Version 3.1.0 (issue #988) lets a seeded card carry `acceptance_criteria` (section 4).
+Version 3.2.0 (issue #989) lets a seeded card say where it comes from, and lets one with nothing left to do start done (section 4).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -113,6 +114,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 3.2.0 | #989 | MINOR. The seed spec takes `source_type` and `source_context`, the caller's own record of where a card comes from, and `status`, `todo` or `done`. A card may start done only when nothing had to be shown for it: its type is not declared and is not `approve`, and everything it depends on is done. |
 | 3.1.0 | #988 | MINOR. The seed spec takes `acceptance_criteria`, a list of strings: what the work on the card is checked against. `request_next_task` has always replied with that field, and only Marcus's own planner could fill it. |
 | 3.0.3 | #985 | PATCH. When a new project could not be entered in the registry, for example because the disk refused the write, `create_project` replied with `success` and the `project_id` of whichever project was active. That broke section 3, where `project_id` is the new project's. The call is refused now, with `error_code: "project_not_registered"`. |
 | 3.0.2 | #1216 | PATCH. When another project was opened while an agent held a card, the kernel no longer found the card. A `completed` report closed it without its evidence and handed nothing on, and `request_task_park`, `request_task_decline` and `get_task_context` answered that it does not exist. So did `request_task_redo`. All but the first did it after a restart too, until somebody asked for work. The reason a card was sent back for, and how often, were kept in the server's memory alone: a restart lost both, and so did a builder that gave the card up or fell silent, so the next one was not told what was wrong and a card could be sent back without end. The SQLite board keeps them now. All of that broke sections 3 and 6, which had it right. A `completed` report whose card cannot be read at all is refused now, with `error: "task_not_found"`; it was accepted unchecked. |
@@ -694,10 +696,27 @@ The validator is `validate_seed_specs` in `src/integrations/seeded_tasks.py`.
 | `acceptance_criteria` | list of strings | no | what the work is checked against, in words (3.1.0) |
 | `estimated_hours` | positive number | no | default `1.0` |
 | `priority` | `low`, `medium`, `high` or `urgent` | no | which card is offered first (section 6); default `medium` |
+| `source_type` | non-empty string | no | the caller's word for where the card comes from; default `seeded` (3.2.0) |
+| `source_context` | object | no | what else the caller wants kept with it (3.2.0) |
+| `status` | `todo` or `done` | no | what the card starts as; default `todo` (3.2.0) |
 
 Any other key is refused.
 A dependency is resolved against names in the same call first, then ids in the same call, then the board.
 A cycle is refused, naming its path.
+
+**Where a card comes from (3.2.0).**
+`source_type` and `source_context` stay on the card as given, and a reader finds them under those names in the `tasks` table of `kanban.db` (section 8).
+Neither changes that the card was seeded: it is still taken exactly as written, whatever its `source_type` says.
+The kernel keeps its own record of a card in `source_context` too, so these keys are refused there: `seeded`, `caller_id`, `task_type_given`, `evidence`, `refused_attempts`, `blocker`, `stranded_assignment`, `degraded_upstreams`, `verification_check`, `verification_contract` and `verification_option`.
+A few words still mean something to the kernel, because its software-building planner writes them: the source types `project_about`, `pre_fork_synthesis` and `composition_synthesis`, and the keys `declared_files` (a list of file names, refused when it is anything else), `responsibility`, `contract_file`, `product_intent` and `scaffold_path`.
+They leave with Track C, so an extension uses words of its own.
+
+**A card that starts done (3.2.0).**
+It is for a card that holds something to read and asks for no work, such as a note about the project.
+No agent is offered it, and a card that depends on it does not wait.
+A card closes only with what its type asks for (section 6), and one that starts done has shown nothing, so it is refused for a type the project declares (section 5) and for `approve`, which a person closes.
+A card that names no `task_type` is an `implement` card, so it is refused where the project declares `implement`, as `verification_cards` does.
+It is refused too when it depends on a card that is not done, in the call or on the board.
 
 Example, from a citation case:
 

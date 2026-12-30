@@ -230,6 +230,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _castes(driver, roots, record)
     _no_baseline_handoff(driver, roots, record)
     _generated_ids(driver, roots, data_dir, record)
+    _a_card_that_starts_done(driver, roots, data_dir, record)
     _around_the_board(driver, data_dir)
     return record
 
@@ -1353,6 +1354,50 @@ def _generated_ids(
     record.facts["generated_id_edges"] = _edges_by_name(data_dir, project)
 
 
+def _a_card_that_starts_done(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """Section 4 (3.2.0, #989): where a card comes from, and one that is done."""
+    note = {
+        "id": "sd-note",
+        "name": "What this project is",
+        "task_type": "note",
+        "source_type": "planner_note",
+        "source_context": {"written_by": "a planner"},
+        "status": "done",
+    }
+    work = {"id": "sd-work", "name": "The work", "depends_on": ["sd-note"]}
+    project = str(driver.seed("starts-done", roots, [note, work])["project_id"])
+    record.facts["starts_done_cards"] = _sources(data_dir, project)
+    driver.register("sd-agent", project, "vendor-a")
+    record.facts["starts_done_offers"] = [
+        (driver.pull("sd-agent").get("task") or {}).get("id"),
+    ]
+
+    def refused(**card: Any) -> Any:
+        options = {"tasks": [{"id": "sd-no", "name": "No", **card}]}
+        return driver.call(
+            "create_tasks",
+            {
+                "task_description": "A card that is refused.",
+                "project_id": project,
+                "options": options,
+            },
+        )
+
+    record.facts["starts_done_refusals"] = {
+        "declared type": refused(status="done", task_type="find"),
+        "approve": refused(status="done", task_type="approve"),
+        "unfinished work": refused(
+            status="done", task_type="note", depends_on=["sd-work"]
+        ),
+        "another status": refused(status="in_progress"),
+        "the kernel's key": refused(source_context={"evidence": {"answer": "x"}}),
+        "files": refused(source_context={"declared_files": 5}),
+    }
+    record.facts["starts_done_cards_after"] = _sources(data_dir, project)
+
+
 def _around_the_board(driver: _Driver, data_dir: Path) -> None:
     """Connectivity, registering an existing board, and a refused status read."""
     driver.call("ping", {"echo": "contract"}, "default")
@@ -1396,6 +1441,17 @@ def _board_rows(data_dir: Path, project: str) -> List[Dict[str, Any]]:
             (project,),
         ).fetchall()
     return [{"id": r[0], "status": r[1], "assigned_to": r[2]} for r in rows]
+
+
+def _sources(data_dir: Path, project: str) -> Dict[str, Tuple[str, str, Any]]:
+    """Each card's status and where it comes from, read from the board file."""
+    with sqlite3.connect(f"file:{data_dir / 'kanban.db'}?mode=ro", uri=True) as conn:
+        rows = conn.execute(
+            "SELECT id, status, source_type, source_context FROM tasks "
+            "WHERE project_id = ?",
+            (project,),
+        ).fetchall()
+    return {r[0]: (r[1], r[2], json.loads(r[3] or "{}")) for r in rows}
 
 
 def _inputs(data_dir: Path, card: str) -> Dict[str, Any]:

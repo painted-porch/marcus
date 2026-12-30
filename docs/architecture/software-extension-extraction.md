@@ -100,7 +100,8 @@ The table is in execution order rather than numeric order; concern 7 was added b
 - **1 day** — `nlp_task_utils.py` (`TaskClassifier`, `TaskBuilder`, `SafetyChecker`, `TaskType`): touches no server state at all, and can move almost mechanically.
 - **4-6 days** — `nlp_base.py`'s `NaturalLanguageTaskCreator`.
   The graph-authoring mechanism itself (the seeded `create_tasks` path, `nlp.py:2106-2113`) already exists and needs no new kernel capability, and PR #919 has since widened its schema to carry `task_type`, `inputs` and a caller-supplied `id`.
-  What is left is extending the schema for the fields still missing (`acceptance_criteria`, `subtasks`, `source_type`/`source_context`) and routing an extracted decomposer's writes through that tool instead of calling `create_tasks_on_board` in-process the way today's in-kernel decomposer does.
+  The schema carries the rest since steps 55 and 56 (`acceptance_criteria` in #988; `source_type`, `source_context` and a starting `status` in #989), and subtasks are to be removed rather than sent (#990).
+  What is left is routing an extracted decomposer's writes through that tool instead of calling `create_tasks_on_board` in-process the way today's in-kernel decomposer does.
   `_remap_dependencies`'s raw-SQL write (`nlp_base.py:399-580`) stays kernel-internal either way and is not part of this estimate — it is a `KanbanInterface`-conformance fix on its own schedule, not an extraction blocker.
 - **3-5 days** — `nlp.py`'s three MCP entry points, separating the decomposition-only logic from the kernel registration writes each one also performs in the same function body (see "Tangled kernel writes," below).
 
@@ -174,8 +175,7 @@ Two concrete, smaller gaps remain, neither of which is "no mechanism exists":
 
 - **Schema richness, now mostly closed.** PR #919 (merged 2026-11-14 as `b33dad5f`, issue #911) widened the seed spec to carry `task_type`, `inputs` and a caller-supplied `id`, let `depends_on` name a card by that id, and added `options.task_type_registrations` to the same `create_project` call.
   That matters here beyond convenience: an external decomposer can now mint *typed* cards, which is the precondition for it emitting the `verify` cards §2's decision depends on.
-  What a full external decomposer still cannot send, measured against what `TaskBuilder.build_task_data` attaches: `acceptance_criteria`, `subtasks`, `source_type`/`source_context`, and a non-TODO `status`.
-  Extending the schema for those is ordinary additive work of the same shape #911 already proved, not new kernel capability.
+  Measured against what `TaskBuilder.build_task_data` attaches, four things were still missing: `acceptance_criteria` (sent since #988), `source_type`/`source_context` and a `status` other than `todo` (sent since #989), and `subtasks`, which are to be removed from Marcus instead (#990).
 - **The raw-SQL dependency write stays kernel-internal.** `_remap_dependencies`'s private-method SQL write (`nlp_base.py:438-619`) is `create_tasks_on_board`'s own internal implementation detail — it is not something an external caller touches, and K10's narrow accept did not require replacing it.
   It remains worth fixing on its own merits (K1's "every provider should go through `KanbanInterface`" standard), but it is not a blocker to extracting the decomposer.
 

@@ -43,6 +43,40 @@ class TestSeedSpec:
             ["a page is given", "the year is given"],
         )
 
+    def test_where_a_card_comes_from_stays_on_it(self, record: Record) -> None:
+        """The caller's word and record are kept; without one it is ``seeded``."""
+        _, word, context = record.facts["starts_done_cards"]["sd-note"]
+
+        assert (word, context["written_by"]) == ("planner_note", "a planner")
+        assert record.facts["starts_done_cards"]["sd-work"][1] == "seeded"
+
+    def test_a_card_can_start_done_and_hold_nobody_up(self, record: Record) -> None:
+        """No agent is offered it, and what depends on it can start (3.2.0)."""
+        cards = record.facts["starts_done_cards"]
+
+        assert (cards["sd-note"][0], record.facts["starts_done_offers"]) == (
+            "done",
+            ["sd-work"],
+        )
+
+    def test_starting_done_is_no_way_around_the_rules(self, record: Record) -> None:
+        """Each is refused with the reason, and nothing is written (3.2.0)."""
+        reasons = {
+            "declared type": "closes with evidence",
+            "approve": "only a person closes",
+            "unfinished work": "which is not done",
+            "another status": "must be one of todo, done",
+            "the kernel's key": "may not carry evidence",
+            "files": "declared_files must be a list",
+        }
+        replies = record.facts["starts_done_refusals"]
+
+        assert {
+            why: (replies[why]["error_code"], words in replies[why]["error"])
+            for why, words in reasons.items()
+        } == {why: ("tasks_invalid", True) for why in reasons}
+        assert "sd-no" not in record.facts["starts_done_cards_after"]
+
     def test_an_unknown_key_is_refused_by_name(self, record: Record) -> None:
         """Any key the seed spec does not define is refused, and named."""
         reply = record.facts["unknown_key"]

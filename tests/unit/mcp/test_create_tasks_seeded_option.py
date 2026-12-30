@@ -80,6 +80,27 @@ class TestCreateTasksSeeded:
         creator_cls.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_a_card_of_a_type_the_project_declared_cannot_start_done(
+        self,
+    ) -> None:
+        """The declaration is the one on the project's record (#989)."""
+        from src.marcus_mcp.tools import nlp as nlp_module
+
+        state = _state()
+        project = await state.project_registry.get_active_project()
+        project.task_type_registrations = {"find": {"evidence_schema": {}}}
+
+        result = await nlp_module.create_tasks(
+            project_id="proj-registry-1",
+            task_description="curated",
+            options={"tasks": [{"name": "A", "task_type": "find", "status": "done"}]},
+            state=state,
+        )
+
+        assert result["error_code"] == "tasks_invalid"
+        assert "cannot start done" in result["error"]
+
+    @pytest.mark.asyncio
     async def test_a_valid_seed_goes_straight_onto_the_current_board(self) -> None:
         """No decomposition, no new project scope, no About card: the seed is
         built into Task objects and created on the active project's board,

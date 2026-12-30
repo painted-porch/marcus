@@ -45,15 +45,42 @@ evidence gate, offer-time eligibility); ``inputs`` is what the board hands
 the worker that pulls it; ``id`` is the card's final id, so a seeder can
 find its cards again without reading the board back. The SQLite provider
 honours all three at creation (issue #844); the gap was only this schema.
+
+Issue #989: a spec may also say where its card comes from, and that there is
+nothing left to do on it::
+
+    - name: What this project is
+      task_type: note
+      source_type: project_note
+      source_context: {written_by: planner}
+      status: done
+
+``source_type`` and ``source_context`` are the caller's own record and come
+back as given; the kernel adds marks of its own to the second, whose names a
+caller may not use (:data:`KERNEL_CONTEXT_KEYS`). ``status`` is ``todo`` or
+``done``. A card may start done only where nothing had to be shown for it: its
+type closes without evidence, and everything it depends on is done.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Collection, Dict, List, Optional, Tuple
 
-from src.core.models import SEEDED_SOURCE_TYPE, Priority, Task, TaskStatus
+from src.core.models import (
+    SEEDED_KEY,
+    SEEDED_SOURCE_TYPE,
+    Priority,
+    Task,
+    TaskStatus,
+)
+from src.core.task_claimability import VERIFICATION_CHECK_KEY
+from src.integrations.verification_cards import (
+    CONTRACT_KEY,
+    KEPT_OPTION_KEY,
+    SEEDED_TYPE_GIVEN_KEY,
+)
 
 _ALLOWED_KEYS = {
     "name",
@@ -69,7 +96,38 @@ _ALLOWED_KEYS = {
     "task_type",
     "inputs",
     "id",
+    # Issue #989: where the card comes from, and whether it is done already.
+    "source_type",
+    "source_context",
+    "status",
 }
+#: What a card may start as; every other status is the kernel's to set.
+START_STATUSES = (TaskStatus.TODO.value, TaskStatus.DONE.value)
+#: Set on a card whose spec gave its ``id``: the board keeps that id.
+CALLER_ID_KEY = "caller_id"
+#: The ``source_context`` keys under which the kernel keeps its own record of a
+#: card: how it was seeded, what it closed with, why it was refused or stopped,
+#: and what ``verification_cards`` made of it. A caller that could write them
+#: could say that something happened which did not.
+KERNEL_CONTEXT_KEYS = frozenset(
+    {
+        SEEDED_KEY,
+        CALLER_ID_KEY,
+        SEEDED_TYPE_GIVEN_KEY,
+        "evidence",
+        "refused_attempts",
+        "blocker",
+        "stranded_assignment",
+        "degraded_upstreams",
+        VERIFICATION_CHECK_KEY,
+        CONTRACT_KEY,
+        KEPT_OPTION_KEY,
+    }
+)
+#: A card of this type closes only when a person says so.
+_APPROVE = "approve"
+#: The type of a card whose spec names none.
+_DEFAULT_TYPE = "implement"
 #: The characters a caller-supplied ``id`` may use; the same rule
 #: ``SQLiteKanban._resolve_task_id`` enforces, so a bad id is refused
 #: here with every other problem instead of failing mid-creation.
@@ -125,8 +183,94 @@ def _resolve_against_board(
     return None, None
 
 
+def _source_problems(spec: Dict[str, Any], where: str) -> List[str]:
+    """Return what is wrong with a spec's ``source_type`` and ``source_context``.
+
+    Parameters
+    ----------
+    spec : Dict[str, Any]
+        One seed spec.
+    where : str
+        How a message names it.
+
+    Returns
+    -------
+    List[str]
+        The problems, in order.
+    """
+    errors: List[str] = []
+    if "source_type" in spec:
+        source_type = spec["source_type"]
+        if not isinstance(source_type, str) or not source_type.strip():
+            errors.append(f"{where}.source_type must be a non-empty string")
+    context = spec.get("source_context", {})
+    if not isinstance(context, dict):
+        return errors + [f"{where}.source_context must be a mapping"]
+    errors += [
+        f"{where}.source_context may not carry {key}: the kernel writes it"
+        for key in sorted(KERNEL_CONTEXT_KEYS & set(context))
+    ]
+    # Read for every agent that asks for work, so a value of another kind
+    # would make that call fail for all of them.
+    files = context.get("declared_files", [])
+    if not isinstance(files, list) or not all(
+        isinstance(name, str) and name.strip() for name in files
+    ):
+        errors.append(
+            f"{where}.source_context.declared_files must be a list of "
+            "non-empty strings"
+        )
+    return errors
+
+
+def _starts_done(spec: Any) -> bool:
+    """Say whether a spec's card is done from the start."""
+    return isinstance(spec, dict) and spec.get("status") == TaskStatus.DONE.value
+
+
+def _start_problems(
+    spec: Dict[str, Any], where: str, declared_types: Collection[str]
+) -> List[str]:
+    """Return what is wrong with a spec's starting ``status``.
+
+    A card closes only with what its type asks for: evidence, for a type the
+    project declares, and a person's word, for ``approve``. A card that
+    started done would have shown neither (issue #989).
+
+    Parameters
+    ----------
+    spec : Dict[str, Any]
+        One seed spec.
+    where : str
+        How a message names it.
+    declared_types : Collection[str]
+        The card types the project declares.
+
+    Returns
+    -------
+    List[str]
+        The problems, in order.
+    """
+    status = spec.get("status", TaskStatus.TODO.value)
+    if not isinstance(status, str) or status not in START_STATUSES:
+        return [f"{where}.status must be one of {', '.join(START_STATUSES)}"]
+    if not _starts_done(spec):
+        return []
+    task_type = str(spec.get("task_type") or _DEFAULT_TYPE).strip()
+    if task_type == _APPROVE:
+        return [f"{where} cannot start done: only a person closes an approve card"]
+    if task_type in declared_types:
+        return [
+            f"{where} cannot start done: its type {task_type!r} is declared, and "
+            "a card of a declared type closes with evidence"
+        ]
+    return []
+
+
 def validate_seed_specs(
-    specs: Any, existing_tasks: Optional[List[Task]] = None
+    specs: Any,
+    existing_tasks: Optional[List[Task]] = None,
+    declared_types: Optional[Collection[str]] = None,
 ) -> List[str]:
     """Return every problem with ``specs``, or an empty list when it is valid.
 
@@ -143,12 +287,17 @@ def validate_seed_specs(
         and -- issue #911 -- an optional non-empty string
         ``task_type``, a mapping ``inputs``, and a string ``id`` over
         ``[A-Za-z0-9_-]`` that is unique in the batch and not already
-        a board task's id.
+        a board task's id. Issue #989: an optional non-empty string
+        ``source_type``, a mapping ``source_context`` without the
+        kernel's own keys, and a ``status`` from :data:`START_STATUSES`.
     existing_tasks : Optional[List[Task]]
         The caller's project's existing board tasks, consulted only
         for a ``depends_on`` name the batch itself does not have
         (issue #841). ``None`` or empty keeps the pre-#841 behavior:
         every dependency must be in the same batch.
+    declared_types : Optional[Collection[str]]
+        The card types the project declares, whose cards may not start
+        done (issue #989).
 
     Returns
     -------
@@ -212,6 +361,8 @@ def validate_seed_specs(
                 errors.append(f"{where}.id {task_id!r} already identifies a board task")
             else:
                 ids.append(task_id)
+        errors += _source_problems(spec, where)
+        errors += _start_problems(spec, where, declared_types or ())
     edges: Dict[str, List[str]] = {}
     for index, spec in enumerate(specs):
         if not isinstance(spec, dict):
@@ -220,6 +371,10 @@ def validate_seed_specs(
         if not isinstance(deps, list):
             continue  # already reported by the list-type check above
         own = str(spec.get("name", "")).strip()
+        waits = (
+            f"tasks[{index}] cannot start done: it depends on {{!r}}, "
+            "which is not done"
+        )
         for dep in deps:
             if not isinstance(dep, str):
                 continue  # already reported
@@ -239,9 +394,15 @@ def validate_seed_specs(
                 # own dependencies are already fixed. The cycle check
                 # keys on names, so an id edge is recorded under the
                 # name it belongs to.
-                edges.setdefault(own, []).append(
+                target = (
                     dep_name if dep_name in names else _name_for_id(specs, dep_name)
                 )
+                edges.setdefault(own, []).append(target)
+                if _starts_done(spec) and not any(
+                    _starts_done(other) and str(other.get("name", "")).strip() == target
+                    for other in specs
+                ):
+                    errors.append(waits.format(dep_name))
             else:
                 resolved_id, board_error = _resolve_against_board(
                     dep_name, existing_tasks or []
@@ -253,6 +414,11 @@ def validate_seed_specs(
                         f"tasks[{index}].depends_on names an unknown task "
                         f"{dep!r}: not in this list and not on the board"
                     )
+                elif _starts_done(spec) and not any(
+                    task.id == resolved_id and task.status == TaskStatus.DONE
+                    for task in existing_tasks or []
+                ):
+                    errors.append(waits.format(dep_name))
     cycle = _find_cycle(edges)
     if cycle:
         errors.append("tasks form a dependency cycle: " + " -> ".join(cycle))
@@ -303,6 +469,7 @@ def build_seeded_tasks(
     specs: List[Dict[str, Any]],
     project_name: str,
     existing_tasks: Optional[List[Task]] = None,
+    declared_types: Optional[Collection[str]] = None,
 ) -> List[Task]:
     """Turn validated seed specs into Task objects ready for the board.
 
@@ -316,28 +483,32 @@ def build_seeded_tasks(
         The caller's project's existing board tasks, for resolving a
         ``depends_on`` entry the batch itself does not name (issue
         #841). Passed straight through to :func:`validate_seed_specs`.
+    declared_types : Optional[Collection[str]]
+        The card types the project declares; passed through likewise.
 
     Returns
     -------
     List[Task]
-        TODO tasks with synthetic ids ``seed-<n>-<slug>``, or the
-        caller's own ``id`` where the spec gave one (issue #911; the
-        board honours it, and ``source_context["caller_id"]`` tells
-        the creation path to pass it through). A ``depends_on``
+        Tasks, TODO unless the spec says done, with synthetic ids
+        ``seed-<n>-<slug>``, or the caller's own ``id`` where the spec
+        gave one (issue #911; the board honours it, and
+        ``source_context["caller_id"]`` tells the creation path to
+        pass it through). A ``depends_on``
         naming another task in this batch, by name or by id, resolves
         to that task's id; one naming an existing board task resolves
         to that task's real, already-assigned id -- no rewrite is
         needed because it was never synthetic. ``task_type`` and
         ``inputs`` are carried as given (defaults ``"implement"`` and
-        ``{}``). ``source_type`` is ``"seeded"``, which is how the rest
-        of the pipeline knows to leave them exactly as given.
+        ``{}``). ``source_type`` is the caller's, or ``"seeded"``. The mark
+        ``source_context["seeded"]`` is how the rest of the pipeline
+        knows to leave them exactly as given (``models.is_seeded``).
 
     Raises
     ------
     SeedTaskError
         When the specs are malformed; every problem is in the message.
     """
-    errors = validate_seed_specs(specs, existing_tasks)
+    errors = validate_seed_specs(specs, existing_tasks, declared_types)
     if errors:
         raise SeedTaskError("; ".join(errors))
     existing_tasks = existing_tasks or []
@@ -379,19 +550,22 @@ def build_seeded_tasks(
     tasks: List[Task] = []
     for spec in specs:
         name = spec["name"].strip()
-        source_context: Dict[str, Any] = {"seeded": True}
+        source_context: Dict[str, Any] = {
+            **(spec.get("source_context") or {}),
+            SEEDED_KEY: True,
+        }
         if "task_type" in spec:
             # The verification_cards option keeps a type the caller gave
             # and types the rest itself (#1150).
-            source_context["task_type_given"] = True
+            source_context[SEEDED_TYPE_GIVEN_KEY] = True
         if spec.get("id"):
-            source_context["caller_id"] = True
+            source_context[CALLER_ID_KEY] = True
         tasks.append(
             Task(
                 id=ids[name],
                 name=name,
                 description=str(spec.get("description") or name),
-                status=TaskStatus.TODO,
+                status=TaskStatus(spec.get("status", TaskStatus.TODO.value)),
                 priority=Priority(spec.get("priority", "medium")),
                 assigned_to=None,
                 created_at=now,
@@ -401,12 +575,12 @@ def build_seeded_tasks(
                 dependencies=[_resolve(d) for d in spec.get("depends_on", []) or []],
                 labels=list(spec.get("labels", []) or []),
                 project_name=project_name,
-                source_type=SEEDED_SOURCE_TYPE,
+                source_type=str(spec.get("source_type") or SEEDED_SOURCE_TYPE).strip(),
                 source_context=source_context,
                 completion_criteria=list(spec.get("completion_criteria", []) or [])
                 or None,
                 acceptance_criteria=list(spec.get("acceptance_criteria", []) or []),
-                task_type=str(spec.get("task_type") or "implement").strip(),
+                task_type=str(spec.get("task_type") or _DEFAULT_TYPE).strip(),
                 inputs=dict(spec.get("inputs") or {}),
             )
         )

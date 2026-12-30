@@ -11,7 +11,7 @@ import logging
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Collection, Dict, List, Optional, Tuple
 
 from src.core.paths import marcus_db_path
 from src.integrations.nlp_tools import add_feature_natural_language
@@ -565,6 +565,7 @@ def _validate_tasks_option(
     options: Optional[Dict[str, Any]],
     project_name: str,
     existing_tasks: Optional[List[Any]] = None,
+    declared_types: Optional[Collection[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Reject a malformed ``options.tasks`` (a seeded board) before any state.
 
@@ -583,6 +584,9 @@ def _validate_tasks_option(
         ``depends_on`` entry the batch itself does not name (issue
         #841, ``create_tasks`` only -- ``create_project`` always
         mints a brand new board with nothing existing to depend on).
+    declared_types : Optional[Collection[str]]
+        The card types the project declares; a card of one may not
+        start done (issue #989).
 
     Returns
     -------
@@ -594,7 +598,7 @@ def _validate_tasks_option(
         return None
     from src.integrations.seeded_tasks import validate_seed_specs
 
-    problems = validate_seed_specs(options.get("tasks"), existing_tasks)
+    problems = validate_seed_specs(options.get("tasks"), existing_tasks, declared_types)
     if not problems:
         return None
     logger.warning(
@@ -1304,12 +1308,6 @@ async def _create_project_inner(
             _recent_create_project_calls.pop(dedup_key, None)
             return _root_rejection
 
-        # Seeded boards: a malformed explicit task list is refused here too.
-        _tasks_rejection = _validate_tasks_option(options, project_name)
-        if _tasks_rejection is not None:
-            _recent_create_project_calls.pop(dedup_key, None)
-            return _tasks_rejection
-
         # The stigmergy primer: a malformed objective is refused here too.
         _objective_rejection = _validate_objective_option(options, project_name)
         if _objective_rejection is not None:
@@ -1332,6 +1330,18 @@ async def _create_project_inner(
         if _verification_rejection is not None:
             _recent_create_project_calls.pop(dedup_key, None)
             return _verification_rejection
+
+        # Seeded boards: a malformed explicit task list is refused here too,
+        # last, because what a card may start as follows from the types
+        # declared above (issue #989).
+        _tasks_rejection = _validate_tasks_option(
+            options,
+            project_name,
+            declared_types=(options or {}).get("task_type_registrations"),
+        )
+        if _tasks_rejection is not None:
+            _recent_create_project_calls.pop(dedup_key, None)
+            return _tasks_rejection
 
         log = CreationLog(state, project_name)
         log.planning_starts()
@@ -1709,7 +1719,10 @@ async def create_tasks(
         if getattr(t, "project_id", None) == current_project.id
     ]
     _tasks_rejection = _validate_tasks_option(
-        options, current_project.name, existing_tasks=existing_tasks
+        options,
+        current_project.name,
+        existing_tasks=existing_tasks,
+        declared_types=current_project.task_type_registrations,
     )
     if _tasks_rejection is not None:
         return _tasks_rejection
@@ -1814,6 +1827,7 @@ async def create_tasks(
                 seed_specs,
                 current_project.name or "project",
                 existing_tasks=existing_tasks,
+                declared_types=current_project.task_type_registrations,
             )
             # task_metadata is stamped with the registry id the agents are
             # registered to, the same id create_project backfills.

@@ -98,3 +98,23 @@ class TestTasksOptionValidation:
         result, state = await _call({}, "no-seed", tmp_path)
         assert result.get("error_code") != "tasks_invalid"
         assert _reached_pipeline(state)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "declares",
+        [
+            {"task_type_registrations": {"implement": {"evidence_schema": {}}}},
+            {"verification_cards": {"commands": []}},
+        ],
+    )
+    async def test_a_card_of_a_declared_type_cannot_start_done(
+        self, tmp_path: Path, declares: dict
+    ) -> None:
+        """Whether the call declares the type, or its option does (#989)."""
+        tasks = [{"name": "A", "task_type": "implement", "status": "done"}]
+
+        result, state = await _call({"tasks": tasks, **declares}, "seed-d", tmp_path)
+
+        assert result["error_code"] == "tasks_invalid"
+        assert "cannot start done" in result["error"]
+        assert not _reached_pipeline(state)

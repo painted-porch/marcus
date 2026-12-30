@@ -683,13 +683,42 @@ class ProjectRisk:
 
 
 #: ``Task.source_type`` of a card put on the board exactly as written, through
-#: ``create_project(options.tasks)`` or ``create_tasks(options.tasks)``.
+#: ``create_project(options.tasks)`` or ``create_tasks(options.tasks)``, when
+#: its spec names no ``source_type`` of its own (issue #989).
 SEEDED_SOURCE_TYPE = "seeded"
+
+#: The ``Task.source_context`` key that marks every such card, whatever its
+#: ``source_type`` says. The kernel's rules for seeded cards rest on it.
+SEEDED_KEY = "seeded"
 
 #: ``Task.source_type`` of the one card the kernel adds to every created
 #: project, ``About: <project name>``. It is finished when it is made and no
 #: agent ever works it.
 ABOUT_SOURCE_TYPE = "project_about"
+
+
+def is_seeded(task: Any) -> bool:
+    """Report whether a card was put on the board exactly as written.
+
+    Such a card is taken as given: it is not split, nothing is guessed about
+    what it depends on, and its batch is written whole or not at all.
+
+    Parameters
+    ----------
+    task : Any
+        A card.
+
+    Returns
+    -------
+    bool
+        True when the card carries the mark :data:`SEEDED_KEY`, or the word
+        :data:`SEEDED_SOURCE_TYPE` that alone said so before a caller could
+        name a source of its own (issue #989).
+    """
+    context = getattr(task, "source_context", None)
+    return getattr(task, "source_type", None) == SEEDED_SOURCE_TYPE or (
+        isinstance(context, dict) and context.get(SEEDED_KEY) is True
+    )
 
 
 def board_is_seeded(tasks: Sequence["Task"]) -> bool:
@@ -713,9 +742,9 @@ def board_is_seeded(tasks: Sequence["Task"]) -> bool:
         either way: every created project carries one, so counting it would
         make every real seeded board look unseeded.
     """
-    origins = [
-        getattr(task, "source_type", None)
+    work = [
+        task
         for task in tasks
         if getattr(task, "source_type", None) != ABOUT_SOURCE_TYPE
     ]
-    return bool(origins) and all(origin == SEEDED_SOURCE_TYPE for origin in origins)
+    return bool(work) and all(is_seeded(task) for task in work)

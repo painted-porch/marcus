@@ -878,6 +878,13 @@ class TestNobodyWillCheck:
 
         assert bool(vc.no_checks_warning([card], {"tasks": [{}]})) is warned
 
+    def test_a_card_that_started_done_is_not_counted(self) -> None:
+        """Nobody will work on it, so there is nothing to check (#989)."""
+        card = _seeded("x", "A card", labels=["implement"], task_type=None)
+        card.status = TaskStatus.DONE
+
+        assert vc.no_checks_warning([card], {"tasks": [{}]}) == ""
+
     @pytest.mark.parametrize(
         "options",
         [

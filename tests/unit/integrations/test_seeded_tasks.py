@@ -13,6 +13,7 @@ import pytest
 
 from src.core.models import Priority, Task, TaskStatus
 from src.integrations.seeded_tasks import (
+    KERNEL_CONTEXT_KEYS,
     SEEDED_SOURCE_TYPE,
     SeedTaskError,
     build_seeded_tasks,
@@ -489,3 +490,119 @@ class TestTypedSeedSpecs:
             existing_tasks=[_board_task("seed-1-foo", "Upstream")],
         )
         assert bar.dependencies == ["seed-1-foo"]
+
+
+class TestWhereACardComesFrom:
+    """Issue #989: ``source_type`` and ``source_context`` are the caller's own."""
+
+    def test_both_are_carried_beside_the_kernels_marks(self) -> None:
+        """The caller's words arrive, and the card is still known as seeded."""
+        (task,) = build_seeded_tasks(
+            [
+                _spec(
+                    id="c1",
+                    source_type="project_about",
+                    source_context={"project_name": "demo"},
+                )
+            ],
+            "demo",
+        )
+
+        assert (task.source_type, task.source_context) == (
+            "project_about",
+            {"project_name": "demo", "seeded": True, "caller_id": True},
+        )
+
+    @pytest.mark.parametrize("given", ["", "  ", 7, None])
+    def test_a_source_type_that_is_no_word_is_refused(self, given: object) -> None:
+        """It is a non-empty string, as ``task_type`` is."""
+        assert validate_seed_specs([_spec(source_type=given)]) == [
+            "tasks[0].source_type must be a non-empty string"
+        ]
+
+    def test_a_source_context_that_is_no_mapping_is_refused(self) -> None:
+        """It is an object, as ``inputs`` is."""
+        assert validate_seed_specs([_spec(source_context=["a"])]) == [
+            "tasks[0].source_context must be a mapping"
+        ]
+
+    @pytest.mark.parametrize("key", sorted(KERNEL_CONTEXT_KEYS))
+    def test_a_key_the_kernel_writes_is_refused(self, key: str) -> None:
+        """A caller cannot write the kernel's record of what happened."""
+        assert validate_seed_specs([_spec(source_context={key: {"answer": "x"}})]) == [
+            f"tasks[0].source_context may not carry {key}: the kernel writes it"
+        ]
+
+    @pytest.mark.parametrize("given", [5, "a.py", [5], [""]])
+    def test_declared_files_must_be_a_list_of_names(self, given: object) -> None:
+        """The kernel reads it for every agent that asks for work.
+
+        Anything else would make that call fail, for all of them.
+        """
+        assert validate_seed_specs(
+            [_spec(source_context={"declared_files": given})]
+        ) == [
+            "tasks[0].source_context.declared_files must be a list of "
+            "non-empty strings"
+        ]
+
+
+class TestACardThatStartsDone:
+    """Issue #989: ``status`` may be ``done``, where nothing had to be shown."""
+
+    def test_it_is_done_and_the_default_is_todo(self) -> None:
+        """Only the card that says so starts done."""
+        note, work = build_seeded_tasks(
+            [{"name": "Note", "status": "done"}, {"name": "Work"}], "demo"
+        )
+
+        assert (note.status, work.status) == (TaskStatus.DONE, TaskStatus.TODO)
+
+    @pytest.mark.parametrize("given", ["in_progress", "blocked", "DONE", 1, None, []])
+    def test_any_other_status_is_refused(self, given: object) -> None:
+        """The rest are for the kernel to set, as agents work."""
+        assert validate_seed_specs([_spec(status=given)]) == [
+            "tasks[0].status must be one of todo, done"
+        ]
+
+    @pytest.mark.parametrize("spec", [{"task_type": "find"}, {"task_type": "approve"}])
+    def test_a_type_that_closes_on_proof_cannot_start_done(self, spec: dict) -> None:
+        """A declared type closes with evidence, and ``approve`` by a person."""
+        (error,) = validate_seed_specs(
+            [_spec(status="done", **spec)], declared_types={"find": {}}
+        )
+
+        assert error.startswith("tasks[0] cannot start done: ")
+
+    def test_a_card_that_names_no_type_is_an_implement_card(self) -> None:
+        """So it cannot start done where ``implement`` is declared."""
+        assert validate_seed_specs(
+            [_spec(status="done")], declared_types={"implement": {}}
+        )
+
+    def test_a_type_nobody_declared_can_start_done(self) -> None:
+        """Nothing is asked of such a card at its close either."""
+        assert (
+            validate_seed_specs(
+                [_spec(status="done", task_type="note")], declared_types={"find": {}}
+            )
+            == []
+        )
+
+    @pytest.mark.parametrize("dep", ["First", "first-id"])
+    def test_it_cannot_wait_for_a_card_that_is_not_done(self, dep: str) -> None:
+        """Done before what it waits for would let the next cards go early."""
+        first = {"name": "First", "id": "first-id"}
+        second = {"name": "Second", "status": "done", "depends_on": [dep]}
+
+        assert validate_seed_specs([first, second]) == [
+            f"tasks[1] cannot start done: it depends on {dep!r}, which is not done"
+        ]
+        assert validate_seed_specs([{**first, "status": "done"}, second]) == []
+
+    def test_a_card_on_the_board_counts_too(self) -> None:
+        """The same for a card that is there already."""
+        spec = [{"name": "B", "status": "done", "depends_on": ["A"]}]
+
+        assert validate_seed_specs(spec, [_board_task("a", "A")])
+        assert validate_seed_specs(spec, [_board_task("a", "A", TaskStatus.DONE)]) == []

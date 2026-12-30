@@ -421,13 +421,17 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         # Seeded board: the caller handed over the exact task list, so no
         # decomposer runs and no LLM is called. The tasks go on the board
         # as given (the creator skips the safety-check additions and the
-        # subtask decomposer for ``source_type == "seeded"``), so a live
+        # subtask decomposer for a card marked as seeded), so a live
         # check can run on a one-, two- or three-task board.
         seed_specs = options.get("tasks") if isinstance(options, dict) else None
         if seed_specs is not None:
             from src.integrations.seeded_tasks import build_seeded_tasks
 
-            seeded = build_seeded_tasks(seed_specs, project_name)
+            seeded = build_seeded_tasks(
+                seed_specs,
+                project_name,
+                declared_types=(options or {}).get("task_type_registrations"),
+            )
             self._actual_decomposer = "explicit"
             logger.info(
                 f"[decomposer] explicit task list: {len(seeded)} seeded task(s), "
