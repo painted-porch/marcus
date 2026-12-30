@@ -45,7 +45,6 @@ from typing import Any, Callable, Dict, List, Optional
 from runners.harness import HARNESSES
 from runners.marcus_client import MarcusMCPClient
 from runners.run_report import (
-    CHECK_PREFIX,
     SUCCESS,
     RunResult,
     judge,
@@ -1204,16 +1203,16 @@ class SessionLauncher:
             return {}
         return reply if isinstance(reply, dict) else {}
 
-    def _notes_on(self, names: Dict[str, str]) -> Dict[str, Any]:
-        """Return the note each builder's card carries for its next agent.
+    def _notes_on(self, cards: List[str]) -> Dict[str, Any]:
+        """Return the note each card carries for its next agent.
 
-        It says how often the card was sent back, by whom and why. A check
-        card has none of its own: it only goes back with the work it checks.
+        It says how often the card was sent back, by whom and why.
 
         Parameters
         ----------
-        names : Dict[str, str]
-            The run's cards, by id.
+        cards : List[str]
+            The ids of the builders' cards. A check has no redo of its own:
+            it only goes back with the work it checks.
 
         Returns
         -------
@@ -1221,9 +1220,7 @@ class SessionLauncher:
             ``recovery_info`` by card id, for the cards that have one.
         """
         notes: Dict[str, Any] = {}
-        for card, name in names.items():
-            if name.startswith(CHECK_PREFIX):
-                continue
+        for card in cards:
             context = self._ask("get_task_context", {"task_id": card}).get("context")
             note = context.get("recovery_info") if isinstance(context, dict) else None
             if note:
@@ -1266,13 +1263,15 @@ class SessionLauncher:
         project_id = str(self.project_info.get("project_id") or "")
         named = {"project_id": project_id} if project_id else {}
         project = self._ask("get_project_status", named).get("project")
-        cards = self._ask("query_project_history", {**named, "query_type": "tasks"})
-        rows = cards.get("data")
-        names = {
-            str(row.get("task_id")): str(row.get("name"))
+        history = self._ask("query_project_history", {**named, "query_type": "tasks"})
+        rows = history.get("data")
+        cards = {
+            str(row.get("task_id")): row
             for row in (rows if isinstance(rows, list) else [])
             if isinstance(row, dict)
         }
+        outcomes = read_outcomes(self._verifier_log())
+        checks = {str(o["card"]) for o in outcomes if o.get("card")}
         if isinstance(project, dict):
             keys = ("total_tasks", "completed", "in_progress", "blocked")
             counts = {k: project.get(k) for k in keys}
@@ -1288,9 +1287,15 @@ class SessionLauncher:
                 )
         result = judge(
             project if isinstance(project, dict) else None,
-            read_outcomes(self._verifier_log()),
-            names,
-            self._notes_on(names),
+            outcomes,
+            {card: str(row.get("name")) for card, row in cards.items()},
+            self._notes_on([card for card in cards if card not in checks]),
+            # A check waits for the one card that it is about.
+            {
+                check: str(cards[check]["dependencies"][0])
+                for check in checks & cards.keys()
+                if len(cards[check].get("dependencies") or []) == 1
+            },
         )
         for line in lines_for(result):
             self.say(line)

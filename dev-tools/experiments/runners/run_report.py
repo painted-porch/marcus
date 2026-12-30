@@ -142,6 +142,7 @@ def judge(
     outcomes: List[Dict[str, Any]],
     names: Optional[Mapping[str, str]] = None,
     notes: Optional[Mapping[str, Any]] = None,
+    checked: Optional[Mapping[str, str]] = None,
 ) -> RunResult:
     """
     Decide what a run came to.
@@ -158,6 +159,10 @@ def judge(
     notes : Optional[Mapping[str, Any]]
         The builders' cards' ``recovery_info`` by id, as ``get_task_context``
         gives it. A redo that a builder asks for is in no other place.
+    checked : Optional[Mapping[str, str]]
+        The builder's card that each check is about, both by id. Names cannot
+        stand in for it: two cards may share one, and a check whose name is
+        taken gets a number behind it (Codex P2 on #1219).
 
     Returns
     -------
@@ -186,7 +191,7 @@ def judge(
     done_reviews = [r for r in reviews if r.get("result") != "not_done"]
     facts: Dict[str, Any] = {
         "checks_passed": len(passed),
-        "sent_back": _all_sent_back(returned, names, notes or {}),
+        "sent_back": _all_sent_back(returned, names, notes or {}, checked or {}),
         "product_checked": bool(products),
         "product_started": [
             str(check.get("command"))
@@ -225,6 +230,7 @@ def _all_sent_back(
     returned: Mapping[str, List[str]],
     names: Mapping[str, str],
     notes: Mapping[str, Any],
+    checked: Mapping[str, str],
 ) -> List[SentBack]:
     """
     Name every card whose work was sent back, whoever asked for it.
@@ -243,6 +249,8 @@ def _all_sent_back(
     notes : Mapping[str, Any]
         The builders' cards' notes by id. A note has every redo of its card,
         and the last reason; a card without one has what the log says.
+    checked : Mapping[str, str]
+        The builder's card of each check, both by id.
 
     Returns
     -------
@@ -250,8 +258,10 @@ def _all_sent_back(
         One for each card, those in the log first.
     """
     found = {
-        _builders_card(check, names): SentBack(
-            _builders_card(check, names), len(reasons), reasons[-1]
+        checked.get(check, check): SentBack(
+            names.get(checked.get(check, "")) or _builders_card(check, names),
+            len(reasons),
+            reasons[-1],
         )
         for check, reasons in returned.items()
     }
@@ -259,8 +269,7 @@ def _all_sent_back(
         times = note.get("redo_count") if isinstance(note, dict) else None
         if not isinstance(times, int) or times < 1:
             continue
-        card = names.get(card_id) or card_id
-        logged = found.get(card)
+        logged = found.get(card_id)
         # The verifier's own words when nobody else sent it back.
         reason = (
             logged.reason
@@ -268,7 +277,12 @@ def _all_sent_back(
             else str(note.get("redo_reason") or "no reason was logged")
         )
         times = max(times, logged.times if logged else 0)
-        found[card] = SentBack(card, times, reason, str(note.get("requested_by") or ""))
+        found[card_id] = SentBack(
+            names.get(card_id) or card_id,
+            times,
+            reason,
+            str(note.get("requested_by") or ""),
+        )
     return list(found.values())
 
 

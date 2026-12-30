@@ -834,7 +834,11 @@ class TestFinalReport:
                 "success": True,
                 "data": [
                     {"task_id": "c", "name": "Build the counter"},
-                    {"task_id": "vc", "name": "Verify: Build the counter"},
+                    {
+                        "task_id": "vc",
+                        "name": "Verify: Build the counter",
+                        "dependencies": ["c"],
+                    },
                 ],
             },
             "get_task_context": {"success": True, "context": context or {}},
@@ -943,10 +947,15 @@ class TestFinalReport:
         self, tmp_path: Path
     ) -> None:
         """A builder's redo is only in the card's note; a check card has none."""
-        note = {"redo_count": 1, "requested_by": "b-2", "redo_reason": "too long"}
+        note = {"redo_count": 2, "requested_by": "b-2", "redo_reason": "too long"}
+        rejected = (
+            '{"status": "rejected", "card": "vc", '
+            '"detail": {"reasons": ["pytest exited 1"]}}\n'
+        )
         _, folder, mcp = self._run(
             tmp_path,
             {"total_tasks": 3, "unfinished_tasks": []},
+            rejected + self.PASSED,
             context={"recovery_info": note},
         )
 
@@ -961,7 +970,7 @@ class TestFinalReport:
             [
                 {
                     "card": "Build the counter",
-                    "times": 1,
+                    "times": 2,
                     "reason": "too long",
                     "by": "b-2",
                 }

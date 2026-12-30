@@ -106,6 +106,10 @@ def test_a_reason_that_is_a_sentence_is_kept() -> None:
     assert [s.reason for s in result.sent_back] == ["names no commit"]
 
 
+#: The builder's card of each check.
+CHECKED = {"vc": "c", "vp": "a"}
+
+
 def _note(times: int, by: str, why: str) -> Dict[str, Any]:
     return {"redo_count": times, "requested_by": by, "redo_reason": why}
 
@@ -124,7 +128,7 @@ def test_a_redo_that_a_builder_asked_for_counts_too() -> None:
         "a": _note(1, "verifier", "Verification failed: 'npm start' exited 2"),
     }
 
-    lines = lines_for(judge(ALL_DONE, outcomes, names, notes))
+    lines = lines_for(judge(ALL_DONE, outcomes, names, notes, CHECKED))
 
     assert lines[:3] == [
         "[Checks] 2 passed; work was sent back 2 time(s)",
@@ -143,10 +147,37 @@ def test_a_card_sent_back_by_both_is_counted_once_for_each() -> None:
         _outcome("passed", "vc"),
     ]
 
-    result = judge(ALL_DONE, outcomes, names, {"c": _note(2, "builder-1", "no help")})
+    notes = {"c": _note(2, "builder-1", "no help")}
+    result = judge(ALL_DONE, outcomes, names, notes, CHECKED)
 
     assert [(s.card, s.times, s.reason, s.by) for s in result.sent_back] == [
         ("Build the counter", 2, "no help", "builder-1")
+    ]
+
+
+def test_two_cards_of_one_name_are_not_mixed() -> None:
+    """Codex P2 on #1219: the second one's check has a number behind its name."""
+    names = {
+        "c": "Build the lexer",
+        "vc": "Verify: Build the lexer",
+        "a": "Build the lexer",
+        "vp": "Verify: Build the lexer (2)",
+    }
+    outcomes = [
+        _outcome("rejected", "vp", reasons=["'pytest' exited 1"]),
+        _outcome("passed", "vc"),
+        _outcome("passed", "vp"),
+    ]
+    notes = {
+        "c": _note(1, "builder-1", "too slow"),
+        "a": _note(1, "verifier", "Verification failed: 'pytest' exited 1"),
+    }
+
+    result = judge(ALL_DONE, outcomes, names, notes, CHECKED)
+
+    assert [(s.card, s.times, s.by, s.reason) for s in result.sent_back] == [
+        ("Build the lexer", 1, "verifier", "'pytest' exited 1"),
+        ("Build the lexer", 1, "builder-1", "too slow"),
     ]
 
 
@@ -162,7 +193,7 @@ def test_without_a_note_the_verifiers_log_still_counts(note: Any) -> None:
         _outcome("passed", "vc"),
     ]
 
-    result = judge(ALL_DONE, outcomes, names, {"c": note, "d": note})
+    result = judge(ALL_DONE, outcomes, names, {"c": note, "d": note}, CHECKED)
 
     assert [(s.card, s.times, s.by) for s in result.sent_back] == [
         ("Build the counter", 1, "")
