@@ -716,7 +716,7 @@ It is for a card that holds something to read and asks for no work, such as a no
 No agent is offered it, and a card that depends on it does not wait.
 A card closes only with what its type asks for (section 6), and one that starts done has shown nothing, so it is refused for a type the project declares (section 5) and for `approve`, which a person closes.
 A card that names no `task_type` is an `implement` card, so it is refused where the project declares `implement`, as `verification_cards` does.
-It is refused too when it depends on a card that is not done, in the call or on the board.
+It is refused too when it depends on a card that is not done, in the call or on the board, or, on a project made with `verification_cards`, on a card whose check is not done.
 
 Example, from a citation case:
 

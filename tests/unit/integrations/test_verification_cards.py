@@ -21,6 +21,7 @@ from src.core.models import Priority, Task, TaskStatus
 from src.core.project_registry import validate_task_type_registrations
 from src.integrations import verification_cards as vc
 from src.integrations.nlp_base import NaturalLanguageTaskCreator
+from src.integrations.seeded_tasks import validate_seed_specs
 
 pytestmark = pytest.mark.unit
 
@@ -968,3 +969,26 @@ class TestCardsAddedLater:
 
         assert vc.add_checks_to_added(cards, _board()) is cards
         assert vc.option_of_board(_board()) is None
+
+    def test_nothing_starts_done_behind_a_check_that_is_open(self) -> None:
+        """``a`` is done and its check is not, so its work is not settled (#989).
+
+        A note that started done behind it would let the cards after the note
+        start before the check.
+        """
+        board = self._board_with_checks()
+        cards = _by_id(board)
+        note = {
+            "name": "Note",
+            "task_type": "note",
+            "status": "done",
+            "depends_on": ["a"],
+        }
+
+        cards["a"].status = TaskStatus.DONE
+        assert validate_seed_specs([note], board) == [
+            "tasks[0] cannot start done: it depends on 'a', whose check is not done"
+        ]
+
+        cards["a-verify"].status = TaskStatus.DONE
+        assert validate_seed_specs([note], board) == []

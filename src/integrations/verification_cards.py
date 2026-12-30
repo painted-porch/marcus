@@ -594,6 +594,32 @@ def option_of_board(board: Sequence[Task]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def checks_on_board(board: Sequence[Task]) -> Dict[str, str]:
+    """
+    Say which card checks which, on a board whose cards are checked.
+
+    Parameters
+    ----------
+    board : Sequence[Task]
+        One project's cards.
+
+    Returns
+    -------
+    Dict[str, str]
+        The id of each checked card, with the id of its check. Empty when the
+        project was made without :data:`OPTION`.
+    """
+    if parse_option(option_of_board(board)) is None:
+        return {}
+    checks: Dict[str, str] = {}
+    for check in board:
+        for check_type, key in CHECK_OF.values():
+            if check.task_type == check_type:
+                # The handoff carries the other checks' keys down as well.
+                checks[str((check.inputs or {}).get(key))] = check.id
+    return checks
+
+
 def add_checks_to_added(tasks: List[Task], board: Sequence[Task]) -> List[Task]:
     """
     Add checks for cards that join a board whose cards are checked (#1202).
@@ -619,12 +645,7 @@ def add_checks_to_added(tasks: List[Task], board: Sequence[Task]) -> List[Task]:
     if config is None:
         return tasks
     cards = add_verification_cards(tasks, config, board)
-    earlier: Dict[str, str] = {}
-    for check in board:
-        for check_type, key in CHECK_OF.values():
-            if check.task_type == check_type:
-                # The handoff carries the other checks' keys down as well.
-                earlier[str((check.inputs or {}).get(key))] = check.id
+    earlier = checks_on_board(board)
     for card in cards:
         extra = [earlier[dep] for dep in card.dependencies if dep in earlier]
         card.dependencies.extend(c for c in extra if c not in card.dependencies)

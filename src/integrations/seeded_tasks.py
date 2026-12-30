@@ -80,6 +80,7 @@ from src.integrations.verification_cards import (
     CONTRACT_KEY,
     KEPT_OPTION_KEY,
     SEEDED_TYPE_GIVEN_KEY,
+    checks_on_board,
 )
 
 _ALLOWED_KEYS = {
@@ -364,6 +365,13 @@ def validate_seed_specs(
         errors += _source_problems(spec, where)
         errors += _start_problems(spec, where, declared_types or ())
     edges: Dict[str, List[str]] = {}
+    done_on_board = {
+        task.id for task in existing_tasks or [] if task.status == TaskStatus.DONE
+    }
+    # ``create_tasks`` makes a card that depends on checked work wait for the
+    # check as well, so that work counts once its check is done (Codex P2 on
+    # PR #1229).
+    checks = checks_on_board(existing_tasks or [])
     for index, spec in enumerate(specs):
         if not isinstance(spec, dict):
             continue
@@ -372,8 +380,7 @@ def validate_seed_specs(
             continue  # already reported by the list-type check above
         own = str(spec.get("name", "")).strip()
         waits = (
-            f"tasks[{index}] cannot start done: it depends on {{!r}}, "
-            "which is not done"
+            f"tasks[{index}] cannot start done: it depends on {{!r}}, " "{} is not done"
         )
         for dep in deps:
             if not isinstance(dep, str):
@@ -402,7 +409,7 @@ def validate_seed_specs(
                     _starts_done(other) and str(other.get("name", "")).strip() == target
                     for other in specs
                 ):
-                    errors.append(waits.format(dep_name))
+                    errors.append(waits.format(dep_name, "which"))
             else:
                 resolved_id, board_error = _resolve_against_board(
                     dep_name, existing_tasks or []
@@ -414,11 +421,13 @@ def validate_seed_specs(
                         f"tasks[{index}].depends_on names an unknown task "
                         f"{dep!r}: not in this list and not on the board"
                     )
-                elif _starts_done(spec) and not any(
-                    task.id == resolved_id and task.status == TaskStatus.DONE
-                    for task in existing_tasks or []
+                elif _starts_done(spec) and resolved_id not in done_on_board:
+                    errors.append(waits.format(dep_name, "which"))
+                elif (
+                    _starts_done(spec)
+                    and checks.get(resolved_id, resolved_id) not in done_on_board
                 ):
-                    errors.append(waits.format(dep_name))
+                    errors.append(waits.format(dep_name, "whose check"))
     cycle = _find_cycle(edges)
     if cycle:
         errors.append("tasks form a dependency cycle: " + " -> ".join(cycle))
