@@ -56,7 +56,7 @@ def _make_state(
     state = Mock()
     state.project_tasks = [task]
     state.agent_status = {caller_id: Mock(current_tasks=[task])}
-    state.agent_tasks = {caller_id: Mock()}
+    state.agent_tasks = {caller_id: Mock(task_id=task.id)}
     state.kanban_client = Mock()
     state.kanban_client.update_task = AsyncMock()
     state.kanban_client.add_comment = AsyncMock()

@@ -44,6 +44,14 @@ from typing import Any, Callable, Dict, List, Optional
 
 from runners.harness import HARNESSES
 from runners.marcus_client import MarcusMCPClient
+from runners.run_report import (
+    SUCCESS,
+    RunResult,
+    judge,
+    lines_for,
+    read_outcomes,
+    went_home,
+)
 from runners.verification import (
     MARCUS_SOFTWARE_SOURCE,
     REVIEW_MODULE,
@@ -87,6 +95,8 @@ REAP_GRACE_SECONDS = 1
 # Seconds between one chore ending and the next starting.
 CHORE_GAP_SECONDS = 2
 CREATE_PROJECT_TIMEOUT_SECONDS = 900.0
+#: Where the launcher keeps what the run came to, in the experiment's folder.
+RESULT_FILE_NAME = "result.json"
 #: What Marcus writes beside ``project_info.json`` when it has finished with the
 #: project's first files, whether it wrote any or failed (#1194).
 STARTING_FILES_NAME = "starting_files.json"
@@ -155,8 +165,8 @@ def build_create_project_options(
 ) -> Dict[str, Any]:
     """Return the ``create_project`` options for a session run.
 
-    ``project_root`` is the implementation directory (where the smoke gate
-    runs and where workers' branches merge), ``project_info_path`` makes
+    ``project_root`` is the implementation directory (where
+    checked work reaches ``main``), ``project_info_path`` makes
     Marcus write ``project_info.json`` itself, and ``path`` labels the run's
     entry point in the cost store (``runs.path``) unless the config already
     says otherwise.
@@ -655,62 +665,6 @@ echo "=========================================="
 echo "{agent["name"]} - session over"
 echo "=========================================="
 """
-
-
-def format_unfinished_report(
-    unfinished: Optional[List[Dict[str, Any]]], total: int
-) -> List[str]:
-    """Render the end-of-run statement of what did and did not get built.
-
-    Counts alone let a run end looking successful while a deliverable is
-    silently missing. Missing data must never read as success either:
-    ``unfinished`` is None when Marcus could not produce a trustworthy task
-    list, and a zero total says nothing about whether work was done.
-
-    Parameters
-    ----------
-    unfinished : Optional[List[Dict[str, Any]]]
-        ``{"id", "name", "status", "reason"}`` per task that did not reach
-        DONE, as ``get_project_status`` reports under ``unfinished_tasks``.
-    total : int
-        Total task count for the project.
-
-    Returns
-    -------
-    List[str]
-        Lines to emit: one confirmation line for a clean run; otherwise every
-        unfinished task, why it stopped, and the consequence.
-    """
-    if unfinished is None:
-        return [
-            "RESULT: could not verify completion; Marcus returned no "
-            "trustworthy task list (board unreachable?). Check the board "
-            "before treating this run as successful."
-        ]
-    if total <= 0:
-        return [
-            "RESULT: could not verify completion; no tasks reported for "
-            "this project. Check the board before treating this run as "
-            "successful."
-        ]
-    done = total - len(unfinished)
-    if not unfinished:
-        return [f"RESULT: all {done}/{total} tasks complete"]
-    lines = [
-        f"RESULT: {done}/{total} tasks complete; "
-        f"{len(unfinished)} task(s) did NOT complete:"
-    ]
-    for task in unfinished:
-        lines.append(
-            f"  - [{task.get('status', '?')}] {task.get('name', '?')} "
-            f"({str(task.get('id', ''))[:8]}): {task.get('reason', 'unknown')}"
-        )
-    lines.append(
-        "  Whatever these tasks were meant to produce may be missing from "
-        "the deliverable; check the board and the product before treating "
-        "this run as successful."
-    )
-    return lines
 
 
 class SessionLauncher:
@@ -1238,42 +1192,85 @@ class SessionLauncher:
         )
         return pane_id
 
-    def board_summary(self) -> Dict[str, Any]:
-        """Return the board's status counts from ``get_project_status``, best effort."""
+    def _ask(self, tool: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Call one of Marcus's tools for the report; an empty dict when it fails."""
         try:
             mcp = self._mcp_factory(30.0)
             if not mcp.connect():
                 return {}
-            return mcp.call_tool("get_project_status") or {}
-        except Exception:  # noqa: BLE001 - a summary must never fail the run
+            reply = mcp.call_tool(tool, arguments)
+        except Exception:  # noqa: BLE001 - a report must never fail the run
             return {}
+        return reply if isinstance(reply, dict) else {}
 
-    def final_report(self) -> None:
-        """Read the board once and say what did and did not get built."""
-        summary = self.board_summary()
-        project = summary.get("project") if isinstance(summary, dict) else None
-        if not isinstance(project, dict):
-            for line in format_unfinished_report(None, total=0):
-                self.say(line)
-            return
-        counts = {
-            k: project.get(k)
-            for k in ("total_tasks", "completed", "in_progress", "blocked")
+    def set_aside_earlier_run(self) -> None:
+        """Rename what an earlier run in this folder left of its verdict.
+
+        Done before anything can stop the run: a launch that fails has no
+        result, and must not be read as the last one that had (Codex P2 on
+        #1209). The names end in when the files were last written.
+        """
+        folder = Path(self.config.experiment_dir)
+        for left in (folder / RESULT_FILE_NAME, folder / "logs" / VERIFIER_LOG_NAME):
+            if left.exists():
+                written = time.localtime(left.stat().st_mtime)
+                stamp = time.strftime("%Y%m%d-%H%M%S", written)
+                left.replace(left.with_name(f"{left.stem}-until-{stamp}{left.suffix}"))
+
+    def _verifier_log(self) -> str:
+        """Return the verifier's log, or an empty string when it wrote none."""
+        log = Path(self.config.experiment_dir) / "logs" / VERIFIER_LOG_NAME
+        try:
+            return log.read_text(errors="replace")
+        except OSError:
+            return ""
+
+    def final_report(self) -> RunResult:
+        """Say what the run came to, and keep it in ``result.json``.
+
+        The board is asked for this run's own project: without its id Marcus
+        describes the server's active one, which another run may have made.
+
+        Returns
+        -------
+        RunResult
+            The verdict (:mod:`runners.run_report`).
+        """
+        project_id = str(self.project_info.get("project_id") or "")
+        named = {"project_id": project_id} if project_id else {}
+        project = self._ask("get_project_status", named).get("project")
+        cards = self._ask("query_project_history", {**named, "query_type": "tasks"})
+        rows = cards.get("data")
+        names = {
+            str(row.get("task_id")): str(row.get("name"))
+            for row in (rows if isinstance(rows, list) else [])
+            if isinstance(row, dict)
         }
-        self.say(f"[Board] {json.dumps(counts, default=str)}")
-        # Record-only collision counting (ADR-0012 D11): two workers held
-        # the same chore at once this often. Printed only when it happened,
-        # so a clean run stays quiet and a dirty one cannot be missed.
-        collisions = project.get("epoch_collisions") or 0
-        if collisions:
-            self.say(
-                f"[Collisions] {collisions} completion(s) arrived under a "
-                "superseded lease epoch (observed, not fenced; ADR-0012 D11)"
-            )
-        for line in format_unfinished_report(
-            project.get("unfinished_tasks"), total=int(project.get("total_tasks") or 0)
-        ):
+        if isinstance(project, dict):
+            keys = ("total_tasks", "completed", "in_progress", "blocked")
+            counts = {k: project.get(k) for k in keys}
+            self.say(f"[Board] {json.dumps(counts, default=str)}")
+            # Record-only collision counting (ADR-0012 D11): two workers held
+            # the same chore at once this often. Printed only when it happened,
+            # so a clean run stays quiet and a dirty one cannot be missed.
+            collisions = project.get("epoch_collisions") or 0
+            if collisions:
+                self.say(
+                    f"[Collisions] {collisions} completion(s) arrived under a "
+                    "superseded lease epoch (observed, not fenced; ADR-0012 D11)"
+                )
+        result = judge(
+            project if isinstance(project, dict) else None,
+            read_outcomes(self._verifier_log()),
+            names,
+        )
+        for line in lines_for(result):
             self.say(line)
+        kept = {"project_id": project_id, **result.to_json()}
+        (Path(self.config.experiment_dir) / RESULT_FILE_NAME).write_text(
+            json.dumps(kept, indent=2) + "\n"
+        )
+        return result
 
     def wait_for_sessions(
         self, pane_ids: List[str], verifier_pane: Optional[str] = None
@@ -1299,11 +1296,14 @@ class SessionLauncher:
             if verifier_pane and not warned:
                 if self.host.count_live_panes([verifier_pane]) == 0:
                     warned = True
-                    self.say(
-                        "[Verifier] the verifier has stopped while sessions are "
-                        f"still working; see logs/{VERIFIER_LOG_NAME}. Check cards "
-                        "it has not closed will hold the cards after them."
-                    )
+                    # One that drained the board went home; the last sessions
+                    # are about to hear the same.
+                    if not went_home(self._verifier_log()):
+                        self.say(
+                            "[Verifier] the verifier has stopped while sessions are "
+                            f"still working; see logs/{VERIFIER_LOG_NAME}. Check "
+                            "cards it has not closed will hold the cards after them."
+                        )
             self.say(f"[Sessions] {alive} of {len(panes)} still working")
             self.sleep(self.poll_seconds)
 
@@ -1321,12 +1321,14 @@ class SessionLauncher:
     # ------------------------------------------------------------------ run
 
     def run(self) -> bool:
-        """Create the project, start the sessions, wait for them, summarise.
+        """Create the project, start the sessions, wait for them, judge the run.
 
         Returns
         -------
         bool
-            True when the project was created and the sessions started.
+            True when the run is a success: every card done and checked. A run
+            that is not waited for has no verdict, and True says that its
+            sessions were started.
         """
         print("=" * 60)
         print("Marcus session run")
@@ -1341,6 +1343,7 @@ class SessionLauncher:
             self.host.agent_model or f"not set, so {self.host.harness}'s own default"
         )
         print(f"Builders' model: {model}")
+        self.set_aside_earlier_run()
         if not self.preflight():
             return False
         self.planned = plan_sessions(self.config.agents, self.sessions)
@@ -1375,7 +1378,7 @@ class SessionLauncher:
         if not self.wait:
             return True
         self.wait_for_sessions(pane_ids, verifier_pane)
-        self.final_report()
+        result = self.final_report()
         self.say("[Sessions] all sessions have gone home")
         self.teardown()
-        return True
+        return result.result == SUCCESS

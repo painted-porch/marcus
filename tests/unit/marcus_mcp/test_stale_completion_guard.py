@@ -52,6 +52,24 @@ def _make_assignment(task_id: str, agent_id: str = "agent-001") -> TaskAssignmen
     )
 
 
+def _open_card(task_id: str) -> Task:
+    """A card in progress that names nobody, as after a recovery."""
+    now = datetime.now(timezone.utc)
+    return Task(
+        id=task_id,
+        name=task_id,
+        description="",
+        status=TaskStatus.IN_PROGRESS,
+        priority=Priority.MEDIUM,
+        assigned_to=None,
+        created_at=now,
+        updated_at=now,
+        due_date=None,
+        estimated_hours=1.0,
+        task_type="chore",
+    )
+
+
 def _make_state_with_assignment(agent_id: str, task_id: str | None) -> Mock:
     """
     Build a Mock state with agent_tasks populated appropriately.
@@ -61,7 +79,9 @@ def _make_state_with_assignment(agent_id: str, task_id: str | None) -> Mock:
     state = Mock()
     state.initialize_kanban = AsyncMock()
     state.kanban_client = Mock()
-    state.kanban_client.get_all_tasks = AsyncMock(return_value=[])
+    state.kanban_client.get_all_tasks = AsyncMock(
+        return_value=[_open_card("task-343"), _open_card("task-1156")]
+    )
     cards_by_id(state.kanban_client)
     state.kanban_client.update_task = AsyncMock()
     state.kanban_client.update_task_progress = AsyncMock()
@@ -156,10 +176,6 @@ class TestStaleCompletionGuard:
         through the normal pipeline.
         """
         state = _make_state_with_assignment("agent-001", task_id="task-343")
-        # Skip the validation gate by returning no matching task
-        # from get_all_tasks (task_filter sees no task, skips).
-        # This isolates the guard test from validator logic.
-
         result = await report_task_progress(
             agent_id="agent-001",
             task_id="task-343",

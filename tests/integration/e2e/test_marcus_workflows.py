@@ -642,14 +642,15 @@ class TestBlockerReportingAndResolution(BaseTestCase):
         # _create_test_server kept the raw mock on the server for
         # exactly this: asserting against it directly.
         mock_kanban = cast(AsyncMock, server._test_raw_kanban_client)
-        mock_kanban.update_task.assert_called_with(
-            "TASK-001",
-            {
-                "status": TaskStatus.TODO,
-                "assigned_to": None,
-                "blocker": "Cannot integrate payment gateway - missing API documentation",
-            },
-        )
+        card_id, written = mock_kanban.update_task.call_args.args
+        # The note for the next agent goes to the board with it (#1216).
+        note = written.pop("recovery_info")
+        assert (card_id, note.recovery_reason) == ("TASK-001", "blocker_repair")
+        assert written == {
+            "status": TaskStatus.TODO,
+            "assigned_to": None,
+            "blocker": "Cannot integrate payment gateway - missing API documentation",
+        }
 
         # Verify comment was added
         mock_kanban.add_comment.assert_called_once()

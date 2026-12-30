@@ -258,6 +258,7 @@ The fifth, re-verification after a rejection, does need one small kernel change,
 4. **A run's success signal has to read the verify cards.**
    The experiment runners and `RESULTS.md` records count completed cards today.
    With verification on its own cards, a board of closed `implement` cards and failed `verify` cards would read as a successful run.
+   Done in #982: the launcher judges a run by the board and the verifier's verdicts and keeps the result in `result.json`.
 5. **The landing moves out of the kernel with the verdict.**
    See "Who lands the work" below.
 
@@ -367,8 +368,13 @@ The three Agent Invariants are unaffected: the verifier self-selects its card, d
 
 ## 3. The product smoke gate
 
-**Code:** `_run_product_smoke_gate` (`task.py:2289-2598`, 310 lines) and `_terminalize_escalated_smoke_task` (`task.py:1495-1560`), plus `src/integrations/product_smoke.py` (~1180 lines, the subprocess/server/probe runner).
-**Sizing: 6-9 engineer-days**, on top of concerns 3 and 7 (§2), and including roughly a day to migrate `_terminalize_escalated_smoke_task` onto the existing `DECLINED` status.
+**Done in #978 to #981 (steps 45 to 48).**
+The gate, its runner and its evidence judge are deleted from the kernel.
+They were not moved: in the recorded real runs the gate had refused work three times and never for a fault in the product, so marcus-software's verifier got a check of its own that starts the product (`marcus_software/product.py`).
+What follows is the plan as it was written, and its line numbers are of that time.
+
+**Code:** `_run_product_smoke_gate` (`task.py:2289-2598`, 310 lines) plus `src/integrations/product_smoke.py` (~1180 lines, the subprocess/server/probe runner).
+**Sizing: 6-9 engineer-days**, on top of concerns 3 and 7 (§2), and including roughly a day to migrate `_terminalize_escalated_smoke_task` onto the existing `DECLINED` status, done in #978.
 Revised from a flat 8 days, which assumed an in-process shim stayed at the completion call site.
 There is no shim now (§2), so the call seam is deleted rather than wrapped; against that, this gate carries two pieces the validation gate does not, named below.
 
@@ -377,19 +383,18 @@ There is no shim now (§2), so the call seam is deleted rather than wrapped; aga
 | Item | File:line | Concern | Kernel / Extension | Kernel state touched | Target mechanism |
 | --- | --- | --- | --- | --- | --- |
 | `_run_product_smoke_gate` | `task.py:2289-2598`, called from `_record_progress` at `task.py:8211` | Gate body: resolve root, judge behavior evidence, run verification subprocesses | Mixed, heavily extension | reads `state.kanban_client._load_workspace_state()`; writes lease via `park_for_operator` | The body becomes a verifier agent's own program, claiming a `verify` card and reporting the smoke verdict as its typed evidence (§2). K4 names which task type owns the check; the call seam at `8211` is deleted, not shimmed |
-| ↳ `_gate_unavailable` (closure) | `task.py:2398` | Park the task when the gate cannot run | **Kernel** | `lease_manager.park_for_operator`, `state.log_event("operator_needed")` | **The one mechanism this gate still needs that does not exist**: an operator-park a verifier can ask for from outside, rather than a closure inside the gate. Small, and in this concern's estimate; see below |
+| ↳ `_gate_unavailable` (closure) | in `_run_product_smoke_gate` | Park the task when the gate cannot run | **Kernel** | `_park_card`: the lease, the event and a comment on the card | Built in #979: the tool `request_task_park` lets the agent that holds a card ask for the same thing, through the same `_park_card`. The closure leaves with the gate |
 | ↳ project-root resolution | `task.py:2467-2495` | Resolve a server-side absolute path | Mixed | `state.kanban_client._load_workspace_state()` | The verifier resolves its own root, as in §2. What remains for K8 consequence 1 is `log_artifact`, not this |
 | ↳ behavior-evidence judgment | `task.py:2514-2547` | Per-product-type evidence bar | Extension | `task.source_context["structural_category"]` only | K4, and the `verify` card's declared evidence schema |
-| **`_terminalize_escalated_smoke_task`** | `task.py:1495-1560` | **The one place this gate mutates kernel task state** | **Kernel** | `kanban_client.update_task` to `BLOCKED`, clears `agent_status`/`agent_tasks`, releases `assignment_persistence` and the lease | Migrate onto `request_task_decline`'s already-built `DECLINED` status and release sequence (`task.py:9574-9800`, PR #834). Not a missing mechanism, a one-day migration this inventory is flagging |
+| ~~`_terminalize_escalated_smoke_task`~~ | deleted in #978 | The one place this gate mutated kernel task state | **Kernel** | the card's status and the claim on it | Done: `_refuse_or_end_card` ends the card as `DECLINED` through `_close_card_as_declined`, which `request_task_decline` uses too. The kernel's own evidence gate had called the function as well, so what replaced it stays in the kernel when this gate leaves |
 | smoke-gate instruction block | `task.py:2877` | Injects "SMOKE GATE REQUIRED" duty text into the prompt | Extension | prompt assembly only | **K8 consequence 2**. Under verification as a card the duty belongs on the `verify` card's own description, which the decomposer writes, so the kernel stops injecting it into every task's prompt |
 | `verify_verification_specs`, `VerificationSpec`/`Step`/`Result` | `product_smoke.py` | Subprocess/server/probe runner | Extension | none | No mechanism needed; pure extension logic, and the body of the verifier agent |
 
 ### Why the migration, not a prerequisite decision
 
 K5 (a terminal `DECLINED` status) is Accepted and built: `request_task_decline` (`task.py:9574-9800`) landed in PR #834, merged to `develop` as `a162fc90` after six Codex review rounds.
-`_terminalize_escalated_smoke_task` was written before that landed and still reaches directly into `state.agent_tasks` (`del state.agent_tasks[agent_id]`) and `state.assignment_persistence` to fake a terminal outcome by writing `BLOCKED` by hand, rather than using the status and release sequence that already exist for exactly this case.
-This is not a missing kernel capability.
-It is one function that has not yet been updated to use a capability that already shipped, and migrating it is folded into this concern's estimate rather than sequenced as a separate prerequisite.
+`_terminalize_escalated_smoke_task` was written before that landed and faked a terminal outcome by writing `BLOCKED` on the board by hand.
+It was not a missing kernel capability, and #978 moved it onto the one that had already shipped.
 
 ### What this gate carries that the validation gate does not
 
@@ -504,7 +509,7 @@ They were marked Extension on the first pass and owned by no concern until this 
 | `_apply_approval_gate` | 1182-1242 | Kernel | Principal-based gate on the task graph |
 | `_handoff_evidence_to_dependents` | 1245-1318 | Kernel | Board-mediated communication, K7 handoff |
 | `_apply_handoff_to_dependent` (>100 lines) | 1321-1492 | Kernel | K7's named implementation |
-| `_terminalize_escalated_smoke_task` | 1495-1560 | Mixed | BLOCKED write + release is kernel; exists only to serve the smoke gate's escalation, and should migrate onto `request_task_decline`'s `DECLINED` status (see §3) |
+| ~~`_terminalize_escalated_smoke_task`~~ | deleted in #978 | Kernel | replaced by `_refuse_or_end_card` and `_close_card_as_declined`, both kernel code: the evidence gate for every declared card type uses them (see §3) |
 | `clear_validation_retry` | 1563-1586 | Mixed | Budget reset is kernel; smoke/validation counters it clears are extension |
 | `get_project_board_context` | 1589-1655 | Kernel | K6 write-attribution lookup |
 | `_response_project_for_task` | 1658-1701 | Kernel | K6 attribution from the task's own project |

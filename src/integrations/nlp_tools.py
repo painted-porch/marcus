@@ -1144,10 +1144,8 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         # Issue #523 Slice B: stash the extracted user outcomes
         # (from ``_analyze_prd_deeply``) alongside the requirements
         # so the same enhance_project_with_integration call site can
-        # forward them.  Used to grow the integration task description
-        # with a "Verifications required" section and to stash
-        # ``in_scope_outcome_ids`` on the task for the smoke gate's
-        # coverage check at completion.
+        # forward them: the integration task's description names what a
+        # user must be able to do.
         self._contract_first_user_outcomes = list(prd_analysis.user_outcomes or [])
 
         logger.info(
@@ -1187,13 +1185,6 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         composition_task = build_composition_task(
             project_name=project_name,
             impl_tasks=contract_first_impl_tasks,
-            # Defensive getattr matches the pattern at the create_project
-            # result assembly below: the attribute is set lazily by the
-            # decomposer path and may be absent on early/feature-based
-            # flows.  Falls back to "unknown" (no behavior contract).
-            structural_category=getattr(
-                self, "_project_structural_category", "unknown"
-            ),
         )
 
         # Design ghosts come first so the integration task's dependency
@@ -1558,9 +1549,6 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             contract_file=contract_file_for_integration,
             functional_requirements=stashed_requirements,
             outcomes=stashed_outcomes,
-            structural_category=getattr(
-                self, "_project_structural_category", "unknown"
-            ),
         )
         logger.info("After integration enhancement: " f"{len(safe_tasks)} tasks")
         from src.integrations.documentation_tasks import (

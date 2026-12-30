@@ -10,13 +10,15 @@ may make no MCP call before it is presumed dead) and a **budget ceiling**
 
 import logging
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import List, Optional
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from src.config.marcus_config import TaskLeaseSettings
 from src.core.assignment_lease import AssignmentLease, AssignmentLeaseManager
+from src.core.assignment_persistence import AssignmentPersistence
 from src.core.lease_invariants import (
     DEFAULT_CHECKPOINT_CADENCE_MINUTES,
     DEFAULT_SILENCE_TIMEOUT_MINUTES,
@@ -540,18 +542,54 @@ class TestParkForOperator:
         assert lease.budget_deadline >= second.lease_expires
 
     @pytest.mark.asyncio
-    async def test_a_generous_budget_is_left_alone(
+    async def test_a_long_wait_leaves_the_time_that_was_left(
         self, manager: AssignmentLeaseManager
     ) -> None:
-        """Parking only ever moves the ceiling later, never earlier."""
+        """An hour of work left, 65 minutes parked, an hour of work left.
+
+        Codex P2 on #1207: the ceiling was only pushed to the end of the
+        next window, so a wait longer than the time left used it all up.
+        """
         lease = await manager.create_lease(
             "t1", "agent-a", _task("t1", estimated_hours=4.0)
         )
-        before = lease.budget_deadline
+        start = datetime.now(timezone.utc)
+        lease.budget_deadline = start + 60 * MINUTE
 
-        await manager.park_for_operator("t1", window_seconds=600)
+        with patch("src.core.assignment_lease.datetime", wraps=datetime) as clock:
+            for minutes in range(0, 66, 5):
+                clock.now.return_value = start + minutes * MINUTE
+                await manager.park_for_operator("t1", window_seconds=600)
+            await manager.renew_lease("t1", 50, "on again", agent_id="agent-a")
 
-        assert lease.budget_deadline == before
+        assert lease.budget_deadline is not None
+        left = lease.budget_deadline - (start + 65 * MINUTE)
+        assert abs(left - 60 * MINUTE) < timedelta(seconds=1)
+
+    @pytest.mark.asyncio
+    async def test_work_between_two_waits_is_counted(
+        self, manager: AssignmentLeaseManager
+    ) -> None:
+        """Only the waiting is free: ten minutes of work cost ten minutes."""
+        lease = await manager.create_lease(
+            "t1", "agent-a", _task("t1", estimated_hours=4.0)
+        )
+        start = datetime.now(timezone.utc)
+        lease.budget_deadline = start + 60 * MINUTE
+
+        with patch("src.core.assignment_lease.datetime", wraps=datetime) as clock:
+            clock.now.return_value = start
+            await manager.park_for_operator("t1", window_seconds=600)
+            clock.now.return_value = start + 5 * MINUTE
+            await manager.renew_lease("t1", 50, "on again", agent_id="agent-a")
+            clock.now.return_value = start + 15 * MINUTE
+            await manager.park_for_operator("t1", window_seconds=600)
+            clock.now.return_value = start + 20 * MINUTE
+            await manager.renew_lease("t1", 60, "on again", agent_id="agent-a")
+
+        assert lease.budget_deadline is not None
+        left = lease.budget_deadline - (start + 20 * MINUTE)
+        assert abs(left - 50 * MINUTE) < timedelta(seconds=1)
 
     @pytest.mark.asyncio
     async def test_an_expired_lease_cannot_be_parked(
@@ -581,6 +619,39 @@ class TestParkForOperator:
 
 class TestPersistence:
     """Test suite for the ceiling surviving a restart."""
+
+    @pytest.mark.asyncio
+    async def test_a_parked_card_survives_a_restart(
+        self, kanban: Mock, tmp_path: Path
+    ) -> None:
+        """What was left of the budget, and that a person has been told.
+
+        Codex P2 on #1207. The person is often told to restart Marcus, so
+        this is the usual end of a wait. The store is the real one.
+        """
+        before = AssignmentLeaseManager(kanban, AssignmentPersistence(tmp_path))
+        lease = await before.create_lease(
+            "t1", "agent-a", _task("t1", estimated_hours=4.0)
+        )
+        start = datetime.now(timezone.utc)
+        lease.budget_deadline = start + 1 * MINUTE
+        await before.park_for_operator("t1", window_seconds=600)
+        await before.person_told("t1", "no database")
+
+        after = AssignmentLeaseManager(kanban, AssignmentPersistence(tmp_path))
+        await after.load_active_leases()
+        restored = after.active_leases["t1"]
+        told = restored.parked_reason
+        with patch("src.core.assignment_lease.datetime", wraps=datetime) as clock:
+            clock.now.return_value = start + 5 * MINUTE
+            await after.renew_lease("t1", 50, "on again", agent_id="agent-a")
+
+        assert restored.budget_deadline is not None
+        left = restored.budget_deadline - (start + 5 * MINUTE)
+        assert (told, abs(left - 1 * MINUTE) < timedelta(seconds=1)) == (
+            "no database",
+            True,
+        )
 
     @pytest.mark.asyncio
     async def test_budget_deadline_is_persisted(

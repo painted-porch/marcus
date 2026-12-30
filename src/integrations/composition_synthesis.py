@@ -96,10 +96,8 @@ def _build_composition_description(project_name: str) -> str:
     confirm it behaves, fixing the wiring if it does not.  This is
     self-verification by the agent (a full-capability harness), not
     proof authored for Marcus to judge — consistent with the integration
-    task's self-verify prompt.  Marcus runs NO independent build/behavior
-    check on the composition task (issue #677: that floor was tech-specific
-    and gridlock-prone); the completion is accepted on the agent's
-    self-report and stamped as such.
+    task's self-verify prompt.  The kernel checks neither; the check card
+    that follows the task does.
 
     Parameters
     ----------
@@ -169,7 +167,7 @@ def _build_composition_description(project_name: str) -> str:
         f"6. DO NOT MARK THIS TASK COMPLETE on a broken build.  If "
         f"the build or dev-server probe cannot pass after a "
         f"reasonable fix attempt, report a blocker instead — the "
-        f"smoke gate downstream will reject the project anyway, and "
+        f"check that follows will send the work back anyway, and "
         f"reporting complete-with-broken-build is the failure mode "
         f"bug #649 was filed to prevent." + selfverify_step
     )
@@ -179,7 +177,6 @@ def build_composition_task(
     *,
     project_name: str,
     impl_tasks: List[Task],
-    structural_category: str = "unknown",
 ) -> Optional[Task]:
     """Synthesize a composition task when ``len(impl_tasks) >= 2``.
 
@@ -202,12 +199,6 @@ def build_composition_task(
         produced.  Caller filters to impl tasks (excluding foundation,
         design ghosts, etc.) before passing.  This list is **not
         mutated** — the helper is a pure function.
-    structural_category : str
-        Marcus's setup-time classification (issue #677).  Selects the
-        behavior-evidence contract appended to the composition task
-        description so the agent knows what evidence to capture and
-        submit.  Defaults to ``"unknown"`` (no contract — legacy
-        build/probe wording only).
 
     Returns
     -------
@@ -250,10 +241,6 @@ def build_composition_task(
         dependencies=[t.id for t in impl_tasks],
         labels=["composition", "marcus_synthesized"],
         source_type="composition_synthesis",
-        # Issue #677: stash the structural category so the product smoke
-        # gate can judge the submitted behavior evidence against the
-        # per-type bar (web=rendered DOM, pipeline=output, …).
-        source_context={"structural_category": structural_category},
         # responsibility surfaces in build_tiered_instructions as the
         # CONTRACT RESPONSIBILITY layer so the agent prompt frames
         # this as a coordination boundary, not a prescriptive spec.

@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 2.21.0**
+**Contract version: 3.0.2**
 
 ## What this is, briefly
 
@@ -46,6 +46,11 @@ Version 2.18.0 (issue #1162) makes the reply that hands out a check follow the r
 Version 2.19.0 (issue #975) writes on each `verify` card, as `checked_card`, what the card it checks asks for, so that a verifier can review the code against it (section 3).
 Version 2.20.0 (issue #976) says that the kernel reviews no code when a card closes: a `completed` report is refused only for the reasons this document names (section 3).
 Version 2.21.0 (issue #1202) gives cards that `create_tasks` adds the check cards the project's other cards have (section 3).
+Version 2.22.0 (issue #978) says what happens to a card whose evidence never comes: at the third refusal it is declined (sections 3 and 6).
+Version 2.23.0 (issue #979) adds `request_task_park`, with which an agent keeps its card while a person puts right what stops the work (sections 3 and 6).
+Version 3.0.0 (issue #981) takes `start_command`, `readiness_probe` and `verifications` out of `report_task_progress`: the kernel runs nothing that a builder names (section 3).
+Version 3.0.1 (issue #1210) says that `progress` closes nothing: only a `completed` report does, and the kernel now keeps to it (section 3).
+Version 3.0.2 (issue #1216) says that a card is found in its own project, whichever project is open, and that the reason and the count of redos stay with a card that changes hands (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -106,6 +111,11 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 3.0.2 | #1216 | PATCH. When another project was opened while an agent held a card, the kernel no longer found the card. A `completed` report closed it without its evidence and handed nothing on, and `request_task_park`, `request_task_decline` and `get_task_context` answered that it does not exist. So did `request_task_redo`. All but the first did it after a restart too, until somebody asked for work. The reason a card was sent back for, and how often, were kept in the server's memory alone: a restart lost both, and so did a builder that gave the card up or fell silent, so the next one was not told what was wrong and a card could be sent back without end. The SQLite board keeps them now. All of that broke sections 3 and 6, which had it right. A `completed` report whose card cannot be read at all is refused now, with `error: "task_not_found"`; it was accepted unchecked. |
+| 3.0.1 | #1210 | PATCH. The kernel closed a card at any report with `progress` 100, also an `in_progress` one. A card that needs evidence was then done without it, the cards behind it were offered, and the `completed` report that carried the evidence was refused as already complete. A status that is none of the three, such as `done`, closed a card too and was never asked for evidence; it is refused now with `error: "invalid_status"`. Both broke section 6, which this document had right; section 3 now says it too. |
+| 3.0.0 | #981 | MAJOR. `report_task_progress` no longer takes `start_command`, `readiness_probe` and `verifications`. They were for software building alone, and this document said since 1.0.0 that they would leave. The kernel ran the commands in `verifications` when the builder of an `integration` card sent them, judged some of its evidence by the kind of product, and ignored `start_command`; all of that is gone, with the replies `smoke_verification_failed`, `smoke_verification_escalated` and `smoke_gate_unavailable`, which were never in this document. With `verification_cards` on, an `integration` card's evidence must now carry `start_command` (it may be null), and marcus-software's verifier starts the product with it from its #22. Who had to change: nobody. No extension sent the three arguments, and a caller that still sends one is not refused; the argument is dropped. |
+| 2.23.0 | #979 | MINOR. A new tool, `request_task_park`: the agent that holds a card keeps it while a person has to act, says why and what they have to do, and is told when to try again (section 3). Until now only the kernel could do this, for a check it runs itself, and it told nobody but the server's log; a comment on the card says it now, for both. |
+| 2.22.0 | #978 | MINOR. The third `completed` report that an agent sends for its card without the evidence the type requires ends the card as `declined`, with a reply of its own (sections 3 and 6). The kernel always ended it there, which this document did not say, but as `blocked` on the board alone: the agent could still close it afterwards, although it had been told that the card was over. An agent whose claim had ended could also end a card that was on offer to others; only the card's holder can now, and only its refusals count. |
 | 2.21.0 | #1202 | MINOR. On a project made with `verification_cards`, `create_tasks` writes a check for each builder's card it adds, with the commands the project was created with, and a new card that depends on an earlier builder's card also depends on that card's check. Since 2.13.0 only a check's verifier puts work on `main`, so an added card's work never got there. On a project without checks the reply may carry `warnings`, as `create_project`'s does. A project that was made without the option gets the same cards as before. |
 | 2.20.0 | #976 | MINOR. The kernel no longer runs a builder's tests or asks a model about its code when an `implement` card closes. That review was never in this document, although it could refuse a report; with it go the replies `validation_failed`, `validation_escalated` and `validation_unavailable`, which were not in it either. A project that wants code reviewed has a card for it: with `verification_cards` on, the `verify` card, whose verifier (marcus-software from its #15) does it. **Without a verifier nobody reviews the code**, so two things now say when there is none: `create_project` replies with `warnings` when the board holds code cards and no check for them, and with `verification_cards` on, the first card closed whose check no registered agent may take is put in the server log and logged as an `operator_needed` event. `requires_source_tree` is still accepted and kept with the type, and the kernel no longer has a use for it (section 5). |
 | 2.19.0 | #975 | MINOR. With `verification_cards` on, every `verify` card's inputs also carry `checked_card`: the name, description, labels, `completion_criteria` and `acceptance_criteria` of the card it checks, as setup wrote them (section 3). A verifier sees its own `inputs` and nothing else, and a check has no criteria of its own, so it had nothing to review the code against. marcus-software's verifier reads it from its #15. The handoff (section 6) carries the key on to the cards after the check, where it describes a card further up. No other card type gets it. |
@@ -244,9 +254,6 @@ An eligibility refusal is indistinguishable from an empty board, by design (sect
 | `status` | string | yes |  |
 | `progress` | integer | no | `0` |
 | `message` | string | no | `""` |
-| `start_command` | string | no | `null` |
-| `readiness_probe` | string | no | `null` |
-| `verifications` | array | no | `null` |
 | `evidence` | object | no | `null` |
 | `lease_epoch` | integer | no | `null` |
 | `subject` | string | no | `null` |
@@ -257,15 +264,20 @@ An eligibility refusal is indistinguishable from an empty board, by design (sect
 **Reply when accepted:** `success: true`, `message`, plus `marker` when a `subject` was given and `cost` when a `cost` list was.
 
 **Reply when refused:** `success: false`, `error`, `message`, and for a missing-evidence refusal `status: "evidence_rejected"`, `error: "typed_evidence_missing"`, `task_type`, `missing_fields` and `blocker` (what to send instead); `cost` is present when a `cost` list was.
+The refusal that ends the card has `status: "evidence_rejection_escalated"` and `error: "typed_evidence_escalated"` instead, with `terminal: true` and `escalated: true`.
 
 **Rules.**
 `status` is `"in_progress"`, `"completed"` or `"blocked"`.
+Any other word is refused with `error: "invalid_status"`.
+Only `"completed"` closes a card. `progress` is a percentage for people to read, and 100 closes nothing.
+The card is looked for in its own project, whichever project is the server's active one; so it is for `request_task_park`, `request_task_decline`, `request_task_redo`, `report_blocker` and `get_task_context`.
+A `completed` report whose card cannot be found there is refused with `error: "task_not_found"`, and nothing is closed.
 A `completed` report on a card of a declared type must carry `evidence` with every field the type requires (section 5); otherwise it is refused and the card stays with the agent.
-The kernel does not judge the work itself: no test is run and no model is asked, except for the software-building checks named below.
+At the third such refusal the card ends as `declined` and the agent holds nothing (section 6).
+The kernel does not judge the work itself: no command is run and no model is asked.
 A `completed` report is accepted from the agent that holds the card, or, while nobody else holds it, from an agent that was given it earlier and holds no other card; section 6 says who is refused.
 `subject` turns the report into a counted opinion marker on that subject as well, with `observation` (or `message`) as its text and `why` as its reason; a refused report records no marker.
 `cost` is specified in section 7.
-`start_command`, `readiness_probe` and `verifications` are software-building checks that leave with Track C (steps 6.3 and 6.4); a non-software extension never sends them.
 
 ##### `report_blocker`
 
@@ -281,6 +293,7 @@ A `completed` report is accepted from the agent that holds the card, or, while n
 **Rules.**
 `severity` is `"low"`, `"medium"` or `"high"`.
 At `low` or `medium` the report is advisory: the agent keeps the card and gets suggestions back, and a fourth advisory report on the same card is treated as `high`.
+When a person has to act first, whoever holds the card, use `request_task_park` instead.
 At `high`, or any other value, the agent hands the card back; it is offered to up to two further agents, within a budget of three hand-backs per card, before it stays blocked.
 A blocker never means "this cannot be done"; that is `request_task_decline`.
 
@@ -311,6 +324,7 @@ When the target has such cards, their reset and the target's own change are writ
 The agent that next claims it starts with a fresh allowance of evidence rejections.
 `defect_type` is `"implementation_gap"`, `"model_gap"` or `"requirement_gap"`.
 A card can be sent back at most three times; the fourth request is refused with `error: "max_redo_count_exceeded"`.
+The reason and the count stay with the card when its next builder gives it up or falls silent, and on a SQLite board when the server restarts.
 
 ##### `request_task_decline`
 
@@ -325,7 +339,29 @@ A card can be sent back at most three times; the fourth request is refused with 
 **Rules.**
 Only the card's current holder may decline it.
 Declined is terminal and distinct from done (ADR-0013 K5).
+The kernel also declines a card itself, when its evidence never comes (section 6).
 A card that depends on a declined card is never offered, except a best-effort integration card, which treats declined like blocked.
+
+##### `request_task_park`
+
+| Argument | Type | Required | Default |
+| --- | --- | --- | --- |
+| `agent_id` | string | yes |  |
+| `task_id` | string | yes |  |
+| `reason` | string | yes |  |
+| `operator_action` | string | yes |  |
+
+**Reply:** `success`, `task_id`, `status: "parked"`, `retry_after_seconds`, `held_until` (ISO 8601) and `message`.
+
+**Rules.**
+It is for work that cannot go on until a person puts something right, such as a program that is not installed: another agent would meet the same thing, so the card is not handed on.
+`reason` says why the work cannot go on, and `operator_action` what the person has to do.
+Only the card's current holder may park it.
+The card keeps its status, `in_progress`, and its holder; the claim is held until `held_until`, and the wait is not taken from the time the agent has for the card: what was left of it runs on from its next `in_progress` report.
+After `retry_after_seconds` the agent tries its work again, and either reports as usual or parks the card once more, as often as it takes.
+An agent that does neither lets the claim run out, and the card is offered again.
+A person is told once for each `reason`, by a comment on the card, an `operator_needed` event and an error in the server's log; the same `reason` sent again only holds the card, unless the comment could not be written.
+While a card is parked the board has work in hand and is not drained, so a run waits for the person.
 
 #### Reading the board and writing to it
 
@@ -444,7 +480,8 @@ The cards the option types are never split into subtasks, since each is closed o
 From 2.13.0 every `documentation` card is followed by a `verify-documentation` card and every `design` card by a `verify-design` card, naming it as `documentation_card` or `design_card`, with an empty `verification_commands`: there is nothing to run, but the verifier still has to put the work on `main` (section 6).
 A design card the kernel finishes itself while creating the project gets none, since no builder works on it.
 The option also declares `reconciliation`, the type of the card the kernel opens when two agents finished one card: it waits for the accepted work's check, is offered to `builder_roles`, and closes with evidence carrying `decision`.
-Only the cards of that one `create_project` call get checks: a card added to the project later, with `create_tasks`, gets none.
+A card added to the project later, with `create_tasks`, gets its check too (2.21.0).
+An `implement` card closes with evidence carrying `files_changed`, `tests_run`, `branch` and `commit`; an `integration` card carries the same and `composition` and `start_command`, the command that starts the finished product, or null when there is nothing to start (3.0.0).
 From 2.12.0 the option applies to a seeded board (`options.tasks`) too: a seeded card whose spec names its `task_type` keeps it (an `implement`, `integration`, `design` or `documentation` card gets its check and says what its close must carry; any other type is the caller's own and is left alone, so nothing checks it or puts its work on `main`), and a card that names no type is typed as the decomposer's are.
 A malformed `verification_cards` is refused with `error_code: "verification_cards_invalid"`.
 With the option on, the board write is all or nothing, as a seeded board's is: if the board refuses one card, the call fails rather than leave a card that waited on a lost check claimable.
@@ -699,6 +736,9 @@ Each is a mechanism in the kernel; the policy it applies comes from the project'
 
 **The evidence gate checks shape, never meaning.**
 At close, a card of a declared type must report every field its `evidence_schema` requires, or the close is refused with the missing fields named.
+An agent that holds a card may be refused twice; the third refusal ends the card as `declined`, exactly as `request_task_decline` does, and a comment on the card says that the kernel did it and which fields were missing.
+The count starts again when the card is sent back or its lease lapses.
+A report from an agent that no longer holds the card is refused in the same way, is not counted, and never ends the card.
 The kernel never reads what a field says, so a verify card whose verdict is "rejected" closes exactly as a passing one does.
 Anything that should happen only on a passing verdict is the extension's own action.
 
@@ -757,6 +797,7 @@ The kernel asks the board for the card again at the moment it hands it out, so t
 
 **Leases and fencing.**
 A claim is a lease that expires when the holder goes silent; the card is then offered again with a higher `lease_epoch`.
+An agent that waits for a person holds it with `request_task_park` (section 3).
 A completion carrying an epoch older than the card's current one is refused as stale (ADR-0012 D11).
 A report carrying no epoch cannot be fenced this way and falls back to the rule on who may finish a card, so always send the epoch you were given.
 
@@ -879,6 +920,7 @@ Version 2.1.0 listed one more, closed by 2.2.0 (#941): a project with no declara
    Found by the live check for #1014 on 2026-11-29. Serving several projects' agents from one server at once is issues #65, #79 and #442.
    Until then, run one project per server, which is what every extension does today: each runs its own server with its own port and data directory.
    A card `create_tasks` adds to another project waits on that project's board and is offered once it is active.
+   An agent that took its card before another project became active can finish it, park it, decline it or send back the work it checks (3.0.2, #1216); a card that was sent back is offered once its project is active again.
 2. **`create_project` requires `options.project_root` even for a board with no code.**
    It is a software-building requirement and leaves with Track C (step 8a); until then, pass any absolute directory.
 3. **`request_next_task`'s `instructions` carry software-building text** (a test-driven workflow, a commit duty).

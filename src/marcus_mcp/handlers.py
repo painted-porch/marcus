@@ -34,6 +34,7 @@ from .tools import (  # Agent tools; Task tools; Project tools; System tools; NL
     report_task_progress,
     request_next_task,
     request_task_decline,
+    request_task_park,
     request_task_redo,
     unassign_task,
 )
@@ -218,10 +219,9 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
         types.Tool(
             name="report_task_progress",
             description=(
-                "Report progress on a task. For integration verification "
-                "tasks, you MUST declare start_command when marking the "
-                "task complete — Marcus runs the declared command as a "
-                "subprocess and rejects the completion if it fails."
+                "Report progress on a task you hold. A completed card of a "
+                "task type the project declares needs the evidence its type "
+                "asks for."
             ),
             inputSchema={
                 "type": "object",
@@ -287,54 +287,15 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                         ),
                         "items": {"type": "object"},
                     },
-                    "start_command": {
-                        "type": "string",
-                        "description": (
-                            "Shell command Marcus runs to verify the "
-                            "deliverable starts. REQUIRED for integration "
-                            "verification tasks (type:integration label) "
-                            "when status='completed'; ignored on other "
-                            "tasks. Examples: 'npm run build', "
-                            "'python -m mypackage --help', "
-                            "'tsc --noEmit', 'uvicorn main:app --port 8000'."
-                        ),
-                    },
-                    "readiness_probe": {
-                        "type": "string",
-                        "description": (
-                            "Optional shell command Marcus polls to detect "
-                            "when a long-running server is ready. Pair with "
-                            "start_command for servers. When provided, "
-                            "Marcus starts the command in the background, "
-                            "polls this probe every 1s for up to 15s, and "
-                            "passes when the probe returns exit 0. Example: "
-                            "'curl -f http://localhost:8000/health'."
-                        ),
-                    },
                     "lease_epoch": {
                         "type": "integer",
                         "description": (
                             "The lease_epoch returned by request_next_task "
                             "for THIS task. Pass it unchanged on every "
                             "report. It identifies which claim on the task "
-                            "you hold, so Marcus can tell your reports "
-                            "apart from a replacement agent's. Marcus "
-                            "currently RECORDS this and does not enforce "
-                            "it — no report is rejected for a superseded "
-                            "epoch today. Carry it anyway: it is what "
-                            "makes the collision visible. Omit only if you "
+                            "you hold: a completion under a claim that a "
+                            "later one replaced is refused. Omit only if you "
                             "were not given one."
-                        ),
-                    },
-                    "verifications": {
-                        "type": "array",
-                        "items": {"type": "object"},
-                        "description": (
-                            "Issue #523: per-outcome verification list for "
-                            "integration completions. Each entry: signal_id "
-                            "(str), command (str), optional description and "
-                            "readiness_probe. Takes precedence over "
-                            "start_command when present."
                         ),
                     },
                     "evidence": {
@@ -345,9 +306,7 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                             "declares (#737, #941): every field the card's "
                             "schema requires must be present or the "
                             "completion is rejected with the missing fields "
-                            "named. Also "
-                            "carries behavior evidence for integration "
-                            "tasks (#677)."
+                            "named."
                         ),
                     },
                 },
@@ -477,6 +436,41 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                     },
                 },
                 "required": ["agent_id", "task_id", "reason"],
+            },
+        ),
+        types.Tool(
+            name="request_task_park",
+            description=(
+                "Keep a task you hold while a person puts right what stops "
+                "the work, such as a program that is not installed or a "
+                "folder that is not there. Use it when neither the work nor "
+                "you are at fault and another agent would meet the same "
+                "thing; report_blocker hands the task on, and "
+                "request_task_decline ends it. The task stays yours, the "
+                "wait is not taken from your time, and the reply says when "
+                "to try again."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "agent_id": {
+                        "type": "string",
+                        "description": "Your agent ID (must hold the task)",
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": "ID of the task to park",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Why the work cannot go on",
+                    },
+                    "operator_action": {
+                        "type": "string",
+                        "description": "What a person has to do about it",
+                    },
+                },
+                "required": ["agent_id", "task_id", "reason", "operator_action"],
             },
         ),
         # Project Monitoring Tools
@@ -1483,12 +1477,9 @@ async def handle_tool_call(
                     subject=arguments.get("subject"),
                     observation=arguments.get("observation"),
                     why=arguments.get("why"),
-                    start_command=arguments.get("start_command"),
-                    readiness_probe=arguments.get("readiness_probe"),
                     # #735/#737: the stdio path must carry the same
                     # payloads as the FastMCP paths or the evidence
-                    # gates judge a None an agent never sent.
-                    verifications=arguments.get("verifications"),
+                    # gate judges a None an agent never sent.
                     evidence=arguments.get("evidence"),
                     lease_epoch=arguments.get("lease_epoch"),
                     cost=arguments.get("cost"),
@@ -1546,6 +1537,16 @@ async def handle_tool_call(
                     task_id=task_id,
                     reason=reason,
                     state=state,
+                )
+
+        elif name == "request_task_park":
+            wanted = ("agent_id", "task_id", "reason", "operator_action")
+            given = {key: (arguments or {}).get(key) for key in wanted}
+            if not all(given.values()):
+                result = {"error": f"{', '.join(wanted)} are required"}
+            else:
+                result = await request_task_park(
+                    **{key: str(value) for key, value in given.items()}, state=state
                 )
 
         # Project monitoring tools

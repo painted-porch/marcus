@@ -20,6 +20,7 @@ from .task import (
     report_task_progress,
     request_next_task,
     request_task_decline,
+    request_task_park,
     request_task_redo,
     unassign_task,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "request_task_redo",
     "unassign_task",
     "request_task_decline",
+    "request_task_park",
     # Artifact tools
     "log_artifact",
     # Context tools

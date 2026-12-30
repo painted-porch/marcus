@@ -355,7 +355,9 @@ def _closing_state() -> Mock:
     state = Mock()
     state.initialize_kanban = AsyncMock()
     state.kanban_client = Mock()
-    state.kanban_client.get_all_tasks = AsyncMock(return_value=[])
+    state.kanban_client.get_all_tasks = AsyncMock(
+        return_value=[_card("y", "ship", TaskStatus.IN_PROGRESS, "checker")]
+    )
     cards_by_id(state.kanban_client)
     state.kanban_client.update_task = AsyncMock()
     state.kanban_client.update_task_progress = AsyncMock()
@@ -433,15 +435,11 @@ async def test_a_close_waiting_on_a_reset_is_refused_once_the_reset_lands() -> N
 async def test_a_reset_verifier_gets_a_fresh_retry_budget() -> None:
     """Codex P2 on #1145: the next verifier is not charged the last one's rejections."""
     _, state = _board()
-    task_module._smoke_behavior_evidence_attempts["y"] = 2
-    task_module._smoke_missing_verification_attempts["y"] = 2
+    task_module._evidence_refusals["y"] = 2
 
     await _redo(state)
 
-    assert (
-        "y" in task_module._smoke_behavior_evidence_attempts,
-        "y" in task_module._smoke_missing_verification_attempts,
-    ) == (False, False)
+    assert "y" not in task_module._evidence_refusals
 
 
 def _failing_board(state: Mock, refuses: set, times: int = 10**6) -> List[tuple]:
@@ -900,6 +898,16 @@ _STATUS_TOOLS = [
         "request_task_decline",
         lambda state: task_module.request_task_decline(
             agent_id="checker", task_id="y", reason="cannot verify", state=state
+        ),
+    ),
+    (
+        "request_task_park",
+        lambda state: task_module.request_task_park(
+            agent_id="checker",
+            task_id="y",
+            reason="no database",
+            operator_action="start it",
+            state=state,
         ),
     ),
     (

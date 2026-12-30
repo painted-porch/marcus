@@ -7,6 +7,101 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-29
+
+A card closes only with its evidence, and a finished product is started by somebody other than its builder.
+It implements **kernel contract 3.0.2** (`docs/architecture/kernel-contract.md`).
+
+**Everybody on 0.5.0 or earlier should move to it**: there, a report of "in progress, 100 percent" closed a card without the evidence it needs, and the cards behind it were handed out (#1210).
+
+For software, Marcus no longer runs any of a project's code after it has written the first files.
+The verifier from [marcus-software](https://github.com/painted-porch/marcus-software) starts the finished product with the command its builder reports, and a run ends by saying whether it was a success.
+
+**Upgrading**
+
+| If you | Then |
+| --- | --- |
+| use the launcher (`/marcus`, `run_experiment.py`, Posidonius) | update [marcus-software](https://github.com/painted-porch/marcus-software) to its #22 or later: an older verifier passes the last card without starting the product. The launcher now exits 1 when a run has failed or its result cannot be read |
+| have your own worker prompt for software | take out what it says about `smoke_gate_unavailable`; the last card's own text tells the builder to report `start_command` in its evidence |
+| write `integration` cards yourself with `verification_cards` on | the evidence of such a card must carry `start_command`; null is an answer when there is nothing to start |
+| run any other extension | change the pin. If yours looks for `blocked` cards whose evidence never came, look for `declined` |
+
+Contract versions since 0.5.0, and who had to change:
+
+| Contract | Kind | Change | Consumers that had to change |
+| --- | --- | --- | --- |
+| 2.22.0 | MINOR | The third completion without its evidence declines the card, for good, and only the card's holder can bring that about (#978). | none |
+| 2.23.0 | MINOR | A new tool, `request_task_park`: an agent keeps its card while a person puts right what stops the work (#979). | none; marcus-software's verifier uses it |
+| 3.0.0 | MAJOR | `report_task_progress` no longer takes `start_command`, `readiness_probe` and `verifications` (#981). | none: no extension sent them, and a caller that still does is not refused |
+| 3.0.1 | PATCH | Only a `completed` report closes a card; a status that is none of the three is refused (#1210). | none |
+| 3.0.2 | PATCH | A held card is found in its own project, also when another project is open or the server has just restarted; a completion whose card cannot be read is refused; the reason and the count of redos stay with the card (#1216). | none |
+
+### Added
+
+- **An agent can keep its card while a person puts something right** (#979, step 46 of the modularization program, kernel contract 2.23.0, MINOR).
+  Some work cannot go on through nobody's fault, for example a check whose program is not installed.
+  The agent now calls `request_task_park` with the reason and what a person has to do.
+  It keeps the card, the wait is not taken from its time, and the reply says when to try again.
+  Handing the card on with `report_blocker` would only have sent the next agent into the same wall, and used up the card's attempts.
+  Until now only Marcus's own product check could do this, and it told nobody but its server log; a comment on the card says it now, once for each reason.
+
+- **A run says what it came to: success, failed or unknown** (#982, step 49 of the modularization program).
+  The launcher used to end with a count of finished cards and exit 0 whatever had happened.
+  It now judges the run by the board and by the verifier's verdicts, and exits 0 only when every card is done and checked.
+  It names work that was sent back and why, says whether anybody except its builder started the finished product, and lists code that nobody reviewed.
+  The same is kept in `result.json` in the experiment's folder.
+
+### Changed
+
+- **Marcus no longer checks the finished product; the verifier starts it** (#981, step 48 of the modularization program, kernel contract 3.0.0, MAJOR).
+  Marcus had a check of its own on the card that puts a product together, the smoke gate.
+  It ran commands the builder sent, on `main`, where that card's work was not yet, and judged the builder's own account of what the product did.
+  In the recorded real runs it refused work three times and never for a fault in the product.
+  It is deleted, about 2,700 lines with what only it used, and with it goes the last place where Marcus itself ran any of a project's code after setting the project up.
+  The builder of that card is now asked for `start_command` in its evidence, and told how the command is used; marcus-software's verifier starts the product with it, from its #22, in a clean checkout of the builder's commit.
+  The old instructions said that `start_command` was an argument of `report_task_progress`, that Marcus ran it and that a report without it was refused; none of that was true any more.
+  `start_command`, `readiness_probe` and `verifications` are no longer arguments of `report_task_progress`.
+  No extension sent them; a caller that still does is not refused, and the argument is dropped.
+  **Upgrading:** for software, install marcus-software from its #22 or later. An older verifier passes the card without starting the product.
+
+- **A card whose evidence never comes is declined, and that is final** (#978, step 45 of the modularization program, kernel contract 2.22.0, MINOR).
+  A card of a declared type closes only with the evidence its type asks for, and the third report without it ends the card.
+  It used to end as `blocked`, on the board alone: the agent was told that the card was over, and could still close it with its next report, which released the cards waiting for it.
+  Now it ends as `declined`, the status for work that cannot be verified, through the same code as `request_task_decline`, and a comment on the card says that Marcus did it and what was missing.
+
+### Fixed
+
+- **An agent's card is found when another project is open, and after a restart** (#1216, kernel contract 3.0.2, PATCH).
+  Marcus looked for a card among the cards of the project it has open.
+  When somebody created a second project while an agent was working, the agent's card was not found there.
+  Its completion was accepted without the evidence it needs, and the cards behind it never got that evidence.
+  The agent could not park its card, decline it, read what it says, or send back the work it checks.
+  After a restart, and before anybody had asked for work, those four calls failed with a single project too.
+  These tools now work on the card's own project, and a completion whose card cannot be read is refused.
+  A server still offers new work only from its open project: run one project per server.
+  Found by Codex's review of the first 0.5.1 candidate.
+
+- **Work that was sent back keeps its reason and its count** (#1216, kernel contract 3.0.2, PATCH).
+  When a check fails, the card goes back with what is wrong, at most three times.
+  Both were kept in the server's memory alone.
+  After a restart, or when the builder gave the card up or fell silent, the next builder was not told what was wrong, and the count started over, so a card could be sent back without end.
+  The SQLite board keeps them now, in a column it has had all along.
+
+- **A card is closed only by a report that says it is completed** (#1210, kernel contract 3.0.1, PATCH).
+  A report of `in_progress` with a progress of 100 closed the card as well, on every kind of board, since March 2026.
+  A card that needs evidence was then done without it, the cards that wait for it were handed out, and the agent's real report was refused as already complete.
+  So did a report with a status that does not exist, such as `done`, which no check looked at; it is refused now with `invalid_status`.
+  A real run on 2026-12-29 lost good work to it for one round; no earlier recorded run had such a report.
+
+- **The end of a run no longer says things that are not so** (#982).
+  A card whose check was given up was listed as "never claimed by an agent"; `get_project_status` now gives the reason it was declined.
+  The launcher asked for the status without naming its project, so it could describe another run's.
+  Every good run ended with a warning that the verifier had stopped, when it had gone home with everybody else.
+
+- **An agent that has lost its card can no longer end it for everyone** (#978).
+  When an agent's claim had ended and its card was on offer again, three reports from it without evidence still blocked the card, and nobody else was offered it.
+  Only the reports of the agent that holds the card count now.
+
 ## [0.5.0] - 2026-12-27
 
 Software's checking leaves the kernel.

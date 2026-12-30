@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, TypeVar, Union
 
 from src.core.error_framework import ErrorContext, StateConflictError, ValidationError
 from src.core.event_loop_utils import EventLoopLockManager
-from src.core.models import Priority, Task, TaskStatus
+from src.core.models import Priority, RecoveryInfo, Task, TaskStatus
 from src.core.paths import resolve_data_path
 from src.integrations.kanban_interface import KanbanInterface, KanbanProvider
 
@@ -758,6 +758,32 @@ class SQLiteKanban(KanbanInterface):
 
         return await self._read_many_tasks(_query)
 
+    async def get_comments(self, task_id: str) -> List[str]:
+        """Return the comments on a card, oldest first.
+
+        Parameters
+        ----------
+        task_id : str
+            The card.
+
+        Returns
+        -------
+        List[str]
+            Their texts; empty when there are none.
+        """
+        if not self.connected:
+            await self.connect()
+
+        def _query(conn: sqlite3.Connection) -> List[sqlite3.Row]:
+            return conn.execute(
+                "SELECT content FROM comments WHERE task_id = ? "
+                "ORDER BY created_at ASC, rowid ASC",
+                (task_id,),
+            ).fetchall()
+
+        rows = await self._run_in_executor(lambda: self._with_connection(_query))
+        return [str(row["content"]) for row in rows]
+
     async def get_task_blockers(self, task_id: str) -> List[Dict[str, Any]]:
         """Return the blocker records recorded against a task.
 
@@ -937,6 +963,16 @@ class SQLiteKanban(KanbanInterface):
                     set_clauses.append("inputs = ?")
                     params.append(
                         json.dumps(value, default=_json_default)
+                        if value is not None
+                        else None
+                    )
+                elif key == "recovery_info":
+                    # What the card's next agent has to know, and how often
+                    # it was sent back (issue #1216). It was kept in the
+                    # server's memory alone and lost at a restart.
+                    set_clauses.append("recovery_info = ?")
+                    params.append(
+                        json.dumps(value.to_dict(), default=_json_default)
                         if value is not None
                         else None
                     )
@@ -1236,7 +1272,7 @@ class SQLiteKanban(KanbanInterface):
             Task to update.
         progress_data : Dict[str, Any]
             Progress info with keys:
-            - progress (int): 0-100 percentage
+            - progress (int): 0-100 percentage, kept in the comment only
             - status (str): "in_progress", "blocked", "completed"
             - message (str): Progress description
 
@@ -1259,10 +1295,7 @@ class SQLiteKanban(KanbanInterface):
         # Conditional status changes
         if status == "blocked":
             await self.move_task_to_column(task_id, "blocked")
-        elif progress >= 100 or status in (
-            "completed",
-            "done",
-        ):
+        elif status == "completed":
             await self.move_task_to_column(task_id, "done")
 
         return True
@@ -2060,6 +2093,13 @@ class SQLiteKanban(KanbanInterface):
         except (json.JSONDecodeError, TypeError, IndexError, KeyError):
             pass
 
+        recovery_info: Optional[RecoveryInfo] = None
+        try:
+            if row["recovery_info"]:
+                recovery_info = RecoveryInfo.from_dict(json.loads(row["recovery_info"]))
+        except (ValueError, TypeError, IndexError, KeyError):
+            pass
+
         output_schema: Optional[Dict[str, Any]] = None
         try:
             schema_raw = row["output_schema"]
@@ -2090,6 +2130,7 @@ class SQLiteKanban(KanbanInterface):
             project_name=row["project_name"],
             source_type=row["source_type"],
             source_context=source_context,
+            recovery_info=recovery_info,
             completion_criteria=completion_criteria,
             acceptance_criteria=acceptance_criteria,
             validation_spec=row["validation_spec"],

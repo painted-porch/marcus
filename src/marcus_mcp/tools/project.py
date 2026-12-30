@@ -68,7 +68,40 @@ async def unfinished_reason(task: Task, kanban_client: Any = None) -> str:
         return "blocked (no blocker text recorded)"
     if task.status == TaskStatus.IN_PROGRESS:
         return "still in progress when the run ended"
+    if task.status == TaskStatus.DECLINED:
+        return await _why_declined(task, kanban_client)
     return "never claimed by an agent"
+
+
+async def _why_declined(task: Task, kanban_client: Any) -> str:
+    """Return why a card was declined, from the comment that says so.
+
+    Parameters
+    ----------
+    task : Task
+        A declined card.
+    kanban_client : Any
+        Its provider; one that cannot list comments gives no reason.
+
+    Returns
+    -------
+    str
+        The reason; the bare fact when it cannot be read.
+    """
+    unknown = "declined (no reason could be read)"
+    getter = getattr(kanban_client, "get_comments", None)
+    if getter is None:
+        return unknown
+    try:
+        comments = await getter(task.id)
+    except Exception as e:  # noqa: BLE001 - never drop the entry
+        logger.warning("_why_declined: comments of %s not read: %s", task.id, e)
+        return unknown
+    for comment in reversed(comments):
+        head, found, reason = str(comment).partition("\n\nReason: ")
+        if found and "DECLINED by " in head:
+            return reason.strip()
+    return unknown
 
 
 async def list_unfinished_tasks(

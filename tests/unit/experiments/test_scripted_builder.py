@@ -93,7 +93,12 @@ def _task(
 
 
 def _report(client: FakeClient) -> Dict[str, Any]:
-    return next(a for n, a in client.calls if n == "report_task_progress")
+    """Return the arguments of the report that closes the card."""
+    return next(
+        a
+        for n, a in client.calls
+        if n == "report_task_progress" and a["status"] == "completed"
+    )
 
 
 class TestParseIdentity:
@@ -178,13 +183,36 @@ class TestPlayChore:
             True,
         )
 
-    def test_an_integration_card_names_its_composition(self, tmp_path: Path) -> None:
-        """Its close carries the files it assembled."""
+    def test_it_says_a_hundred_percent_before_it_says_completed(
+        self, tmp_path: Path
+    ) -> None:
+        """As a real builder did, whose card was closed by the first (#1210)."""
         client = FakeClient(_task("Integrate the app", "integration", "i"))
 
         play_chore(client, tmp_path, IDENTITY, "p1", PLAN, _counter({}), FakeGit())
 
-        assert _report(client)["evidence"]["composition"] == ["app.py"]
+        said = [
+            (a["status"], a["progress"], "evidence" in a)
+            for n, a in client.calls
+            if n == "report_task_progress"
+        ]
+        assert said == [("in_progress", 100, False), ("completed", 100, True)]
+
+    def test_an_integration_card_names_its_composition(self, tmp_path: Path) -> None:
+        """Its close carries the files it assembled, and how they are started.
+
+        The plan names no command here: the field is there all the same, as
+        null, because the card's type requires it (#981).
+        """
+        client = FakeClient(_task("Integrate the app", "integration", "i"))
+
+        play_chore(client, tmp_path, IDENTITY, "p1", PLAN, _counter({}), FakeGit())
+
+        evidence = _report(client)["evidence"]
+        assert (evidence["composition"], evidence["start_command"]) == (
+            ["app.py"],
+            None,
+        )
 
     def test_a_card_the_plan_does_not_name_gets_an_empty_commit(
         self, tmp_path: Path

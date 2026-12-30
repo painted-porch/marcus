@@ -76,7 +76,7 @@ Software building adds one case.
 `LeaseMonitor` finds the lease and asks `should_recover_expired_lease`, which leaves it alone if the board already shows the card done, blocked or declined.
 Then `recover_expired_lease` does the following:
 
-1. It writes a note for the next agent: who held the card, how far they said they were, and their last message. It does not say where their work is, because the kernel does not know: each kind of worker is told in its own instructions how to find another agent's work. The next agent sees it if it takes the card within 24 hours and the server has not restarted.
+1. It writes a note for the next agent: who held the card, how far they said they were, and their last message. It does not say where their work is, because the kernel does not know: each kind of worker is told in its own instructions how to find another agent's work. If the card had been sent back to be redone, the note keeps the reason and the count. The next agent sees it if it takes the card within 24 hours.
 2. It adds the same note to the card as a comment.
 3. It drops the lease and the saved assignment.
 4. It sets the card back to do with no assignee.
@@ -125,7 +125,8 @@ The files are in the `assignments` folder of the data directory.
 | Leases, with their expiry, budget and progress | Yes | `assignments.json`, `AssignmentPersistence` in `src/core/assignment_persistence.py` |
 | Highest epoch of each card | Yes | `task_epochs.json`, `AssignmentPersistence` in `src/core/assignment_persistence.py` |
 | Which agents were given each card | Yes | `task_claims.json`, `AssignmentPersistence` in `src/core/assignment_persistence.py` |
-| The last progress message, and the note to the next agent | No. The comment on the card remains. | Only in memory |
+| The note to the next agent, with the reason and the count of redos | Yes on a SQLite board. On another board only the comment on the card remains. | Column `recovery_info` of the card |
+| The last progress message | No | Only in memory |
 | The count of silent losses | No. It starts from zero. | Only in memory |
 | File locks | No, and cards already in progress do not get theirs back | `FileLockRegistry` in `src/core/file_lock_registry.py` |
 

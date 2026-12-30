@@ -283,7 +283,7 @@ class ExperimentConfig:
         self.logs_dir.mkdir(exist_ok=True)
         self.implementation_dir.mkdir(exist_ok=True)
 
-        # Marcus validates project_root and runs the smoke gate there.
+        # Marcus validates project_root and writes the first files there.
         if "project_root" not in self.project_options:
             self.project_options["project_root"] = str(self.implementation_dir)
 

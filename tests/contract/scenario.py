@@ -14,6 +14,7 @@ the new project active.
 Every text here is invented. Nothing is a real case or a real source.
 """
 
+import json
 import sqlite3
 import subprocess  # nosec B404 - the contract suite's own git fixture
 from dataclasses import dataclass, field
@@ -214,12 +215,18 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _chain(driver, roots, data_dir, record)
     _redo(driver, roots, record)
     _decline(driver, roots)
+    _evidence_never_comes(driver, roots, data_dir, record)
+    _park(driver, roots, data_dir, record)
+    _a_hundred_percent(driver, roots, data_dir, record)
+    _another_project_opens(driver, roots, data_dir, record)
+    _commands_a_builder_names(driver, roots, record)
     _blocker(driver, roots)
     _fence(driver, roots, record)
     _who_may_finish(driver, roots, data_dir, record)
     _offer_order(driver, roots, record)
     _undeclared(driver, roots, record)
     _redo_resets_the_check(driver, roots, data_dir, record)
+    _sent_back_and_given_up(driver, roots, record)
     _castes(driver, roots, record)
     _no_baseline_handoff(driver, roots, record)
     _generated_ids(driver, roots, data_dir, record)
@@ -653,6 +660,62 @@ def _redo(driver: _Driver, roots: Path, record: Record) -> None:
     record.facts["redos"] = redos
 
 
+def _sent_back_and_given_up(driver: _Driver, roots: Path, record: Record) -> None:
+    """Every builder of the redone work gives it up once, and the checker
+    sends it back while another project is open (#1216)."""
+    project = str(
+        driver.seed(
+            "handed",
+            roots,
+            [
+                {"id": "gu-find", "name": "Find", "task_type": "find"},
+                {
+                    "id": "gu-verify",
+                    "name": "Verify",
+                    "task_type": "verify",
+                    "depends_on": ["gu-find"],
+                },
+            ],
+        )["project_id"]
+    )
+    driver.register("gu-finder", project, "vendor-a")
+    driver.register("gu-checker", project, "vendor-b")
+    driver.pull("gu-finder")
+    redos: List[Any] = []
+    offers: List[Any] = []
+    for attempt in range(1, 5):
+        driver.report("gu-finder", "gu-find", "completed", evidence={"answer": "a"})
+        driver.pull("gu-checker")
+        driver.seed(
+            f"meanwhile {attempt}", roots, [{"id": f"mw-{attempt}", "name": "M"}]
+        )
+        redos.append(
+            driver.call(
+                "request_task_redo",
+                {
+                    "agent_id": "gu-checker",
+                    "task_id": "gu-find",
+                    "reason": f"fault {attempt}",
+                },
+            )
+        )
+        driver.call("select_project", {"project_id": project})
+        if attempt < 4:
+            driver.pull("gu-finder")
+            driver.call(
+                "report_blocker",
+                {
+                    "agent_id": "gu-finder",
+                    "task_id": "gu-find",
+                    "blocker_description": "stuck",
+                    "severity": "high",
+                },
+            )
+            offers.append(driver.pull("gu-finder"))
+    record.facts["handed_redos"] = redos
+    record.facts["handed_offers"] = offers
+
+
 def _redo_resets_the_check(
     driver: _Driver, roots: Path, data_dir: Path, record: Record
 ) -> None:
@@ -733,6 +796,209 @@ def _decline(driver: _Driver, roots: Path) -> None:
         },
         "default",
     )
+
+
+def _evidence_never_comes(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """A third completion without its evidence ends the card (2.22.0, #978).
+
+    Three cards. The first two end while their agents hold them: a ``find``,
+    and a ``verify``, whose close lock the kernel holds during a report. The
+    third is taken from its agent before it reports (``unassign_task`` stands
+    in for a lapsed lease), so it is on offer and not that agent's to end.
+    """
+
+    def three_times(agent: str, task: str) -> List[Any]:
+        return [driver.report(agent, task, "completed") for _ in range(3)]
+
+    def project(name: str, tasks: List[Dict[str, Any]]) -> str:
+        return str(driver.seed(name, roots, tasks)["project_id"])
+
+    chain = project(
+        "noproof",
+        [
+            {"id": "np-find", "name": "Find", "task_type": "find"},
+            {"id": "np-verify", "name": "Verify", "task_type": "verify"},
+            {"id": "np-publish", "name": "Publish", "depends_on": ["np-verify"]},
+        ],
+    )
+    for agent, vendor in (("np-a", "vendor-a"), ("np-b", "vendor-b")):
+        driver.register(agent, chain, vendor)
+    held = {a: driver.pull(a)["task"]["id"] for a in ("np-a", "np-b")}
+    record.facts["noproof_replies"] = {
+        card: three_times(agent, card) for agent, card in held.items()
+    }
+    record.replies[("report_task_progress", "refused_for_the_last_time")] = (
+        record.facts["noproof_replies"]["np-find"][-1]
+    )
+    record.facts["noproof_board"] = {
+        row["id"]: (row["status"], row["assigned_to"])
+        for row in _board_rows(data_dir, chain)
+        if row["id"].startswith("np-")
+    }
+    record.facts["noproof_too_late"] = driver.report(
+        "np-a",
+        held["np-a"],
+        "completed",
+        evidence={"answer": "found", "verdict": "passed", "checks": []},
+    )
+    record.facts["noproof_next_pull"] = driver.pull("np-a")
+
+    lapsed = project("lapsed", [{"id": "lp-find", "name": "Find", "task_type": "find"}])
+    driver.register("lp-first", lapsed, "vendor-a")
+    driver.register("lp-second", lapsed, "vendor-b")
+    driver.pull("lp-first")
+    driver.call("unassign_task", {"task_id": "lp-find", "agent_id": "lp-first"})
+    record.facts["lapsed_replies"] = three_times("lp-first", "lp-find")
+    record.facts["lapsed_second_pull"] = driver.pull("lp-second")
+
+
+def _park(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None:
+    """The holder waits for a person, twice for one problem (2.23.0, #979)."""
+    project = str(
+        driver.seed(
+            "park",
+            roots,
+            [{"id": "park-verify", "name": "Verify", "task_type": "verify"}],
+        )["project_id"]
+    )
+    driver.register("parker", project, "vendor-a")
+    driver.register("bystander", project, "vendor-b")
+
+    def park(agent: str, reason: str = "the test database does not answer") -> Any:
+        return driver.call(
+            "request_task_park",
+            {
+                "agent_id": agent,
+                "task_id": "park-verify",
+                "reason": reason,
+                "operator_action": "start the test database",
+            },
+        )
+
+    record.facts["park_unclaimed"] = park("parker")
+    driver.pull("parker")
+    record.facts["park_by_another"] = park("bystander")
+    record.replies[("request_task_park", "default")] = park("parker")
+    park("parker")
+    record.facts["park_bystander_pulls"] = driver.pull("bystander")
+    record.facts["park_board"] = {
+        row["id"]: (row["status"], row["assigned_to"])
+        for row in _board_rows(data_dir, project)
+        if row["id"] == "park-verify"
+    }
+    record.facts["park_comments"] = _comments(data_dir, "park-verify")
+    record.facts["park_then_done"] = driver.report(
+        "parker",
+        "park-verify",
+        "completed",
+        evidence={"verdict": "passed", "checks": []},
+    )
+
+
+def _a_hundred_percent(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """An agent reports 100 percent before it reports its evidence (#1210)."""
+    project = str(
+        driver.seed(
+            "hundred",
+            roots,
+            [
+                {"id": "hp-find", "name": "Find", "task_type": "find"},
+                {"id": "hp-use", "name": "Use it", "depends_on": ["hp-find"]},
+            ],
+        )["project_id"]
+    )
+    driver.register("hp-a", project, "vendor-a")
+    driver.register("hp-b", project, "vendor-b")
+    driver.pull("hp-a")
+    driver.report("hp-a", "hp-find", "in_progress", progress=100)
+    record.facts["hundred_board"] = {
+        row["id"]: row["status"]
+        for row in _board_rows(data_dir, project)
+        if row["id"].startswith("hp-")
+    }
+    record.facts["hundred_done"] = driver.report("hp-a", "hp-find", "done")
+    record.facts["hundred_early_pull"] = driver.pull("hp-b")
+    record.facts["hundred_close"] = driver.report(
+        "hp-a", "hp-find", "completed", evidence={"answer": "found"}
+    )
+    record.facts["hundred_late_pull"] = driver.pull("hp-b")
+
+
+def _another_project_opens(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """Agents hold cards of one project when the server opens another (#1216)."""
+    project = str(
+        driver.seed(
+            "held",
+            roots,
+            [
+                {"id": "ot-find", "name": "Find", "task_type": "find"},
+                {"id": "ot-use", "name": "Use it", "depends_on": ["ot-find"]},
+                {"id": "ot-park", "name": "Wait"},
+                {"id": "ot-end", "name": "Give up"},
+            ],
+        )["project_id"]
+    )
+    holders: Dict[str, str] = {}
+    for agent in ("ot-a", "ot-b", "ot-c"):
+        driver.register(agent, project, "vendor-a")
+        holders[driver.pull(agent)["task"]["id"]] = agent
+    driver.seed("opened", roots, [{"id": "op-1", "name": "Something else"}])
+
+    def call(tool: str, card: str, **arguments: str) -> Any:
+        return driver.call(
+            tool, {"agent_id": holders[card], "task_id": card, **arguments}
+        )
+
+    record.facts["other_context"] = driver.call(
+        "get_task_context", {"task_id": "ot-find"}
+    )
+    record.facts["other_unproven"] = driver.report(
+        holders["ot-find"], "ot-find", "completed"
+    )
+    record.facts["other_park"] = call(
+        "request_task_park", "ot-park", reason="no database", operator_action="start it"
+    )
+    record.facts["other_decline"] = call(
+        "request_task_decline", "ot-end", reason="cannot be checked"
+    )
+    record.facts["other_proven"] = driver.report(
+        holders["ot-find"], "ot-find", "completed", evidence={"answer": "found"}
+    )
+    statuses = {row["id"]: row["status"] for row in _board_rows(data_dir, project)}
+    record.facts["other_board"] = {
+        card: statuses[card] for card in ("ot-find", "ot-park", "ot-end")
+    }
+    record.facts["other_handed_on"] = _inputs(data_dir, "ot-use")
+    record.facts["other_comments"] = _comments(data_dir, "ot-park")
+
+
+def _commands_a_builder_names(driver: _Driver, roots: Path, record: Record) -> None:
+    """A caller still sends the arguments that 3.0.0 took away (#981)."""
+    project = str(
+        driver.seed(
+            "named",
+            roots,
+            [{"id": "nm-i", "name": "Integrate", "labels": ["type:integration"]}],
+            declare=False,
+        )["project_id"]
+    )
+    driver.register("nm-builder", project, "vendor-a")
+    driver.pull("nm-builder")
+    mark = roots / "a-command-was-run"
+    record.facts["named_reply"] = driver.report(
+        "nm-builder",
+        "nm-i",
+        "completed",
+        start_command=f"touch {mark}",
+        verifications=[{"signal_id": "s", "command": f"touch {mark}; exit 1"}],
+    )
+    record.facts["named_was_run"] = mark.exists()
 
 
 def _blocker(driver: _Driver, roots: Path) -> None:
@@ -1128,6 +1394,23 @@ def _board_rows(data_dir: Path, project: str) -> List[Dict[str, Any]]:
             (project,),
         ).fetchall()
     return [{"id": r[0], "status": r[1], "assigned_to": r[2]} for r in rows]
+
+
+def _inputs(data_dir: Path, card: str) -> Dict[str, Any]:
+    """What a card is given to work with, read straight from the board file."""
+    with sqlite3.connect(f"file:{data_dir / 'kanban.db'}?mode=ro", uri=True) as conn:
+        row = conn.execute("SELECT inputs FROM tasks WHERE id = ?", (card,)).fetchone()
+    given: Dict[str, Any] = json.loads(row[0] or "{}")
+    return given
+
+
+def _comments(data_dir: Path, card: str) -> List[str]:
+    """A card's comments, oldest first, read straight from the board file."""
+    with sqlite3.connect(f"file:{data_dir / 'kanban.db'}?mode=ro", uri=True) as conn:
+        rows = conn.execute(
+            "SELECT content FROM comments WHERE task_id = ? ORDER BY rowid", (card,)
+        ).fetchall()
+    return [str(row[0]) for row in rows]
 
 
 def _edges_by_name(data_dir: Path, project: str) -> Dict[str, List[str]]:

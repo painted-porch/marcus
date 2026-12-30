@@ -49,6 +49,7 @@ TOOL_GROUPS: Dict[str, Set[str]] = {
         "report_blocker",
         "request_task_redo",  # Send failed completed work back (issue #627)
         "request_task_decline",  # Terminal declined outcome (ADR-0013 K5)
+        "request_task_park",  # Keep the card while a person acts (issue #979)
         "get_task_context",
         "log_decision",
         "log_artifact",

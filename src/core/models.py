@@ -213,6 +213,34 @@ class RecoveryInfo:
             "defect_type": self.defect_type,
         }
 
+    def keep_the_redo_of(self, earlier: Any) -> None:
+        """
+        Carry a redo over from the note this one replaces (issue #1216).
+
+        A card that was sent back can change hands before the redo is done:
+        its builder gives it up, or falls silent. The next builder still has
+        to put right what the checker found, and the card has still been sent
+        back that many times; the limit of three counts them.
+
+        Parameters
+        ----------
+        earlier : Any
+            The card's note until now, or None. Without a redo in it, nothing
+            changes.
+        """
+        if not isinstance(earlier, RecoveryInfo) or not earlier.redo_count:
+            return
+        self.redo_count = earlier.redo_count
+        self.redo_reason = earlier.redo_reason
+        self.requested_by = earlier.requested_by
+        if self.previous_evidence is None:
+            self.previous_evidence = earlier.previous_evidence
+        self.instructions += (
+            f"\n\n**This card was sent back before that** (redo {self.redo_count}), "
+            f"by {self.requested_by}, and this still has to be put right:\n"
+            f"{self.redo_reason}\n"
+        )
+
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "RecoveryInfo":
         """
@@ -320,8 +348,8 @@ class Task:
         evidence minus the ``raw`` field.
     output_schema : Optional[Dict[str, Any]]
         The contract the task's evidence must match before the board
-        accepts a completion. None means no typed-evidence requirement
-        (the implement type keeps the existing smoke gate instead).
+        accepts a completion. None leaves it to the declaration of the
+        card's type.
 
     Notes
     -----

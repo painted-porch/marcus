@@ -67,8 +67,12 @@ VERIFY_DOCUMENTATION = "verify-documentation"
 #: What an implement card's close must carry. The verifier reads ``commit``
 #: and ``branch`` through the handoff.
 IMPLEMENT_EVIDENCE: Tuple[str, ...] = ("files_changed", "tests_run", "branch", "commit")
-#: An integration card carries the same, plus the composition it assembled.
-INTEGRATION_EVIDENCE: Tuple[str, ...] = IMPLEMENT_EVIDENCE + ("composition",)
+#: An integration card carries the same, plus the composition it assembled and
+#: the command with which the verifier starts the finished product (#981).
+INTEGRATION_EVIDENCE: Tuple[str, ...] = IMPLEMENT_EVIDENCE + (
+    "composition",
+    "start_command",
+)
 #: What a design or documentation card's close carries (#967): every card the
 #: option types is declared, and a declared type closes with evidence.
 OTHER_EVIDENCE: Tuple[str, ...] = ("files_changed", "branch", "commit")
@@ -77,7 +81,7 @@ OTHER_EVIDENCE: Tuple[str, ...] = ("files_changed", "branch", "commit")
 SEEDED_TYPE_GIVEN_KEY = "task_type_given"
 #: What a verify card's close carries (the verifier's verdict).
 VERIFY_EVIDENCE: Tuple[str, ...] = ("verdict", "checks")
-#: What a verify-product card's close carries (the smoke verdict).
+#: What a verify-product card's close carries (the product verdict).
 VERIFY_PRODUCT_EVIDENCE: Tuple[str, ...] = ("verdict", "probes")
 #: What the kernel's own reconciliation card closes with: which work stays.
 RECONCILIATION_EVIDENCE: Tuple[str, ...] = ("decision",)
@@ -321,6 +325,32 @@ def _evidence_sentence(required: Sequence[str]) -> str:
     )
 
 
+def _start_sentence() -> str:
+    """Return what tells an integration card's builder how its product is checked.
+
+    The verifier reads these fields from the evidence, through the handoff
+    (``marcus_software/product.py``). It adds them to the commands written at
+    setup, so they decide nothing the project did not ask for.
+    """
+    return (
+        "\n\n`composition` says what you put together. `start_command` is how "
+        "the verifier starts the finished product, in a clean checkout of your "
+        "commit, before the work is accepted. Write it as it is typed at the top "
+        "of the project, never with the path of your own folder, and run it "
+        "yourself first:\n"
+        "- For a program that ends by itself, give a command that does something "
+        "a user would do and exits 0, such as `python3 convert.py sample.csv`.\n"
+        "- For a program that keeps running, such as a server, also report "
+        "`readiness_probe`, a command that succeeds once it answers, such as "
+        "`curl -f http://localhost:3000`. Stop your own copy before you close "
+        "this card.\n"
+        "- For more than one way to start it, also report `verifications`, a list "
+        "of objects with a `command` and, where needed, a `readiness_probe`.\n"
+        "- If there is nothing to start, report `start_command` as null and say "
+        "why in your message."
+    )
+
+
 def _other_evidence_sentence() -> str:
     """Return the sentence telling a design or documentation card what to report."""
     fields = ", ".join(f"`{name}`" for name in OTHER_EVIDENCE)
@@ -419,7 +449,7 @@ def _check_card(
 #: What each type's description gains: what its close must carry.
 _SENTENCES: Dict[str, str] = {
     IMPLEMENT: _evidence_sentence(IMPLEMENT_EVIDENCE),
-    INTEGRATION: _evidence_sentence(INTEGRATION_EVIDENCE),
+    INTEGRATION: _evidence_sentence(INTEGRATION_EVIDENCE) + _start_sentence(),
     DOCUMENTATION: _other_evidence_sentence(),
     DESIGN: _other_evidence_sentence(),
 }

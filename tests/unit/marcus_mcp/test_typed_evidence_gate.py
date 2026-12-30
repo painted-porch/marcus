@@ -73,9 +73,9 @@ def _make_task(
 @pytest.fixture(autouse=True)
 def _fresh_attempt_counters() -> Any:
     """Isolate the module-level #677 attempt counters between tests."""
-    task_module._smoke_behavior_evidence_attempts.clear()
+    task_module._evidence_refusals.clear()
     yield
-    task_module._smoke_behavior_evidence_attempts.clear()
+    task_module._evidence_refusals.clear()
 
 
 def _declared_state() -> Mock:
@@ -84,7 +84,7 @@ def _declared_state() -> Mock:
     Issue #941: the gate applies only to a type the card's project
     declares, so these tests run against a declaring project.
     """
-    state = Mock()
+    state = Mock(agent_tasks={}, lease_manager=None)
     state.project_registry = declaring_registry(FIND_VERIFY_SYNTHESIZE)
     return state
 
@@ -160,41 +160,6 @@ class TestTypedEvidenceGate:
 
         assert response is None
 
-    @pytest.mark.asyncio
-    async def test_ceiling_escalates_and_terminalizes(self) -> None:
-        """The third identical failure terminalizes instead of looping.
-
-        Reuses the #677 pattern: MAX_SMOKE_BEHAVIOR_EVIDENCE_ATTEMPTS
-        rejections are retryable; the next one escalates, flips the
-        board state through _terminalize_escalated_smoke_task, and
-        tells the agent not to retry.
-        """
-        task = _make_task("find-9", output_schema=FIND_SCHEMA)
-        state = _declared_state()
-
-        with patch.object(
-            task_module,
-            "_terminalize_escalated_smoke_task",
-            new=AsyncMock(),
-        ) as terminalize:
-            first = await task_module._apply_typed_evidence_gate(
-                task, "finder-pplx-1", None, state
-            )
-            second = await task_module._apply_typed_evidence_gate(
-                task, "finder-pplx-1", None, state
-            )
-            third = await task_module._apply_typed_evidence_gate(
-                task, "finder-pplx-1", None, state
-            )
-
-        assert first is not None and first.get("terminal") is not True
-        assert second is not None and second.get("terminal") is not True
-        assert third is not None
-        assert third["terminal"] is True
-        assert third["error"] == "typed_evidence_escalated"
-        assert third["success"] is False
-        terminalize.assert_awaited_once()
-
 
 async def _registered_state(
     task: Task, task_type_registrations: Dict[str, Dict[str, Any]]
@@ -219,7 +184,7 @@ async def _registered_state(
             task_type_registrations=task_type_registrations,
         )
     )
-    state = Mock()
+    state = Mock(agent_tasks={}, lease_manager=None)
     state.subtask_manager = None
     state.project_tasks = [task]
     state.project_registry = registry
@@ -440,7 +405,7 @@ class TestTypedEvidenceGateEnforcesInjectedChecks:
                 },
             )
         )
-        state = Mock()
+        state = Mock(agent_tasks={}, lease_manager=None)
         state.project_registry = registry
         state.project_tasks = [upstream, downstream]
         state.kanban_client = Mock()
@@ -459,36 +424,18 @@ class TestTypedEvidenceGateEnforcesInjectedChecks:
 class TestEscalationSuccessFlag:
     """Escalation payloads must carry an explicit ``success`` flag.
 
-    The three ``_escalate_*`` builders copy the input rejection and
-    re-tag it terminal. They must set ``success=False`` explicitly rather
+    ``_escalate_typed_evidence_response`` copies the input rejection and
+    re-tags it terminal. It must set ``success=False`` explicitly rather
     than inherit it from the copied input: a caller that escalates a
     payload which happens to lack ``success`` would otherwise return a
     response with no success flag, which the agent cannot read as a
-    refusal. Each input below deliberately omits ``success``.
+    refusal. The input below deliberately omits ``success``.
     """
 
     def test_typed_evidence_escalation_sets_success_false(self) -> None:
         """typed-evidence escalation sets success=False without inheriting."""
         escalated = task_module._escalate_typed_evidence_response(
             {"status": "evidence_rejected", "error": "typed_evidence_missing"}
-        )
-
-        assert escalated["success"] is False
-        assert escalated["terminal"] is True
-
-    def test_behavior_evidence_escalation_sets_success_false(self) -> None:
-        """behavior-evidence escalation sets success=False without inheriting."""
-        escalated = task_module._escalate_behavior_evidence_response(
-            {"status": "behavior_evidence_missing"}
-        )
-
-        assert escalated["success"] is False
-        assert escalated["terminal"] is True
-
-    def test_missing_verifications_escalation_sets_success_false(self) -> None:
-        """missing-verifications escalation sets success=False without inheriting."""
-        escalated = task_module._escalate_missing_verifications_response(
-            {"status": "verifications_required_but_missing"}
         )
 
         assert escalated["success"] is False
@@ -515,7 +462,7 @@ class TestClaimHandoff:
         synthesize = _make_task(
             "synth-1", task_type="synthesize", dependencies=["verify-1"]
         )
-        state = Mock()
+        state = Mock(agent_tasks={}, lease_manager=None)
         state.project_tasks = [find, verify, synthesize]
         state.kanban_client = Mock()
         state.kanban_client.update_task = AsyncMock()
@@ -612,7 +559,7 @@ class TestGeneralizedHandoff:
         synthesize = _make_task(
             "synth-1", task_type="synthesize", dependencies=["approve-1"]
         )
-        state = Mock()
+        state = Mock(agent_tasks={}, lease_manager=None)
         state.project_tasks = [verify, approve, synthesize]
         state.kanban_client = Mock()
         state.kanban_client.update_task = AsyncMock()
@@ -701,25 +648,25 @@ class TestStdioDispatchCarriesEvidence:
     None and every typed completion is rejected until terminalized.
     """
 
-    def test_schema_declares_evidence_and_verifications(self) -> None:
+    def test_schema_declares_evidence_and_no_command_to_run(self) -> None:
         """MCP clients only send fields the tool schema declares."""
         from src.marcus_mcp.handlers import get_tool_definitions
 
         tools = {t.name: t for t in get_tool_definitions("agent")}
         properties = tools["report_task_progress"].inputSchema["properties"]
 
-        assert "evidence" in properties
-        assert "verifications" in properties
+        # #981: the kernel runs nothing a builder names, so it asks for none.
+        gone = {"start_command", "readiness_probe", "verifications"}
+        assert ("evidence" in properties, gone & set(properties)) == (True, set())
 
     @pytest.mark.asyncio
-    async def test_dispatcher_forwards_evidence_and_verifications(self) -> None:
-        """The stdio dispatch passes both fields through to the tool."""
+    async def test_dispatcher_forwards_evidence(self) -> None:
+        """The stdio dispatch passes the field through to the tool."""
         from src.marcus_mcp import handlers
 
-        state = Mock()
+        state = Mock(agent_tasks={}, lease_manager=None)
         state._current_client_id = None
         state._registered_clients = {}
-        verifications = [{"signal_id": "s1", "command": "true"}]
 
         with (
             patch.object(
@@ -736,7 +683,6 @@ class TestStdioDispatchCarriesEvidence:
                     "task_id": "find-1",
                     "status": "completed",
                     "evidence": GOOD_EVIDENCE,
-                    "verifications": verifications,
                 },
                 state=state,
             )
@@ -744,7 +690,6 @@ class TestStdioDispatchCarriesEvidence:
         impl.assert_awaited_once()
         kwargs = impl.await_args.kwargs
         assert kwargs["evidence"] == GOOD_EVIDENCE
-        assert kwargs["verifications"] == verifications
 
 
 class TestVerifyTaskContext:

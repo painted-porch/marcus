@@ -73,6 +73,7 @@ ROLE_TOOLS = {
         "report_blocker",  # Report issues
         "request_task_redo",  # Send failed completed work back (issue #627)
         "request_task_decline",  # Terminal declined outcome (ADR-0013 K5)
+        "request_task_park",  # Keep the card while a person acts (issue #979)
         # Context and collaboration
         "get_task_context",  # Full task context
         "log_decision",  # Document choices

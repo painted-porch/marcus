@@ -14,7 +14,10 @@ kept. At the end every card's work must be on ``main``, and the broken attempt
 must never have been there: only the verifier puts work on ``main``. The
 verifier also reviews the code (#975), with a stand-in for Claude Code
 (``claude_stand_in.py``) that finds a fault in the finished counter: its own
-test passes, so the fault must be in the evidence and the card must pass. It
+test passes, so the fault must be in the evidence and the card must pass. The
+app's first attempt passes its own tests and crashes when it is started; the
+verifier starts it with the command its builder reported (#981), so its check
+must send it back. It
 costs nothing and takes a few minutes.
 
 It needs ``tmux``, a kernel interpreter with ``marcus_toolkit`` and ``yaml``
@@ -55,6 +58,8 @@ PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY")
 BROKEN_CARD = "counter"
 #: The card whose first attempt is written and never committed.
 FORGETFUL_CARD = "readme"
+#: The card whose first attempt passes its tests and crashes when started.
+PRODUCT_CARD = "app"
 #: Where the session script keeps what a builder left uncommitted.
 LEFTOVER_REFS = "refs/marcus/leftover"
 #: Where the session script names the commit each card starts from.
@@ -277,9 +282,9 @@ def _judge(
         ["rejected", "passed"],
     )
     check(
-        "4. the counter was built twice, the README twice, the others once",
+        "4. the counter, the app and the README were built twice, the parser once",
         {k: counts.get(k) for k in CHECK_AFTER},
-        {"parser": 1, "counter": 2, "app": 1, "readme": 2},
+        {"parser": 1, "counter": 2, "app": 2, "readme": 2},
     )
     check(
         "5. every check card was closed by the verifier and no builder",
@@ -387,6 +392,53 @@ def _judge(
         "16. the stand-in for the model was asked twice, and nobody else",
         len(list(questions.glob("*.txt"))),
         2,
+    )
+    app = next(a["start_command"] for a in plan[cards[PRODUCT_CARD]["name"]])
+    check(
+        "17. the app that passed its tests and did not start was sent back, then "
+        "passed",
+        [
+            (
+                o.get("status"),
+                [
+                    c["exit_code"]
+                    for c in (o.get("detail") or {}).get("checks", [])
+                    if c["command"] == app
+                ],
+                [
+                    c["exit_code"]
+                    for c in (o.get("detail") or {}).get("checks", [])
+                    if c["command"] != app
+                ],
+            )
+            for o in outcomes
+            if o.get("card") == checks_of.get(PRODUCT_CARD)
+        ],
+        [("rejected", [1], [0] * commands), ("passed", [0], [0] * commands)],
+    )
+    # Read from the outcomes and not from the wanted result, so that this holds
+    # for a run whose check command tests nothing as well.
+    came_to = experiment / "result.json"
+    verdict = json.loads(came_to.read_text()) if came_to.exists() else {}
+    check(
+        "18. the launcher calls the run a success, names the work that was sent "
+        "back, and says how the verifier started the product",
+        (
+            verdict.get("result"),
+            sorted(s["card"] for s in verdict.get("sent_back", [])),
+            verdict.get("product_started"),
+        ),
+        (
+            "success",
+            sorted(
+                cards[cards[o["card"]]["inputs"][CARD_KEY[cards[o["card"]]["type"]]]][
+                    "name"
+                ]
+                for o in outcomes
+                if o.get("status") == "rejected"
+            ),
+            [app],
+        ),
     )
     return checks
 

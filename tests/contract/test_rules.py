@@ -12,6 +12,7 @@ of those promises against what the scenario's real server did.
 
 import json
 import re
+from datetime import datetime, timezone
 from typing import Any, Dict
 
 from tests.contract.scenario import (
@@ -124,6 +125,192 @@ class TestEvidenceGate:
     ) -> None:
         """A refused close leaves the card claimable by its holder's next report."""
         assert record.facts["completion"]["success"] is True
+
+
+class TestEvidenceThatNeverComes:
+    """Section 6 (2.22.0, #978): the third refusal declines the holder's card."""
+
+    def test_the_third_refusal_ends_the_card_and_not_the_second(
+        self, record: Record
+    ) -> None:
+        """A check ends as a builder's card does; its report must not hang."""
+        ended = {
+            card: [bool(reply.get("terminal")) for reply in replies]
+            for card, replies in record.facts["noproof_replies"].items()
+        }
+
+        assert ended == {
+            "np-find": [False, False, True],
+            "np-verify": [False, False, True],
+        }
+
+    def test_the_card_is_declined_and_nobodys(self, record: Record) -> None:
+        """The board says so, and the card waiting for the check still waits."""
+        assert record.facts["noproof_board"] == {
+            "np-find": ("declined", None),
+            "np-verify": ("declined", None),
+            "np-publish": ("todo", None),
+        }
+
+    def test_evidence_after_the_end_does_not_reopen_it(self, record: Record) -> None:
+        """The agent was told the card was over, and it is."""
+        reply = record.facts["noproof_too_late"]
+
+        assert (reply["success"], reply["status"]) == (False, "task_declined")
+
+    def test_the_agent_holds_nothing_and_may_ask_again(self, record: Record) -> None:
+        """The board is out of work, which only a free agent is told."""
+        drain = record.facts["noproof_next_pull"]["drain"]
+
+        assert (drain["drained"], drain["tasks_in_flight"]) == (True, 0)
+
+    def test_an_agent_without_the_card_cannot_end_it(self, record: Record) -> None:
+        """Three reports from the agent that lost it leave it on offer."""
+        ended = [bool(r.get("terminal")) for r in record.facts["lapsed_replies"]]
+        offered = (record.facts["lapsed_second_pull"].get("task") or {}).get("id")
+
+        assert (ended, offered) == ([False] * 3, "lp-find")
+
+
+class TestWaitingForAPerson:
+    """Section 3 (2.23.0, #979): an agent parks the card it cannot work on."""
+
+    def test_only_the_holder_may_park_a_card(self, record: Record) -> None:
+        """Not before it is claimed, and not by somebody else."""
+        assert (
+            record.facts["park_unclaimed"].get("error"),
+            record.facts["park_by_another"].get("error"),
+        ) == ("task_not_held", "not_task_holder")
+
+    def test_the_card_stays_with_its_agent(self, record: Record) -> None:
+        """Nobody else is offered it, and the board has not run out of work."""
+        offer = record.facts["park_bystander_pulls"]
+
+        assert (record.facts["park_board"], _no_task(offer), offer["drain"]) == (
+            {"park-verify": ("in_progress", "parker")},
+            True,
+            {**offer["drain"], "drained": False, "tasks_in_flight": 1},
+        )
+
+    def test_the_claim_outlasts_the_wait(self, record: Record) -> None:
+        """An agent that asks again on time finds its card still held."""
+        reply = record.replies[("request_task_park", "default")]
+        held = datetime.fromisoformat(reply["held_until"]) - datetime.now(timezone.utc)
+
+        assert held.total_seconds() > reply["retry_after_seconds"]
+
+    def test_the_card_tells_a_person_once_what_to_do(self, record: Record) -> None:
+        """Parked twice for one reason: one comment, with both sentences."""
+        comments = record.facts["park_comments"]
+
+        assert (
+            len(comments),
+            "the test database does not answer" in comments[0],
+            "start the test database" in comments[0],
+        ) == (1, True, True)
+
+    def test_the_agent_finishes_as_usual_afterwards(self, record: Record) -> None:
+        """Parking leaves nothing behind that a completion trips over."""
+        assert record.facts["park_then_done"]["success"] is True
+
+
+class TestAHundredPercent:
+    """Section 6 (3.0.1, #1210): only ``completed`` closes a card."""
+
+    def test_the_card_stays_open_and_the_next_one_waits(self, record: Record) -> None:
+        """Nobody has shown the work yet."""
+        assert (
+            record.facts["hundred_board"],
+            _no_task(record.facts["hundred_early_pull"]),
+        ) == ({"hp-find": "in_progress", "hp-use": "todo"}, True)
+
+    def test_a_word_that_is_no_status_is_refused(self, record: Record) -> None:
+        """``done`` closed the card and was never asked for evidence."""
+        reply = record.facts["hundred_done"]
+
+        assert (reply["success"], reply["error"], "completed" in reply["message"]) == (
+            False,
+            "invalid_status",
+            True,
+        )
+
+    def test_the_report_that_follows_closes_it_with_its_evidence(
+        self, record: Record
+    ) -> None:
+        """It was refused as already complete, and its evidence was lost."""
+        offered = record.facts["hundred_late_pull"]["task"]
+
+        assert (record.facts["hundred_close"]["success"], offered["id"]) == (
+            True,
+            "hp-use",
+        )
+
+
+class TestSentBackWorkChangesHands:
+    """Section 3 (3.0.2, #1216): the reason and the count stay with the card."""
+
+    def test_the_limit_of_three_holds(self, record: Record) -> None:
+        """It started over each time a builder gave the card up."""
+        redos = record.facts["handed_redos"]
+
+        assert (
+            [r.get("redo_count") for r in redos],
+            redos[-1].get("error"),
+        ) == ([1, 2, 3, 3], "max_redo_count_exceeded")
+
+    def test_the_next_builder_is_told_what_is_wrong(self, record: Record) -> None:
+        """Not only why the one before gave up."""
+        told = [
+            (offer["task"]["id"], f"fault {n}" in json.dumps(offer))
+            for n, offer in enumerate(record.facts["handed_offers"], start=1)
+        ]
+
+        assert told == [("gu-find", True)] * 3
+
+
+class TestAnotherProjectOpens:
+    """Section 6 (3.0.2, #1216): a held card is found in its own project."""
+
+    def test_the_card_still_needs_its_evidence(self, record: Record) -> None:
+        """It closed without any while another project was open."""
+        reply = record.facts["other_unproven"]
+
+        assert (reply["success"], reply.get("status")) == (False, "evidence_rejected")
+
+    def test_its_agents_can_still_park_decline_and_close(self, record: Record) -> None:
+        """Both tools said that the card does not exist."""
+        assert (
+            record.facts["other_park"].get("status"),
+            record.facts["other_decline"].get("status"),
+            record.facts["other_proven"].get("success"),
+            record.facts["other_board"],
+            len(record.facts["other_comments"]),
+        ) == (
+            "parked",
+            "declined",
+            True,
+            {"ot-find": "done", "ot-park": "in_progress", "ot-end": "declined"},
+            1,
+        )
+
+    def test_its_agent_can_still_read_what_the_card_says(self, record: Record) -> None:
+        """The context tool names no agent; the claim names the project."""
+        assert record.facts["other_context"].get("success") is True
+
+    def test_the_evidence_reaches_the_card_behind_it(self, record: Record) -> None:
+        """The cards that wait are the held card's neighbors, not the open board's."""
+        assert record.facts["other_handed_on"].get("answer") == "found"
+
+
+class TestTheKernelRunsNothing:
+    """Section 3 (3.0.0, #981): a builder's command is a verifier's to run."""
+
+    def test_a_command_in_a_report_is_dropped_and_not_run(self, record: Record) -> None:
+        """An older caller is not refused, and the server starts no process."""
+        assert (
+            record.facts["named_reply"]["success"],
+            record.facts["named_was_run"],
+        ) == (True, False)
 
 
 class TestHandoff:
