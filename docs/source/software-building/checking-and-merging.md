@@ -132,6 +132,21 @@ The code is `marcus_software/verifier.py`, `marcus_software/review.py` and `marc
 
 Cards added later, with `create_tasks` or `add_feature`, get their checks too, with the commands the project was created with (`add_checks_to_added` in the same file as `add_verification_cards`).
 
+## What a run came to
+
+When every session has gone home, the launcher judges the run (`judge` in `dev-tools/experiments/runners/run_report.py`).
+It reads the board, and the verdicts in the verifier's log.
+
+| Result | When |
+| --- | --- |
+| success | every card is done, and the verifier's log holds its passing checks |
+| failed | any card is not done; a check that was given up leaves such a card behind |
+| unknown | the board or the verdicts could not be read |
+
+It prints the result with what led to it: work that was sent back and why, who started the finished product, and code that nobody reviewed.
+The same is kept in `result.json` in the experiment's folder.
+The launcher exits 0 only for a success.
+
 ## Without the launcher
 
 The launcher turns the check cards on and starts a verifier.

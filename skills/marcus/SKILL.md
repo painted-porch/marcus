@@ -48,9 +48,9 @@ the experiment.
 
 Definition of done: the worker sessions are started in tmux and you have reported
 the tmux session name to the user (Step 6). Anything short of that is an
-incomplete run.
+incomplete run. When the background process ends, Step 7 is due.
 
-## Overview of the Six Steps
+## Overview of the Seven Steps
 
 1. **Pre-flight checks** — verify MCP server, tmux, harness CLI, marcus-software. (Only stopping point.)
 2. **Parse arguments** — extract description, name, session count, flags.
@@ -58,6 +58,7 @@ incomplete run.
 4. **Write `config.yaml`** into the current working directory.
 5. **Run `run_experiment.py`** — starts the session launcher (background).
 6. **Report** the tmux session name and attach instructions to the user.
+7. **When the run ends**, report what it came to.
 
 ## Discovering Paths
 
@@ -336,7 +337,8 @@ This will:
 - Call `create_project` over MCP itself (no project-creator agent) and commit the scaffold
 - Create a tmux session: `marcus_<project_name_lowercase>`
 - Start `sessions` worker sessions, each in its own tmux window and worktree
-- Wait until every session exits on `BOARD_DRAINED`, print the board counts, tear down tmux
+- Wait until every session exits on `BOARD_DRAINED`, say what the run came to, tear down tmux
+- Exit 0 only when the run is a success: every card done and every check passed
 - Mirror live progress to `<cwd>/logs/runner.log`
 
 **Do NOT verify the launch by tailing `logs/runner.log` right after launching.**
@@ -364,7 +366,26 @@ The experiment is now running as a background process. Tell the user:
 - Exactly `sessions` workers run for the whole project; the launcher tears the
   tmux session down itself when the board drains and every session has gone home.
 
-This completes the run.
+This completes the launch.
+
+## Step 7: Report What the Run Came To
+
+When the background process ends, read `<cwd>/result.json`. The launcher writes it
+from the board and from the verifier's verdicts; the same is in plain words at the
+end of `<cwd>/logs/runner.log`. Tell the user:
+
+- `result`: `success`, `failed` or `unknown`. Say it first and as it is. Never call a
+  run a success because most of its cards are done, and never call `unknown` a success:
+  it means that the board or the verdicts could not be read.
+- For `failed`: each card in `unfinished`, with its `reason`.
+- `sent_back`: work that a check sent back, how often and why, also when it passed in
+  the end.
+- `product_started`: the commands with which the verifier started the product. When it is
+  empty, say that nobody except its builder has started it.
+- `not_reviewed`: cards whose code nobody reviewed, and why.
+
+If there is no `result.json`, the launcher did not get to the end: say so, and show the
+last lines of `<cwd>/logs/runner.log`.
 
 ## Important Notes
 

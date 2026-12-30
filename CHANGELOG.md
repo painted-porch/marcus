@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Handing the card on with `report_blocker` would only have sent the next agent into the same wall, and used up the card's attempts.
   Until now only Marcus's own product check could do this, and it told nobody but its server log; a comment on the card says it now, once for each reason.
 
+- **A run says what it came to: success, failed or unknown** (#982, step 49 of the modularization program).
+  The launcher used to end with a count of finished cards and exit 0 whatever had happened.
+  It now judges the run by the board and by the verifier's verdicts, and exits 0 only when every card is done and checked.
+  It names work that was sent back and why, says whether anybody except its builder started the finished product, and lists code that nobody reviewed.
+  The same is kept in `result.json` in the experiment's folder.
+
 ### Changed
 
 - **Marcus no longer checks the finished product; the verifier starts it** (#981, step 48 of the modularization program, kernel contract 3.0.0, MAJOR).
@@ -35,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Now it ends as `declined`, the status for work that cannot be verified, through the same code as `request_task_decline`, and a comment on the card says that Marcus did it and what was missing.
 
 ### Fixed
+
+- **The end of a run no longer says things that are not so** (#982).
+  A card whose check was given up was listed as "never claimed by an agent"; `get_project_status` now gives the reason it was declined.
+  The launcher asked for the status without naming its project, so it could describe another run's.
+  Every good run ended with a warning that the verifier had stopped, when it had gone home with everybody else.
 
 - **An agent that has lost its card can no longer end it for everyone** (#978).
   When an agent's claim had ended and its card was on offer again, three reports from it without evidence still blocked the card, and nobody else was offered it.

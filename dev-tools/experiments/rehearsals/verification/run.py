@@ -416,6 +416,30 @@ def _judge(
         ],
         [("rejected", [1], [0] * commands), ("passed", [0], [0] * commands)],
     )
+    # Read from the outcomes and not from the wanted result, so that this holds
+    # for a run whose check command tests nothing as well.
+    came_to = experiment / "result.json"
+    verdict = json.loads(came_to.read_text()) if came_to.exists() else {}
+    check(
+        "18. the launcher calls the run a success, names the work that was sent "
+        "back, and says how the verifier started the product",
+        (
+            verdict.get("result"),
+            sorted(s["card"] for s in verdict.get("sent_back", [])),
+            verdict.get("product_started"),
+        ),
+        (
+            "success",
+            sorted(
+                cards[cards[o["card"]]["inputs"][CARD_KEY[cards[o["card"]]["type"]]]][
+                    "name"
+                ]
+                for o in outcomes
+                if o.get("status") == "rejected"
+            ),
+            [app],
+        ),
+    )
     return checks
 
 
