@@ -339,7 +339,7 @@ def _start_sentence() -> str:
         "of the project, never with the path of your own folder, and run it "
         "yourself first:\n"
         "- For a program that ends by itself, give a command that does something "
-        "a user would do and exits 0, such as `node src/main.js list`.\n"
+        "a user would do and exits 0, such as `python3 convert.py sample.csv`.\n"
         "- For a program that keeps running, such as a server, also report "
         "`readiness_probe`, a command that succeeds once it answers, such as "
         "`curl -f http://localhost:3000`. Stop your own copy before you close "

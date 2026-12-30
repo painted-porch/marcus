@@ -93,7 +93,12 @@ def _task(
 
 
 def _report(client: FakeClient) -> Dict[str, Any]:
-    return next(a for n, a in client.calls if n == "report_task_progress")
+    """Return the arguments of the report that closes the card."""
+    return next(
+        a
+        for n, a in client.calls
+        if n == "report_task_progress" and a["status"] == "completed"
+    )
 
 
 class TestParseIdentity:
@@ -177,6 +182,21 @@ class TestPlayChore:
             ["merge", "main", "--no-edit"],
             True,
         )
+
+    def test_it_says_a_hundred_percent_before_it_says_completed(
+        self, tmp_path: Path
+    ) -> None:
+        """As a real builder did, whose card was closed by the first (#1210)."""
+        client = FakeClient(_task("Integrate the app", "integration", "i"))
+
+        play_chore(client, tmp_path, IDENTITY, "p1", PLAN, _counter({}), FakeGit())
+
+        said = [
+            (a["status"], a["progress"], "evidence" in a)
+            for n, a in client.calls
+            if n == "report_task_progress"
+        ]
+        assert said == [("in_progress", 100, False), ("completed", 100, True)]
 
     def test_an_integration_card_names_its_composition(self, tmp_path: Path) -> None:
         """Its close carries the files it assembled, and how they are started.

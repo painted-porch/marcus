@@ -5131,6 +5131,10 @@ async def _voided_claim_refusal(
     }
 
 
+#: What an agent can say about a card it reports on (contract section 3).
+REPORT_STATUSES = ("in_progress", "completed", "blocked")
+
+
 async def report_task_progress(
     agent_id: str,
     task_id: str,
@@ -5290,6 +5294,19 @@ async def _record_progress(
     # can be grepped together. Marks fire on the success path only —
     # error returns skip the log, matching ``request_next_task``.
     from src.core.perf_instrumentation import PhaseTimer
+
+    if status not in REPORT_STATUSES:
+        # Every check below asks for one of the three. Another word, such as
+        # "done", passed them all by and closed the card (Codex P2 on #1213).
+        return {
+            "success": False,
+            "error": "invalid_status",
+            "message": (
+                f"{status!r} is no status of a report. Use one of: "
+                f"{', '.join(REPORT_STATUSES)}. To close the card, report "
+                "'completed' with the evidence it asks for."
+            ),
+        }
 
     _timer = PhaseTimer()
 

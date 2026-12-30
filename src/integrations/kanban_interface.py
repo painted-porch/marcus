@@ -246,7 +246,11 @@ class KanbanInterface(ABC):
         self, task_id: str, progress_data: Dict[str, Any]
     ) -> bool:
         """
-        Update task progress.
+        Record a progress report on a task.
+
+        Only the status ``completed`` moves the task to done. The percentage
+        is what an agent says about its work, and closes nothing: a task may
+        need evidence that has not come yet (issue #1210).
 
         Parameters
         ----------

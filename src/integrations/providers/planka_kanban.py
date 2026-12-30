@@ -593,12 +593,11 @@ class PlankaKanban(KanbanInterface):
         # Update checklist items based on progress
         await self._update_checklist_progress(task_id, progress)
 
-        # Move to appropriate column based on status
-        if status:
-            if status == "in_progress" and progress < 100:
-                await self.move_task_to_column(task_id, "In Progress")
-            elif status == "completed" or progress >= 100:
-                await self.move_task_to_column(task_id, "Done")
+        # The status decides, never the number (#1210).
+        if status == "in_progress":
+            await self.move_task_to_column(task_id, "In Progress")
+        elif status == "completed":
+            await self.move_task_to_column(task_id, "Done")
 
         return True
 

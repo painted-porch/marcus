@@ -97,6 +97,15 @@ def test_work_that_was_sent_back_is_named_with_its_reason() -> None:
     assert "  - Build the counter, 2 time(s): 'pytest' exited 2" in lines_for(result)
 
 
+def test_a_reason_that_is_a_sentence_is_kept() -> None:
+    """The real run of 2026-12-29: the verifier sent work back before any check."""
+    rejected = {"status": "rejected", "card": "vc", "detail": "names no commit"}
+
+    result = judge(ALL_DONE, [rejected, _outcome("passed", "vc")], NAMES)
+
+    assert [s.reason for s in result.sent_back] == ["names no commit"]
+
+
 @pytest.mark.parametrize(
     ("outcomes", "said"),
     [
