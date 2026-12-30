@@ -32,6 +32,17 @@ def _no_task(reply: Dict[str, Any]) -> bool:
 class TestSeedSpec:
     """Section 4: the kernel puts a card on the board exactly as written."""
 
+    def test_a_card_says_when_it_is_done_and_when_it_is_right(
+        self, record: Record
+    ) -> None:
+        """Both lists reach the agent as they were written (3.1.0, #988)."""
+        card = record.facts["finder_offer"]["task"]
+
+        assert (card["completion_criteria"], card["acceptance_criteria"]) == (
+            ["the source is named"],
+            ["a page is given", "the year is given"],
+        )
+
     def test_an_unknown_key_is_refused_by_name(self, record: Record) -> None:
         """Any key the seed spec does not define is refused, and named."""
         reply = record.facts["unknown_key"]

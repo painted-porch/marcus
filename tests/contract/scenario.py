@@ -334,6 +334,8 @@ def _chain(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None
                 "task_type": "find",
                 "inputs": {"query": "an invented excerpt"},
                 "labels": ["case:c1"],
+                "completion_criteria": ["the source is named"],
+                "acceptance_criteria": ["a page is given", "the year is given"],
             },
             {
                 "id": "chain-verify",

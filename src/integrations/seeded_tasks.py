@@ -16,6 +16,8 @@ A seed spec is a list of mappings::
       depends_on: []
       completion_criteria:
         - add_one_plus_one() returns 2
+      acceptance_criteria:
+        - the result is an integer
       estimated_hours: 0.5
       priority: medium
 
@@ -59,6 +61,8 @@ _ALLOWED_KEYS = {
     "labels",
     "depends_on",
     "completion_criteria",
+    # Issue #988: what the work is checked against.
+    "acceptance_criteria",
     "estimated_hours",
     "priority",
     # Issue #911: the typed-chain fields.
@@ -133,8 +137,9 @@ def validate_seed_specs(
         mappings with a unique, non-empty ``name`` each, ``depends_on``
         naming only other seeded tasks (by name or caller-supplied
         ``id``) or an existing board task (by name or id), string
-        lists for ``labels`` and ``completion_criteria``, a positive
-        ``estimated_hours``, a ``priority`` from :class:`Priority`,
+        lists for ``labels``, ``completion_criteria`` and
+        ``acceptance_criteria``, a positive ``estimated_hours``, a ``priority`` from
+        :class:`Priority`,
         and -- issue #911 -- an optional non-empty string
         ``task_type``, a mapping ``inputs``, and a string ``id`` over
         ``[A-Za-z0-9_-]`` that is unique in the batch and not already
@@ -171,7 +176,12 @@ def validate_seed_specs(
             if name.strip() in names:
                 errors.append(f"{where} repeats the name {name.strip()!r}")
             names.append(name.strip())
-        for key in ("labels", "completion_criteria", "depends_on"):
+        for key in (
+            "labels",
+            "completion_criteria",
+            "acceptance_criteria",
+            "depends_on",
+        ):
             value = spec.get(key, [])
             if not isinstance(value, list) or not all(
                 isinstance(v, str) and v.strip() for v in value
@@ -395,6 +405,7 @@ def build_seeded_tasks(
                 source_context=source_context,
                 completion_criteria=list(spec.get("completion_criteria", []) or [])
                 or None,
+                acceptance_criteria=list(spec.get("acceptance_criteria", []) or []),
                 task_type=str(spec.get("task_type") or "implement").strip(),
                 inputs=dict(spec.get("inputs") or {}),
             )
