@@ -817,6 +817,7 @@ class TestFinalReport:
         project: Dict[str, Any],
         verifier: str = PASSED,
         earlier: str = "",
+        context: Optional[Dict[str, Any]] = None,
     ) -> tuple[bool, Path, Mock]:
         config = _config(tmp_path)
         host = _host(tmp_path)
@@ -831,8 +832,16 @@ class TestFinalReport:
             "get_project_status": {"success": True, "project": project},
             "query_project_history": {
                 "success": True,
-                "data": [{"task_id": "vc", "name": "Verify: Build the counter"}],
+                "data": [
+                    {"task_id": "c", "name": "Build the counter"},
+                    {
+                        "task_id": "vc",
+                        "name": "Verify: Build the counter",
+                        "dependencies": ["c"],
+                    },
+                ],
             },
+            "get_task_context": {"success": True, "context": context or {}},
         }
         mcp.call_tool = Mock(side_effect=lambda name, args=None: replies.get(name, {}))
         launcher = SessionLauncher(
@@ -933,6 +942,40 @@ class TestFinalReport:
             if c.args[0] in ("get_project_status", "query_project_history")
         }
         assert asked == {"get_project_status": "p1", "query_project_history": "p1"}
+
+    def test_the_builders_cards_are_asked_who_sent_them_back(
+        self, tmp_path: Path
+    ) -> None:
+        """A builder's redo is only in the card's note; a check card has none."""
+        note = {"redo_count": 2, "requested_by": "b-2", "redo_reason": "too long"}
+        rejected = (
+            '{"status": "rejected", "card": "vc", '
+            '"detail": {"reasons": ["pytest exited 1"]}}\n'
+        )
+        _, folder, mcp = self._run(
+            tmp_path,
+            {"total_tasks": 3, "unfinished_tasks": []},
+            rejected + self.PASSED,
+            context={"recovery_info": note},
+        )
+
+        asked = [
+            c.args[1]["task_id"]
+            for c in mcp.call_tool.call_args_list
+            if c.args[0] == "get_task_context"
+        ]
+        kept = json.loads((folder / "result.json").read_text())["sent_back"]
+        assert (asked, kept) == (
+            ["c"],
+            [
+                {
+                    "card": "Build the counter",
+                    "times": 2,
+                    "reason": "too long",
+                    "by": "b-2",
+                }
+            ],
+        )
 
     def test_work_that_was_sent_back_is_named(self, tmp_path: Path) -> None:
         """The board gives the card's name, the verifier's log the reason."""

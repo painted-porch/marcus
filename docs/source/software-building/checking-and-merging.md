@@ -143,7 +143,7 @@ It reads the board, and the verdicts in the verifier's log.
 | failed | any card is not done; a check that was given up leaves such a card behind |
 | unknown | the board or the verdicts could not be read |
 
-It prints the result with what led to it: work that was sent back and why, who started the finished product, and code that nobody reviewed.
+It prints the result with what led to it: work that was sent back, by whom and why, who started the finished product, and code that nobody reviewed.
 The same is kept in `result.json` in the experiment's folder.
 The launcher exits 0 only for a success.
 
