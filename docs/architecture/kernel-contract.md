@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 3.0.2**
+**Contract version: 3.0.3**
 
 ## What this is, briefly
 
@@ -51,6 +51,7 @@ Version 2.23.0 (issue #979) adds `request_task_park`, with which an agent keeps 
 Version 3.0.0 (issue #981) takes `start_command`, `readiness_probe` and `verifications` out of `report_task_progress`: the kernel runs nothing that a builder names (section 3).
 Version 3.0.1 (issue #1210) says that `progress` closes nothing: only a `completed` report does, and the kernel now keeps to it (section 3).
 Version 3.0.2 (issue #1216) says that a card is found in its own project, whichever project is open, and that the reason and the count of redos stay with a card that changes hands (section 3).
+Version 3.0.3 (issue #985) says that a project that cannot be registered is refused (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -111,6 +112,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 3.0.3 | #985 | PATCH. When a new project could not be entered in the registry, for example because the disk refused the write, `create_project` replied with `success` and the `project_id` of whichever project was active. That broke section 3, where `project_id` is the new project's. The call is refused now, with `error_code: "project_not_registered"`. |
 | 3.0.2 | #1216 | PATCH. When another project was opened while an agent held a card, the kernel no longer found the card. A `completed` report closed it without its evidence and handed nothing on, and `request_task_park`, `request_task_decline` and `get_task_context` answered that it does not exist. So did `request_task_redo`. All but the first did it after a restart too, until somebody asked for work. The reason a card was sent back for, and how often, were kept in the server's memory alone: a restart lost both, and so did a builder that gave the card up or fell silent, so the next one was not told what was wrong and a card could be sent back without end. The SQLite board keeps them now. All of that broke sections 3 and 6, which had it right. A `completed` report whose card cannot be read at all is refused now, with `error: "task_not_found"`; it was accepted unchecked. |
 | 3.0.1 | #1210 | PATCH. The kernel closed a card at any report with `progress` 100, also an `in_progress` one. A card that needs evidence was then done without it, the cards behind it were offered, and the `completed` report that carried the evidence was refused as already complete. A status that is none of the three, such as `done`, closed a card too and was never asked for evidence; it is refused now with `error: "invalid_status"`. Both broke section 6, which this document had right; section 3 now says it too. |
 | 3.0.0 | #981 | MAJOR. `report_task_progress` no longer takes `start_command`, `readiness_probe` and `verifications`. They were for software building alone, and this document said since 1.0.0 that they would leave. The kernel ran the commands in `verifications` when the builder of an `integration` card sent them, judged some of its evidence by the kind of product, and ignored `start_command`; all of that is gone, with the replies `smoke_verification_failed`, `smoke_verification_escalated` and `smoke_gate_unavailable`, which were never in this document. With `verification_cards` on, an `integration` card's evidence must now carry `start_command` (it may be null), and marcus-software's verifier starts the product with it from its #22. Who had to change: nobody. No extension sent the three arguments, and a caller that still sends one is not refused; the argument is dropped. |
@@ -487,6 +489,8 @@ A malformed `verification_cards` is refused with `error_code: "verification_card
 With the option on, the board write is all or nothing, as a seeded board's is: if the board refuses one card, the call fails rather than leave a card that waited on a lost check claimable.
 A check counts as settled only when it is done: a best-effort integration card, which otherwise starts once its dependencies are settled and 80% are done, still waits on every check, so a blocked or declined check keeps it waiting.
 The whole call is validated before anything is written; a refusal names every problem.
+One refusal comes after the cards are written: a project that cannot be registered is refused with `error_code: "project_not_registered"`.
+Its cards stay on the board, belong to no project and are offered to nobody.
 
 ##### `create_tasks`
 

@@ -32,6 +32,9 @@ def _make_state_no_client() -> MagicMock:
     state.subtask_manager = None
     state.log_event = MagicMock()
     state.events = None
+    state.project_registry.add_project = AsyncMock(side_effect=lambda c: c.name)
+    state.project_manager.switch_project = AsyncMock(return_value=True)
+    state.project_manager.get_kanban_client = AsyncMock(return_value=None)
     return state
 
 
