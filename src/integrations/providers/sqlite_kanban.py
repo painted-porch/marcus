@@ -1285,7 +1285,7 @@ class SQLiteKanban(KanbanInterface):
         # Conditional status changes
         if status == "blocked":
             await self.move_task_to_column(task_id, "blocked")
-        elif status in ("completed", "done"):
+        elif status == "completed":
             await self.move_task_to_column(task_id, "done")
 
         return True

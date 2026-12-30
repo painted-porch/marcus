@@ -354,7 +354,7 @@ class Planka(KanbanInterface):
             await self.client.add_comment(task_id, comment)
 
             # The status decides, never the number (#1210).
-            if progress_data.get("status") in ("completed", "done"):
+            if progress_data.get("status") == "completed":
                 await self.client.complete_task(task_id)
 
             return True

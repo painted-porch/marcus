@@ -861,6 +861,7 @@ def _a_hundred_percent(
         for row in _board_rows(data_dir, project)
         if row["id"].startswith("hp-")
     }
+    record.facts["hundred_done"] = driver.report("hp-a", "hp-find", "done")
     record.facts["hundred_early_pull"] = driver.pull("hp-b")
     record.facts["hundred_close"] = driver.report(
         "hp-a", "hp-find", "completed", evidence={"answer": "found"}

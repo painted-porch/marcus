@@ -224,6 +224,16 @@ class TestAHundredPercent:
             _no_task(record.facts["hundred_early_pull"]),
         ) == ({"hp-find": "in_progress", "hp-use": "todo"}, True)
 
+    def test_a_word_that_is_no_status_is_refused(self, record: Record) -> None:
+        """``done`` closed the card and was never asked for evidence."""
+        reply = record.facts["hundred_done"]
+
+        assert (reply["success"], reply["error"], "completed" in reply["message"]) == (
+            False,
+            "invalid_status",
+            True,
+        )
+
     def test_the_report_that_follows_closes_it_with_its_evidence(
         self, record: Record
     ) -> None:

@@ -47,9 +47,12 @@ async def _closed(board: Any, **report: Any) -> bool:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("board", BOARDS)
-@pytest.mark.parametrize("status", ["in_progress", "blocked"])
+@pytest.mark.parametrize("status", ["in_progress", "blocked", "done", ""])
 async def test_a_hundred_percent_closes_nothing(board: Any, status: str) -> None:
-    """The agent has said that it is not finished, or cannot finish."""
+    """The agent is not finished, cannot finish, or used a word of its own.
+
+    The kernel looks for evidence only at ``completed`` (Codex P2 on #1213).
+    """
     assert await _closed(board, status=status, progress=100) is False
 
 

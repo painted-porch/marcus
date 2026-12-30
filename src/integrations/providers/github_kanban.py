@@ -561,7 +561,7 @@ class GitHubKanban(KanbanInterface):
         await self.add_comment(task_id, comment)
 
         # The status decides, never the number (#1210).
-        if status in ("completed", "done"):
+        if status == "completed":
             await self.move_task_to_column(task_id, "Done")
         elif progress > 0 and status == "in_progress":
             await self.move_task_to_column(task_id, "In Progress")

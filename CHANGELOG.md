@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A card is closed only by a report that says it is completed** (#1210, kernel contract 3.0.1, PATCH).
   A report of `in_progress` with a progress of 100 closed the card as well, on every kind of board, since March 2026.
   A card that needs evidence was then done without it, the cards that wait for it were handed out, and the agent's real report was refused as already complete.
+  So did a report with a status that does not exist, such as `done`, which no check looked at; it is refused now with `invalid_status`.
   A real run on 2026-12-29 lost good work to it for one round; no earlier recorded run had such a report.
 
 - **The end of a run no longer says things that are not so** (#982).

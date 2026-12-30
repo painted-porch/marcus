@@ -596,7 +596,7 @@ class PlankaKanban(KanbanInterface):
         # The status decides, never the number (#1210).
         if status == "in_progress":
             await self.move_task_to_column(task_id, "In Progress")
-        elif status in ("completed", "done"):
+        elif status == "completed":
             await self.move_task_to_column(task_id, "Done")
 
         return True
