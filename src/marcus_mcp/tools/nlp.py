@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from src.core.paths import marcus_db_path
 from src.integrations.nlp_tools import add_feature_natural_language
 from src.marcus_mcp.coordinator.caller_project import resolve_caller_project
+from src.marcus_mcp.plan_recorder import ServerPlanRecorder
 from src.marcus_mcp.project_board import (
     open_board_for_new_project,
     serve_active_board,
@@ -125,16 +126,9 @@ def _persist_phase0_open_signals(
         intent-fidelity signals stashed by the decomposer.
     """
     try:
-        from src.config.marcus_config import get_config
-
-        # Shared local-provider taxonomy.  Lazy-imported (not a
-        # top-level import) because ``server`` imports this tools
-        # module — a load-time import back would be circular.  Using
-        # the same set as the ``session_started`` telemetry path keeps
-        # Phase 0 ``is_local_llm`` from disagreeing with it: both
-        # ``"local"`` and ``"ollama"`` are local providers (Codex P2
-        # review — Ollama runs were mislabelled as hosted).
-        from src.marcus_mcp.server import _LOCAL_LLM_PROVIDERS
+        # The same set as the ``session_started`` telemetry uses, so that
+        # the two do not disagree on what a local model is.
+        from src.config.marcus_config import LOCAL_LLM_PROVIDERS, get_config
 
         provider = ""
         try:
@@ -150,7 +144,7 @@ def _persist_phase0_open_signals(
             prd_length_chars=len(description),
             detected_tech_stack=tech_csv,
             started_at_tz_offset_min=_local_utc_offset_minutes(),
-            is_local_llm=(provider in _LOCAL_LLM_PROVIDERS),
+            is_local_llm=(provider in LOCAL_LLM_PROVIDERS),
             domain=result.get("domain"),
             structural_category=result.get("structural_category"),
             # Fidelity signals — None when outcome coverage did not
@@ -1392,7 +1386,7 @@ async def _create_project_inner(
             ai_engine=state.ai_engine,
             subtask_manager=subtask_manager,
             complexity=complexity,
-            state=state,
+            recorder=ServerPlanRecorder(state),
         )
 
         # Ensure we await the result properly
@@ -1799,7 +1793,6 @@ async def create_tasks(
             kanban_client=kanban_client,
             ai_engine=state.ai_engine,
             subtask_manager=subtask_manager,
-            state=state,
         )
 
         # A seeded list goes straight onto the current board: no

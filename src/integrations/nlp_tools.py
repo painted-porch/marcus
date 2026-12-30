@@ -43,6 +43,7 @@ from src.integrations.enhanced_task_classifier import (  # noqa: E402
 # Import refactored base classes and utilities
 from src.integrations.nlp_base import NaturalLanguageTaskCreator  # noqa: E402
 from src.integrations.nlp_task_utils import TaskType  # noqa: E402
+from src.integrations.plan_recorder import PlanRecorder  # noqa: E402
 from src.integrations.verification_cards import (  # noqa: E402
     KEPT_OPTION_KEY,
 )
@@ -325,7 +326,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         ai_engine: Any,
         subtask_manager: Any = None,
         complexity: str = "standard",
-        state: Any = None,
+        recorder: Optional[PlanRecorder] = None,
     ) -> None:
         """Initialize the natural language project creator.
 
@@ -339,22 +340,16 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             Subtask manager for decomposed task tracking.
         complexity : str, default="standard"
             Project complexity mode: prototype / standard / enterprise.
-        state : Any, optional
-            Marcus MCP server state. Required for the Phase A → Phase B
-            design artifact registration chain (GH-320): when present,
-            the background design phase closure calls
-            ``_register_design_via_mcp`` with this state so design
-            contract artifacts reach ``state.task_artifacts`` and
-            become discoverable to downstream implementation tasks via
-            ``get_task_context``. When ``None``, design artifacts are
-            still written to disk but are not registered in MCP state
-            (legacy behavior).
+        recorder : PlanRecorder, optional
+            Where events about the planning and the finished design go. Without
+            one, design documents are still written to disk but are not
+            recorded, so ``get_task_context`` does not find them.
         """
         super().__init__(kanban_client, ai_engine, subtask_manager, complexity)
         self.prd_parser = AdvancedPRDParser()
         self.board_analyzer = BoardAnalyzer()
         self.context_detector = ContextDetector(self.board_analyzer)
-        self.state = state
+        self.recorder = recorder
 
     async def process_natural_language(
         self,
@@ -581,8 +576,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         Issue #449 — Phase 5.  Both decomposer paths call this after
         producing tasks so Cato can render intent-fidelity alongside
         the planning-phase swim lanes.  No-ops when the score is
-        ``None`` (coverage didn't run) or when the state object has
-        no event system attached.
+        ``None`` (coverage didn't run) or when nobody takes the event.
 
         Type asymmetry note: feature-based path reads these fields
         from ``TaskGenerationResult`` (top-level fields), while
@@ -613,9 +607,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         """
         if intent_fidelity_score is None:
             return
-        if not (hasattr(self.state, "events") and self.state.events):
-            return
-        await self.state.events.publish_nowait(
+        published = self.recorder is not None and await self.recorder.publish(
             EventTypes.PLANNING_INTENT_FIDELITY,
             "nlp_orchestrator",
             {
@@ -627,6 +619,8 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 "gap_filled_outcomes": gap_filled_outcomes,
             },
         )
+        if not published:
+            return
 
         # The internal event carries coverage as MAPS
         # (outcome.id -> covering task ids); both the telemetry event
@@ -990,7 +984,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         # the work has already happened. The existing background
         # ``_run_design_phase`` will pick them up via ``_is_design_task``
         # and route the stashed contract content through Phase B
-        # (``_register_design_via_mcp``), which calls ``log_artifact``
+        # (``PlanRecorder.record_design``), which calls ``log_artifact``
         # and ``log_decision`` against each ghost's kanban UUID.
         usable_contracts = {
             domain: payload
@@ -2189,7 +2183,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                     _write_the_starting_files(
                         marker,
                         result,
-                        state=self.state,
+                        recorder=self.recorder,
                         kanban_client=self.kanban_client,
                         safe_tasks=safe_tasks,
                         created_tasks=created_tasks,
@@ -2855,7 +2849,7 @@ class NaturalLanguageFeatureAdder(NaturalLanguageTaskCreator):
 #   Calls LLM, writes artifact files to disk, sets task status=DONE.
 #   Design tasks hit the board already DONE — no agent can grab them.
 #
-# Phase B (_register_design_via_mcp): Runs AFTER refresh_project_state.
+# Phase B (PlanRecorder.record_design): Runs AFTER refresh_project_state.
 #   Registers artifacts + decisions through MCP tools (log_artifact,
 #   log_decision) so state.task_artifacts and state.context.decisions
 #   are populated for get_task_context. Workers discover everything.
@@ -4367,99 +4361,8 @@ async def _generate_project_scaffold(
         return False, task_to_path
 
 
-async def _register_design_via_mcp(
-    state: Any,
-    design_content: Dict[str, Dict[str, Any]],
-    project_root: Optional[str] = None,
-) -> Dict[str, Any]:
-    """
-    Phase B: Register pre-generated artifacts + decisions via MCP tools.
-
-    Runs AFTER state.refresh_project_state() so we have real kanban
-    UUIDs and the MCP state object. Calls log_artifact and log_decision
-    through the proper codepaths so state.task_artifacts and
-    state.context.decisions are populated for get_task_context.
-
-    Parameters
-    ----------
-    state : Any
-        MCP server state (fully initialized after refresh).
-    design_content : Dict[str, Dict]
-        From Phase A: task name → {artifacts, decisions}.
-    project_root : Optional[str]
-        Project root for log_artifact.
-
-    Returns
-    -------
-    Dict[str, Any]
-        Summary counts.
-    """
-    from src.marcus_mcp.tools.attachment import log_artifact
-    from src.marcus_mcp.tools.context import log_decision
-
-    result = {
-        "tasks_completed": 0,
-        "artifacts_registered": 0,
-        "decisions_logged": 0,
-    }
-
-    if not design_content or not state.project_tasks:
-        return result
-
-    # Match state tasks to Phase A content by name
-    for task in state.project_tasks:
-        name = getattr(task, "name", "")
-        if name not in design_content:
-            continue
-
-        content = design_content[name]
-        task_id = task.id  # Real kanban UUID
-
-        # Register artifacts via MCP tool
-        if project_root:
-            for art in content.get("artifacts", []):
-                art_result = await log_artifact(
-                    task_id=task_id,
-                    filename=art["filename"],
-                    content=art["content"],
-                    artifact_type=art["artifact_type"],
-                    project_root=project_root,
-                    description=art.get("description", ""),
-                    artifact_role=art.get("artifact_role"),
-                    state=state,
-                )
-                if art_result.get("success"):
-                    result["artifacts_registered"] += 1
-                    loc = art_result["data"]["location"]
-                    logger.info(f"[design_autocomplete] Phase B: " f"registered {loc}")
-
-        # Register decisions via MCP tool
-        for dec in content.get("decisions", []):
-            required = ("what", "why", "impact")
-            if not all(k in dec for k in required):
-                continue
-            dec_text = (
-                f"{dec['what']} because {dec['why']}. " f"This affects {dec['impact']}"
-            )
-            dec_result = await log_decision(
-                agent_id="Marcus",
-                task_id=task_id,
-                decision=dec_text,
-                state=state,
-            )
-            if dec_result.get("success"):
-                result["decisions_logged"] += 1
-                logger.info(
-                    f"[design_autocomplete] Phase B: " f"decision \"{dec['what']}\""
-                )
-
-        result["tasks_completed"] += 1
-
-    return result
-
-
 async def _run_design_phase(
-    state: Any,
+    recorder: Optional[PlanRecorder],
     kanban_client: Any,
     safe_tasks: List[Task],
     created_tasks: List[Task],
@@ -4477,9 +4380,9 @@ async def _run_design_phase(
        artifacts and decisions for each design task via parallel LLM
        calls (GH-297, GH-304). Fail-fast: any unrecoverable LLM error
        aborts the entire phase and no downstream steps run.
-    2. **Phase B** — :func:`_register_design_via_mcp` registers the
-       generated artifacts into ``state.task_artifacts`` keyed by the
-       real kanban UUIDs, so downstream implementation tasks discover
+    2. **Phase B** — the recorder registers the
+       generated artifacts under the real kanban UUIDs, so downstream implementation
+       tasks discover
        them via the dependency walk in
        :func:`_collect_task_artifacts` (GH-320).
     3. **Kanban DONE update** — mark design task cards as done,
@@ -4497,7 +4400,7 @@ async def _run_design_phase(
     2. Implementation task unblocked
     3. Agent requests implementation task
     4. :func:`_collect_task_artifacts` walks dependencies, finds
-       empty ``state.task_artifacts[design_task_id]``
+       no artifacts on the design task
     5. Agent receives no contracts
 
     The window is sub-second but races don't care about narrow
@@ -4526,11 +4429,9 @@ async def _run_design_phase(
 
     Parameters
     ----------
-    state : Any
-        Marcus MCP server state. Required for Phase B — used to
-        populate ``state.task_artifacts`` via ``log_artifact``. If
-        ``None``, Phase B is skipped with a warning (legacy behavior
-        preserved for callers that don't pass state).
+    recorder : Optional[PlanRecorder]
+        Records the design (Phase B). If ``None``, Phase B is skipped with
+        a warning.
     kanban_client : Any
         Kanban client for marking design tasks DONE.
     safe_tasks : List[Any]
@@ -4555,8 +4456,8 @@ async def _run_design_phase(
         synthesizes design ghost tasks to carry them through the
         existing observability infrastructure. The dict must be
         keyed by ghost task name (``f"Design {{domain_name}}"``) so
-        :func:`_register_design_via_mcp` can join it to
-        ``state.project_tasks``. When ``None`` (default), Phase A
+        the recorder can join it to the
+        cards on the board. When ``None`` (default), Phase A
         runs normally.
 
     Returns
@@ -4569,7 +4470,7 @@ async def _run_design_phase(
     See Also
     --------
     _generate_design_content : Phase A implementation.
-    _register_design_via_mcp : Phase B implementation.
+    src.marcus_mcp.plan_recorder.ServerPlanRecorder : Phase B implementation.
     tests.unit.integrations.test_design_autocomplete.TestRunDesignPhaseHandoff :
         Regression guard for the ordering invariant.
 
@@ -4648,7 +4549,7 @@ async def _run_design_phase(
 
     with _design_ctx_cm:
         await _run_design_phase_body(
-            state=state,
+            recorder=recorder,
             kanban_client=kanban_client,
             safe_tasks=safe_tasks,
             created_tasks=created_tasks,
@@ -4696,7 +4597,7 @@ async def _write_the_starting_files(
 
 
 async def _run_design_phase_body(
-    state: Any,
+    recorder: Optional[PlanRecorder],
     kanban_client: Any,
     safe_tasks: List[Task],
     created_tasks: List[Task],
@@ -4753,34 +4654,11 @@ async def _run_design_phase_body(
     # Phase B — MUST run before kanban DONE update. See docstring
     # "Ordering is load-bearing" section for why.
     #
-    # Race avoidance: Phase B matches ``state.project_tasks`` to
-    # ``design_content`` by task name. Because this closure runs as a
-    # background task, ``state.project_tasks`` may still be stale at
-    # the moment Phase B fires — the MCP tool caller's
-    # ``refresh_project_state()`` might not have completed yet. To
-    # close that race, refresh state ourselves before Phase B so the
-    # name match sees current kanban UUIDs. Codex review on PR #326
-    # caught the original hole: without this refresh, Phase B could
-    # silently register zero artifacts against an empty task list
-    # and the closure would still mark design tasks DONE, leaving
-    # impl tasks to unblock without contracts — the exact silent
-    # failure mode this function is supposed to eliminate.
+    # The recorder reads the board first, so that it finds the cards.
     phase_b_registered = 0
-    if state is not None:
-        if hasattr(state, "refresh_project_state"):
-            try:
-                await state.refresh_project_state()
-            except Exception as e:
-                logger.warning(
-                    f"[design_autocomplete] Pre-Phase-B state refresh "
-                    f"failed: {e}. Phase B may see stale project_tasks."
-                )
+    if recorder is not None:
         try:
-            phase_b_result = await _register_design_via_mcp(
-                state=state,
-                design_content=design_content,
-                project_root=project_root,
-            )
+            phase_b_result = await recorder.record_design(design_content, project_root)
             phase_b_registered = int(phase_b_result.get("artifacts_registered", 0))
             logger.info(
                 f"[design_autocomplete] Phase B: registered "
@@ -4793,21 +4671,20 @@ async def _run_design_phase_body(
             logger.warning(f"[design_autocomplete] Phase B failed (non-fatal): {e}")
     else:
         logger.warning(
-            "[design_autocomplete] Phase B skipped: state is None "
-            "(design artifacts written to disk but not registered in "
-            "state.task_artifacts; downstream tasks will not discover "
-            "them via get_task_context)"
+            "[design_autocomplete] Phase B skipped: no recorder "
+            "(design artifacts written to disk but not recorded; "
+            "downstream tasks will not discover them via get_task_context)"
         )
 
     # Zero-registration guard (Codex review on PR #326).
     #
-    # When ``state`` is provided and Phase A produced design content,
+    # When a recorder is given and Phase A produced design content,
     # Phase B MUST have registered at least one artifact for the
     # kanban DONE update to be safe. If it registered zero, something
-    # is badly wrong — most likely ``state.project_tasks`` was still
-    # empty or none of the names matched. Marking design tasks DONE
+    # is badly wrong — most likely the server knew no cards yet or
+    # none of the names matched. Marking design tasks DONE
     # now would unblock impl tasks and they would walk dependencies
-    # into empty ``state.task_artifacts`` entries, reintroducing the
+    # into cards with no artifacts, reintroducing the
     # silent-failure mode PR #326 was designed to eliminate.
     #
     # Skipping the DONE updates means impl tasks stay blocked on
@@ -4817,25 +4694,24 @@ async def _run_design_phase_body(
     # produced code that doesn't integrate and nobody knows why."
     # Loud failure > silent corruption.
     #
-    # The ``state is None`` path is exempt from this guard because
-    # legacy callers explicitly opt out of Phase B entirely — for
-    # them, the DONE updates are the only thing moving design tasks
+    # Without a recorder this guard does not apply: there is no
+    # Phase B then, and the DONE updates are the only thing moving design tasks
     # to the next state and skipping them would hang the project.
-    if state is not None and design_content and phase_b_registered == 0:
+    if recorder is not None and design_content and phase_b_registered == 0:
         logger.error(
             "[design_autocomplete] Phase B registered 0 artifacts "
             "despite Phase A producing design_content. Refusing to "
             "mark design tasks DONE — impl tasks would unblock "
             "without contracts (exact silent failure mode from "
             "#314). Design tasks will stay TODO; investigate why "
-            "state.project_tasks did not match design_content names. "
+            "the server's cards did not match design_content names. "
             f"design_content keys: {list(design_content.keys())}"
         )
         return
 
     # Kanban DONE update — unblocks implementation tasks. Runs
-    # AFTER Phase B so that state.task_artifacts is already
-    # populated when dependents walk the dependency graph.
+    # AFTER Phase B so that the design is already recorded when
+    # dependents walk the dependency graph.
     #
     # ``created_tasks`` and ``safe_tasks`` are index-aligned by
     # construction in ``create_project_from_description``: each

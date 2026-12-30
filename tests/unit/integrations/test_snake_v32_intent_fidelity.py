@@ -42,6 +42,7 @@ from src.config.outcome_coverage_config import ENV_VAR_NAME
 from src.core.events import EventTypes
 from src.core.models import Priority, Task, TaskStatus
 from src.detection.context_detector import MarcusMode
+from src.marcus_mcp.plan_recorder import ServerPlanRecorder
 
 pytestmark = pytest.mark.unit
 
@@ -150,7 +151,7 @@ def _make_creator(state: Any) -> Any:
         creator = NaturalLanguageProjectCreator(
             kanban_client=mock_kanban,
             ai_engine=mock_ai_engine,
-            state=state,
+            recorder=ServerPlanRecorder(state) if state is not None else None,
         )
 
     # Stub the parser pipeline steps so only the coverage stage is

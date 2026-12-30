@@ -187,7 +187,7 @@ class TestDesignAutocompleteParallelism:
         """artifact_role from _DESIGN_ARTIFACT_SPECS must appear in each returned artifact.
 
         Verifies that _generate_single_artifact includes the artifact_role
-        field from the spec in its return dict so that _register_design_via_mcp
+        field from the spec in its return dict so that register_design
         can pass it to log_artifact (Option C role-based framing in #354).
         Without this, art.get("artifact_role") always returns None and role-based
         framing is silently dead.

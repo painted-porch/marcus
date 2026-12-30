@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The planner no longer registers a new project or makes it the active one; the kernel does, in `src/marcus_mcp/project_registration.py` (#985, step 52 of the modularization program).
 - The planner no longer writes to the server's event log; the kernel does, in `src/marcus_mcp/project_creation_log.py` (#986, step 53 of the modularization program).
   The events, their fields and their order are the same.
+- The planner is given no server state any more (#987, step 54 of the modularization program).
+  It gets a recorder with two methods, one to publish an event and one to record the finished design, `PlanRecorder` in `src/integrations/plan_recorder.py`.
+  The kernel's is `ServerPlanRecorder` in `src/marcus_mcp/plan_recorder.py`.
+  Nothing behaves differently.
 
 ### Fixed
 

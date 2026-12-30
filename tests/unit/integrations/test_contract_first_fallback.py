@@ -79,7 +79,7 @@ def _make_creator() -> NaturalLanguageProjectCreator:
         return NaturalLanguageProjectCreator(
             kanban_client=MagicMock(),
             ai_engine=MagicMock(),
-            state=MagicMock(),
+            recorder=MagicMock(),
         )
 
 
@@ -467,7 +467,7 @@ class TestContractFirstFallback:
 
         # The contract_artifacts dict was stashed on the creator instance
         # so the background _run_design_phase can pick it up and route
-        # through the existing _register_design_via_mcp Phase B path.
+        # through the recorder's existing Phase B path.
         stashed = getattr(creator, "_contract_first_design_content", None)
         assert stashed is not None, (
             "Contract-first design content must be stashed on the "
@@ -830,7 +830,7 @@ class TestContractFirstDesignGhosts:
 
     The fix synthesizes one DONE design task per usable domain so the
     existing feature-based Phase B infrastructure
-    (``_register_design_via_mcp``) and the marcus.db design-task
+    (``PlanRecorder.record_design``) and the marcus.db design-task
     persistence block both fire naturally — zero Cato changes.
     """
 
