@@ -14,6 +14,7 @@ the new project active.
 Every text here is invented. Nothing is a real case or a real source.
 """
 
+import json
 import sqlite3
 import subprocess  # nosec B404 - the contract suite's own git fixture
 from dataclasses import dataclass, field
@@ -217,6 +218,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _evidence_never_comes(driver, roots, data_dir, record)
     _park(driver, roots, data_dir, record)
     _a_hundred_percent(driver, roots, data_dir, record)
+    _another_project_opens(driver, roots, data_dir, record)
     _commands_a_builder_names(driver, roots, record)
     _blocker(driver, roots)
     _fence(driver, roots, record)
@@ -224,6 +226,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _offer_order(driver, roots, record)
     _undeclared(driver, roots, record)
     _redo_resets_the_check(driver, roots, data_dir, record)
+    _sent_back_and_given_up(driver, roots, record)
     _castes(driver, roots, record)
     _no_baseline_handoff(driver, roots, record)
     _generated_ids(driver, roots, data_dir, record)
@@ -657,6 +660,62 @@ def _redo(driver: _Driver, roots: Path, record: Record) -> None:
     record.facts["redos"] = redos
 
 
+def _sent_back_and_given_up(driver: _Driver, roots: Path, record: Record) -> None:
+    """Every builder of the redone work gives it up once, and the checker
+    sends it back while another project is open (#1216)."""
+    project = str(
+        driver.seed(
+            "handed",
+            roots,
+            [
+                {"id": "gu-find", "name": "Find", "task_type": "find"},
+                {
+                    "id": "gu-verify",
+                    "name": "Verify",
+                    "task_type": "verify",
+                    "depends_on": ["gu-find"],
+                },
+            ],
+        )["project_id"]
+    )
+    driver.register("gu-finder", project, "vendor-a")
+    driver.register("gu-checker", project, "vendor-b")
+    driver.pull("gu-finder")
+    redos: List[Any] = []
+    offers: List[Any] = []
+    for attempt in range(1, 5):
+        driver.report("gu-finder", "gu-find", "completed", evidence={"answer": "a"})
+        driver.pull("gu-checker")
+        driver.seed(
+            f"meanwhile {attempt}", roots, [{"id": f"mw-{attempt}", "name": "M"}]
+        )
+        redos.append(
+            driver.call(
+                "request_task_redo",
+                {
+                    "agent_id": "gu-checker",
+                    "task_id": "gu-find",
+                    "reason": f"fault {attempt}",
+                },
+            )
+        )
+        driver.call("select_project", {"project_id": project})
+        if attempt < 4:
+            driver.pull("gu-finder")
+            driver.call(
+                "report_blocker",
+                {
+                    "agent_id": "gu-finder",
+                    "task_id": "gu-find",
+                    "blocker_description": "stuck",
+                    "severity": "high",
+                },
+            )
+            offers.append(driver.pull("gu-finder"))
+    record.facts["handed_redos"] = redos
+    record.facts["handed_offers"] = offers
+
+
 def _redo_resets_the_check(
     driver: _Driver, roots: Path, data_dir: Path, record: Record
 ) -> None:
@@ -867,6 +926,56 @@ def _a_hundred_percent(
         "hp-a", "hp-find", "completed", evidence={"answer": "found"}
     )
     record.facts["hundred_late_pull"] = driver.pull("hp-b")
+
+
+def _another_project_opens(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """Agents hold cards of one project when the server opens another (#1216)."""
+    project = str(
+        driver.seed(
+            "held",
+            roots,
+            [
+                {"id": "ot-find", "name": "Find", "task_type": "find"},
+                {"id": "ot-use", "name": "Use it", "depends_on": ["ot-find"]},
+                {"id": "ot-park", "name": "Wait"},
+                {"id": "ot-end", "name": "Give up"},
+            ],
+        )["project_id"]
+    )
+    holders: Dict[str, str] = {}
+    for agent in ("ot-a", "ot-b", "ot-c"):
+        driver.register(agent, project, "vendor-a")
+        holders[driver.pull(agent)["task"]["id"]] = agent
+    driver.seed("opened", roots, [{"id": "op-1", "name": "Something else"}])
+
+    def call(tool: str, card: str, **arguments: str) -> Any:
+        return driver.call(
+            tool, {"agent_id": holders[card], "task_id": card, **arguments}
+        )
+
+    record.facts["other_context"] = driver.call(
+        "get_task_context", {"task_id": "ot-find"}
+    )
+    record.facts["other_unproven"] = driver.report(
+        holders["ot-find"], "ot-find", "completed"
+    )
+    record.facts["other_park"] = call(
+        "request_task_park", "ot-park", reason="no database", operator_action="start it"
+    )
+    record.facts["other_decline"] = call(
+        "request_task_decline", "ot-end", reason="cannot be checked"
+    )
+    record.facts["other_proven"] = driver.report(
+        holders["ot-find"], "ot-find", "completed", evidence={"answer": "found"}
+    )
+    statuses = {row["id"]: row["status"] for row in _board_rows(data_dir, project)}
+    record.facts["other_board"] = {
+        card: statuses[card] for card in ("ot-find", "ot-park", "ot-end")
+    }
+    record.facts["other_handed_on"] = _inputs(data_dir, "ot-use")
+    record.facts["other_comments"] = _comments(data_dir, "ot-park")
 
 
 def _commands_a_builder_names(driver: _Driver, roots: Path, record: Record) -> None:
@@ -1285,6 +1394,14 @@ def _board_rows(data_dir: Path, project: str) -> List[Dict[str, Any]]:
             (project,),
         ).fetchall()
     return [{"id": r[0], "status": r[1], "assigned_to": r[2]} for r in rows]
+
+
+def _inputs(data_dir: Path, card: str) -> Dict[str, Any]:
+    """What a card is given to work with, read straight from the board file."""
+    with sqlite3.connect(f"file:{data_dir / 'kanban.db'}?mode=ro", uri=True) as conn:
+        row = conn.execute("SELECT inputs FROM tasks WHERE id = ?", (card,)).fetchone()
+    given: Dict[str, Any] = json.loads(row[0] or "{}")
+    return given
 
 
 def _comments(data_dir: Path, card: str) -> List[str]:

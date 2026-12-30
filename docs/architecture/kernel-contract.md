@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 3.0.1**
+**Contract version: 3.0.2**
 
 ## What this is, briefly
 
@@ -50,6 +50,7 @@ Version 2.22.0 (issue #978) says what happens to a card whose evidence never com
 Version 2.23.0 (issue #979) adds `request_task_park`, with which an agent keeps its card while a person puts right what stops the work (sections 3 and 6).
 Version 3.0.0 (issue #981) takes `start_command`, `readiness_probe` and `verifications` out of `report_task_progress`: the kernel runs nothing that a builder names (section 3).
 Version 3.0.1 (issue #1210) says that `progress` closes nothing: only a `completed` report does, and the kernel now keeps to it (section 3).
+Version 3.0.2 (issue #1216) says that a card is found in its own project, whichever project is open, and that the reason and the count of redos stay with a card that changes hands (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -110,6 +111,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 3.0.2 | #1216 | PATCH. When another project was opened while an agent held a card, the kernel no longer found the card. A `completed` report closed it without its evidence and handed nothing on, and `request_task_park`, `request_task_decline` and `get_task_context` answered that it does not exist. So did `request_task_redo`. All but the first did it after a restart too, until somebody asked for work. The reason a card was sent back for, and how often, were kept in the server's memory alone: a restart lost both, and so did a builder that gave the card up or fell silent, so the next one was not told what was wrong and a card could be sent back without end. The SQLite board keeps them now. All of that broke sections 3 and 6, which had it right. A `completed` report whose card cannot be read at all is refused now, with `error: "task_not_found"`; it was accepted unchecked. |
 | 3.0.1 | #1210 | PATCH. The kernel closed a card at any report with `progress` 100, also an `in_progress` one. A card that needs evidence was then done without it, the cards behind it were offered, and the `completed` report that carried the evidence was refused as already complete. A status that is none of the three, such as `done`, closed a card too and was never asked for evidence; it is refused now with `error: "invalid_status"`. Both broke section 6, which this document had right; section 3 now says it too. |
 | 3.0.0 | #981 | MAJOR. `report_task_progress` no longer takes `start_command`, `readiness_probe` and `verifications`. They were for software building alone, and this document said since 1.0.0 that they would leave. The kernel ran the commands in `verifications` when the builder of an `integration` card sent them, judged some of its evidence by the kind of product, and ignored `start_command`; all of that is gone, with the replies `smoke_verification_failed`, `smoke_verification_escalated` and `smoke_gate_unavailable`, which were never in this document. With `verification_cards` on, an `integration` card's evidence must now carry `start_command` (it may be null), and marcus-software's verifier starts the product with it from its #22. Who had to change: nobody. No extension sent the three arguments, and a caller that still sends one is not refused; the argument is dropped. |
 | 2.23.0 | #979 | MINOR. A new tool, `request_task_park`: the agent that holds a card keeps it while a person has to act, says why and what they have to do, and is told when to try again (section 3). Until now only the kernel could do this, for a check it runs itself, and it told nobody but the server's log; a comment on the card says it now, for both. |
@@ -268,6 +270,8 @@ The refusal that ends the card has `status: "evidence_rejection_escalated"` and 
 `status` is `"in_progress"`, `"completed"` or `"blocked"`.
 Any other word is refused with `error: "invalid_status"`.
 Only `"completed"` closes a card. `progress` is a percentage for people to read, and 100 closes nothing.
+The card is looked for in its own project, whichever project is the server's active one; so it is for `request_task_park`, `request_task_decline`, `request_task_redo`, `report_blocker` and `get_task_context`.
+A `completed` report whose card cannot be found there is refused with `error: "task_not_found"`, and nothing is closed.
 A `completed` report on a card of a declared type must carry `evidence` with every field the type requires (section 5); otherwise it is refused and the card stays with the agent.
 At the third such refusal the card ends as `declined` and the agent holds nothing (section 6).
 The kernel does not judge the work itself: no command is run and no model is asked.
@@ -320,6 +324,7 @@ When the target has such cards, their reset and the target's own change are writ
 The agent that next claims it starts with a fresh allowance of evidence rejections.
 `defect_type` is `"implementation_gap"`, `"model_gap"` or `"requirement_gap"`.
 A card can be sent back at most three times; the fourth request is refused with `error: "max_redo_count_exceeded"`.
+The reason and the count stay with the card when its next builder gives it up or falls silent, and on a SQLite board when the server restarts.
 
 ##### `request_task_decline`
 
@@ -915,6 +920,7 @@ Version 2.1.0 listed one more, closed by 2.2.0 (#941): a project with no declara
    Found by the live check for #1014 on 2026-11-29. Serving several projects' agents from one server at once is issues #65, #79 and #442.
    Until then, run one project per server, which is what every extension does today: each runs its own server with its own port and data directory.
    A card `create_tasks` adds to another project waits on that project's board and is offered once it is active.
+   An agent that took its card before another project became active can finish it, park it, decline it or send back the work it checks (3.0.2, #1216); a card that was sent back is offered once its project is active again.
 2. **`create_project` requires `options.project_root` even for a board with no code.**
    It is a software-building requirement and leaves with Track C (step 8a); until then, pass any absolute directory.
 3. **`request_next_task`'s `instructions` carry software-building text** (a test-driven workflow, a commit duty).

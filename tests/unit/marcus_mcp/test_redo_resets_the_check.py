@@ -355,7 +355,9 @@ def _closing_state() -> Mock:
     state = Mock()
     state.initialize_kanban = AsyncMock()
     state.kanban_client = Mock()
-    state.kanban_client.get_all_tasks = AsyncMock(return_value=[])
+    state.kanban_client.get_all_tasks = AsyncMock(
+        return_value=[_card("y", "ship", TaskStatus.IN_PROGRESS, "checker")]
+    )
     cards_by_id(state.kanban_client)
     state.kanban_client.update_task = AsyncMock()
     state.kanban_client.update_task_progress = AsyncMock()

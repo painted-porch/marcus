@@ -1246,6 +1246,33 @@ class AssignmentLeaseManager:
                 return task
         return None
 
+    async def _note_on(
+        self, task_id: str, task: Optional[Task]
+    ) -> Optional[RecoveryInfo]:
+        """
+        Return the note a card carries for its next agent.
+
+        Parameters
+        ----------
+        task_id : str
+            The card.
+        task : Optional[Task]
+            The card in memory. Without it the board is asked: after a
+            restart, or when the card is another project's.
+
+        Returns
+        -------
+        Optional[RecoveryInfo]
+            The note, or None when there is none or it cannot be read.
+        """
+        if task is None:
+            try:
+                task = await self.kanban_client.get_task_by_id(task_id)
+            except Exception as e:  # noqa: BLE001 - recovery goes on without it
+                logger.warning(f"Could not read the note on {task_id}: {e}")
+        note = getattr(task, "recovery_info", None)
+        return note if isinstance(note, RecoveryInfo) else None
+
     async def recover_expired_lease(self, lease: AssignmentLease) -> bool:
         """
         Recover a task with an expired lease.
@@ -1381,6 +1408,7 @@ class AssignmentLeaseManager:
 
             # 1. Update task model (source of truth) if task is available
             task = self._find_task(lease.task_id)
+            recovery_info.keep_the_redo_of(await self._note_on(lease.task_id, task))
             if task:
                 task.recovery_info = recovery_info
                 # Clear ownership so task re-enters the assignment pool
@@ -1425,7 +1453,11 @@ class AssignmentLeaseManager:
                 if hasattr(self.kanban_client, "update_task"):
                     await self.kanban_client.update_task(
                         lease.task_id,
-                        {"status": TaskStatus.TODO, "assigned_to": None},
+                        {
+                            "status": TaskStatus.TODO,
+                            "assigned_to": None,
+                            "recovery_info": recovery_info,
+                        },
                     )
                 elif hasattr(self.kanban_client, "update_task_status"):
                     # Fallback: at least reset status

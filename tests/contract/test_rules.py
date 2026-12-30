@@ -246,6 +246,62 @@ class TestAHundredPercent:
         )
 
 
+class TestSentBackWorkChangesHands:
+    """Section 3 (3.0.2, #1216): the reason and the count stay with the card."""
+
+    def test_the_limit_of_three_holds(self, record: Record) -> None:
+        """It started over each time a builder gave the card up."""
+        redos = record.facts["handed_redos"]
+
+        assert (
+            [r.get("redo_count") for r in redos],
+            redos[-1].get("error"),
+        ) == ([1, 2, 3, 3], "max_redo_count_exceeded")
+
+    def test_the_next_builder_is_told_what_is_wrong(self, record: Record) -> None:
+        """Not only why the one before gave up."""
+        told = [
+            (offer["task"]["id"], f"fault {n}" in json.dumps(offer))
+            for n, offer in enumerate(record.facts["handed_offers"], start=1)
+        ]
+
+        assert told == [("gu-find", True)] * 3
+
+
+class TestAnotherProjectOpens:
+    """Section 6 (3.0.2, #1216): a held card is found in its own project."""
+
+    def test_the_card_still_needs_its_evidence(self, record: Record) -> None:
+        """It closed without any while another project was open."""
+        reply = record.facts["other_unproven"]
+
+        assert (reply["success"], reply.get("status")) == (False, "evidence_rejected")
+
+    def test_its_agents_can_still_park_decline_and_close(self, record: Record) -> None:
+        """Both tools said that the card does not exist."""
+        assert (
+            record.facts["other_park"].get("status"),
+            record.facts["other_decline"].get("status"),
+            record.facts["other_proven"].get("success"),
+            record.facts["other_board"],
+            len(record.facts["other_comments"]),
+        ) == (
+            "parked",
+            "declined",
+            True,
+            {"ot-find": "done", "ot-park": "in_progress", "ot-end": "declined"},
+            1,
+        )
+
+    def test_its_agent_can_still_read_what_the_card_says(self, record: Record) -> None:
+        """The context tool names no agent; the claim names the project."""
+        assert record.facts["other_context"].get("success") is True
+
+    def test_the_evidence_reaches_the_card_behind_it(self, record: Record) -> None:
+        """The cards that wait are the held card's neighbors, not the open board's."""
+        assert record.facts["other_handed_on"].get("answer") == "found"
+
+
 class TestTheKernelRunsNothing:
     """Section 3 (3.0.0, #981): a builder's command is a verifier's to run."""
 
