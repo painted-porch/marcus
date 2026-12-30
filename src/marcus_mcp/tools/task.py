@@ -61,6 +61,7 @@ from src.core.task_classification import get_task_type
 from src.cost_tracking.report_cost import record_report_cost, resolve_report_run
 from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
+from src.marcus_mcp.card_project import is_subtask, load_open_project, state_for_card
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
 from src.marcus_mcp.coordinator.drain import compute_board_drain
 from src.marcus_mcp.coordinator.eligibility import (
@@ -5205,7 +5206,7 @@ async def report_task_progress(
         status=status,
         progress=progress,
         message=message,
-        state=state,
+        state=await state_for_card(state, agent_id, task_id),
         evidence=evidence,
         lease_epoch=lease_epoch,
     )
@@ -5776,6 +5777,19 @@ async def _record_progress(
                 }
             _completion_in_flight.add(task_id)
             _completion_inflight_acquired = True
+
+            if task is None and not is_subtask(state, task_id):
+                # Everything below asks the card what it needs. With no card
+                # to ask, the checks were passed over and it closed (#1216).
+                return {
+                    "success": False,
+                    "error": "task_not_found",
+                    "message": (
+                        f"Task {task_id} was not found on its project's board, so "
+                        "what it needs to close is not known and nothing was "
+                        "closed. Check the id; if it is right, report again."
+                    ),
+                }
 
             # SELF-CHECK GATE (issue #1156). Before the evidence gate, so a
             # refused author cannot spend the card's evidence rejections.
@@ -6731,6 +6745,31 @@ def _live_holder(state: Any, card_id: str) -> Optional[str]:
     return holder if isinstance(holder, str) and holder else None
 
 
+def _holds_a_card(state: Any, agent_id: str) -> bool:
+    """Say whether an agent holds any card now.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    agent_id : str
+        The agent.
+
+    Returns
+    -------
+    bool
+        True when it has an assignment in memory or a live lease. After a
+        restart the lease is all there is, until the agent asks for work
+        again (#1216).
+    """
+    if agent_id in (getattr(state, "agent_tasks", None) or {}):
+        return True
+    leases = getattr(getattr(state, "lease_manager", None), "active_leases", None)
+    return isinstance(leases, dict) and any(
+        lease.agent_id == agent_id and not lease.is_expired for lease in leases.values()
+    )
+
+
 def _verifier_ids_of(task: Task, state: Any) -> List[str]:
     """Return the ids of the cards that verify ``task``, in id order.
 
@@ -7136,6 +7175,7 @@ async def request_task_redo(
             ),
         }
 
+    await load_open_project(state, agent_id, task_id)
     task = next(
         (t for t in (getattr(state, "project_tasks", None) or []) if t.id == task_id),
         None,
@@ -7183,7 +7223,7 @@ async def request_task_redo(
             ),
         }
 
-    if agent_id not in (getattr(state, "agent_tasks", None) or {}):
+    if not _holds_a_card(state, agent_id):
         return {
             "success": False,
             "error": "caller_not_active",
@@ -7580,6 +7620,7 @@ async def request_task_park(
                     "cannot go on and what they have to do about it."
                 ),
             }
+    state = await state_for_card(state, agent_id, task_id)
     async with _verifier_write_lock(state, task_id):
         task = _find_card(state, task_id)
         if task is None:
@@ -7769,6 +7810,7 @@ async def request_task_decline(
     Dict[str, Any]
         The reply of :func:`_request_task_decline_body`.
     """
+    state = await state_for_card(state, agent_id, task_id)
     async with _verifier_write_lock(state, task_id):
         return await _request_task_decline_body(agent_id, task_id, reason, state)
 
@@ -7907,6 +7949,7 @@ async def report_blocker(
     Dict[str, Any]
         The reply of :func:`_report_blocker_body`.
     """
+    state = await state_for_card(state, agent_id, task_id)
     async with _verifier_write_lock(state, task_id):
         return await _report_blocker_body(
             agent_id, task_id, blocker_description, severity, state, skip_ai_analysis

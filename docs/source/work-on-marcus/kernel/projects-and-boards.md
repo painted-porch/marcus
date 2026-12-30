@@ -44,7 +44,8 @@ Not everything uses the active project:
 
 | What | Which project |
 | --- | --- |
-| Offering cards | The active one |
+| Offering cards, and sending a card back (`request_task_redo`) | The active one |
+| Reporting on, parking, declining and reading a card an agent holds | The card's own |
 | Decisions, opinions and costs an agent records | The one the agent registered to |
 | Artifacts | The active one, although the contract says otherwise |
 | `create_tasks` | The one the call names. A call that names none is refused. |
@@ -52,6 +53,12 @@ Not everything uses the active project:
 
 When you write a tool that an agent calls, find the project with `project_for_agent` in `src/marcus_mcp/coordinator/agent_project.py`.
 Using the active project instead files the agent's work under the wrong project as soon as somebody switches.
+
+When the tool works on a card the agent holds, take the state from `state_for_card` in `src/marcus_mcp/card_project.py`.
+It returns the server's own state when the card is there.
+Otherwise it returns a `ProjectView`: the same state, with the board and the cards of the card's project in it.
+It also reads the active project's cards when the server has just restarted and has none in memory.
+A tool that looks in `state.project_tasks` without it finds no card in those two cases (#1216).
 
 ## Creating, adding and switching
 

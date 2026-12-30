@@ -290,6 +290,29 @@ class TestRequestTaskRedoRejections:
         assert task.status == TaskStatus.IN_PROGRESS
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("expired", [False, True])
+    async def test_after_a_restart_a_live_claim_shows_that_the_caller_is_active(
+        self, expired: bool
+    ) -> None:
+        """Issue #1216: assignments are in memory only, the claim is not."""
+        state = _make_state(_make_task(), caller_id="someone_else")
+        state.lease_manager = Mock()
+        state.lease_manager.active_leases = {
+            "check-1": Mock(agent_id="agent_integration", is_expired=expired)
+        }
+
+        result = await request_task_redo(
+            agent_id="agent_integration",
+            task_id="task-impl-1",
+            reason="wrong shape",
+            state=state,
+        )
+
+        assert (result["success"], result.get("error")) == (
+            (False, "caller_not_active") if expired else (True, None)
+        )
+
+    @pytest.mark.asyncio
     async def test_inactive_caller_is_rejected(self) -> None:
         """A caller with no claimed task cannot request a redo."""
         task = _make_task()

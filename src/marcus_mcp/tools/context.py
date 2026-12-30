@@ -18,6 +18,7 @@ from src.core.project_history import (
     ProjectHistoryPersistence,
 )
 from src.logging.agent_events import log_agent_event
+from src.marcus_mcp.card_project import state_for_card
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
 from src.marcus_mcp.coordinator.task_type_registration import verified_task_type
 
@@ -516,6 +517,9 @@ async def get_task_context(task_id: str, state: Any) -> Dict[str, Any]:
         decisions. For subtasks, includes parent_task, shared_conventions,
         and dependency_artifacts.
     """
+    # The card's own project, also when another one is open or the server has
+    # just restarted (#1216). The call names no agent; the claim names the project.
+    state = await state_for_card(state, "", task_id)
     # Log to agent events — proof the agent called get_task_context
     # Resolve agent_id: try authenticated client first, then task assignment
     agent_id = getattr(state, "_current_client_id", None)
