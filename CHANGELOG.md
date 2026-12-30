@@ -34,7 +34,7 @@ Contract versions since 0.5.0, and who had to change:
 | 2.23.0 | MINOR | A new tool, `request_task_park`: an agent keeps its card while a person puts right what stops the work (#979). | none; marcus-software's verifier uses it |
 | 3.0.0 | MAJOR | `report_task_progress` no longer takes `start_command`, `readiness_probe` and `verifications` (#981). | none: no extension sent them, and a caller that still does is not refused |
 | 3.0.1 | PATCH | Only a `completed` report closes a card; a status that is none of the three is refused (#1210). | none |
-| 3.0.2 | PATCH | A held card is found in its own project, also when another project is open or the server has just restarted; a completion whose card cannot be read is refused (#1216). | none |
+| 3.0.2 | PATCH | A held card is found in its own project, also when another project is open or the server has just restarted; a completion whose card cannot be read is refused; the reason and the count of redos stay with the card (#1216). | none |
 
 ### Added
 
@@ -73,11 +73,19 @@ Contract versions since 0.5.0, and who had to change:
 
 - **An agent's card is found when another project is open, and after a restart** (#1216, kernel contract 3.0.2, PATCH).
   Marcus looked for a card among the cards of the project it has open.
-  When somebody created a second project while an agent was working, the agent's card was not found there: its completion was accepted without the evidence it needs, the cards behind it never got that evidence, and the agent could neither park its card, nor decline it, nor read what it says.
-  After a restart, and before anybody had asked for work, the same three calls failed with a single project too, and a verifier could not send work back.
+  When somebody created a second project while an agent was working, the agent's card was not found there.
+  Its completion was accepted without the evidence it needs, and the cards behind it never got that evidence.
+  The agent could not park its card, decline it, read what it says, or send back the work it checks.
+  After a restart, and before anybody had asked for work, those four calls failed with a single project too.
   These tools now work on the card's own project, and a completion whose card cannot be read is refused.
-  A server still offers new work, and sends cards back, only in its open project: run one project per server.
+  A server still offers new work only from its open project: run one project per server.
   Found by Codex's review of the first 0.5.1 candidate.
+
+- **Work that was sent back keeps its reason and its count** (#1216, kernel contract 3.0.2, PATCH).
+  When a check fails, the card goes back with what is wrong, at most three times.
+  Both were kept in the server's memory alone.
+  After a restart, or when the builder gave the card up or fell silent, the next builder was not told what was wrong, and the count started over, so a card could be sent back without end.
+  The SQLite board keeps them now, in a column it has had all along.
 
 - **A card is closed only by a report that says it is completed** (#1210, kernel contract 3.0.1, PATCH).
   A report of `in_progress` with a progress of 100 closed the card as well, on every kind of board, since March 2026.

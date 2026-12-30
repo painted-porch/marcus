@@ -246,6 +246,28 @@ class TestAHundredPercent:
         )
 
 
+class TestSentBackWorkChangesHands:
+    """Section 3 (3.0.2, #1216): the reason and the count stay with the card."""
+
+    def test_the_limit_of_three_holds(self, record: Record) -> None:
+        """It started over each time a builder gave the card up."""
+        redos = record.facts["handed_redos"]
+
+        assert (
+            [r.get("redo_count") for r in redos],
+            redos[-1].get("error"),
+        ) == ([1, 2, 3, 3], "max_redo_count_exceeded")
+
+    def test_the_next_builder_is_told_what_is_wrong(self, record: Record) -> None:
+        """Not only why the one before gave up."""
+        told = [
+            (offer["task"]["id"], f"fault {n}" in json.dumps(offer))
+            for n, offer in enumerate(record.facts["handed_offers"], start=1)
+        ]
+
+        assert told == [("gu-find", True)] * 3
+
+
 class TestAnotherProjectOpens:
     """Section 6 (3.0.2, #1216): a held card is found in its own project."""
 

@@ -1477,7 +1477,7 @@ class MarcusServer:
                 )
 
                 # Capture recovery_info from existing tasks before refresh
-                # (recovery_info is in-memory only, not stored in Kanban)
+                # (only the SQLite board keeps it, #1216)
                 recovery_info_map: dict[str, Any] = {}
                 if self.project_tasks:
                     for task in self.project_tasks:
@@ -1565,8 +1565,15 @@ class MarcusServer:
                 if recovery_info_map:
                     restored = 0
                     for task in self.project_tasks:
-                        if task.id in recovery_info_map:
-                            task.recovery_info = recovery_info_map[task.id]
+                        kept = recovery_info_map.get(task.id)
+                        on_board = task.recovery_info
+                        # Boards other than SQLite keep no note, and a write
+                        # can fail; otherwise the board's is the newer one.
+                        if kept and (
+                            on_board is None
+                            or kept.recovered_at > on_board.recovered_at
+                        ):
+                            task.recovery_info = kept
                             restored += 1
                     if restored:
                         logger.info(

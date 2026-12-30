@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, TypeVar, Union
 
 from src.core.error_framework import ErrorContext, StateConflictError, ValidationError
 from src.core.event_loop_utils import EventLoopLockManager
-from src.core.models import Priority, Task, TaskStatus
+from src.core.models import Priority, RecoveryInfo, Task, TaskStatus
 from src.core.paths import resolve_data_path
 from src.integrations.kanban_interface import KanbanInterface, KanbanProvider
 
@@ -963,6 +963,16 @@ class SQLiteKanban(KanbanInterface):
                     set_clauses.append("inputs = ?")
                     params.append(
                         json.dumps(value, default=_json_default)
+                        if value is not None
+                        else None
+                    )
+                elif key == "recovery_info":
+                    # What the card's next agent has to know, and how often
+                    # it was sent back (issue #1216). It was kept in the
+                    # server's memory alone and lost at a restart.
+                    set_clauses.append("recovery_info = ?")
+                    params.append(
+                        json.dumps(value.to_dict(), default=_json_default)
                         if value is not None
                         else None
                     )
@@ -2083,6 +2093,13 @@ class SQLiteKanban(KanbanInterface):
         except (json.JSONDecodeError, TypeError, IndexError, KeyError):
             pass
 
+        recovery_info: Optional[RecoveryInfo] = None
+        try:
+            if row["recovery_info"]:
+                recovery_info = RecoveryInfo.from_dict(json.loads(row["recovery_info"]))
+        except (ValueError, TypeError, IndexError, KeyError):
+            pass
+
         output_schema: Optional[Dict[str, Any]] = None
         try:
             schema_raw = row["output_schema"]
@@ -2113,6 +2130,7 @@ class SQLiteKanban(KanbanInterface):
             project_name=row["project_name"],
             source_type=row["source_type"],
             source_context=source_context,
+            recovery_info=recovery_info,
             completion_criteria=completion_criteria,
             acceptance_criteria=acceptance_criteria,
             validation_spec=row["validation_spec"],

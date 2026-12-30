@@ -61,7 +61,7 @@ from src.core.task_classification import get_task_type
 from src.cost_tracking.report_cost import record_report_cost, resolve_report_run
 from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
-from src.marcus_mcp.card_project import is_subtask, load_open_project, state_for_card
+from src.marcus_mcp.card_project import is_subtask, state_for_card
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
 from src.marcus_mcp.coordinator.drain import compute_board_drain
 from src.marcus_mcp.coordinator.eligibility import (
@@ -6957,6 +6957,7 @@ async def _reset_verifiers_of(
         "status": TaskStatus.DONE,
         "assigned_to": task.assigned_to,
         "priority": task.priority,
+        "recovery_info": task.recovery_info,
     }
     attempted: List[Task] = []
     redone_attempted = False
@@ -7175,7 +7176,7 @@ async def request_task_redo(
             ),
         }
 
-    await load_open_project(state, agent_id, task_id)
+    state = await state_for_card(state, agent_id, task_id)
     task = next(
         (t for t in (getattr(state, "project_tasks", None) or []) if t.id == task_id),
         None,
@@ -7312,6 +7313,7 @@ async def request_task_redo(
             # In-memory only would be lost: request_next_task refreshes
             # project state from the board (Tier-1 live finding).
             "priority": Priority.URGENT,
+            "recovery_info": recovery_info,
         }
         # 0. Issue #963: the cards that check this one go back first, and the
         # caller's claim on its own check is released with them. All or nothing
@@ -8257,6 +8259,7 @@ async def _report_blocker_body(
                 _prior_recovery = (
                     task_obj.recovery_info if task_obj is not None else None
                 )
+                recovery_info.keep_the_redo_of(_prior_recovery)
                 if task_obj is not None:
                     task_obj.recovery_info = recovery_info
                     task_obj.status = TaskStatus.TODO
@@ -8268,6 +8271,7 @@ async def _report_blocker_body(
                             "status": TaskStatus.TODO,
                             "assigned_to": None,
                             "blocker": blocker_description,
+                            "recovery_info": recovery_info,
                         },
                     )
                 except Exception:

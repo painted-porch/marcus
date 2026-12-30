@@ -44,8 +44,8 @@ Not everything uses the active project:
 
 | What | Which project |
 | --- | --- |
-| Offering cards, and sending a card back (`request_task_redo`) | The active one |
-| Reporting on, parking, declining and reading a card an agent holds | The card's own |
+| Offering cards | The active one |
+| Reporting on, parking, declining and reading a card an agent holds, and sending back the work it checks | The card's own |
 | Decisions, opinions and costs an agent records | The one the agent registered to |
 | Artifacts | The active one, although the contract says otherwise |
 | `create_tasks` | The one the call names. A call that names none is refused. |

@@ -226,6 +226,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _offer_order(driver, roots, record)
     _undeclared(driver, roots, record)
     _redo_resets_the_check(driver, roots, data_dir, record)
+    _sent_back_and_given_up(driver, roots, record)
     _castes(driver, roots, record)
     _no_baseline_handoff(driver, roots, record)
     _generated_ids(driver, roots, data_dir, record)
@@ -657,6 +658,62 @@ def _redo(driver: _Driver, roots: Path, record: Record) -> None:
                 evidence={"answer": f"try {attempt + 2}"},
             )
     record.facts["redos"] = redos
+
+
+def _sent_back_and_given_up(driver: _Driver, roots: Path, record: Record) -> None:
+    """Every builder of the redone work gives it up once, and the checker
+    sends it back while another project is open (#1216)."""
+    project = str(
+        driver.seed(
+            "handed",
+            roots,
+            [
+                {"id": "gu-find", "name": "Find", "task_type": "find"},
+                {
+                    "id": "gu-verify",
+                    "name": "Verify",
+                    "task_type": "verify",
+                    "depends_on": ["gu-find"],
+                },
+            ],
+        )["project_id"]
+    )
+    driver.register("gu-finder", project, "vendor-a")
+    driver.register("gu-checker", project, "vendor-b")
+    driver.pull("gu-finder")
+    redos: List[Any] = []
+    offers: List[Any] = []
+    for attempt in range(1, 5):
+        driver.report("gu-finder", "gu-find", "completed", evidence={"answer": "a"})
+        driver.pull("gu-checker")
+        driver.seed(
+            f"meanwhile {attempt}", roots, [{"id": f"mw-{attempt}", "name": "M"}]
+        )
+        redos.append(
+            driver.call(
+                "request_task_redo",
+                {
+                    "agent_id": "gu-checker",
+                    "task_id": "gu-find",
+                    "reason": f"fault {attempt}",
+                },
+            )
+        )
+        driver.call("select_project", {"project_id": project})
+        if attempt < 4:
+            driver.pull("gu-finder")
+            driver.call(
+                "report_blocker",
+                {
+                    "agent_id": "gu-finder",
+                    "task_id": "gu-find",
+                    "blocker_description": "stuck",
+                    "severity": "high",
+                },
+            )
+            offers.append(driver.pull("gu-finder"))
+    record.facts["handed_redos"] = redos
+    record.facts["handed_offers"] = offers
 
 
 def _redo_resets_the_check(

@@ -109,6 +109,8 @@ class TestRequestTaskRedoHappyPath:
                 "status": TaskStatus.TODO,
                 "assigned_to": None,
                 "priority": Priority.URGENT,
+                # And the note for the next builder (#1216).
+                "recovery_info": task.recovery_info,
             },
         )
         state.kanban_client.add_comment.assert_awaited_once()
