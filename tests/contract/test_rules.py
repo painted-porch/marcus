@@ -360,11 +360,22 @@ class TestAnotherProjectOpens:
         assert (filed["filename"], filed["task_id"]) == ("found.md", "ot-find")
         assert filed["agent_id"] in ("ot-a", "ot-b", "ot-c")
 
+    def test_an_artifact_is_filed_there_after_a_switch_too(
+        self, record: Record
+    ) -> None:
+        """The switch leaves the cards of the project before it in memory."""
+        filed = record.facts["other_papers_after_a_switch"]["data"]
+
+        assert record.facts["other_switched"] is True
+        assert sorted(paper["filename"] for paper in filed) == ["found.md", "later.md"]
+
     def test_its_guidance_reaches_the_card_behind(self, record: Record) -> None:
         """In the author's words."""
-        (paper,) = record.facts["other_paper_read"]["context"]["artifacts"]
+        papers = record.facts["other_paper_read"]["context"]["artifacts"]
 
-        assert paper["usage_guidance"] == "Cite it; do not copy it."
+        assert {paper["usage_guidance"] for paper in papers} == {
+            "Cite it; do not copy it."
+        }
 
     def test_an_artifact_for_no_card_of_the_agent_is_refused(
         self, record: Record

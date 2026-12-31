@@ -975,6 +975,17 @@ def _another_project_opens(
     record.facts["other_papers_filed"] = driver.call(
         "query_project_history", {"project_id": project, "query_type": "artifacts"}
     )
+    # A switch opens the other project and leaves this one's cards in memory.
+    opened = driver.call("get_current_project", {})["project"]["id"]
+    driver.call("select_project", {"project_id": project})
+    driver.pull("ot-a")
+    record.facts["other_switched"] = driver.call(
+        "switch_project", {"project_id": opened}
+    ).get("success")
+    call("log_artifact", "ot-find", **{**paper, "filename": "later.md"})
+    record.facts["other_papers_after_a_switch"] = driver.call(
+        "query_project_history", {"project_id": project, "query_type": "artifacts"}
+    )
     record.facts["other_papers_refused"] = [
         driver.call("log_artifact", {**paper, "agent_id": agent, "task_id": card}).get(
             "error_code"

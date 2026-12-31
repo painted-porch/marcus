@@ -101,6 +101,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The kernel guessed more from names and labels, and Marcus's own check cards kept the guessing on, so on a project with `verification_cards` an agent heard of cards that had nothing to do with its work.
   In a trial of three cards that did not depend on each other, it was told of five where one was right.
 - In the history, a design card that starts done keeps its type and its real dependencies, and a card that `add_feature` adds names its project, as other cards do (#1058).
+- **A card keeps its own project after `switch_project`** (#992).
+  The switch opens another project and leaves the cards of the one before in memory.
+  An agent's report, its evidence or its artifact for such a card was then handled as if it belonged to the newly opened project.
 
 ## [0.5.1] - 2026-12-30
 
