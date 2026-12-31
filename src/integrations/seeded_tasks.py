@@ -289,7 +289,8 @@ def validate_seed_specs(
         naming only other seeded tasks (by name or caller-supplied
         ``id``) or an existing board task (by name or id), string
         lists for ``labels``, ``completion_criteria`` and
-        ``acceptance_criteria``, a positive ``estimated_hours``, a ``priority`` from
+        ``acceptance_criteria``, a positive ``estimated_hours`` (or 0 for
+        a card that starts done), a ``priority`` from
         :class:`Priority`,
         and -- issue #911 -- an optional non-empty string
         ``task_type``, a mapping ``inputs``, and a string ``id`` over
@@ -344,7 +345,13 @@ def validate_seed_specs(
             ):
                 errors.append(f"{where}.{key} must be a list of non-empty strings")
         hours = spec.get("estimated_hours", 1.0)
-        if isinstance(hours, bool) or not isinstance(hours, (int, float)) or hours <= 0:
+        # A card that starts done asks for no work, so it may take none (#991).
+        least_ok = _starts_done(spec) and hours == 0
+        if (
+            isinstance(hours, bool)
+            or not isinstance(hours, (int, float))
+            or (hours <= 0 and not least_ok)
+        ):
             errors.append(f"{where}.estimated_hours must be a positive number")
         priority = spec.get("priority", "medium")
         if not isinstance(priority, str) or priority not in {p.value for p in Priority}:

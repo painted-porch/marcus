@@ -450,7 +450,6 @@ class TestContractFirstFallback:
         # Provenance lives on source_type instead.
         assert "contract_first" not in ghost.labels
         assert ghost.status == TaskStatus.DONE
-        assert ghost.assigned_to == "Marcus"
         assert ghost.source_type == "contract_first_design"
         assert (
             ghost.source_context.get("contract_file")

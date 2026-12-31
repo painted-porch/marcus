@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any, Dict, FrozenSet, List, Optional
 
-from src.core.models import DEFAULT_TASK_TYPE, Task, is_seeded
+from src.core.models import Task, is_seeded
 from src.core.paths import marcus_db_path
 from src.core.task_graph_validator import TaskGraphValidator
 from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
@@ -62,6 +62,42 @@ class NaturalLanguageTaskCreator(ABC):
         self.safety_checker = SafetyChecker()
         self.active_project_id: Optional[str] = None
 
+    def repair_graph(self, tasks: List[Task]) -> List[Task]:
+        """
+        Put right what is wrong with the planner's dependencies.
+
+        A link to a card that does not exist is dropped, a circle is broken,
+        and a README card that waits for nothing waits for the builds. Each
+        repair is a line in the log.
+
+        Parameters
+        ----------
+        tasks : List[Task]
+            The planner's cards.
+
+        Returns
+        -------
+        List[Task]
+            The same cards, repaired.
+        """
+        fixed_tasks, user_warnings = TaskGraphValidator.validate_and_fix(
+            tasks, self.cards_on_the_board
+        )
+        if user_warnings:
+            logger.warning(
+                f"Task graph auto-fixed: {len(user_warnings)} issues corrected"
+            )
+            for warning in user_warnings:
+                logger.info(f"  • {warning}")
+
+        # Also run legacy safety checker (diagnostic warnings)
+        errors = self.safety_checker.validate_dependencies(
+            fixed_tasks, self.cards_on_the_board
+        )
+        if errors:
+            logger.warning(f"Dependency validation errors: {errors}")
+        return fixed_tasks
+
     async def create_tasks_on_board(
         self,
         tasks: List[Task],
@@ -100,29 +136,8 @@ class NaturalLanguageTaskCreator(ABC):
             if not skip_validation:
                 logger.info("Seeded board: task graph taken as given, no auto-fix")
             skip_validation = True
-        # CRITICAL: Auto-fix task graph issues BEFORE committing to Kanban
-        # This fixes problems automatically rather than raising exceptions
         if not skip_validation:
-            # Auto-fix task graph issues
-            fixed_tasks, user_warnings = TaskGraphValidator.validate_and_fix(
-                tasks, self.cards_on_the_board
-            )
-            tasks = fixed_tasks  # Use the fixed version
-
-            # Log user-friendly warnings
-            if user_warnings:
-                logger.warning(
-                    f"Task graph auto-fixed: {len(user_warnings)} issues corrected"
-                )
-                for warning in user_warnings:
-                    logger.info(f"  • {warning}")
-
-            # Also run legacy safety checker (diagnostic warnings)
-            errors = self.safety_checker.validate_dependencies(
-                tasks, self.cards_on_the_board
-            )
-            if errors:
-                logger.warning(f"Dependency validation errors: {errors}")
+            tasks = self.repair_graph(tasks)
 
         # Check if kanban client supports task creation
         if not hasattr(self.kanban_client, "create_task"):
@@ -148,14 +163,6 @@ class NaturalLanguageTaskCreator(ABC):
                     },
                 ),
             )
-
-        # The planner's own untyped cards are builders' cards, and it says so:
-        # the kernel's default means nothing to software (issue #1057).
-        from src.integrations.verification_cards import IMPLEMENT
-
-        for task in tasks:
-            if task.task_type == DEFAULT_TASK_TYPE and not is_seeded(task):
-                task.task_type = IMPLEMENT
 
         created_tasks = []
         failed_tasks = []
@@ -762,60 +769,3 @@ class NaturalLanguageTaskCreator(ABC):
             List of generated tasks
         """
         pass
-
-    async def create_from_description(
-        self, description: str, apply_safety: bool = True, **kwargs: Any
-    ) -> Dict[str, Any]:
-        """
-        Create tasks from natural language description.
-
-        Parameters
-        ----------
-        description : str
-            Natural language description
-        apply_safety : bool
-            Whether to apply safety checks
-        **kwargs : Any
-            Additional parameters for processing
-
-        Returns
-        -------
-        Dict[str, Any]
-            Dictionary with creation results
-        """
-        try:
-            # Process natural language into tasks
-            tasks = await self.process_natural_language(description, **kwargs)
-
-            # Apply safety checks if requested
-            if apply_safety:
-                tasks = await self.apply_safety_checks(tasks)
-
-            # Create tasks on board
-            created_tasks = await self.create_tasks_on_board(tasks)
-
-            # Build result
-            result = {
-                "success": True,
-                "tasks_created": len(created_tasks),
-                "tasks": [
-                    {
-                        "id": task.id,
-                        "name": task.name,
-                        "type": self.task_classifier.classify(task).value,
-                    }
-                    for task in created_tasks
-                ],
-                "task_types": {
-                    task_type.value: len(
-                        self.get_tasks_by_type(created_tasks, task_type)
-                    )
-                    for task_type in list(TaskType)
-                },
-            }
-
-            return result
-
-        except Exception as e:
-            logger.error(f"Error in create_from_description: {str(e)}")
-            return {"success": False, "error": str(e), "tasks_created": 0}

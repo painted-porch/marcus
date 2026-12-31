@@ -40,8 +40,8 @@ class PlanRecorder(Protocol):
         Record the documents and decisions of the design cards.
 
         Once they are recorded, an agent finds them from the cards that depend
-        on a design card. The planner marks the design cards done after this,
-        never before.
+        on a design card. The planner asks for it when the cards are on the
+        board, and before anybody is told of the project.
 
         Parameters
         ----------

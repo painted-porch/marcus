@@ -1583,30 +1583,6 @@ class TestTheChecksAreCheckedFirst:
         assert "nothing tests the whole product" in launcher.runner_log.read_text()
 
 
-class TestTheStartingFilesAreThere:
-    """#1194: Marcus writes them after its reply, and says when it has finished."""
-
-    def test_the_reply_says_whether_there_is_anything_to_wait_for(
-        self, tmp_path: Path
-    ) -> None:
-        """A board of ready-made cards gets no starting files."""
-        said = []
-        for reply in ({"starting_files_pending": True}, {}):
-            config = _config(tmp_path / str(len(said)))
-            mcp = _mcp({"success": True, "project_id": "p", **reply})
-            launcher = SessionLauncher(
-                config,
-                TEMPLATE.parent,
-                sessions=1,
-                host=_host(tmp_path),
-                mcp_factory=lambda timeout, mcp=mcp: mcp,
-            )
-            launcher.create_project()
-            said.append(launcher.starting_files_pending)
-
-        assert said == [True, False]
-
-
 @pytest.mark.parametrize(
     ("model", "said"),
     [

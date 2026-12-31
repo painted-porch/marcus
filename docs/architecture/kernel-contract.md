@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 4.1.0**
+**Contract version: 4.2.0**
 
 ## What this is, briefly
 
@@ -56,6 +56,7 @@ Version 3.1.0 (issue #988) lets a seeded card carry `acceptance_criteria` (secti
 Version 3.2.0 (issue #989) lets a seeded card say where it comes from, and lets one with nothing left to do start done (section 4).
 Version 4.0.0 (issue #1057) makes a card that names no `task_type` a plain card of type `task`, where it was an `implement` card (section 4).
 Version 4.1.0 (issue #990) says that no card is split into subtasks any more, so nothing is offered before the most urgent card on that account (sections 3 and 6).
+Version 4.2.0 (issue #991) lets a card that starts done take no time (section 4), and says that `create_project` answers when the designs of a described project are written (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -116,6 +117,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 4.2.0 | #991 | MINOR. The seed spec takes `estimated_hours: 0` for a card that starts done. The software-building decomposer finishes the designs and first files of a described project before it writes the cards: `create_project` replies when they are there, no card is changed afterwards, and a design that cannot be written refuses the call, where the project was made and its cards waited for ever. Its finished design cards have the type `design-record`, no assignee and, with `verification_cards`, no text about evidence. |
 | 4.1.0 | #990 | MINOR. The software-building decomposer splits no card into subtasks, so section 6 has one exception to the order of offers left. `is_subtask` in the reply of `get_task_context` stays and is always false. A comment on a card whose `id` contains `_sub_` goes to that card; it went to the card named by what stands before it, because subtasks had such ids. |
 | 4.0.0 | #1057 | MAJOR. A card that names no `task_type` has the type `task`; it had `implement`, the software builder's word, which this document did not say. It matters only to a project that declares `implement` itself and seeds cards without a type: those cards needed its evidence to close and do not now, so name the type on the card. `verification_cards` types such a card as before, and so does the software-building decomposer its own. A card stored before this version keeps the type it was stored with. |
 | 3.2.0 | #989 | MINOR. The seed spec takes `source_type` and `source_context`, the caller's own record of where a card comes from, and `status`, `todo` or `done`. A card may start done only when nothing had to be shown for it: its type is not declared and is not `approve`, and everything it depends on is done. |
@@ -488,7 +490,7 @@ When it is on, the decomposer declares the types `implement`, `verify`, `integra
 From 2.19.0 each `verify` card also carries `checked_card`, an object with the `name`, `description`, `labels`, `completion_criteria` and `acceptance_criteria` of the card it checks, as they were when the project was created.
 Each of these cards is closed once, by the agent that claimed it, with its evidence, and the check types are declared with `requires_source_tree: false`, since a verifier commits nothing to a branch of its own.
 From 2.13.0 every `documentation` card is followed by a `verify-documentation` card and every `design` card by a `verify-design` card, naming it as `documentation_card` or `design_card`, with an empty `verification_commands`: there is nothing to run, but the verifier still has to put the work on `main` (section 6).
-A design card the kernel finishes itself while creating the project gets none, since no builder works on it.
+A design the decomposer writes itself while creating the project is a finished card of the type `design-record`, and gets none, since no builder works on it (4.2.0).
 The option also declares `reconciliation`, the type of the card the kernel opens when two agents finished one card: it waits for the accepted work's check, is offered to `builder_roles`, and closes with evidence carrying `decision`.
 A card added to the project later, with `create_tasks`, gets its check too (2.21.0).
 An `implement` card closes with evidence carrying `files_changed`, `tests_run`, `branch` and `commit`; an `integration` card carries the same and `composition` and `start_command`, the command that starts the finished product, or null when there is nothing to start (3.0.0).
@@ -698,7 +700,7 @@ The validator is `validate_seed_specs` in `src/integrations/seeded_tasks.py`.
 | `labels` | list of strings | no | free labels; `case:<id>` groups cards for `export_case` |
 | `completion_criteria` | list of strings | no | what done means, in words |
 | `acceptance_criteria` | list of strings | no | what the work is checked against, in words (3.1.0) |
-| `estimated_hours` | positive number | no | default `1.0` |
+| `estimated_hours` | positive number, or 0 for a card that starts done (4.2.0) | no | default `1.0` |
 | `priority` | `low`, `medium`, `high` or `urgent` | no | which card is offered first (section 6); default `medium` |
 | `source_type` | non-empty string | no | the caller's word for where the card comes from; default `seeded` (3.2.0) |
 | `source_context` | object | no | what else the caller wants kept with it (3.2.0) |

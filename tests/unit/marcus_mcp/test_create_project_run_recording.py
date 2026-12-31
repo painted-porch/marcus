@@ -162,6 +162,7 @@ class TestRunRecording:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value=_ok_creator_result()
             )
@@ -194,6 +195,7 @@ class TestRunRecording:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value={"success": False, "error": "decomposer blew up"}
             )
@@ -235,6 +237,7 @@ class TestRunRecording:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 side_effect=_emits_cost
             )
@@ -277,6 +280,7 @@ class TestCodexP2DedupReplay:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value=_ok_creator_result()
             )
@@ -340,6 +344,7 @@ class TestCodexP2DedupReplay:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value=_ok_creator_result()
             )
@@ -415,6 +420,7 @@ class TestPathDiscriminator:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value=_ok_creator_result()
             )
@@ -439,6 +445,7 @@ class TestPathDiscriminator:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value=_ok_creator_result()
             )
@@ -462,6 +469,7 @@ class TestPathDiscriminator:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value=_ok_creator_result()
             )
@@ -495,6 +503,7 @@ class TestDecomposerDiscriminator:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value=_ok_creator_result()
             )
@@ -520,6 +529,7 @@ class TestDecomposerDiscriminator:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value=_ok_creator_result()
             )
@@ -549,6 +559,7 @@ class TestDecomposerDiscriminator:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value=_ok_creator_result()
             )
@@ -586,6 +597,7 @@ class TestDecomposerDiscriminator:
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value={
                     **_ok_creator_result(),
@@ -622,6 +634,7 @@ class TestDecomposerDiscriminator:
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
         ) as MockCreator:
             # Standard fixture lacks actual_decomposer key.
+            MockCreator.return_value.record_design = AsyncMock(return_value=None)
             MockCreator.return_value.create_project_from_description = AsyncMock(
                 return_value=_ok_creator_result()
             )

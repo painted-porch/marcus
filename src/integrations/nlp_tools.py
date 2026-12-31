@@ -9,7 +9,6 @@ This refactored version eliminates code duplication by using base classes and ut
 """
 
 import asyncio
-import json
 import logging
 import os
 import sys
@@ -44,6 +43,8 @@ from src.integrations.enhanced_task_classifier import (  # noqa: E402
 from src.integrations.nlp_base import NaturalLanguageTaskCreator  # noqa: E402
 from src.integrations.nlp_task_utils import TaskType  # noqa: E402
 from src.integrations.plan_recorder import PlanRecorder  # noqa: E402
+from src.integrations.planned_cards import seed_specs_of  # noqa: E402
+from src.integrations.seeded_tasks import build_seeded_tasks  # noqa: E402
 from src.integrations.verification_cards import (  # noqa: E402
     KEPT_OPTION_KEY,
 )
@@ -58,6 +59,7 @@ from src.integrations.verification_cards import (  # noqa: E402
 )
 from src.integrations.verification_cards import (  # noqa: E402
     no_checks_warning,
+    option_of_board,
 )
 from src.integrations.verification_cards import (  # noqa: E402
     option_on as verification_option_on,
@@ -72,11 +74,6 @@ from src.marcus_mcp.coordinator.scheduler import (  # noqa: E402
 from src.modes.adaptive.basic_adaptive import BasicAdaptiveMode  # noqa: E402
 
 logger = logging.getLogger(__name__)
-
-#: What is written beside ``project_info.json`` once the background work on a new
-#: project's first files is over (#1194). The session launcher
-#: (``dev-tools/experiments/runners/session_launcher.py``) waits for this name.
-STARTING_FILES_NAME = "starting_files.json"
 
 
 def _resolve_project_root(
@@ -347,6 +344,9 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         self.board_analyzer = BoardAnalyzer()
         self.context_detector = ContextDetector(self.board_analyzer)
         self.recorder = recorder
+        self.seed_specs: List[Dict[str, Any]] = []
+        self._designs: Dict[str, Dict[str, Any]] = {}
+        self._designs_root: Optional[str] = None
 
     async def process_natural_language(
         self,
@@ -1036,7 +1036,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 ),
                 status=TaskStatus.DONE,
                 priority=Priority.HIGH,
-                assigned_to="Marcus",
+                assigned_to=None,
                 created_at=now,
                 updated_at=now,
                 due_date=None,
@@ -1558,6 +1558,69 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             logger.info(f"Safety checks added {added_tasks} dependency tasks")
         return safe_tasks
 
+    def _as_an_extension_sends_them(
+        self, planned: List[Task], options: Optional[Dict[str, Any]]
+    ) -> List[Task]:
+        """
+        Turn the planned cards into seed specs, and those into seeded cards.
+
+        The list in the middle, ``self.seed_specs``, is all that goes from the
+        planner to the kernel. It is what an extension sends as
+        ``options.tasks``, and the kernel's own check of such a list runs on it
+        here (issue #991).
+
+        Parameters
+        ----------
+        planned : List[Task]
+            The planner's cards, complete.
+        options : Optional[Dict[str, Any]]
+            ``create_project``'s options, already validated.
+
+        Returns
+        -------
+        List[Task]
+            The cards the kernel makes of the list.
+        """
+        self.seed_specs = seed_specs_of(
+            self.repair_graph(planned), option_types=verification_option_on(options)
+        )
+        return build_seeded_tasks(
+            self.seed_specs,
+            planned[0].project_name or "" if planned else "",
+            declared_types=(options or {}).get("task_type_registrations"),
+        )
+
+    async def record_design(self) -> Optional[str]:
+        """
+        Record the designs on their cards, once the project is open.
+
+        To be called before anybody is told of the project: an agent that takes
+        a card finds the designs through it.
+
+        Returns
+        -------
+        Optional[str]
+            What to tell whoever made the project, or None when all is well.
+        """
+        if not self._designs or self.recorder is None:
+            return None
+        try:
+            done = await self.recorder.record_design(self._designs, self._designs_root)
+        except Exception as e:  # noqa: BLE001 - the project is there already
+            logger.error("The designs were not recorded: %s", e)
+            done = {}
+        if done.get("artifacts_registered"):
+            logger.info(
+                "[design] Recorded %s document(s) and %s decision(s)",
+                done["artifacts_registered"],
+                done.get("decisions_logged", 0),
+            )
+            return None
+        return (
+            "The project's designs could not be recorded on the board, so agents "
+            f"are not pointed to them. The documents are in {self._designs_root}/docs."
+        )
+
     async def _create_cards_with_checks(
         self, tasks: List[Task], options: Optional[Dict[str, Any]]
     ) -> Tuple[List[Task], List[Task]]:
@@ -1786,13 +1849,35 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             ):
                 safe_tasks = await self._augment_tasks(tasks, description, project_name)
             project_root = _resolve_project_root(options, self.active_project_id)
-            for task in safe_tasks:
-                if _is_design_task(task):
-                    task.assigned_to = "Marcus"
-
             _timer.mark("augmentation")
 
-            # Create tasks on board using base class (this also triggers decomposition)
+            planned = safe_tasks
+            if getattr(self, "_actual_decomposer", None) != "explicit":
+                # The planner's own work comes first, so that every card is
+                # complete when it is written and is never edited (#991).
+                if project_root:
+                    self._designs = await _finish_designs(
+                        safe_tasks,
+                        description=description,
+                        project_name=project_name,
+                        project_root=project_root,
+                        pre_generated_content=getattr(
+                            self, "_contract_first_design_content", None
+                        ),
+                    )
+                    self._designs_root = project_root
+                _timer.mark("designs_and_first_files")
+                safe_tasks = self._as_an_extension_sends_them(planned, options)
+            # Nothing of this project is left for the next one.
+            for stash in (
+                "_contract_first_design_content",
+                "_contract_first_requirements",
+                "_contract_first_user_outcomes",
+            ):
+                if hasattr(self, stash):
+                    delattr(self, stash)
+
+            # Create tasks on board using base class
             with error_context(
                 "kanban_task_creation",
                 custom_context={
@@ -2117,7 +2202,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
 
             # The kernel reviews no code (#976): say so while the project can
             # still be created another way.
-            warning = no_checks_warning(safe_tasks, options)
+            warning = no_checks_warning(planned, options)
             if warning:
                 logger.warning("Project '%s': %s", project_name, warning)
                 result["warnings"] = [warning]
@@ -2149,68 +2234,6 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                     logger.warning(
                         f"Failed to persist planning outcome: {_plan_write_err}"
                     )
-
-            # Phase A+B (background): Generate design artifacts,
-            # register via MCP, mark design tasks DONE, generate
-            # scaffold. Runs AFTER response is returned so Claude
-            # doesn't timeout on long LLM calls. Workers are blocked
-            # by hard dependencies until design tasks reach DONE
-            # status on the kanban board.
-            has_design_tasks = any(_is_design_task(t) for t in safe_tasks)
-            if project_root and has_design_tasks:
-                import asyncio as _aio
-
-                # Contract-first Cato retrofit: when
-                # ``_try_contract_first_decomposition`` synthesizes
-                # design ghost tasks, it stashes the pre-generated
-                # contract content on the creator instance. Pass it
-                # through to ``_run_design_phase`` so Phase A is
-                # skipped (artifacts already generated upstream) and
-                # Phase B uses the stashed content directly. For the
-                # feature-based path this attribute is absent and
-                # ``pre_generated_content`` defaults to None, which
-                # runs Phase A normally.
-                pre_generated = getattr(self, "_contract_first_design_content", None)
-                info_path = (options or {}).get("project_info_path")
-                marker = (
-                    Path(str(info_path)).with_name(STARTING_FILES_NAME)
-                    if info_path
-                    else None
-                )
-                if marker is not None:
-                    result["starting_files_pending"] = True
-                _aio.ensure_future(
-                    _write_the_starting_files(
-                        marker,
-                        result,
-                        recorder=self.recorder,
-                        kanban_client=self.kanban_client,
-                        safe_tasks=safe_tasks,
-                        created_tasks=created_tasks,
-                        description=description,
-                        project_name=project_name,
-                        project_root=project_root,
-                        pre_generated_content=pre_generated,
-                    )
-                )
-                # Clear the stash so a subsequent feature-based
-                # project on the same creator instance doesn't pick
-                # up stale content. ``delattr`` matches the read
-                # pattern (``getattr(..., None)``) without confusing
-                # mypy about the attribute's type.
-                if hasattr(self, "_contract_first_design_content"):
-                    delattr(self, "_contract_first_design_content")
-                # Same cleanup for stashed requirements (Codex P1
-                # on PR #336: prevent stale requirements leaking
-                # into subsequent feature-based runs).
-                if hasattr(self, "_contract_first_requirements"):
-                    delattr(self, "_contract_first_requirements")
-                # Slice B (#523): same cleanup for stashed user outcomes.
-                if hasattr(self, "_contract_first_user_outcomes"):
-                    delattr(self, "_contract_first_user_outcomes")
-                logger.info(
-                    "[design_autocomplete] Phase A scheduled as " "background task"
-                )
 
             # Run cleanup synchronously with a short timeout
             # This ensures resources are cleaned up without hanging
@@ -2555,9 +2578,14 @@ class NaturalLanguageFeatureAdder(NaturalLanguageTaskCreator):
             # their work on main (#1202).
             board = list(self.project_tasks or [])
             self.cards_on_the_board = frozenset(str(card.id) for card in board)
-            cards = add_checks_to_added(safe_tasks, board)
+            specs = seed_specs_of(
+                self.repair_graph(safe_tasks),
+                option_types=option_of_board(board) is not None,
+            )
+            seeded = build_seeded_tasks(specs, "", existing_tasks=board)
+            cards = add_checks_to_added(seeded, board)
             created_tasks = await self.create_tasks_on_board(cards)
-            if cards is not safe_tasks:
+            if cards is not seeded:
                 await remap_card_inputs(self.kanban_client, cards, created_tasks)
 
             # Skip classification for dictionaries - just count them
@@ -2582,7 +2610,7 @@ class NaturalLanguageFeatureAdder(NaturalLanguageTaskCreator):
                 "complexity": self._calculate_complexity(created_tasks),
             }
 
-            if cards is safe_tasks and (warning := no_checks_warning(cards, {})):
+            if cards is seeded and (warning := no_checks_warning(safe_tasks, {})):
                 logger.warning("Feature added without checks: %s", warning)
                 result["warnings"] = [warning]
 
@@ -3847,8 +3875,7 @@ async def _generate_design_content(
     ----------
     tasks : List[Any]
         All tasks (design + implementation). Design tasks are modified
-        in-place on success: status set to DONE, ``assigned_to="Marcus"``,
-        and ``"auto_completed"`` label added. No mutations happen on
+        in-place on success: status set to DONE. No mutations happen on
         failure — state updates are atomic across all design tasks.
     project_description : str
         Full project description for LLM context.
@@ -3995,12 +4022,9 @@ async def _generate_design_content(
         design_content[task.name] = result
 
         # Mark task as DONE before it hits the board
+        # Without the label ``auto_completed``: it says that a design is a
+        # contract, and an agent behind any other design is told to read it.
         task.status = TaskStatus.DONE
-        task.assigned_to = "Marcus"
-        if not hasattr(task, "labels") or task.labels is None:
-            task.labels = []
-        if "auto_completed" not in task.labels:
-            task.labels.append("auto_completed")
 
         logger.info(f"[design_autocomplete] Phase A: " f"'{task.name}' status=DONE")
 
@@ -4340,481 +4364,129 @@ async def _generate_project_scaffold(
         return False, task_to_path
 
 
-async def _run_design_phase(
-    recorder: Optional[PlanRecorder],
-    kanban_client: Any,
-    safe_tasks: List[Task],
-    created_tasks: List[Task],
+async def _finish_designs(
+    tasks: List[Task],
     description: str,
     project_name: str,
     project_root: str,
     pre_generated_content: Optional[Dict[str, Dict[str, Any]]] = None,
-) -> None:
+) -> Dict[str, Dict[str, Any]]:
     """
-    Run the full background design phase: Phase A + Phase B + kanban + scaffold.
+    Do the planner's own work on a project before its cards are written.
 
-    This orchestrates four steps in a fixed order:
-
-    1. **Phase A** — :func:`_generate_design_content` produces design
-       artifacts and decisions for each design task via parallel LLM
-       calls (GH-297, GH-304). Fail-fast: any unrecoverable LLM error
-       aborts the entire phase and no downstream steps run.
-    2. **Phase B** — the recorder registers the
-       generated artifacts under the real kanban UUIDs, so downstream implementation
-       tasks discover
-       them via the dependency walk in
-       :func:`_collect_task_artifacts` (GH-320).
-    3. **Kanban DONE update** — mark design task cards as done,
-       which unblocks implementation tasks from hard dependencies.
-    4. **Scaffold generation** — :func:`_generate_project_scaffold`
-       writes initial project scaffolding files.
-
-    Ordering is load-bearing
-    ------------------------
-    Phase B (step 2) MUST run before the kanban DONE update (step 3).
-    The DONE update is what unblocks implementation tasks from hard
-    dependencies — if Phase B runs after, there is a window where:
-
-    1. Design task marked DONE on kanban
-    2. Implementation task unblocked
-    3. Agent requests implementation task
-    4. :func:`_collect_task_artifacts` walks dependencies, finds
-       no artifacts on the design task
-    5. Agent receives no contracts
-
-    The window is sub-second but races don't care about narrow
-    windows. The ordering pinned here and tested by
-    ``TestRunDesignPhaseHandoff`` prevents it entirely.
-
-    Regression history
-    ------------------
-    Before GH-314 (commit 1c5c7f7, April 6, 2026), Phase A was
-    synchronous inside ``create_project_from_description`` and its
-    output was stored in ``result["design_content"]``. Phase B ran
-    separately inside ``src/marcus_mcp/tools/nlp.py`` after
-    ``refresh_project_state``, reading ``design_content`` out of the
-    result dict.
-
-    GH-314 moved Phase A to a background closure and deleted the
-    line ``result["design_content"] = design_content``. This
-    orphaned the Phase B call in nlp.py, which continued to read
-    ``result.get("design_content", {})`` — an empty dict forever.
-    The Phase B handoff was dead for 5 days until GH-320 caught it.
-
-    This function is the fix: Phase A and Phase B run together in
-    the same closure, so the handoff cannot be broken by refactoring
-    one without touching the other. The dead Phase B block in
-    nlp.py was removed as part of the same fix.
+    The planner writes the project's designs and its first files. It used to do
+    so in the background, after ``create_project`` had replied, and then edited
+    cards that were on the board: it closed the design cards, and wrote on the
+    build cards which file is theirs. Outside the kernel it can create cards
+    and not edit them, so its work comes first and every card is complete when
+    it appears (issue #991, decided by Lawrence Gray on 2026-12-30).
 
     Parameters
     ----------
-    recorder : Optional[PlanRecorder]
-        Records the design (Phase B). If ``None``, Phase B is skipped with
-        a warning.
-    kanban_client : Any
-        Kanban client for marking design tasks DONE.
-    safe_tasks : List[Any]
-        Pre-board-creation task objects used to derive design task
-        names and descriptions.
-    created_tasks : List[Any]
-        Post-board-creation task objects with real kanban UUIDs. The
-        index must align with ``safe_tasks``.
+    tasks : List[Task]
+        The planned cards. Edited in place: design cards are done, and a build
+        card with a file of its own names it in its ``source_context``.
     description : str
-        Original project description (passed to Phase A LLM calls).
+        The project's description.
     project_name : str
-        Project name (passed to Phase A and scaffold).
+        Its name.
     project_root : str
-        Absolute path where artifacts will be written.
+        Where the documents and files are written.
     pre_generated_content : Optional[Dict[str, Dict[str, Any]]]
-        Pre-generated Phase A output. When provided, Phase A
-        (``_generate_design_content``) is **skipped** entirely and
-        the supplied dict is used directly as ``design_content`` for
-        Phase B and the kanban DONE update. Used by the contract-first
-        decomposer (GH-320 PR after #333), which generates contract
-        artifacts upstream in ``_generate_contracts_by_domain`` and
-        synthesizes design ghost tasks to carry them through the
-        existing observability infrastructure. The dict must be
-        keyed by ghost task name (``f"Design {{domain_name}}"``) so
-        the recorder can join it to the
-        cards on the board. When ``None`` (default), Phase A
-        runs normally.
+        The designs, when contract-first planning has made them already.
 
     Returns
     -------
-    None
-        This is a background task — callers fire-and-forget via
-        :func:`asyncio.ensure_future`. All failures are logged and
-        non-fatal by design.
+    Dict[str, Dict[str, Any]]
+        By the design card's name, its ``artifacts`` and ``decisions``. They
+        are recorded once the cards have ids
+        (:meth:`NaturalLanguageProjectCreator.record_design`).
 
-    See Also
-    --------
-    _generate_design_content : Phase A implementation.
-    src.marcus_mcp.plan_recorder.ServerPlanRecorder : Phase B implementation.
-    tests.unit.integrations.test_design_autocomplete.TestRunDesignPhaseHandoff :
-        Regression guard for the ordering invariant.
-
-    Notes
-    -----
-    GH-297 : Original two-phase design autocomplete.
-    GH-304 : Parallelization (Phase A 25-33min → 1-3min).
-    GH-314 : Moved Phase A to background (accidentally orphaned Phase B).
-    GH-320 : Reconnected Phase A → Phase B handoff (this function).
-    GH-320 PR after #333 : ``pre_generated_content`` parameter for
-        contract-first Cato retrofit — Phase A skipped when contracts
-        are already generated upstream.
+    Raises
+    ------
+    BusinessLogicError
+        When a design could not be written. The project used to be made all the
+        same, with build cards that waited for ever.
     """
-    # Codex P1 on PR #516 — placeholder context leaks into background
-    # design phase. ``create_project`` wraps ``_create_project_inner``
-    # in a ``planner_context`` carrying a synthetic ``pending:<uuid>``
-    # project_id and runs a one-shot ``rebind_project_id`` after the
-    # inner call returns. But this function is spawned via
-    # ``asyncio.ensure_future`` *during* the inner call, so it
-    # inherits the placeholder via the parent task's ContextVar
-    # state copy. After the wrapper's one-shot rebind fires, the
-    # design phase keeps writing rows under the placeholder — those
-    # rows are never rebound and stay hidden as ``pending:*``.
-    #
-    # Fix: as the very first action, push a fresh PlannerContext
-    # carrying the real project_id (resolved from the kanban_client)
-    # so the placeholder is shadowed for the rest of this task's
-    # lifetime. The asyncio task isolation means the main task's
-    # stack is unaffected — the wrapper's rebind still catches the
-    # synchronous rows under the placeholder, and the design
-    # phase's rows are attributed to the real project from the
-    # start.
-    #
-    # If ``kanban_client.project_id`` is unavailable (shouldn't
-    # happen post-board-creation), fall through with the inherited
-    # context — best-effort, no worse than the bug we're fixing.
-    from contextlib import nullcontext as _nullcontext
-
-    from src.cost_tracking.cost_recorder import PlannerContext as _PlannerContext
-    from src.cost_tracking.cost_recorder import (
-        canonical_project_id as _canonical_project_id,
-    )
-    from src.cost_tracking.cost_recorder import get_recorder as _get_recorder
-
-    _raw_pid = getattr(kanban_client, "project_id", None)
-    # Defensive isinstance check: tests often use ``MagicMock``-backed
-    # kanban clients whose ``project_id`` resolves to another
-    # ``MagicMock`` rather than ``None``. Without the check we'd push
-    # a context with a non-string project_id and the recorder would
-    # silently swallow the SQL error.
-    _real_pid = _canonical_project_id(_raw_pid) if isinstance(_raw_pid, str) else None
-    if _real_pid:
-        # Codex P2 on PR #545 — preserve the parent context's run_id
-        # so design-phase LLM calls are attributed to the
-        # ``create_project`` run rather than falling through to
-        # ``'unassigned'``. The parent context pushed in
-        # ``create_project`` (``src/marcus_mcp/tools/nlp.py:218``)
-        # carries the real generated run_id alongside the placeholder
-        # project_id; we replace only the project_id here, not the
-        # run_id. Falling back to ``'unassigned'`` when no parent
-        # context exists matches the prior behavior.
-        _recorder = _get_recorder()
-        _parent_ctx = _recorder.current()
-        _inherited_run_id = (
-            _parent_ctx.run_id if _parent_ctx is not None else "unassigned"
-        )
-        _design_ctx_cm: Any = _recorder.planner_context(
-            _PlannerContext(
-                run_id=_inherited_run_id,
-                project_id=_real_pid,
-                project_name=project_name,
-            )
-        )
-    else:
-        _design_ctx_cm = _nullcontext()
-
-    with _design_ctx_cm:
-        await _run_design_phase_body(
-            recorder=recorder,
-            kanban_client=kanban_client,
-            safe_tasks=safe_tasks,
-            created_tasks=created_tasks,
-            description=description,
-            project_name=project_name,
-            project_root=project_root,
-            pre_generated_content=pre_generated_content,
-        )
-
-
-async def _write_the_starting_files(
-    marker: Optional[Path], reply: Dict[str, Any], **phase: Any
-) -> None:
-    """Run the background design phase, and say when it is over.
-
-    ``create_project`` has replied by then, with ``starting_files_pending``. A
-    launcher that tries the project's test command before the files exist
-    judges an empty project (#1194), and a quiet folder does not tell it that
-    a model is still writing.
-
-    Parameters
-    ----------
-    marker : Optional[Path]
-        The file to write when the phase is over, whether it wrote any files
-        or failed; None when nobody asked.
-    reply : Dict[str, Any]
-        ``create_project``'s reply. The server keeps this very object and gives
-        it to a repeated call for ten minutes, so ``starting_files_pending`` is
-        taken out of it when the phase is over (Codex P2 on PR #1195).
-    **phase : Any
-        The arguments of :func:`_run_design_phase`.
-    """
-    try:
-        await _run_design_phase(**phase)
-    except Exception as error:  # noqa: BLE001 - background work, never fatal
-        logger.error("The background design phase failed: %s", error)
-    finally:
-        reply.pop("starting_files_pending", None)
-        if marker is not None:
-            try:
-                marker.parent.mkdir(parents=True, exist_ok=True)
-                marker.write_text(json.dumps({"finished": True}))
-            except OSError as error:
-                logger.error("Could not write %s: %s", marker, error)
-
-
-async def _run_design_phase_body(
-    recorder: Optional[PlanRecorder],
-    kanban_client: Any,
-    safe_tasks: List[Task],
-    created_tasks: List[Task],
-    description: str,
-    project_name: str,
-    project_root: str,
-    pre_generated_content: Optional[Dict[str, Dict[str, Any]]] = None,
-) -> None:
-    """Body of the background design phase (Phase A + Phase B + DONE + scaffold).
-
-    Split out from :func:`_run_design_phase` so that the wrapper can
-    push a fresh ``PlannerContext`` (Codex P1 on PR #516) without
-    forcing the entire body into an extra indentation level. See
-    :func:`_run_design_phase` for the full documentation of behavior,
-    ordering invariants, and regression history.
-    """
-    design_content: Dict[str, Any] = {}
-    if pre_generated_content is not None:
-        # Contract-first Cato retrofit path. Phase A artifacts and
-        # decisions were already generated upstream by
-        # ``_generate_contracts_by_domain`` in
-        # ``_try_contract_first_decomposition``. Use them directly
-        # without re-running Phase A.
-        design_content = pre_generated_content
-        logger.info(
-            f"[design_autocomplete] Skipping Phase A — using "
-            f"{len(design_content)} pre-generated design entries "
-            f"(contract-first path)"
-        )
-    else:
-        try:
-            design_content = await _generate_design_content(
-                tasks=safe_tasks,
-                project_description=description,
-                project_name=project_name,
-                project_root=project_root,
-            )
-            logger.info("[design_autocomplete] Background Phase A complete")
-        except Exception as e:
-            logger.warning(
-                f"[design_autocomplete] Background Phase A failed (non-fatal): {e}"
-            )
-            # Fail-fast semantics: partial design outputs silently
-            # corrupt downstream agent work (#304). Return early so no
-            # Phase B, no kanban DONE updates, no scaffold.
-            return
-
-    if not design_content:
-        logger.info(
-            "[design_autocomplete] Phase A produced no content, skipping Phase B"
-        )
-        return
-
-    # Phase B — MUST run before kanban DONE update. See docstring
-    # "Ordering is load-bearing" section for why.
-    #
-    # The recorder reads the board first, so that it finds the cards.
-    phase_b_registered = 0
-    if recorder is not None:
-        try:
-            phase_b_result = await recorder.record_design(design_content, project_root)
-            phase_b_registered = int(phase_b_result.get("artifacts_registered", 0))
-            logger.info(
-                f"[design_autocomplete] Phase B: registered "
-                f"{phase_b_registered} "
-                f"artifact(s), "
-                f"{phase_b_result.get('decisions_logged', 0)} "
-                f"decision(s) via MCP tools"
-            )
-        except Exception as e:
-            logger.warning(f"[design_autocomplete] Phase B failed (non-fatal): {e}")
-    else:
-        logger.warning(
-            "[design_autocomplete] Phase B skipped: no recorder "
-            "(design artifacts written to disk but not recorded; "
-            "downstream tasks will not discover them via get_task_context)"
-        )
-
-    # Zero-registration guard (Codex review on PR #326).
-    #
-    # When a recorder is given and Phase A produced design content,
-    # Phase B MUST have registered at least one artifact for the
-    # kanban DONE update to be safe. If it registered zero, something
-    # is badly wrong — most likely the server knew no cards yet or
-    # none of the names matched. Marking design tasks DONE
-    # now would unblock impl tasks and they would walk dependencies
-    # into cards with no artifacts, reintroducing the
-    # silent-failure mode PR #326 was designed to eliminate.
-    #
-    # Skipping the DONE updates means impl tasks stay blocked on
-    # their design deps. That's the correct degenerate state: the
-    # user sees "design tasks never completed" in the kanban and can
-    # investigate, rather than seeing "implementation agents
-    # produced code that doesn't integrate and nobody knows why."
-    # Loud failure > silent corruption.
-    #
-    # Without a recorder this guard does not apply: there is no
-    # Phase B then, and the DONE updates are the only thing moving design tasks
-    # to the next state and skipping them would hang the project.
-    if recorder is not None and design_content and phase_b_registered == 0:
-        logger.error(
-            "[design_autocomplete] Phase B registered 0 artifacts "
-            "despite Phase A producing design_content. Refusing to "
-            "mark design tasks DONE — impl tasks would unblock "
-            "without contracts (exact silent failure mode from "
-            "#314). Design tasks will stay TODO; investigate why "
-            "the server's cards did not match design_content names. "
-            f"design_content keys: {list(design_content.keys())}"
-        )
-        return
-
-    # Kanban DONE update — unblocks implementation tasks. Runs
-    # AFTER Phase B so that the design is already recorded when
-    # dependents walk the dependency graph.
-    #
-    # ``created_tasks`` and ``safe_tasks`` are index-aligned by
-    # construction in ``create_project_from_description``: each
-    # ``created_tasks[i]`` is the kanban-created counterpart of
-    # ``safe_tasks[i]``. ``zip`` is O(n) and handles the shorter-list
-    # case gracefully if the two arrays ever get out of sync.
-    for ct, orig in zip(created_tasks, safe_tasks):
-        if _is_design_task(orig) and orig.name in design_content:
-            try:
-                await kanban_client.update_task(
-                    ct.id,
-                    {"status": TaskStatus.DONE},
-                )
-                logger.info(
-                    f"[design_autocomplete] Marked '{orig.name}' " f"DONE on board"
-                )
-            except Exception as e:
-                logger.warning(
-                    f"[design_autocomplete] Failed to update board "
-                    f"for '{orig.name}': {e}"
-                )
-
-    # Scaffold generation — best effort, non-fatal on failure
-    try:
-        scaffold_ok, scaffold_task_to_path = await _generate_project_scaffold(
-            tasks=safe_tasks,
+    designs = [task for task in tasks if _is_design_task(task)]
+    if not designs:
+        return {}
+    content = dict(pre_generated_content or {})
+    unwritten = [task for task in designs if task.name not in content]
+    if unwritten:
+        content |= await _generate_design_content(
+            tasks=unwritten,
             project_description=description,
             project_name=project_name,
             project_root=project_root,
-            design_content=design_content,
         )
+    missing = [task.name for task in designs if task.name not in content]
+    if missing:
+        from src.core.error_framework import BusinessLogicError, ErrorContext
 
-        # #659: persist the scaffold path on the owning task's
-        # ``source_context`` so the agent prompt (Layer 1.3 in
-        # ``build_tiered_instructions``) can show it as the canonical
-        # implementation address. Without this, agents pick a sibling
-        # path by accident — the ``src/core/gameEngine.js`` orphan
-        # observed in ``snake-baton-1`` (commit 0ddc6c0 wrote at
-        # ``src/game/gameEngine.js`` while the scaffold sat at
-        # ``src/core/gameEngine.js``).
-        #
-        # ``safe_tasks`` and ``created_tasks`` are index-aligned by
-        # construction (same ``zip`` invariant used for the design-DONE
-        # update above), so we match the LLM-emitted ``task_name``
-        # against the ORIGINAL task name and use the kanban-side task
-        # ID to issue the update.
-        # Cross-provider persistence: SQLite merges ``source_context``
-        # into its JSON column; Planka / GitHub / Linear don't have a
-        # ``source_context`` column and would otherwise silently drop
-        # the anchor. The single ``update_task`` call below also writes
-        # a ``MARCUS_SCAFFOLD_PATH`` marker into the description,
-        # mirroring the ``MARCUS_CONTRACT_FIRST`` pattern. Every
-        # provider's ``update_task`` round-trips description.
-        # ``_resolve_scaffold_path`` in ``task.py`` parses the marker
-        # as the fallback path source when ``source_context`` is empty
-        # — cross-provider parity intact.
-        if scaffold_ok and scaffold_task_to_path:
-            name_to_pair = {
-                orig.name: (ct.id, orig) for ct, orig in zip(created_tasks, safe_tasks)
-            }
-            for task_name, scaffold_path in scaffold_task_to_path.items():
-                pair = name_to_pair.get(task_name)
-                if not pair:
-                    logger.warning(
-                        "[scaffold] LLM bound placeholder to task "
-                        "'%s' but no kanban task matches that name; "
-                        "skipping anchor",
-                        task_name,
-                    )
-                    continue
-                kanban_id, orig_task = pair
-                # Idempotent marker append: skip when the marker is
-                # already present so re-invocation doesn't multiply
-                # the comment.
-                existing_desc = getattr(orig_task, "description", "") or ""
-                if "<!-- MARCUS_SCAFFOLD_PATH:" in existing_desc:
-                    new_desc = existing_desc
-                else:
-                    marker = f"<!-- MARCUS_SCAFFOLD_PATH: {scaffold_path} -->"
-                    new_desc = (
-                        f"{existing_desc}\n\n{marker}" if existing_desc else marker
-                    )
-                try:
-                    # #206 + #659 lock-target refinement: when we
-                    # anchor a task to a scaffold path, we ALSO update
-                    # ``declared_files`` to point at that path.
-                    # Previously the lock layer (#658) declared
-                    # ``[contract_file]`` — but contract_file points at
-                    # a docs/specifications/*.md artifact agents read
-                    # but never write. Locking on the doc path is a
-                    # no-op against the real merge conflicts on the
-                    # implementation file. After this update, the lock
-                    # filter/acquire in ``task.py`` sees the scaffold
-                    # path as the declared write target and serializes
-                    # tasks correctly when two impl tasks both touch
-                    # the same shared file.
-                    await kanban_client.update_task(
-                        kanban_id,
-                        {
-                            "description": new_desc,
-                            "source_context": {
-                                "scaffold_path": scaffold_path,
-                                "declared_files": [scaffold_path],
-                            },
-                        },
-                    )
-                    logger.info(
-                        "[scaffold] Anchored task '%s' (%s) to %s "
-                        "(lock target = scaffold path)",
-                        task_name,
-                        kanban_id,
-                        scaffold_path,
-                    )
-                except Exception as anchor_err:
-                    logger.warning(
-                        "[scaffold] Failed to anchor task '%s' to %s: %s",
-                        task_name,
-                        scaffold_path,
-                        anchor_err,
-                    )
+        raise BusinessLogicError(
+            f"No design was written for {', '.join(missing)}, and the cards that "
+            "wait for it could not start. Nothing is on the board; try again.",
+            context=ErrorContext(
+                operation="create_project", integration_name="nlp_tools"
+            ),
+        )
+    for task in designs:
+        task.status = TaskStatus.DONE
 
-        logger.info("[scaffold] Background generation complete")
-    except Exception as e:
-        logger.warning(f"[scaffold] Background generation failed (non-fatal): {e}")
+    try:
+        written, path_of = await _generate_project_scaffold(
+            tasks=tasks,
+            project_description=description,
+            project_name=project_name,
+            project_root=project_root,
+            design_content=content,
+        )
+    except Exception as e:  # noqa: BLE001 - a project can start without them
+        logger.warning(f"[scaffold] Generation failed (non-fatal): {e}")
+        return content
+    if written:
+        _name_the_files(tasks, path_of)
+    return content
+
+
+def _name_the_files(tasks: List[Task], path_of: Dict[str, str]) -> None:
+    """
+    Write on each build card which of the first files is its own (#659).
+
+    Without it an agent picks a path of its own beside the file that is there.
+    The path is also the file the card locks (#206), in place of the contract
+    document, which agents read and never write. The mark in the description is
+    for boards that keep no ``source_context``.
+
+    Parameters
+    ----------
+    tasks : List[Task]
+        The planned cards, edited in place.
+    path_of : Dict[str, str]
+        By card name, the file.
+    """
+    by_name = {task.name: task for task in tasks}
+    for name, path in path_of.items():
+        task = by_name.get(name)
+        if task is None:
+            logger.warning(
+                "[scaffold] The model gave a file to '%s', and no card has that "
+                "name; skipped",
+                name,
+            )
+            continue
+        if "<!-- MARCUS_SCAFFOLD_PATH:" not in (task.description or ""):
+            mark = f"<!-- MARCUS_SCAFFOLD_PATH: {path} -->"
+            task.description = (
+                f"{task.description}\n\n{mark}" if task.description else mark
+            )
+        task.source_context = {
+            **(task.source_context or {}),
+            "scaffold_path": path,
+            "declared_files": [path],
+        }
+        logger.info("[scaffold] '%s' has the file %s", name, path)
 
 
 async def add_feature_natural_language(

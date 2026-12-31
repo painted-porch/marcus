@@ -88,9 +88,9 @@ Two words can remove a card you wanted.
 The integration card is left out when the description contains `demo`, `poc`, `proof of concept`, or `test` as a word of its own; phrases such as "unit tests" and "test suite" are fine.
 The README card is left out when the project **name** contains `test`, `demo`, `experiment` or `poc`, even inside a longer word such as `latest`.
 
-The call returns before the design work is finished.
-Marcus then writes design documents under `docs/` in your project folder, marks the design cards done, and adds a small starting layout of files.
-Cards that wait on a design card cannot be taken until that happens.
+Before it puts the cards on the board, Marcus writes design documents under `docs/` in your project folder and adds a small starting layout of files.
+The call returns when all of that is there, so it can take several minutes, and a client that gives up sooner needs a longer timeout.
+Marcus goes on without the client, and the same call sent again returns the result.
 
 ## What it costs in model calls
 
@@ -121,7 +121,7 @@ Ask for `get_cost_summary` to see what a project has used so far.
 | An error naming the AI provider | A model call failed. | Check the key, the model name and the network, then call again. |
 | "Failed to generate any tasks" | The description gave the model nothing to plan. | Add features. |
 | `actual_decomposer` is not what you asked for | `contract_first` fell back. | Look for `[decomposer]` in the server log. |
-| Design cards never finish and no builder can start | The background design work failed. | Look for `[design_autocomplete]` in the server log, fix the cause, and create the project again. |
+| "No design was written for ..." or another error after planning | The design work failed. No card was written. | Look for `[design_autocomplete]` in the server log, fix the cause, and create the project again. |
 
 Nothing is undone after a failure.
 If the call failed late, some cards may already be on the board, in a project of their own.

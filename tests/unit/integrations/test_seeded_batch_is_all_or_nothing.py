@@ -122,33 +122,3 @@ class TestSeededBatchAtomicity:
             tasks, skip_validation=True, update_dependencies=False
         )
         assert [t.name for t in created] == ["Build"]
-
-    @pytest.mark.asyncio
-    async def test_the_planner_types_its_own_cards_and_no_others(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Its untyped cards are ``implement``; a caller's is left as written.
-
-        The kernel's default is no software type (issue #1057).
-        """
-        monkeypatch.setattr(
-            "src.integrations.nlp_base.marcus_db_path", lambda *a, **k: ":memory:"
-        )
-        (theirs,) = build_seeded_tasks([{"name": "Theirs"}], "p")
-        planned, typed = build_seeded_tasks(
-            [{"name": "Planned"}, {"name": "Typed", "task_type": "design"}], "p"
-        )
-        for card in (planned, typed):
-            card.source_type, card.source_context = "nlp_project", None
-        kanban = _kanban_failing_on("")
-
-        await _creator(kanban).create_tasks_on_board(
-            [theirs, planned, typed], skip_validation=True, update_dependencies=False
-        )
-
-        sent = [call.args[0] for call in kanban.create_task.call_args_list]
-        assert {s["name"]: s["task_type"] for s in sent} == {
-            "Theirs": "task",
-            "Planned": "implement",
-            "Typed": "design",
-        }

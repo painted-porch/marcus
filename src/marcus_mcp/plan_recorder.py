@@ -38,9 +38,8 @@ class ServerPlanRecorder:
     ) -> Dict[str, Any]:
         """Read the board again, and record the design on the cards found there.
 
-        The planner's background job may get here before anybody has read the
-        new project's cards. Without the refresh no card would be found and
-        nothing recorded (Codex on PR #326).
+        Without the refresh the new project's cards might not have been read
+        yet, and nothing would be recorded (Codex on PR #326).
         """
         if hasattr(self._state, "refresh_project_state"):
             try:

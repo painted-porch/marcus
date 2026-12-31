@@ -109,6 +109,7 @@ async def test_create_project_registers_with_project_registry() -> None:
         "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
     ) as MockCreator:
         mock_instance = MockCreator.return_value
+        mock_instance.record_design = AsyncMock(return_value=None)
         mock_instance.create_project_from_description = AsyncMock(
             return_value=mock_creator_result
         )
@@ -178,6 +179,7 @@ async def test_a_project_that_cannot_be_registered_is_not_reported_as_created(
         "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
     ) as MockCreator:
         mock_instance = MockCreator.return_value
+        mock_instance.record_design = AsyncMock(return_value=None)
         mock_instance.create_project_from_description = AsyncMock(
             return_value=mock_creator_result
         )
@@ -237,6 +239,7 @@ async def test_create_project_stamps_task_type_registrations_on_the_record() -> 
     with patch(
         "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
     ) as MockCreator:
+        MockCreator.return_value.record_design = AsyncMock(return_value=None)
         MockCreator.return_value.create_project_from_description = AsyncMock(
             return_value={
                 "success": True,
@@ -283,6 +286,7 @@ async def test_create_project_without_the_option_registers_no_types() -> None:
     with patch(
         "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
     ) as MockCreator:
+        MockCreator.return_value.record_design = AsyncMock(return_value=None)
         MockCreator.return_value.create_project_from_description = AsyncMock(
             return_value={
                 "success": True,

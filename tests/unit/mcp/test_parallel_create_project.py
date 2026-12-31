@@ -94,6 +94,7 @@ class TestCallsAtOnce:
         # quickly without running real decomposition / LLM / persistence.
         mock_creator_class = MagicMock()
         mock_creator_instance = MagicMock()
+        mock_creator_instance.record_design = AsyncMock(return_value=None)
         mock_creator_instance.create_project_from_description = AsyncMock(
             side_effect=lambda **kwargs: _stub_creator_result(
                 f"proj-{kwargs['project_name']}"
@@ -169,6 +170,7 @@ class TestCallsAtOnce:
 
         mock_creator_class = MagicMock()
         mock_creator_instance = MagicMock()
+        mock_creator_instance.record_design = AsyncMock(return_value=None)
         mock_creator_instance.create_project_from_description = AsyncMock(
             side_effect=lambda **kwargs: _stub_creator_result(
                 f"proj-{kwargs['project_name']}"
@@ -265,6 +267,7 @@ class TestCallsAtOnce:
 
         mock_creator_class = MagicMock()
         mock_creator_instance = MagicMock()
+        mock_creator_instance.record_design = AsyncMock(return_value=None)
         mock_creator_instance.create_project_from_description = AsyncMock(
             side_effect=lambda **kwargs: _stub_creator_result(
                 f"proj-{kwargs['project_name']}"

@@ -41,7 +41,6 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.models import Task, TaskStatus
 from src.core.task_claimability import (
-    COORDINATOR_ASSIGNEE,
     RECONCILIATION_TYPE,
     VERIFICATION_CHECK_KEY,
     is_integration_task,
@@ -526,11 +525,6 @@ def add_verification_cards(
         asked_for = _asked_for(card)
         card.description = (card.description or "") + _SENTENCES[kind]
         _mark(card)
-        if kind == DESIGN and card.assigned_to == COORDINATOR_ASSIGNEE:
-            # Marcus writes this one itself when the project is created. No
-            # builder claims it and no branch holds it, so there is nothing
-            # to check or land.
-            continue
         check_type, key = CHECK_OF[kind]
         check = _check_card(card, check_type, key, commands.get(kind, ()), taken, names)
         if kind == IMPLEMENT:

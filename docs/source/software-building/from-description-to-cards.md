@@ -4,7 +4,7 @@ This page follows a description through the code that turns it into cards, in th
 
 This code is the **decomposer**.
 It still runs inside the Marcus server, and is leaving for marcus-software in [#932](https://github.com/painted-porch/marcus/issues/932), with the main move in [#992](https://github.com/painted-porch/marcus/issues/992).
-A seeded board, one whose caller sends the exact cards, skips stages 3 to 7 below.
+A seeded board, one whose caller sends the exact cards, skips stages 3 to 8 below.
 
 ## The whole path
 
@@ -17,8 +17,8 @@ A seeded board, one whose caller sends the exact cards, skips stages 3 to 7 belo
 | 5. Fill gaps in coverage | `run_augmenter_chain` in `src/marcus_mcp/coordinator/graph_augmentation.py` |
 | 6. Add ordering rules, then the integration and README cards | `_augment_tasks` in `src/integrations/nlp_tools.py` |
 | 7. Repair the graph | `validate_and_fix` in `src/core/task_graph_validator.py` |
-| 8. Write the cards | `create_tasks_on_board` in `src/integrations/nlp_base.py` |
-| 9. Design documents and starting files, in the background | `_run_design_phase` in `src/integrations/nlp_tools.py` |
+| 8. Write the design documents and the starting files | `_finish_designs` in `src/integrations/nlp_tools.py` |
+| 9. Write the cards | `seed_specs_of` in `src/integrations/planned_cards.py`, then `create_tasks_on_board` in `src/integrations/nlp_base.py` |
 
 `create_project_from_description` in `src/integrations/nlp_tools.py` calls stages 2 to 9, and a server runs only one `create_project` at a time.
 
@@ -105,27 +105,37 @@ No model is involved, so renaming a card can change what it waits for.
 `should_add_integration_task` in `src/integrations/integration_verification.py` looks for skip words in the description.
 `should_add_documentation` in `src/integrations/adaptive_documentation.py` looks for them in the project name.
 
+## 7. Repair the graph
+
+`TaskGraphValidator` in `src/core/task_graph_validator.py` fixes rather than refuses.
+It removes a dependency on a card that does not exist, breaks a cycle by removing an edge, and gives a closing card with no dependencies some to wait for.
+Each repair is only a log line, so a dependency you expected and cannot find may have been removed here.
+
+## 8. Finish the design cards
+
+**A card is complete when it appears on the board, and the planner never edits one.**
+So its own work comes first.
+
+`_finish_designs` in `src/integrations/nlp_tools.py` writes four documents and a list of decisions per domain; the contract path wrote them in stage 4b.
+If a design cannot be written, `create_project` fails and no card is written.
+Then `_generate_project_scaffold` in `src/integrations/nlp_tools.py` writes shared settings files and a one-line placeholder per builder's card, and commits everything in the project folder.
+Each builder's card names its file.
+If this part fails, the project goes on without the files.
+
+## 9. Write the cards
+
+`seed_specs_of` in `src/integrations/planned_cards.py` turns the cards into a list of seed specs, the same list a program outside Marcus sends as `options.tasks`.
+It is all that goes from the planner to the kernel.
+A finished design has the type `design-record`, which no project declares, so it starts done and gets no check.
+
 If `verification_cards` is on, `add_verification_cards` in `src/integrations/verification_cards.py` runs next.
 It gives each card a type, adds a check after every card a builder works on, and makes everything that waited on a builder's card wait on its check too.
 The check commands come from the caller of `create_project`; no model writes them.
 This one step also applies to a seeded board that asks for it.
 
-## 7 and 8. Repair and write
-
-`TaskGraphValidator` in `src/core/task_graph_validator.py` fixes rather than refuses.
-It removes a dependency on a card that does not exist, breaks a cycle by removing an edge, and gives a closing card with no dependencies some to wait for.
-Each repair is only a log line, so a dependency you expected and cannot find may have been removed here.
-`create_tasks_on_board` then writes the cards and replaces the planner's ids with the board's.
-If the board refuses one card, the others are still written, except on a seeded board or one with verification cards, where the whole call fails.
+`create_tasks_on_board` then writes the cards, all of them or none: if the board refuses one, the whole call fails.
 The "About" card is added last, already finished.
-
-## 9. Finish the design cards
-
-`_run_design_phase` starts as the call returns.
-It writes four documents and a list of decisions per domain, records them so agents find them in their context, and only then marks the design cards done.
-The contract path wrote its documents in stage 4b, so it goes straight to recording them.
-If writing fails, or no document could be recorded, a design card that was still open stays open, and so everything waiting on it stays blocked on purpose.
-Last, `_generate_project_scaffold` in `src/integrations/nlp_tools.py` writes shared settings files and a one-line placeholder per builder's card, and commits everything in the project folder.
+When the project is open, `record_design` in `src/marcus_mcp/plan_recorder.py` records the documents, so that agents find them in their context.
 
 ## What to change where
 

@@ -127,6 +127,7 @@ class TestCreateProjectWithDiscovery:
         ):
             mock_factory.return_value = mock_state.kanban_client
             mock_creator = mock_creator_cls.return_value
+            mock_creator.record_design = AsyncMock(return_value=None)
             mock_creator.create_project_from_description = AsyncMock(
                 return_value=creator_result
             )
@@ -179,6 +180,7 @@ class TestCreateProjectWithDiscovery:
         ):
             mock_factory.return_value = mock_state.kanban_client
             mock_creator = mock_creator_cls.return_value
+            mock_creator.record_design = AsyncMock(return_value=None)
             mock_creator.create_project_from_description = AsyncMock(
                 return_value=creator_result
             )
@@ -241,6 +243,7 @@ class TestCreateProjectWithDiscovery:
             )
 
             mock_creator = mock_creator_cls.return_value
+            mock_creator.record_design = AsyncMock(return_value=None)
             mock_creator.create_project_from_description = AsyncMock(
                 return_value=creator_result
             )
@@ -285,6 +288,7 @@ class TestCreateProjectWithDiscovery:
         ):
             mock_factory.return_value = mock_state.kanban_client
             mock_creator = mock_creator_cls.return_value
+            mock_creator.record_design = AsyncMock(return_value=None)
             mock_creator.create_project_from_description = AsyncMock(
                 return_value=creator_result
             )
