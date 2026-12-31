@@ -23,8 +23,8 @@ async def get_optimal_agent_count(
     """
     Calculate optimal number of agents using CPM analysis.
 
-    Uses the unified dependency graph (including parent tasks and subtasks)
-    to determine the optimal agent count for maximum efficiency.
+    Uses the unified dependency graph to
+    determine the optimal agent count for maximum efficiency.
 
     Parameters
     ----------
@@ -45,7 +45,7 @@ async def get_optimal_agent_count(
         }
 
     try:
-        # Get all tasks from project_tasks (includes parents + subtasks)
+        # Get all tasks from project_tasks
         tasks = getattr(state, "project_tasks", [])
 
         if not tasks:

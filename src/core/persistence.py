@@ -171,7 +171,7 @@ class FilePersistence(PersistenceBackend):
             Directory for the JSON collections. When omitted,
             ``$MARCUS_DATA_DIR/marcus_state`` if the override is set (issue
             #766: an isolated data directory must isolate the project
-            registry too, as it already isolates the subtask store),
+            registry too),
             otherwise the historical repo-root ``data/marcus_state``.
         """
         if storage_dir is None:

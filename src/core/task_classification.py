@@ -30,13 +30,12 @@ TASK_TYPE_TESTING = "testing"
 
 
 def get_task_type(task: Any) -> str:
-    """Determine a task's type from its parent hint, name, and labels.
+    """Determine a task's type from its name and labels.
 
     Parameters
     ----------
     task : Any
-        A task-like object exposing ``name`` and (optionally) ``labels``
-        and ``_parent_task_type``.
+        A task-like object exposing ``name`` and (optionally) ``labels``.
 
     Returns
     -------
@@ -44,21 +43,7 @@ def get_task_type(task: Any) -> str:
         One of ``"implementation"``, ``"design"``, or ``"testing"``.
         Defaults to ``"implementation"`` when nothing more specific
         matches.
-
-    Notes
-    -----
-    Priority order:
-
-    1. ``_parent_task_type`` attribute (subtasks inherit their parent's
-       type so a subtask of a design task is treated as design).
-    2. Inference from the task name or ``type:design`` / ``type:testing``
-       labels.
-    3. Default ``"implementation"``.
     """
-    # Subtasks inherit their parent's type (same as ai_analysis_engine).
-    if hasattr(task, "_parent_task_type"):
-        return str(getattr(task, "_parent_task_type"))
-
     task_labels = getattr(task, "labels", []) or []
     name_lower = task.name.lower()
 

@@ -81,7 +81,6 @@ def state(boards: Dict[str, MagicMock]) -> Any:
         project_registry=registry,
         project_manager=manager,
         agent_project_map={"alpha-agent": "alpha-id"},
-        subtask_manager=None,
         ai_engine=MagicMock(),
         refresh_project_state=AsyncMock(),
     )

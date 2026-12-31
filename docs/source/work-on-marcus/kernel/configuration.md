@@ -66,7 +66,7 @@ The startup check looks only at the file, so put `"anthropic_api_key": "${CLAUDE
 The `marcus` launcher also loads variables from a `.env` file in the checkout.
 Starting the server with `python -m` does not.
 
-Software building reads three more: `MARCUS_DECOMPOSER`, `MARCUS_OUTCOME_COVERAGE` and `MARCUS_ENABLE_SUBTASKS`.
+Software building reads two more: `MARCUS_DECOMPOSER` and `MARCUS_OUTCOME_COVERAGE`.
 They do not affect a board whose cards you write yourself.
 
 `ANTHROPIC_API_KEY` is not read, on purpose.

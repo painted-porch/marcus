@@ -140,7 +140,6 @@ def _state(cards: List[Task]) -> Mock:
     )
     state.lease_manager = Mock()
     state.lease_manager.active_leases = {}
-    state.subtask_manager = None
     return state
 
 

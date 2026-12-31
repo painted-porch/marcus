@@ -209,13 +209,10 @@ Multiple agents work on different tasks simultaneously, completing projects 2-3x
 - [ ] Multiple agents can request tasks concurrently
 - [ ] Task scheduler assigns different tasks to different agents
 - [ ] Agents work independently (no blocking)
-- [ ] Subtasks enable parallelization within a single feature
 - [ ] Actual speedup measured in experiments
 
 **Code References:**
 - Which card is offered first: `src/core/offer_order.py::first_to_offer()`
-- Subtask parallelization: `src/marcus_mcp/coordinator/decomposer.py`
-- Parallelism analysis: Lines 227-253 in `decomposer.py`
 
 **Test Cases Needed:**
 - [ ] 3 agents request tasks → All get different tasks
@@ -388,27 +385,7 @@ Agents intelligently wait for blocking tasks and resume when dependencies comple
 
 ### 12. "Subtask Coordination with Shared Conventions"
 
-**Claim:**
-When tasks decompose into subtasks, agents get shared conventions ensuring natural integration.
-
-**Validation Checklist:**
-- [ ] Multi-component task decomposes into subtasks
-- [ ] All subtasks receive `shared_conventions` (response formats, naming, etc.)
-- [ ] Subtasks can see sibling artifacts and decisions
-- [ ] Integration happens naturally without coordination meetings
-
-**Code References:**
-- Subtask decomposition: `src/marcus_mcp/coordinator/decomposer.py::decompose_task()`
-- Shared conventions: Returned in decomposition response
-- Sibling context: `src/marcus_mcp/tools/context.py::_collect_sibling_subtask_context()` lines 331-397
-
-**Test Cases Needed:**
-- [ ] Task decomposes into 3 subtasks (API, DB, UI)
-- [ ] All 3 subtasks receive same `shared_conventions`
-- [ ] Subtask 2 calls `get_task_context()` → Sees artifacts from subtask 1
-- [ ] Code integrates without conflicts
-
-**Status:** ✅ READY (validate with subtask workflow)
+**Status:** Withdrawn on 2026-12-30. Marcus splits no card into subtasks any more (#990).
 
 ---
 

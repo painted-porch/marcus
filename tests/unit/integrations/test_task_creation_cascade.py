@@ -10,7 +10,6 @@ Two sub-problems are tested:
    traceback is never emitted.
 """
 
-import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -236,8 +235,6 @@ class TestContractFirstCascadeFailure:
         )
         assert impl_task.name == "Implement SnakeEntityInterface"
         assert impl_task.source_type == "contract_first"
-        assert impl_task.provides == "SnakeEntityInterface"
-        assert impl_task.requires == "GameBoardInterface"
         assert "criterion1" in impl_task.acceptance_criteria
         assert "criterion2" in impl_task.acceptance_criteria
         # The decomposer UUID is stored verbatim in task_dependencies

@@ -3,12 +3,11 @@ Unit tests: a seeded board goes through create_project without decomposition.
 
 ``create_project`` with ``options.tasks`` must put exactly the given tasks
 on the board: no LLM decomposition, no safety-check additions (phase
-dependencies, integration task, README task), and no subtask splitting of
-the seeded tasks. Everything else the creator does is untouched.
+dependencies, integration task, README task). Everything else the creator does is untouched.
 """
 
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -35,7 +34,7 @@ def _creator():
         patch("src.integrations.nlp_tools.ContextDetector") as detector,
     ):
         creator = NaturalLanguageProjectCreator(
-            kanban_client=MagicMock(), ai_engine=MagicMock(), subtask_manager=None
+            kanban_client=MagicMock(), ai_engine=MagicMock()
         )
     creator.prd_parser = parser.return_value
     creator.board_analyzer = analyzer.return_value
@@ -136,44 +135,6 @@ class TestSeededBoardIsNotAugmented:
         assert out[-2:] == ["integration", "readme"]
 
 
-class TestSeededTasksAreNotSplit:
-    """The subtask decomposer leaves seeded tasks alone."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("own", [{}, {"source_type": "planner"}])
-    async def test_decompose_skips_seeded_tasks(self, own: dict) -> None:
-        """A seeded task that would otherwise qualify is never decomposed.
-
-        Nor one that names a source of its own (issue #989).
-        """
-        from src.integrations.seeded_tasks import build_seeded_tasks
-
-        creator = _creator()
-        creator.ai_engine = MagicMock()
-        (seeded,) = build_seeded_tasks(
-            [{"name": "Implement a large thing", "estimated_hours": 8, **own}], "demo"
-        )
-        created = Task(
-            id="k1",
-            name=seeded.name,
-            description=seeded.description,
-            status=TaskStatus.TODO,
-            priority=seeded.priority,
-            assigned_to=None,
-            created_at=seeded.created_at,
-            updated_at=seeded.updated_at,
-            due_date=None,
-            estimated_hours=seeded.estimated_hours,
-        )
-        with patch(
-            "src.marcus_mcp.coordinator.decompose_task", new=AsyncMock()
-        ) as split:
-            await creator._decompose_and_add_subtasks([created], [seeded])
-
-        # Counted here: an error raised inside is caught by the code under test.
-        split.assert_not_called()
-
-
 class TestSeededGraphIsNotRewritten:
     """create_tasks_on_board must not auto-fix a seeded graph (Codex P2 on PR #787).
 
@@ -213,8 +174,6 @@ class TestSeededGraphIsNotRewritten:
             patch.object(
                 creator, "_update_task_metadata_dependencies", new=AsyncMock()
             ),
-            patch.object(creator, "_decompose_and_add_subtasks", new=AsyncMock()),
-            patch.object(creator, "_wire_cross_parent_dependencies", new=AsyncMock()),
         ):
             out = await creator.create_tasks_on_board(seeded)
 

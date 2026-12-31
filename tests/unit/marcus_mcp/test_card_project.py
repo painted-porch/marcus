@@ -76,7 +76,6 @@ def state(mine: Mock) -> SimpleNamespace:
         kanban_client=_board("open", []),
         agent_project_map={"worker": "mine"},
         lease_manager=None,
-        subtask_manager=None,
         project_manager=SimpleNamespace(
             get_project_board=AsyncMock(side_effect=boards.get)
         ),
@@ -227,16 +226,6 @@ async def test_a_card_that_cannot_be_found_leaves_the_state_as_it_is(
         card = "m-9"
 
     assert await state_for_card(state, "worker", card) is state
-
-
-async def test_a_subtask_is_looked_for_nowhere_else(state: Any) -> None:
-    """It is on no board."""
-    state.subtask_manager = SimpleNamespace(subtasks={"m-1_sub_1": object()})
-
-    assert (
-        await state_for_card(state, "worker", "m-1_sub_1") is state,
-        state.project_manager.get_project_board.await_count,
-    ) == (True, 0)
 
 
 async def test_parking_and_declining_reach_the_cards_own_board(

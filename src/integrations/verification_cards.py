@@ -12,9 +12,8 @@ verdict. This module is the decomposer's half of that, behind the
   ``integration``, ``verify-product``) with their evidence and
   ``verifies_task_type``, as the scoping document's declaration table does,
   and ``design`` and ``documentation`` with theirs (#967), so every card it
-  types is declared, closed once with evidence, and never split into
-  subtasks, and with ``builder_roles`` named none of a builder's cards is
-  offered to a verifier;
+  types is declared and closed once with evidence, and with
+  ``builder_roles`` named none of a builder's cards is offered to a verifier;
 - it writes a check card after every card a builder works on
   (:data:`CHECK_OF`), because the check is also what puts the work on
   ``main`` (the verifier lands it; the kernel stopped in #969), each carrying
@@ -111,9 +110,7 @@ CODE_LABELS = frozenset({"implement", "implementation"})
 _OPTION_KEYS = ("commands", "product_commands", "builder_roles")
 
 #: The ``source_context`` key that marks a card under the verification
-#: contract: closed once, by the agent that claimed it, with evidence. Such a
-#: card is never decomposed into subtasks, whose completion would close it
-#: with neither evidence nor verdict (Codex P1 on #1147).
+#: contract: closed once, by the agent that claimed it, with evidence.
 CONTRACT_KEY = "verification_contract"
 #: The ``source_context`` key of a project's About card under which the option
 #: is kept, for the checks of cards added later (#1202).
@@ -295,7 +292,7 @@ def under_verification_contract(task: Any) -> bool:
     -------
     bool
         True for builders' cards and checks the option typed; such a card is
-        closed once, by its claimant, with evidence, and never decomposed.
+        closed once, by its claimant, with evidence.
     """
     context = getattr(task, "source_context", None)
     return isinstance(context, dict) and context.get(CONTRACT_KEY) is True

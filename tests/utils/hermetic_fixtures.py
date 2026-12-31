@@ -9,7 +9,6 @@ integration tests that run only local programs
 two, so a test keeps the same protections when it moves between the trees.
 """
 
-import sys
 from typing import Any, Iterator
 
 import pytest
@@ -70,26 +69,3 @@ def model_off_default_config() -> Iterator[Any]:
 
     with installed_config(MarcusConfig(ai=AISettings(enabled=False))) as config:
         yield config
-
-
-@pytest.fixture(autouse=True)
-def no_embedding_model(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Run every test as if the optional embeddings extra were not installed.
-
-    ``sentence-transformers`` comes with ``pip install -e ".[embeddings]"``
-    and CI does not install it. Where it is installed, the first test that
-    reaches ``MarcusServer.refresh_project_state`` loads a real model from
-    disk, about 2 s, and the test that pays depends on test order. Hiding
-    the package gives every machine CI's path (#1020).
-
-    Only the one ``sys.modules`` entry is replaced and restored.
-    ``patch.dict(sys.modules, ...)`` would restore the whole table on exit,
-    dropping every module the test imported, so the next import builds a
-    second copy and singletons such as the telemetry client split in two.
-
-    Yields
-    ------
-    None
-    """
-    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
-    yield

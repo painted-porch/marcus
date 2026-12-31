@@ -140,9 +140,7 @@ class TestAProjectThatComesToNothing:
     @pytest.fixture
     def server(self, state: Any) -> Any:
         """The server with what ``create_project`` asks of it."""
-        vars(state).update(
-            ai_engine=Mock(), subtask_manager=None, log_event=Mock(), events=None
-        )
+        vars(state).update(ai_engine=Mock(), log_event=Mock(), events=None)
         return state
 
     @pytest.mark.asyncio

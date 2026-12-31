@@ -48,8 +48,6 @@ def _task(
     deps: Optional[List[str]] = None,
     assigned_to: Optional[str] = None,
     project_id: Optional[str] = PROJECT,
-    is_subtask: bool = False,
-    parent_task_id: Optional[str] = None,
     labels: Optional[List[str]] = None,
     name: Optional[str] = None,
 ) -> Task:
@@ -67,8 +65,6 @@ def _task(
         updated_at=NOW,
         due_date=None,
         project_id=project_id,
-        is_subtask=is_subtask,
-        parent_task_id=parent_task_id,
     )
 
 
@@ -79,7 +75,6 @@ def _state(
     lease_manager: bool = True,
     being_assigned: Optional[set] = None,
     persisted: Optional[set] = None,
-    subtask_manager: bool = False,
 ) -> Mock:
     state = Mock()
     state.project_tasks = tasks
@@ -98,17 +93,6 @@ def _state(
             state.lease_manager.active_leases[task_id] = lease
     else:
         state.lease_manager = None
-    if subtask_manager:
-        from src.marcus_mcp.coordinator.subtask_manager import SubtaskManager
-
-        state.subtask_manager = Mock(spec=SubtaskManager)
-        state.subtask_manager.parents_with_subtasks = Mock(
-            side_effect=lambda project_tasks=None: {
-                t.parent_task_id for t in tasks if t.is_subtask and t.parent_task_id
-            }
-        )
-    else:
-        state.subtask_manager = None
     return state
 
 
@@ -209,22 +193,6 @@ class TestVerdictWhenWorkRemains:
         assert verdict.drained is False
         assert verdict.reason == "in_flight"
 
-    @pytest.mark.asyncio
-    async def test_subtask_with_parent_deps_met_is_claimable(self) -> None:
-        """Subtasks are tasks in the unified graph and count when claimable."""
-        tasks = [
-            _task("up", TaskStatus.DONE),
-            _task("p", deps=["up"]),
-            _task("p.1", is_subtask=True, parent_task_id="p"),
-        ]
-        state = _state(tasks, subtask_manager=True)
-
-        verdict = await compute_board_drain(state, PROJECT)
-
-        assert verdict.drained is False
-        assert verdict.reason == "claimable"
-        assert verdict.tasks_claimable == 1  # the subtask, not the parent
-
 
 class TestVerdictWhenDrained:
     """Nothing claimable and nothing in flight: the workers can go home."""
@@ -300,48 +268,6 @@ class TestVerdictWhenDrained:
         assert verdict.tasks_total == 2
 
     @pytest.mark.asyncio
-    async def test_a_failing_subtask_manager_does_not_break_the_verdict(self) -> None:
-        """When the manager raises, the board itself says which cards are parents."""
-        tasks = [
-            _task("p"),
-            _task("p.1", TaskStatus.DONE, is_subtask=True, parent_task_id="p"),
-        ]
-        state = _state(tasks, subtask_manager=True)
-        state.subtask_manager.parents_with_subtasks = Mock(
-            side_effect=RuntimeError("manager state unreadable")
-        )
-
-        verdict = await compute_board_drain(state, PROJECT)
-
-        assert verdict.tasks_claimable == 0
-        assert verdict.tasks_unclaimable == 1  # the parent, still a container
-
-    @pytest.mark.asyncio
-    async def test_the_subtask_manager_is_asked_once_for_the_whole_board(self) -> None:
-        """Issue #1091: one question for the board, not one per card."""
-        tasks = [_task(f"t{i}") for i in range(12)]
-        tasks.append(_task("t0.1", is_subtask=True, parent_task_id="t0"))
-        state = _state(tasks, subtask_manager=True)
-
-        await compute_board_drain(state, PROJECT)
-
-        assert state.subtask_manager.parents_with_subtasks.call_count == 1
-        assert state.subtask_manager.has_subtasks.call_count == 0
-
-    @pytest.mark.asyncio
-    async def test_decomposed_parent_is_not_itself_claimable(self) -> None:
-        """A parent with subtasks is never offered; only its subtasks are."""
-        tasks = [
-            _task("p"),
-            _task("p.1", TaskStatus.DONE, is_subtask=True, parent_task_id="p"),
-        ]
-        state = _state(tasks, subtask_manager=True)
-
-        verdict = await compute_board_drain(state, PROJECT)
-
-        assert verdict.tasks_claimable == 0
-
-    @pytest.mark.asyncio
     async def test_design_slug_dependency_resolves_like_assignment(self) -> None:
         """A dependency written as a design slug is resolved before gating."""
         tasks = [
@@ -359,73 +285,6 @@ class TestVerdictWhenDrained:
 
         assert verdict.drained is False
         assert verdict.reason == "claimable"
-
-    @pytest.mark.asyncio
-    async def test_subtask_soft_dependency_is_skipped_like_the_selector(
-        self,
-    ) -> None:
-        """The subtask selector ignores soft dependencies; so must the verdict.
-
-        A runnable child behind a soft dependency on a BLOCKED task is
-        claimable by someone, so the board is not drained (Codex P2 on
-        PR #773).
-        """
-        parent = _task("p")
-        child = _task("p.1", is_subtask=True, parent_task_id="p", deps=["dead"])
-        child.dependency_types = ["soft"]
-        tasks = [_task("dead", TaskStatus.BLOCKED), parent, child]
-        state = _state(tasks, subtask_manager=True)
-
-        with patch(
-            "src.marcus_mcp.coordinator.drain._subtasks_enabled", return_value=True
-        ):
-            verdict = await compute_board_drain(state, PROJECT)
-
-        assert verdict.drained is False
-        assert verdict.reason == "claimable"
-
-    @pytest.mark.asyncio
-    async def test_subtask_hard_dependency_on_dead_lane_is_unclaimable(self) -> None:
-        """A hard dependency on a BLOCKED task keeps the child unclaimable."""
-        parent = _task("p")
-        child = _task("p.1", is_subtask=True, parent_task_id="p", deps=["dead"])
-        child.dependency_types = ["hard"]
-        tasks = [_task("dead", TaskStatus.BLOCKED), parent, child]
-        state = _state(tasks, subtask_manager=True)
-
-        with patch(
-            "src.marcus_mcp.coordinator.drain._subtasks_enabled", return_value=True
-        ):
-            verdict = await compute_board_drain(state, PROJECT)
-
-        assert verdict.drained is True
-        assert verdict.reason == "blocked"
-
-    @pytest.mark.asyncio
-    async def test_in_progress_decomposed_parent_is_not_live_work(self) -> None:
-        """The selector parks a parent in IN_PROGRESS; its children decide liveness.
-
-        One child done, the other waiting on a dead lane, no leases: the
-        parent sits IN_PROGRESS forever, and the board is drained, blocked
-        (Codex P2 on PR #773).
-        """
-        parent = _task("p", TaskStatus.IN_PROGRESS)
-        tasks = [
-            _task("dead", TaskStatus.BLOCKED),
-            parent,
-            _task("p.1", TaskStatus.DONE, is_subtask=True, parent_task_id="p"),
-            _task("p.2", is_subtask=True, parent_task_id="p", deps=["dead"]),
-        ]
-        state = _state(tasks, subtask_manager=True)
-
-        with patch(
-            "src.marcus_mcp.coordinator.drain._subtasks_enabled", return_value=True
-        ):
-            verdict = await compute_board_drain(state, PROJECT)
-
-        assert verdict.drained is True
-        assert verdict.reason == "blocked"
-        assert verdict.tasks_in_flight == 0
 
     @pytest.mark.asyncio
     async def test_readme_alone_is_claimable_like_the_selector(self) -> None:

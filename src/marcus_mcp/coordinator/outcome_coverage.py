@@ -1443,8 +1443,6 @@ def _build_impl_task_from_gap(gap: Dict[str, Any]) -> Optional[Task]:
         due_date=None,
         estimated_hours=4.0,
         labels=labels,
-        provides=gap.get("provides"),
-        requires=gap.get("requires"),
         source_context=source_context or None,
     )
 
@@ -1514,8 +1512,6 @@ def _materialize_gap_dicts_as_rescue_tasks(
                 # when sibling list was empty.
                 estimated_hours=4.0,
                 labels=labels,
-                provides=gap.get("provides"),
-                requires=gap.get("requires"),
                 source_context=source_context or None,
             )
         )
@@ -2112,8 +2108,8 @@ def _resolve_implementation_targets(
        ``_infer_smart_dependencies`` deliberately strips design→impl
        edges (GH-129), so this tier is effectively a no-op there and
        such outcomes fall to tier 3. It is useful for callers that pass
-       a pre-wired graph (e.g. contract-first / subtask graphs with
-       explicit dependencies).
+       a pre-wired graph (e.g. contract-first graphs with explicit
+       dependencies).
     3. If still none, the outcome has no implementation home; the caller
        logs it as a decomposition gap (tracked in #683) rather than
        dropping it silently.

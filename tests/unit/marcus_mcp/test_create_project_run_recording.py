@@ -103,7 +103,6 @@ def _build_state(cost_store: Any) -> Mock:
     state.kanban_client.project_id = "1670692878487127607"
     state.kanban_client.board_id = "1670692878621345337"
     state.ai_engine = Mock()
-    state.subtask_manager = Mock()
     state.project_registry = Mock()
     state.project_manager = Mock()
     state.cost_store = cost_store
@@ -113,7 +112,6 @@ def _build_state(cost_store: Any) -> Mock:
     state.project_manager.get_kanban_client = AsyncMock(
         return_value=state.kanban_client
     )
-    state._subtasks_migrated = False
     return state
 
 

@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -163,7 +163,7 @@ class TestSynthesizeSharedFoundation:
         """#557: foundation tasks must carry the LLM's acceptance_criteria.
 
         Without criteria, nobody can review the foundation task
-        and its subtasks have nothing to be grounded against.
+        and its work has nothing to be reviewed against.
         """
         creator = _make_creator()
         creator.prd_parser.llm_client.analyze.return_value = json.dumps(
@@ -720,7 +720,6 @@ class TestFeatureBasedFoundationWiring:
 
     async def test_foundation_tasks_prepended_before_domain_tasks(self) -> None:
         """When synthesis returns tasks, they appear first in the task list."""
-        from src.integrations.nlp_tools import NaturalLanguageProjectCreator
 
         creator = _make_creator()
 
@@ -777,7 +776,6 @@ class TestFeatureBasedFoundationWiring:
 
     async def test_domain_tasks_depend_on_foundation_tasks(self) -> None:
         """When foundation tasks exist, all domain tasks list them as dependencies."""
-        from src.integrations.nlp_tools import NaturalLanguageProjectCreator
 
         creator = _make_creator()
 
@@ -831,7 +829,6 @@ class TestFeatureBasedFoundationWiring:
 
     async def test_no_foundation_tasks_leaves_domain_tasks_unchanged(self) -> None:
         """When synthesis returns [], domain tasks have no injected dependencies."""
-        from src.integrations.nlp_tools import NaturalLanguageProjectCreator
 
         creator = _make_creator()
 

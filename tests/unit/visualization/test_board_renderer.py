@@ -5,11 +5,9 @@ Tests the Rich-based kanban board visualization that reads from
 SQLiteKanban and renders a 4-column board in the terminal.
 """
 
-import asyncio
 from datetime import datetime, timezone
 from io import StringIO
-from typing import Any, Dict, List
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any, List
 
 import pytest
 from rich.console import Console
@@ -34,8 +32,6 @@ def _make_task(
     task_id: str = "abc123",
     labels: list[str] | None = None,
     dependencies: list[str] | None = None,
-    is_subtask: bool = False,
-    parent_task_id: str | None = None,
     estimated_hours: float = 0.0,
     **kwargs: Any,
 ) -> Task:
@@ -55,8 +51,6 @@ def _make_task(
         actual_hours=0.0,
         dependencies=dependencies or [],
         labels=labels or [],
-        is_subtask=is_subtask,
-        parent_task_id=parent_task_id,
     )
 
 

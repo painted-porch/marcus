@@ -164,7 +164,6 @@ class TestSQLiteKanbanConnection:
             "idx_tasks_status",
             "idx_tasks_assigned",
             "idx_tasks_project",
-            "idx_tasks_parent",
             "idx_tasks_available",
             "idx_comments_task",
             "idx_attachments_task",
@@ -258,26 +257,6 @@ class TestSQLiteKanbanCreateTask:
         """Test that tasks default to TODO status."""
         task = await connected_kanban.create_task(_sample_task_data())
         assert task.status == TaskStatus.TODO
-
-    @pytest.mark.asyncio
-    async def test_create_task_with_subtask_fields(
-        self, connected_kanban: SQLiteKanban
-    ) -> None:
-        """Test subtask relationship fields are stored."""
-        parent = await connected_kanban.create_task(
-            _sample_task_data(name="Parent Task")
-        )
-        child = await connected_kanban.create_task(
-            _sample_task_data(
-                name="Child Task",
-                is_subtask=True,
-                parent_task_id=parent.id,
-                subtask_index=0,
-            )
-        )
-        assert child.is_subtask is True
-        assert child.parent_task_id == parent.id
-        assert child.subtask_index == 0
 
     @pytest.mark.asyncio
     async def test_create_task_with_project_fields(
@@ -1676,52 +1655,46 @@ class TestSQLiteKanbanEdgeCases:
 
 
 # ============================================================
-# add_comment subtask resolution
+# add_comment
 # ============================================================
 
 
 @pytest.mark.unit
-class TestAddCommentSubtaskResolution:
-    """Verify add_comment handles subtask IDs by resolving to parent.
-
-    Subtasks live in marcus.db's ``subtasks`` collection, not in
-    kanban.db's ``tasks`` table. The ``comments`` table has a
-    ``FOREIGN KEY (task_id) REFERENCES tasks(id)`` constraint, so
-    passing a subtask id like ``parent_id_sub_N`` directly fails.
-
-    The fix: resolve any subtask id to its parent before inserting.
-    Comments on subtasks land on the parent card, which matches how
-    subtasks are visually presented (as checklist items on the parent).
-    """
+class TestAddComment:
+    """A comment goes on the card it names, and on no other."""
 
     @pytest.mark.asyncio
-    async def test_add_comment_with_parent_task_id_succeeds(
+    async def test_a_comment_on_a_card_is_stored(
         self, connected_kanban: SQLiteKanban
     ) -> None:
-        """Baseline: comments on real task IDs work."""
+        """The card exists."""
         task = await connected_kanban.create_task(_sample_task_data())
         result = await connected_kanban.add_comment(task.id, "test comment")
         assert result is True
 
     @pytest.mark.asyncio
-    async def test_add_comment_with_subtask_id_resolves_to_parent(
+    async def test_an_id_with_sub_in_it_is_an_id_like_any_other(
         self, connected_kanban: SQLiteKanban
     ) -> None:
-        """A ``{parent_id}_sub_N`` id must resolve to parent and succeed."""
-        parent = await connected_kanban.create_task(_sample_task_data())
-        subtask_id = f"{parent.id}_sub_1"
+        """A caller may name a card so (issue #990).
 
-        result = await connected_kanban.add_comment(subtask_id, "subtask comment")
+        Its comments went to the card named by what stands before ``_sub_``,
+        or nowhere, because subtasks had ids of that form.
+        """
+        for card_id in ("dive", "dive_sub_marine"):
+            await connected_kanban.create_task(_sample_task_data(id=card_id))
 
-        assert result is True, (
-            "add_comment must resolve subtask IDs to parent rather than "
-            "fail with FOREIGN KEY constraint"
-        )
+        await connected_kanban.add_comment("dive_sub_marine", "for this one")
+
+        def _read(conn: sqlite3.Connection) -> Any:
+            return [tuple(r) for r in conn.execute("SELECT task_id FROM comments")]
+
+        assert connected_kanban._with_connection(_read) == [("dive_sub_marine",)]
 
     @pytest.mark.asyncio
     async def test_add_comment_with_unknown_id_returns_false(
         self, connected_kanban: SQLiteKanban
     ) -> None:
-        """An ID that's neither a task nor a subtask format must fail soft."""
+        """An id no card has must fail soft."""
         result = await connected_kanban.add_comment("not-a-real-id", "x")
         assert result is False

@@ -6,7 +6,7 @@ Tests the get_task_context and log_decision functions in the context module.
 
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -113,7 +113,6 @@ class MockState:
         self.context = MockContext()
         self.kanban_client = MockKanbanClient()
         self.events = None
-        self.subtask_manager = None
 
 
 @pytest.fixture
@@ -384,63 +383,6 @@ class TestGetTaskContext:
         assert result["success"] is True
         context = result["context"]
         assert "artifacts" in context
-
-    @pytest.mark.asyncio
-    async def test_get_task_context_with_subtask(self, mock_state):
-        """Test that get_task_context returns subtask-specific context."""
-        # Arrange
-        mock_subtask_manager = Mock()
-        mock_subtask_manager.subtasks = {
-            "subtask-1": {
-                "id": "subtask-1",
-                "name": "Subtask 1",
-                "parent_task_id": "parent-task-1",
-            }
-        }
-        mock_subtask_manager.get_subtask_context = Mock(
-            return_value={
-                "parent_task_id": "parent-task-1",
-                "subtask": {
-                    "id": "subtask-1",
-                    "name": "Subtask 1",
-                    "description": "Subtask description",
-                },
-                "shared_conventions": ["Convention 1"],
-                "dependency_artifacts": [],
-                "sibling_subtasks": [],
-            }
-        )
-        # Mock get_subtasks to return empty list (no sibling subtasks)
-        mock_subtask_manager.get_subtasks = Mock(return_value=[])
-
-        parent_task = Task(
-            id="parent-task-1",
-            name="Parent Task",
-            description="Parent task",
-            status=TaskStatus.IN_PROGRESS,
-            priority=Priority.HIGH,
-            assigned_to=None,
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
-            due_date=None,
-            estimated_hours=4.0,
-            dependencies=[],
-        )
-
-        mock_state.subtask_manager = mock_subtask_manager
-        mock_state.project_tasks = [parent_task]
-
-        # Act
-        result = await get_task_context("subtask-1", mock_state)
-
-        # Assert
-        assert result["success"] is True
-        context = result["context"]
-        assert context["is_subtask"] is True
-        assert "parent_task" in context
-        assert context["parent_task"]["id"] == "parent-task-1"
-        assert "shared_conventions" in context
-        assert "sibling_subtasks" in context
 
     @pytest.mark.asyncio
     async def test_get_task_context_logs_agent_event(self, mock_state, sample_task):

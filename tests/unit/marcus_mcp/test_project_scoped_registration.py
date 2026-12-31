@@ -14,8 +14,7 @@ the agent's registered project, preventing cross-project task theft.
 """
 
 from datetime import datetime, timezone
-from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -293,13 +292,13 @@ class TestScopeTasksToProject:
 
 
 # ---------------------------------------------------------------------------
-# Integration: _find_optimal_task_original_logic uses scoping
+# Integration: find_optimal_task_for_agent uses scoping
 # ---------------------------------------------------------------------------
 
 
 class TestTaskSelectionUsesProjectScoping:
     """
-    _find_optimal_task_original_logic must call _scope_tasks_to_project
+    find_optimal_task_for_agent must call _scope_tasks_to_project
     with the agent's registered project_id before selecting a task.
     """
 
@@ -327,7 +326,7 @@ class TestTaskSelectionUsesProjectScoping:
             wraps=task_module._scope_tasks_to_project,
         ) as mock_scope:
             # No agent registered → returns None early
-            result = await task_module._find_optimal_task_original_logic(
+            result = await task_module.find_optimal_task_for_agent(
                 agent_id="agent_unicorn_1", state=state
             )
 
@@ -361,6 +360,6 @@ class TestTaskSelectionUsesProjectScoping:
         state.assignment_lock = asyncio.Lock()
 
         with pytest.raises(ValueError, match="no project_id"):
-            await task_module._find_optimal_task_original_logic(
+            await task_module.find_optimal_task_for_agent(
                 agent_id="agent_unicorn_1", state=state
             )

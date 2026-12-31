@@ -104,7 +104,6 @@ def _state(cards: List[Task], vendors: Dict[str, str], cached: List[Task]) -> Mo
     state.assignment_persistence.has_claimed = AsyncMock(return_value=True)
     state.memory = None
     state.provider = "sqlite"
-    state.subtask_manager = None
     return state
 
 

@@ -29,8 +29,6 @@ def _task(
     *,
     dependencies: Optional[List[str]] = None,
     status: TaskStatus = TaskStatus.TODO,
-    is_subtask: bool = False,
-    parent_task_id: Optional[str] = None,
 ) -> Task:
     """Build a Task with the fields the scheduler primitives read."""
     task = Task(
@@ -46,8 +44,6 @@ def _task(
         estimated_hours=1.0,
         dependencies=dependencies or [],
     )
-    task.is_subtask = is_subtask
-    task.parent_task_id = parent_task_id
     return task
 
 
@@ -119,21 +115,6 @@ class TestComputeDagLayers:
         layers = compute_dag_layers(tasks)
 
         assert [len(layer) for layer in layers] == [1, 1, 3, 2, 1]
-
-    def test_container_parents_are_excluded(self) -> None:
-        """A parent that has subtasks is a container — not a workable task."""
-        tasks = [
-            _task("parent"),
-            _task("sub1", is_subtask=True, parent_task_id="parent"),
-            _task("sub2", is_subtask=True, parent_task_id="parent"),
-            _task("atomic"),
-        ]
-
-        layers = compute_dag_layers(tasks)
-
-        all_ids = {t.id for layer in layers for t in layer}
-        assert all_ids == {"sub1", "sub2", "atomic"}
-        assert "parent" not in all_ids
 
     def test_done_tasks_are_retained_in_structure(self) -> None:
         """Completed tasks stay in the layering so structure is stable."""

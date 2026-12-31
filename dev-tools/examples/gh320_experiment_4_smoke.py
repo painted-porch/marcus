@@ -165,7 +165,7 @@ def _read_sqlite_tasks_for_project(project_id: str) -> List[Dict[str, Any]]:
     try:
         task_rows = conn.execute(
             "SELECT id, name, description, source_type, source_context, "
-            "provides, requires, project_id "
+            "project_id "
             "FROM tasks WHERE project_id = ?",
             (project_id,),
         ).fetchall()
@@ -194,8 +194,6 @@ def _read_sqlite_tasks_for_project(project_id: str) -> List[Dict[str, Any]]:
                     "description": row["description"] or "",
                     "source_type": row["source_type"],
                     "source_context": source_context,
-                    "provides": row["provides"],
-                    "requires": row["requires"],
                     "labels": labels,
                     # ``responsibility`` is NOT a top-level SQLite
                     # column as of 2026-04-11. Contract-first tasks

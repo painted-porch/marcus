@@ -34,11 +34,9 @@ The first rule is applied twice, by :func:`self_check_refusal`: here,
 and again when a card is reported complete (issue #1156), because an
 agent that names a card's id does not go through an offer.
 
-Both assignment entry points (``_find_optimal_task_original_logic`` in
-``src/marcus_mcp/tools/task.py`` and the coordinator's
-``find_optimal_task_with_subtasks``) draw from
-:func:`filter_eligible_tasks`, so a future third entry point has one
-obvious function to call and refusals are logged in one place.
+The card search (``find_optimal_task_for_agent`` in
+``src/marcus_mcp/tools/task.py``) draws from :func:`filter_eligible_tasks`,
+where refusals are logged.
 """
 
 import asyncio

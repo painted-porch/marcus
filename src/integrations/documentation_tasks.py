@@ -128,9 +128,8 @@ class DocumentationTaskGenerator:
             due_date=None,
         )
 
-        # Note: acceptance_criteria and subtasks would be stored in
-        # metadata if needed. These are implicit in the task description
-        # above
+        # Note: acceptance_criteria would be stored in metadata if needed.
+        # They are implicit in the task description above
 
         return doc_task
 

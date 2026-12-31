@@ -920,9 +920,8 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
             description=(
                 "Calculate optimal number of agents using Critical Path "
                 "Method (CPM) analysis.\n\n"
-                "Analyzes the unified dependency graph (including parent "
-                "tasks and subtasks) to determine the optimal agent count "
-                "for maximum efficiency.\n\n"
+                "Analyzes the dependency graph to determine the optimal "
+                "agent count for maximum efficiency.\n\n"
                 "Returns:\n"
                 "- optimal_agents: Recommended number of agents\n"
                 "- critical_path_hours: Duration of longest dependency "

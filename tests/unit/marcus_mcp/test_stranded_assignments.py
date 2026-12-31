@@ -35,12 +35,11 @@ from src.marcus_mcp.coordinator.drain import (
     find_stranded_assignments,
 )
 from src.marcus_mcp.handlers import get_tool_definitions, handle_tool_call
-from src.marcus_mcp.tools import task as task_module
 from src.marcus_mcp.tools.auth import ROLE_TOOLS
 from src.marcus_mcp.tools.task import (
-    _find_optimal_task_original_logic,
     _frontier_for_agent,
     assignment_write_payload,
+    find_optimal_task_for_agent,
     reclaim_stamp,
     request_next_task,
 )
@@ -116,7 +115,6 @@ def _state(
         lease.agent_id = agent_id
         lease.task_id = task_id
         state.lease_manager.active_leases[task_id] = lease
-    state.subtask_manager = None
     workers = workers or [_worker("agent-1")]
     state.agent_status = {w.worker_id: w for w in workers}
     state.agent_project_map = {w.worker_id: PROJECT for w in workers}
@@ -318,7 +316,7 @@ class TestFrontierCarriesTheStrandedCount:
 
 
 class TestFilterReclaimsStrandedCards:
-    """``_find_optimal_task_original_logic`` offers a stranded card; it skips held ones."""
+    """``find_optimal_task_for_agent`` offers a stranded card; it skips held ones."""
 
     @pytest.mark.asyncio
     async def test_a_stranded_card_is_offered(self) -> None:
@@ -326,7 +324,7 @@ class TestFilterReclaimsStrandedCards:
         stranded = _task("a", assigned_to="agent-gone")
         state = _state([stranded])
 
-        result = await _find_optimal_task_original_logic("agent-1", state)
+        result = await find_optimal_task_for_agent("agent-1", state)
 
         assert result is stranded
 
@@ -335,7 +333,7 @@ class TestFilterReclaimsStrandedCards:
         """The persisted row is a hold the filter honours, exactly as before."""
         state = _state([_task("a", assigned_to="agent-2")], persisted={"a"})
 
-        result = await _find_optimal_task_original_logic("agent-1", state)
+        result = await find_optimal_task_for_agent("agent-1", state)
 
         assert result is None
 
@@ -344,7 +342,7 @@ class TestFilterReclaimsStrandedCards:
         """A card mid-assignment to someone else is not offered twice."""
         state = _state([_task("a", assigned_to="agent-2")], being_assigned={"a"})
 
-        result = await _find_optimal_task_original_logic("agent-1", state)
+        result = await find_optimal_task_for_agent("agent-1", state)
 
         assert result is None
 
@@ -359,7 +357,7 @@ class TestFilterReclaimsStrandedCards:
         """
         state = _state([_task("a", assigned_to="agent-2")], leases={"a": "agent-2"})
 
-        result = await _find_optimal_task_original_logic("agent-1", state)
+        result = await find_optimal_task_for_agent("agent-1", state)
 
         assert result is None
 
@@ -368,7 +366,7 @@ class TestFilterReclaimsStrandedCards:
         """A TODO design ghost stays Marcus's; agents are not handed design work (#619 unchanged)."""
         state = _state([_task("ghost", assigned_to=COORDINATOR_ASSIGNEE)])
 
-        result = await _find_optimal_task_original_logic("agent-1", state)
+        result = await find_optimal_task_for_agent("agent-1", state)
 
         assert result is None
 
@@ -380,8 +378,8 @@ class TestFilterReclaimsStrandedCards:
         caplog.set_level(logging.WARNING, logger="src.marcus_mcp.tools.task")
         state = _state([_task("a", assigned_to="agent-gone")])
 
-        await _find_optimal_task_original_logic("agent-1", state)
-        await _find_optimal_task_original_logic("agent-1", state)
+        await find_optimal_task_for_agent("agent-1", state)
+        await find_optimal_task_for_agent("agent-1", state)
 
         warnings = [
             r.getMessage()

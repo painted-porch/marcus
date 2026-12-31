@@ -9,14 +9,12 @@ DEBUG for whoever asks for it.
 """
 
 import logging
-from pathlib import Path
 from typing import List
 from unittest.mock import Mock, patch
 
 import pytest
 
-from src.config.settings import Settings
-from src.core.models import Task, TaskStatus
+from src.core.models import Task
 from src.core.task_claimability import COORDINATOR_ASSIGNEE
 from src.marcus_mcp.tools.task import _SearchTally, find_optimal_task_for_agent
 from tests.utils.pull_boards import (
@@ -44,13 +42,11 @@ def _lines(caplog: pytest.LogCaptureFixture, level: int) -> List[str]:
     ]
 
 
-async def _info_lines(
-    tasks: List[Task], tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> List[str]:
+async def _info_lines(tasks: List[Task], caplog: pytest.LogCaptureFixture) -> List[str]:
     """Run one search with the log at INFO and return what it wrote there."""
     caplog.clear()
     with caplog.at_level(logging.INFO, logger=SEARCH):
-        await hand_out(tasks, tmp_path, subtasks_enabled=False)
+        await hand_out(tasks)
     return _lines(caplog, logging.INFO)
 
 
@@ -60,20 +56,20 @@ class TestInfoLinesDoNotGrowWithTheBoard:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("board", [waiting_board, chain_board, flat_board])
     async def test_a_board_eight_times_larger_writes_no_more_lines(
-        self, board, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, board, caplog: pytest.LogCaptureFixture
     ) -> None:
         """50 cards and 400 cards write the same number of INFO lines."""
-        small = await _info_lines(board(50), tmp_path, caplog)
-        large = await _info_lines(board(400), tmp_path, caplog)
+        small = await _info_lines(board(50), caplog)
+        large = await _info_lines(board(400), caplog)
 
         assert len(large) == len(small)
 
     @pytest.mark.asyncio
     async def test_no_info_line_is_about_one_waiting_card(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """The per-card sentence is not written at INFO."""
-        lines = await _info_lines(waiting_board(50), tmp_path, caplog)
+        lines = await _info_lines(waiting_board(50), caplog)
 
         assert not [line for line in lines if "has incomplete dependencies" in line]
 
@@ -89,10 +85,10 @@ class TestTheSummaryLine:
 
     @pytest.mark.asyncio
     async def test_it_counts_the_waiting_cards(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """49 cards wait on the one card in progress, and the line says so."""
-        lines = await _info_lines(waiting_board(50), tmp_path, caplog)
+        lines = await _info_lines(waiting_board(50), caplog)
 
         summary = self._summary(lines)
         assert "50 cards" in summary
@@ -102,10 +98,10 @@ class TestTheSummaryLine:
 
     @pytest.mark.asyncio
     async def test_it_names_the_first_waiting_cards_only(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """The first three waiting cards are named, and no more."""
-        lines = await _info_lines(waiting_board(50), tmp_path, caplog)
+        lines = await _info_lines(waiting_board(50), caplog)
 
         summary = self._summary(lines)
         assert "'Card c1', 'Card c2', 'Card c3'" in summary
@@ -113,45 +109,15 @@ class TestTheSummaryLine:
 
     @pytest.mark.asyncio
     async def test_it_says_how_many_cards_can_be_offered(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A board of free cards reports all of them offerable, none held back."""
-        lines = await _info_lines(flat_board(12), tmp_path, caplog)
+        lines = await _info_lines(flat_board(12), caplog)
 
         summary = self._summary(lines)
         assert "12 cards" in summary
         assert "12 can be offered" in summary
         assert "waiting" not in summary
-
-    @pytest.mark.asyncio
-    async def test_it_counts_a_card_with_subtasks(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A parent is not offered, and the line counts it as a parent."""
-        tasks = [
-            card("p"),
-            card("p-s0", TaskStatus.DONE, is_subtask=True, parent_task_id="p"),
-        ]
-
-        summary = self._summary(await _info_lines(tasks, tmp_path, caplog))
-
-        assert "1 with subtasks" in summary
-
-    @pytest.mark.asyncio
-    async def test_it_counts_a_subtask_whose_parent_is_waiting(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A subtask held by its parent's dependencies counts as waiting."""
-        tasks = [
-            card("up", TaskStatus.IN_PROGRESS),
-            card("p", deps=["up"]),
-            card("p-s0", is_subtask=True, parent_task_id="p"),
-        ]
-
-        summary = self._summary(await _info_lines(tasks, tmp_path, caplog))
-
-        assert "1 waiting on unfinished dependencies" in summary
-        assert "'Card p-s0'" in summary
 
 
 class TestTheDetailIsStillThereAtDebug:
@@ -159,11 +125,11 @@ class TestTheDetailIsStillThereAtDebug:
 
     @pytest.mark.asyncio
     async def test_debug_names_every_waiting_card(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """One DEBUG line per waiting card, naming the card it waits on."""
         with caplog.at_level(logging.DEBUG, logger=SEARCH):
-            await hand_out(waiting_board(20), tmp_path, subtasks_enabled=False)
+            await hand_out(waiting_board(20))
 
         waiting = [
             line
@@ -172,28 +138,6 @@ class TestTheDetailIsStillThereAtDebug:
         ]
         assert len(waiting) == 19
         assert all("['gate']" in line for line in waiting)
-
-    @pytest.mark.asyncio
-    async def test_debug_names_a_subtask_held_by_its_parent(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """The subtask's own line says its parent is the one waiting."""
-        tasks = [
-            card("up", TaskStatus.IN_PROGRESS),
-            card("p", deps=["up"]),
-            card("p-s0", is_subtask=True, parent_task_id="p"),
-        ]
-
-        with caplog.at_level(logging.DEBUG, logger=SEARCH):
-            await hand_out(tasks, tmp_path, subtasks_enabled=False)
-
-        held = [
-            line
-            for line in _lines(caplog, logging.DEBUG)
-            if line.startswith("Subtask 'Card p-s0' blocked")
-        ]
-        assert len(held) == 1
-        assert "['up']" in held[0]
 
 
 class TestTheTallysOwnSentence:
@@ -211,7 +155,6 @@ class TestTheTallysOwnSentence:
             not_todo=1,
             held=2,
             coordinator_owned=3,
-            with_subtasks=4,
             file_locked=6,
             release_deferred=8,
             not_eligible=9,
@@ -224,7 +167,7 @@ class TestTheTallysOwnSentence:
         assert line == (
             "Card search for agent-1: 50 cards, 8 can be offered. Not offered: "
             "1 not TODO, 2 held by an agent, 3 the coordinator's, "
-            "4 with subtasks, 2 waiting on unfinished dependencies "
+            "2 waiting on unfinished dependencies "
             "(first 2: 'A', 'B'), 6 file-locked, "
             "8 deployment cards set aside, 9 not for this agent."
         )
@@ -261,41 +204,38 @@ class TestTheLaterFiltersAreCounted:
 
     @pytest.mark.asyncio
     async def test_a_deployment_card_set_aside_is_counted(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """With ordinary work available a deployment card is set aside."""
         tasks = [card("a"), card("d", name="Deploy the service")]
 
-        summary = self._summary(await _info_lines(tasks, tmp_path, caplog))
+        summary = self._summary(await _info_lines(tasks, caplog))
 
         assert "1 can be offered" in summary
         assert "1 deployment cards set aside" in summary
 
     @pytest.mark.asyncio
     async def test_a_readme_card_is_offered_like_any_other_card(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """No board gate holds a README card back (issue #961); edges do."""
         tasks = [card("a"), card("r", name="Write the README")]
 
-        summary = self._summary(await _info_lines(tasks, tmp_path, caplog))
+        summary = self._summary(await _info_lines(tasks, caplog))
 
         assert "2 can be offered" in summary
 
     @pytest.mark.asyncio
     async def test_a_card_an_agent_holds_is_counted(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A TODO card being handed to another agent is held, not offered."""
         tasks = [card("a"), card("b")]
-        state = search_state(tasks, tmp_path)
+        state = search_state(tasks)
         state.tasks_being_assigned = {"b"}
 
         caplog.clear()
-        with (
-            caplog.at_level(logging.INFO, logger=SEARCH),
-            patch.object(Settings, "is_subtasks_enabled", return_value=False),
-        ):
+        with caplog.at_level(logging.INFO, logger=SEARCH):
             await find_optimal_task_for_agent(AGENT, state)
 
         summary = self._summary(_lines(caplog, logging.INFO))
@@ -309,21 +249,18 @@ class TestTheLaterFiltersAreCounted:
     ) -> str:
         """Run one search on a prepared state and return its summary line."""
         caplog.clear()
-        with (
-            caplog.at_level(logging.INFO, logger=SEARCH),
-            patch.object(Settings, "is_subtasks_enabled", return_value=False),
-        ):
+        with caplog.at_level(logging.INFO, logger=SEARCH):
             await find_optimal_task_for_agent(AGENT, state)
         return self._summary(_lines(caplog, logging.INFO))
 
     @pytest.mark.asyncio
     async def test_a_card_the_coordinator_owns_is_counted(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A card assigned to the coordinator itself is never offered."""
         owned = card("b")
         owned.assigned_to = COORDINATOR_ASSIGNEE
-        state = search_state([card("a"), owned], tmp_path)
+        state = search_state([card("a"), owned])
 
         summary = await self._search(state, caplog)
 
@@ -332,12 +269,12 @@ class TestTheLaterFiltersAreCounted:
 
     @pytest.mark.asyncio
     async def test_a_card_whose_file_is_locked_is_counted(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A card that declares a file another card holds is passed over."""
         locked = card("b")
         locked.source_context = {"declared_files": ["src/app.py"]}
-        state = search_state([card("a"), locked], tmp_path)
+        state = search_state([card("a"), locked])
         state.file_lock_registry = Mock()
         state.file_lock_registry.any_held = Mock(return_value=True)
         state.file_lock_registry.held_by = Mock(
@@ -351,10 +288,10 @@ class TestTheLaterFiltersAreCounted:
 
     @pytest.mark.asyncio
     async def test_a_card_this_agent_may_not_be_offered_is_counted(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A card the eligibility filter refuses this agent is counted as such."""
-        state = search_state([card("a"), card("b")], tmp_path)
+        state = search_state([card("a"), card("b")])
 
         with patch(
             "src.marcus_mcp.coordinator.eligibility.filter_eligible_tasks",

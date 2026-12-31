@@ -102,14 +102,6 @@ def _state(
     state.agent_project_map = dict(agent_project_map or {})
     state.tasks_being_assigned = set()
     state.lease_manager = None
-    # A bare Mock() auto-vivifies any attribute as a new, truthy Mock,
-    # so leaving this unset would make compute_board_drain's
-    # ``_is_decomposed_parent`` treat every task as a decomposed
-    # parent (every task "has subtasks", since ``manager.has_subtasks``
-    # also auto-vivifies truthy) and exclude it from claimable.
-    # ``tests/unit/marcus_mcp/test_drain_signal.py`` sets this the same
-    # way for the same reason.
-    state.subtask_manager = None
     state.assignment_persistence = Mock()
     state.assignment_persistence.get_all_assigned_task_ids = AsyncMock(
         return_value=set()

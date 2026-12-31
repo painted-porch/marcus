@@ -59,7 +59,7 @@ from tests.utils.process_guard import (  # noqa: E402
 #
 # This autouse, session-scoped fixture points MARCUS_DATA_DIR at a pytest
 # temp directory before any test runs, so every default-path component
-# (SQLiteKanban, AuditLogger, SubtaskManager, assignment
+# (SQLiteKanban, AuditLogger, assignment
 # dirs) writes there. src/core/paths.py additionally REFUSES to resolve
 # the production default under pytest, so bypassing this fixture fails
 # loudly instead of touching real data.

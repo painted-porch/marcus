@@ -93,7 +93,6 @@ class _State:
         self.kanban_client = kanban
         self.context = None
         self.events = None
-        self.subtask_manager = None
 
 
 def _attachment_artifacts(artifacts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

@@ -181,10 +181,8 @@ async def test_a_refresh_keeps_the_newer_note(
     """The board has it from another project's call, or memory is ahead of it."""
     server = Mock(
         project_tasks=[_card(_note(redo_count=1))],
-        subtask_manager=None,
         lease_manager=None,
         project_state=None,
-        _subtasks_migrated=True,
     )
     server.kanban_client = Mock(get_all_tasks=AsyncMock(return_value=[_card(on_board)]))
 

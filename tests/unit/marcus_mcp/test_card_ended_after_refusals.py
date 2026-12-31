@@ -193,14 +193,12 @@ async def test_after_a_restart_the_lease_says_who_holds_the_card(
 async def test_whatever_fails_the_agent_is_freed(
     card: Task, state: Mock, events: Mock
 ) -> None:
-    """The board, the subtask store and the assignment file all refuse."""
+    """The board and the assignment file both refuse."""
     boom = RuntimeError("boom")
     state.kanban_client.update_task.side_effect = boom
     state.kanban_client.add_comment.side_effect = boom
     state.kanban_client.move_task_to_column.side_effect = boom
     state.assignment_persistence.remove_assignment.side_effect = boom
-    state.subtask_manager.subtasks = {CARD: Mock()}
-    state.subtask_manager.update_subtask_status.side_effect = boom
 
     last = (await _refused(card, state, 3))[-1]
 

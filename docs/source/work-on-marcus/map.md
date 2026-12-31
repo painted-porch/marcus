@@ -48,7 +48,7 @@ They are leaving the kernel, so do not build new kernel features on them.
 
 | Part | Where |
 | --- | --- |
-| Breaking a description into cards | `src/ai/advanced/prd/advanced_parser.py`, `src/integrations/nlp_tools.py`, `src/marcus_mcp/coordinator/decomposer.py` |
+| Breaking a description into cards | `src/ai/advanced/prd/advanced_parser.py`, `src/integrations/nlp_tools.py` |
 | AI model providers | `src/ai/providers/llm_abstraction.py` |
 
 `src/marcus_mcp/tools/task.py` is the hardest file to read, because both halves still meet there.

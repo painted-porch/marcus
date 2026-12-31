@@ -226,8 +226,6 @@ class TaskBuilder:
             # so passing ``None`` here is the right "no criteria"
             # signal for non-feature tasks (design / NFR / infra).
             "completion_criteria": getattr(task, "completion_criteria", None),
-            # Include subtasks if available
-            "subtasks": getattr(task, "subtasks", []),
             # Additional fields that might be needed
             "status": status_value,
             "assigned_to": task.assigned_to,

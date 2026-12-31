@@ -142,37 +142,6 @@ class TestContractResponsibilityLayer:
         assert "do not" in lower or "don't" in lower or "must not" in lower
         assert "modify the contract" in lower or "silently" in lower
 
-    def test_contract_layer_fires_before_subtask_layer(self):
-        """
-        Contract responsibility layer fires BEFORE subtask context.
-
-        Ordering matters: contract ownership is structural. An agent
-        should understand which contract interface it owns before
-        considering whether this is a subtask of a larger task.
-        """
-        task = _make_task()
-        task._is_subtask = True  # type: ignore[attr-defined]
-        task._parent_task_name = "Parent Task"  # type: ignore[attr-defined]
-
-        instructions = build_tiered_instructions(
-            base_instructions="Do the task",
-            task=task,
-            context_data=None,
-            dependency_awareness=None,
-            predictions=None,
-        )
-
-        contract_idx = instructions.find("CONTRACT RESPONSIBILITY")
-        subtask_idx = instructions.find("SUBTASK CONTEXT")
-
-        assert contract_idx != -1
-        assert subtask_idx != -1
-        assert contract_idx < subtask_idx, (
-            "Contract responsibility must appear before subtask context "
-            f"in the instructions. Contract at {contract_idx}, "
-            f"subtask at {subtask_idx}."
-        )
-
     def test_missing_contract_file_in_source_context_still_shows_responsibility(self):
         """
         Responsibility set but contract_file missing → still surfaces responsibility.

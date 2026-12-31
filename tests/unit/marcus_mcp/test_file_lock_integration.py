@@ -37,7 +37,7 @@ class TestStateAttachment:
     def test_state_has_file_lock_registry_attribute(self) -> None:
         """The wiring depends on ``hasattr(state, 'file_lock_registry')``.
 
-        Both the filter (in ``_find_optimal_task_original_logic``) and
+        Both the filter (in ``find_optimal_task_for_agent``) and
         the acquire (in ``request_next_task``) and the release (in
         ``report_task_progress``) guard their work behind this
         attribute. The MarcusServer constructor must reliably set it

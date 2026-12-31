@@ -12,10 +12,9 @@ Claimable is judged board-wide, not per agent: a task another worker
 could take keeps the board alive even if the caller is not eligible for
 it. Skills, eligibility and file locks are therefore not consulted here,
 but the one gate that no choice of worker can satisfy is: the dependency
-gate (strict for ordinary tasks, hard-only for subtasks, exactly as the
-two selectors apply it). The kernel used to apply README and phase gates
-after it as well; issue #961 removed them, and the board's own edges now
-carry that order.
+gate, exactly as the selector applies it. The kernel used to apply README
+and phase gates after it as well; issue #961 removed them, and the board's
+own edges now carry that order.
 In flight is judged conservatively: a live lease, an ``IN_PROGRESS``
 card, a task being assigned right now, or a persisted assignment all
 mean "wait, then ask again". This leans on ADR-0012 D3: a dead worker's
@@ -45,12 +44,6 @@ from src.core.task_claimability import (
     is_stranded_assignment,
     resolve_dependency_ids,
 )
-from src.marcus_mcp.coordinator.subtask_assignment import (
-    _are_dependencies_satisfied as hard_dependencies_satisfied,
-)
-from src.marcus_mcp.coordinator.subtask_assignment import (
-    status_by_task_id,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +65,8 @@ class DrainVerdict:
     tasks_done, tasks_blocked, tasks_claimable, tasks_in_flight : int
         Tasks in each state.
     tasks_unclaimable : int
-        TODO work whose dependency gate cannot pass, a decomposed parent, or
-        a stranded card the coordinator itself still names.
+        TODO work whose dependency gate cannot pass, or a stranded card the
+        coordinator itself still names.
     tasks_stranded : int
         TODO cards naming an assignee that nothing in the kernel holds
         (issue #900). A diagnostic overlay, not a bucket: each such card is
@@ -103,50 +96,6 @@ def _scope(tasks: List[Task], project_id: str) -> List[Task]:
     return [t for t in tasks if t.project_id is None or t.project_id == project_id]
 
 
-def _subtasks_enabled(state: Any) -> bool:
-    """Whether the subtask selector is in play, mirroring the assignment path."""
-    if getattr(state, "subtask_manager", None) is None:
-        return False
-    try:
-        from src.config.settings import Settings
-
-        return bool(Settings().is_subtasks_enabled())
-    except Exception:  # noqa: BLE001 - unreadable settings: assume the default
-        return True
-
-
-def _decomposed_parent_ids(state: Any, scoped: List[Task]) -> Set[str]:
-    """Return the ids of the scoped tasks that have subtasks, from one pass.
-
-    The verdict asks this of every task, so it is answered for the whole
-    board once. Asking the subtask manager per task scanned the board per
-    task (issue #1091).
-
-    Parameters
-    ----------
-    state : Any
-        Marcus server state; ``subtask_manager`` is the only field read.
-    scoped : List[Task]
-        The project's tasks.
-
-    Returns
-    -------
-    Set[str]
-        Empty when the server has no subtask manager.
-    """
-    manager = getattr(state, "subtask_manager", None)
-    if manager is None:
-        return set()
-    try:
-        return set(manager.parents_with_subtasks(scoped))
-    except Exception:  # noqa: BLE001 - a broken manager must not break the verdict
-        return {
-            t.parent_task_id
-            for t in scoped
-            if t.is_subtask and t.parent_task_id is not None
-        }
-
-
 async def compute_board_drain(state: Any, project_id: str) -> DrainVerdict:
     """Decide whether ``project_id`` has run out of work.
 
@@ -154,8 +103,7 @@ async def compute_board_drain(state: Any, project_id: str) -> DrainVerdict:
     ----------
     state : Any
         Marcus server state (``project_tasks``, ``lease_manager``,
-        ``tasks_being_assigned``, ``assignment_persistence``,
-        ``subtask_manager``).
+        ``tasks_being_assigned``, ``assignment_persistence``).
     project_id : str
         The calling agent's registered project.
 
@@ -175,21 +123,13 @@ async def compute_board_drain(state: Any, project_id: str) -> DrainVerdict:
     stranded_ids = {t.id for t in stranded}
 
     slug_to_id = build_slug_to_id(scoped)
-    done_ids = {t.id for t in scoped if t.status == TaskStatus.DONE}
-    subtask_path = _subtasks_enabled(state)
-    # Asked of every task below, so each is worked out once for the board
-    # here and looked up there (issue #1091).
-    decomposed_parents = _decomposed_parent_ids(state, scoped)
-    status_by_id = status_by_task_id(scoped)
 
-    def _ordinary_deps_satisfied(task: Task) -> bool:
+    def _deps_satisfied(task: Task) -> bool:
         resolved = resolve_dependency_ids(task, slug_to_id)
         claimable, _ = deps_allow_claim(task, resolved, tasks_by_id)
         return claimable
 
-    done = blocked = in_flight = unclaimable = 0
-    candidates: List[Task] = []  # ordinary tasks that still face the board gates
-    subtask_claimable = 0
+    done = blocked = in_flight = unclaimable = claimable = 0
     for task in scoped:
         if task.status == TaskStatus.DONE:
             done += 1
@@ -207,13 +147,6 @@ async def compute_board_drain(state: Any, project_id: str) -> DrainVerdict:
             # become claimable again.
             blocked += 1
             continue
-        # A decomposed parent is a container: the selector moves it to
-        # IN_PROGRESS when its first child is claimed and completes it when
-        # the last child is done, so its own status says nothing about live
-        # work. Its liveness is its children's (Codex P2 on PR #773).
-        if task.id in decomposed_parents:
-            unclaimable += 1
-            continue
         if task.id in held or task.status == TaskStatus.IN_PROGRESS:
             in_flight += 1
             continue
@@ -226,35 +159,10 @@ async def compute_board_drain(state: Any, project_id: str) -> DrainVerdict:
             continue
         # Only TODO remains: TaskStatus is exactly TODO, IN_PROGRESS, DONE,
         # BLOCKED and DECLINED, and the other four are handled above.
-        if task.is_subtask and task.parent_task_id and subtask_path:
-            # The subtask selector's rules: parent not DONE, the parent's and
-            # the subtask's HARD dependencies done, soft ones skipped. No
-            # slug resolution there, so none here.
-            parent = tasks_by_id.get(task.parent_task_id)
-            if parent is None or parent.status == TaskStatus.DONE:
-                unclaimable += 1
-                continue
-            if not hard_dependencies_satisfied(parent, scoped, status_by_id):
-                unclaimable += 1
-                continue
-            if not hard_dependencies_satisfied(task, scoped, status_by_id):
-                unclaimable += 1
-                continue
-            subtask_claimable += 1
-            continue
-        if not _ordinary_deps_satisfied(task):
+        if _deps_satisfied(task):
+            claimable += 1
+        else:
             unclaimable += 1
-            continue
-        if task.is_subtask and task.parent_task_id:
-            parent = tasks_by_id.get(task.parent_task_id)
-            if parent is not None:
-                parent_deps = resolve_dependency_ids(parent, slug_to_id)
-                if not all(dep in done_ids for dep in parent_deps):
-                    unclaimable += 1
-                    continue
-        candidates.append(task)
-
-    claimable = subtask_claimable + len(candidates)
 
     total = len(scoped)
     if in_flight:

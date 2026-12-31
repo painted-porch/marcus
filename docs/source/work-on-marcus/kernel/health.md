@@ -38,7 +38,7 @@ The counts `not for this agent`, `file-locked` and `deployment cards set aside` 
 | The card's type requires a role or skills that no registered agent has | `src/marcus_mcp/coordinator/eligibility.py` |
 | The card is an approval, and no person has registered | `src/marcus_mcp/coordinator/eligibility.py` |
 | Another card in progress has declared the same files. Only cards written by the software-building decomposer declare files. | `src/core/file_lock_registry.py` |
-| Its name or a label contains a word such as `deploy`, `release` or `production`, so it waits until the agent can be offered nothing else | `_find_optimal_task_original_logic` in `src/marcus_mcp/tools/task.py` |
+| Its name or a label contains a word such as `deploy`, `release` or `production`, so it waits until the agent can be offered nothing else | `find_optimal_task_for_agent` in `src/marcus_mcp/tools/task.py` |
 
 None of the diagnostic tools checks these rules.
 `diagnose_project` counts such a card as available, which is a useful sign: if it says a card is available and no agent gets it, look here.

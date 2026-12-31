@@ -57,7 +57,6 @@ def _build_state() -> Mock:
     state.kanban_client.project_id = "stale-id-must-not-leak-between-calls"
     state.kanban_client.board_id = "stale-board-id"
     state.ai_engine = Mock()
-    state.subtask_manager = Mock()
     state.project_registry = Mock()
     state.project_manager = Mock()
     state.project_registry.add_project = AsyncMock(return_value="reg-abc")
@@ -66,7 +65,6 @@ def _build_state() -> Mock:
     state.project_manager.get_kanban_client = AsyncMock(
         return_value=state.kanban_client
     )
-    state._subtasks_migrated = False
     # cost_store may be None; the wrapper degrades gracefully.
     state.cost_store = None
     return state

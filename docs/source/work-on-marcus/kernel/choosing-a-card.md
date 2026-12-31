@@ -2,7 +2,7 @@
 
 This page says how `request_next_task` decides which card an agent is offered, and what it answers when it offers none.
 
-The search is in `_find_optimal_task_original_logic`.
+The search is in `find_optimal_task_for_agent`.
 A function without a file below is in `src/marcus_mcp/tools/task.py`.
 
 ## The short answer
@@ -20,13 +20,12 @@ The rules run in this order.
 | Left out | Decided by |
 | --- | --- |
 | Cards of another project. The board read is the server's active project's, so an agent of any other project finds nothing. | `_scope_tasks_to_project` |
-| Cards that are not to do | `_find_optimal_task_original_logic` |
-| Cards held by an agent: leased, saved as assigned, or being handed out right now | `_find_optimal_task_original_logic` |
+| Cards that are not to do | `find_optimal_task_for_agent` |
+| Cards held by an agent: leased, saved as assigned, or being handed out right now | `find_optimal_task_for_agent` |
 | Cards assigned to `Marcus` itself | `COORDINATOR_ASSIGNEE` in `src/core/task_claimability.py` |
-| Cards that were split into subtasks | `parents_with_subtasks` in `src/marcus_mcp/coordinator/subtask_manager.py` |
 | Cards waiting for another card | `deps_allow_claim` in `src/core/task_claimability.py` |
 | Cards that will change a file another card in progress has locked | `any_held` in `src/core/file_lock_registry.py` |
-| Cards whose name or label contains `deploy`, `release`, `production`, `launch` or `rollout`, while this agent can be offered anything else | `_find_optimal_task_original_logic` |
+| Cards whose name or label contains `deploy`, `release`, `production`, `launch` or `rollout`, while this agent can be offered anything else | `find_optimal_task_for_agent` |
 | Cards this agent may not take | `is_eligible` in `src/marcus_mcp/coordinator/eligibility.py` |
 
 The server log says how many cards each rule left out, in one line that begins `Card search for`.
@@ -83,22 +82,6 @@ It replaced a weighted score in [#1163](https://github.com/painted-porch/marcus/
 Setting cards aside by software keywords, such as `deploy` above, is leaving the kernel in [#997](https://github.com/painted-porch/marcus/issues/997).
 The `memory` feature's predictions are made after the choice and only added to the reply.
 
-## Subtasks go first
-
-Before any of this, `find_optimal_task_with_subtasks` in `src/marcus_mcp/coordinator/task_assignment_integration.py` looks for a subtask.
-If one is ready, it is offered, even when a more urgent card is waiting.
-
-Only the software decomposer makes subtasks, so on other boards this finds nothing.
-The splitting itself, but not this step, is leaving the kernel in [#990](https://github.com/painted-porch/marcus/issues/990) and [#992](https://github.com/painted-porch/marcus/issues/992).
-
-`find_next_available_subtask` in `src/marcus_mcp/coordinator/subtask_assignment.py` has its own rules:
-
-- It takes the first subtask of every parent before the second of any.
-- The dependencies of both the subtask and its parent must be done, but one marked `soft` is ignored. An ordinary card has no soft dependencies: the mark is not read.
-- Both the subtask and its parent must be allowed for this agent.
-
-With `MARCUS_ENABLE_SUBTASKS=false` this step is skipped, and subtasks are compared with the other cards.
-
 ## From choice to claim
 
 Other agents ask at the same time, so the chosen card is checked again.
@@ -138,7 +121,7 @@ There is no `retry_after_seconds` when the agent already holds a card, has no pr
 ## If you change this
 
 - **A new rule about when a card is ready** belongs in `deps_allow_claim` in `src/core/task_claimability.py`, which the search and the drain verdict share. If only the search knows it, a board can wait for ever on a card nobody is offered.
-- **A new rule about who may take a card** belongs in `is_eligible` in `src/marcus_mcp/coordinator/eligibility.py`. Both the card search and the subtask search use it.
+- **A new rule about who may take a card** belongs in `is_eligible` in `src/marcus_mcp/coordinator/eligibility.py`.
 - **A new reason for leaving a card out** needs a count in `_SearchTally`, or the log line will not add up.
 - **Work inside the search holds a lock that every agent waits for.** Build lookups once for the whole board, and never call a model there.
 - **Run** `tests/unit/core/test_offer_order.py`, `tests/unit/marcus_mcp/test_drain_signal.py`, `tests/unit/marcus_mcp/test_eligibility_wiring.py` and `tests/unit/marcus_mcp/test_a_claim_checks_the_board.py`.

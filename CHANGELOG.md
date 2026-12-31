@@ -17,6 +17,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `status: done` is for a card that holds something to read and asks for no work.
   It is refused for a card type that closes on evidence or on a person's word, and for a card that depends on unfinished work, so starting done is no way around either.
 
+### Removed
+
+- **Subtasks** (#990, step 58 of the modularization program, kernel contract 4.1.0).
+  The planner used to split a card it took for large into pieces that agents worked on one by one.
+  They date from May 2025, when a card was often too big for one agent; one agent now does most cards alone.
+  A piece also closed with no evidence and no check, which a card may not do.
+  A large card now stays whole, and planning makes fewer model calls.
+  Only a project without `verification_cards`, at `standard` or `enterprise` complexity, had any, so a project started with the launcher is no different.
+  **Finish a project that has subtasks before you upgrade.** After it, a card with pieces left to do is offered whole if nobody had started on it; one already in progress is offered to nobody, and the project waits, until it is put back with `unassign_task(task_id=..., agent_id=...)`.
+  Name any registered agent there, since no agent holds the card.
+  `data/marcus_state/subtasks.json` is neither read nor written any more, so Cato still draws old projects from it.
+- `MARCUS_ENABLE_SUBTASKS` and the setting `features.enable_subtasks`, which did nothing else (#990).
+- The optional extra `embeddings`, with `sentence-transformers` and `torch`, which only linked subtasks (#990).
+  The server no longer loads that model at its first request.
+
 ### Changed
 
 - **A card that names no type is a plain card, `task`, and no longer an `implement` card** (#1057, step 57 of the modularization program, kernel contract 4.0.0, MAJOR).
@@ -42,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A comment on a card whose id contains `_sub_` goes to that card (#990).
+  It went to the card named by what stands before `_sub_`, or was lost.
 - The description of `create_project` named three priorities for a card and left out `urgent`, which the board has always taken (#988).
 - **A project that cannot be registered is no longer reported as created** (#985, kernel contract 3.0.3, PATCH).
   When the registry could not be written, for example because the disk was full, `create_project` replied with success and the id of whichever project was active.

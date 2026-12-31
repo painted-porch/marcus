@@ -387,7 +387,6 @@ def _closing_state() -> Mock:
     state.memory = None
     state.provider = "sqlite"
     state.code_analyzer = None
-    state.subtask_manager = None
     state.file_lock_registry = Mock(release=AsyncMock(return_value=0))
     return state
 

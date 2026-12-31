@@ -321,16 +321,6 @@ class Task:
         ID of the project this task belongs to
     project_name : Optional[str]
         Name of the project this task belongs to
-    is_subtask : bool, default=False
-        Whether this task is a subtask of a parent task
-    parent_task_id : Optional[str]
-        ID of the parent task if this is a subtask
-    subtask_index : Optional[int]
-        Position within parent task's subtasks (for ordering)
-    provides : Optional[str]
-        What interface/functionality this task provides for dependent tasks
-    requires : Optional[str]
-        What this task needs from its dependencies
     task_type : str
         What the task is, in the project's own words (issue #737): the
         project declares its types and the evidence each closes with.
@@ -350,11 +340,6 @@ class Task:
     -----
     Dependencies and labels are initialized as empty lists if not provided.
     Project context fields are optional for backwards compatibility.
-    The unified dependency graph fields (is_subtask, parent_task_id, subtask_index)
-    enable subtasks to be first-class citizens in the dependency graph while
-    preserving organizational hierarchy.
-    The provides/requires fields enable automatic cross-parent dependency wiring
-    by matching semantic contracts between subtasks.
     """
 
     id: str
@@ -369,7 +354,6 @@ class Task:
     estimated_hours: float
     actual_hours: float = 0.0
     dependencies: List[str] = field(default_factory=list)
-    dependency_types: List[str] = field(default_factory=list)
     labels: List[str] = field(default_factory=list)
     project_id: Optional[str] = None
     project_name: Optional[str] = None
@@ -381,20 +365,6 @@ class Task:
         None  # Success conditions (#607 step 3+4: flat behavior strings)
     )
     acceptance_criteria: List[str] = field(default_factory=list)  # Checklist items
-
-    # Fields for unified dependency graph
-    is_subtask: bool = False  # True if this is a subtask of a parent task
-    parent_task_id: Optional[str] = None  # ID of parent task if is_subtask=True
-    subtask_index: Optional[int] = None  # Position within parent (for ordering)
-
-    # Fields for cross-parent dependency wiring
-    provides: Optional[str] = None  # What interface/functionality this task provides
-    requires: Optional[str] = None  # What this task needs from dependencies
-
-    # Exact file paths this task is expected to create or modify.
-    # Set by the decomposer from the LLM response; used by agents and
-    # completion checks to verify deliverables exist.
-    output_paths: List[str] = field(default_factory=list)
 
     # Recovery information (if task was recovered from another agent)
     recovery_info: Optional["RecoveryInfo"] = None
