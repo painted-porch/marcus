@@ -54,7 +54,6 @@ def _state() -> MagicMock:
 
     state.project_registry.get_project = AsyncMock(side_effect=_get_project)
     state.project_manager.get_project_board = AsyncMock(side_effect=_board)
-    state.subtask_manager = None
     state.ai_engine = MagicMock()
     state.refresh_project_state = AsyncMock()
     return state

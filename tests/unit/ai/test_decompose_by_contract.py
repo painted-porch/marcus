@@ -19,7 +19,6 @@ Test strategy
   LLM-failure path, and the responsibility plumbing.
 """
 
-from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -206,9 +205,6 @@ class TestDecomposeByContract:
         assert engine_task.source_context["responsibility"] == (
             "implements GameEngine interface from types.ts"
         )
-        assert engine_task.provides == "GameState transitions, tick() implementation"
-        # "None" maps to Python None for requires
-        assert engine_task.requires is None
         # 10 minutes -> hours
         assert abs(engine_task.estimated_hours - (10 / 60)) < 1e-6
         # Description embeds the contract reference
@@ -220,7 +216,6 @@ class TestDecomposeByContract:
             ui_task.source_context["responsibility"]
             == "consumes GameState, implements UI layer"
         )
-        assert ui_task.requires == "GameEngine tick() output"
 
     @pytest.mark.asyncio
     async def test_empty_contracts_raises_value_error(self):

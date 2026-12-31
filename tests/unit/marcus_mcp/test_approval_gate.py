@@ -10,7 +10,7 @@ until the approval closes.
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Any, List, Optional
+from typing import List, Optional
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -75,7 +75,6 @@ def _make_state(tasks: List[Task], workers: List[WorkerStatus]) -> Mock:
     state.tasks_being_assigned = set()
     state.project_state = Mock()
     state.ai_engine = None
-    state.subtask_manager = None
     state.assignment_lock = asyncio.Lock()
     state.assignment_persistence = Mock()
     state.assignment_persistence.get_all_assigned_task_ids = AsyncMock(
@@ -143,7 +142,7 @@ class TestDependentsWaitForApproval:
         )
         state = _make_state([approve, synthesize], [_make_worker("verifier-gem-1")])
 
-        result = await task_module._find_optimal_task_original_logic(
+        result = await task_module.find_optimal_task_for_agent(
             agent_id="verifier-gem-1", state=state
         )
 
@@ -158,7 +157,7 @@ class TestDependentsWaitForApproval:
         )
         state = _make_state([approve, synthesize], [_make_worker("verifier-gem-1")])
 
-        result = await task_module._find_optimal_task_original_logic(
+        result = await task_module.find_optimal_task_for_agent(
             agent_id="verifier-gem-1", state=state
         )
 

@@ -184,8 +184,6 @@ async def register_new_project(
         await _forget(state, record.id)
         raise
     await serve_active_board(state, otherwise=board)
-    # The new project's subtasks have not been read into memory yet.
-    state._subtasks_migrated = False
     return project_id
 
 

@@ -78,7 +78,7 @@ class ProjectView:
 
 
 def _in_memory(state: Any, task_id: str) -> bool:
-    """Say whether the server has the card in memory, a subtask included.
+    """Say whether the server has the card in memory.
 
     Parameters
     ----------
@@ -90,32 +90,10 @@ def _in_memory(state: Any, task_id: str) -> bool:
     Returns
     -------
     bool
-        True when a tool needs no other board to find it. A subtask is on no
-        board at all, so there is nowhere else to look for one.
+        True when a tool needs no other board to find it.
     """
     cards = getattr(state, "project_tasks", None)
-    if isinstance(cards, list) and any(card.id == task_id for card in cards):
-        return True
-    return is_subtask(state, task_id)
-
-
-def is_subtask(state: Any, task_id: str) -> bool:
-    """Say whether the id is a subtask's, which only the subtask store has.
-
-    Parameters
-    ----------
-    state : Any
-        Marcus server state.
-    task_id : str
-        The card or subtask.
-
-    Returns
-    -------
-    bool
-        True when the subtask store has it.
-    """
-    subtasks = getattr(getattr(state, "subtask_manager", None), "subtasks", None)
-    return isinstance(subtasks, dict) and task_id in subtasks
+    return isinstance(cards, list) and any(card.id == task_id for card in cards)
 
 
 def _project_of(state: Any, agent_id: str, task_id: str) -> Optional[str]:

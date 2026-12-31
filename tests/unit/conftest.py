@@ -15,7 +15,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from tests.utils.hermetic_fixtures import (  # noqa: F401  (autouse fixtures)
     model_off_default_config,
-    no_embedding_model,
 )
 
 

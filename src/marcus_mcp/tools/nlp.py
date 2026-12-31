@@ -960,7 +960,7 @@ async def _create_project_inner(
     or create_tasks tools instead.
 
     Uses AI to parse natural language project requirements and automatically:
-    - Breaks down into tasks and subtasks
+    - Breaks down into tasks
     - Assigns priorities and dependencies
     - Estimates time requirements
     - Creates organized kanban board structure
@@ -1346,9 +1346,6 @@ async def _create_project_inner(
         log = CreationLog(state, project_name)
         log.planning_starts()
 
-        # Get subtask_manager if available
-        subtask_manager = getattr(state, "subtask_manager", None)
-
         # Extract complexity from options (default to "standard")
         # Restored from deleted pipeline_tracked_nlp.py
         complexity = "standard"
@@ -1394,7 +1391,6 @@ async def _create_project_inner(
         creator = NaturalLanguageProjectCreator(
             kanban_client=board,
             ai_engine=state.ai_engine,
-            subtask_manager=subtask_manager,
             complexity=complexity,
             recorder=ServerPlanRecorder(state),
         )
@@ -1798,14 +1794,10 @@ async def create_tasks(
         # Create a temporary project name for AI processing
         temp_project_name = current_project.name or "Task Breakdown"
 
-        # Get subtask_manager if available (GH-62 fix)
-        subtask_manager = getattr(state, "subtask_manager", None)
-
         # Initialize project creator
         creator = NaturalLanguageProjectCreator(
             kanban_client=kanban_client,
             ai_engine=state.ai_engine,
-            subtask_manager=subtask_manager,
         )
 
         # A seeded list goes straight onto the current board: no

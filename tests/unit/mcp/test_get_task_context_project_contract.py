@@ -57,27 +57,6 @@ class _MockContext:
         return _MockContextResult()
 
 
-class _MockSubtaskManager:
-    """Mock SubtaskManager exposing the surface get_task_context touches."""
-
-    def __init__(self, subtask_id: str, parent_task_id: str) -> None:
-        self.subtasks = {subtask_id: object()}
-        self._subtask_id = subtask_id
-        self._parent_task_id = parent_task_id
-
-    def get_subtask_context(self, task_id: str) -> Dict[str, Any]:
-        return {
-            "parent_task_id": self._parent_task_id,
-            "subtask": {"id": task_id, "name": "Sub"},
-            "shared_conventions": {},
-            "dependency_artifacts": [],
-            "sibling_subtasks": [],
-        }
-
-    def get_subtasks(self, parent_task_id: str, project_tasks: List[Task]) -> List[Any]:
-        return []
-
-
 class _MockState:
     """Mock Marcus server state."""
 
@@ -87,7 +66,6 @@ class _MockState:
         self.context = _MockContext()
         self.kanban_client = None
         self.events = None
-        self.subtask_manager: Any = None
 
 
 def _task(
@@ -226,28 +204,6 @@ class TestGetTaskContextProjectContract:
             "artifacts": [],
             "decisions": [],
         }
-
-    @pytest.mark.asyncio
-    async def test_subtask_also_receives_project_contract(
-        self, state: _MockState
-    ) -> None:
-        """
-        A subtask receives the foundation contract via project_contract.
-
-        get_task_context has a separate code path for subtasks; Fix 2
-        wires project_contract into that path too, so a subtask is not
-        cut off from the project-global contract.
-        """
-        state.project_tasks = [_task("f1", source_type="pre_fork_synthesis")]
-        state.task_artifacts["f1"] = [{"filename": "tsconfig.json"}]
-        state.subtask_manager = _MockSubtaskManager("sub-1", "parent-1")
-
-        result = await get_task_context("sub-1", state)
-
-        assert result["success"] is True
-        assert result["context"]["is_subtask"] is True
-        contract = result["context"]["project_contract"]
-        assert [a["filename"] for a in contract["artifacts"]] == ["tsconfig.json"]
 
 
 class TestCodexFixesOnProjectContract:

@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 4.0.0**
+**Contract version: 4.1.0**
 
 ## What this is, briefly
 
@@ -55,6 +55,7 @@ Version 3.0.3 (issue #985) says that a project that cannot be registered is refu
 Version 3.1.0 (issue #988) lets a seeded card carry `acceptance_criteria` (section 4).
 Version 3.2.0 (issue #989) lets a seeded card say where it comes from, and lets one with nothing left to do start done (section 4).
 Version 4.0.0 (issue #1057) makes a card that names no `task_type` a plain card of type `task`, where it was an `implement` card (section 4).
+Version 4.1.0 (issue #990) says that no card is split into subtasks any more, so nothing is offered before the most urgent card on that account (sections 3 and 6).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -115,6 +116,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 4.1.0 | #990 | MINOR. The software-building decomposer splits no card into subtasks, so section 6 has one exception to the order of offers left. `is_subtask` in the reply of `get_task_context` stays and is always false. A comment on a card whose `id` contains `_sub_` goes to that card; it went to the card named by what stands before it, because subtasks had such ids. |
 | 4.0.0 | #1057 | MAJOR. A card that names no `task_type` has the type `task`; it had `implement`, the software builder's word, which this document did not say. It matters only to a project that declares `implement` itself and seeds cards without a type: those cards needed its evidence to close and do not now, so name the type on the card. `verification_cards` types such a card as before, and so does the software-building decomposer its own. A card stored before this version keeps the type it was stored with. |
 | 3.2.0 | #989 | MINOR. The seed spec takes `source_type` and `source_context`, the caller's own record of where a card comes from, and `status`, `todo` or `done`. A card may start done only when nothing had to be shown for it: its type is not declared and is not `approve`, and everything it depends on is done. |
 | 3.1.0 | #988 | MINOR. The seed spec takes `acceptance_criteria`, a list of strings: what the work on the card is checked against. `request_next_task` has always replied with that field, and only Marcus's own planner could fill it. |
@@ -379,7 +381,7 @@ While a card is parked the board has work in hand and is not drained, so a run w
 | --- | --- | --- | --- |
 | `task_id` | string | yes |  |
 
-**Reply:** `success` and `context` with `task_id`, `dependent_tasks`, `previous_implementations`, `architectural_decisions`, `artifacts`, `related_patterns`, `is_subtask` and `project_contract`.
+**Reply:** `success` and `context` with `task_id`, `dependent_tasks`, `previous_implementations`, `architectural_decisions`, `artifacts`, `related_patterns`, `is_subtask` and `project_contract`; `is_subtask` is always false (4.1.0).
 
 **Reply for a verifier card:** `success` and `context` with `is_subtask`, `task_type` and `inputs`.
 
@@ -484,7 +486,7 @@ So does `verification_cards` (#966), off by default: an object with `commands`, 
 From 2.13.0 either list of commands may be empty, which says there is nothing to run; `commands` itself is required.
 When it is on, the decomposer declares the types `implement`, `verify`, `integration` and `verify-product` on the project (merged into `task_type_registrations`, a type the caller declares itself winning), and, from 2.11.0, `design` and `documentation`, whose close carries `files_changed`, `branch` and `commit`; with `builder_roles` named, every type but the check types is offered to those roles alone, writes a `verify` card after every `implement` card and a `verify-product` card after every `integration` card, each carrying the commands as `verification_commands` and the card it checks as `implement_card` or `integration_card`, and makes every card that depended on a builder's card also depend on its check.
 From 2.19.0 each `verify` card also carries `checked_card`, an object with the `name`, `description`, `labels`, `completion_criteria` and `acceptance_criteria` of the card it checks, as they were when the project was created.
-The cards the option types are never split into subtasks, since each is closed once, by the agent that claimed it, with its evidence, and the check types are declared with `requires_source_tree: false`, since a verifier commits nothing to a branch of its own.
+Each of these cards is closed once, by the agent that claimed it, with its evidence, and the check types are declared with `requires_source_tree: false`, since a verifier commits nothing to a branch of its own.
 From 2.13.0 every `documentation` card is followed by a `verify-documentation` card and every `design` card by a `verify-design` card, naming it as `documentation_card` or `design_card`, with an empty `verification_commands`: there is nothing to run, but the verifier still has to put the work on `main` (section 6).
 A design card the kernel finishes itself while creating the project gets none, since no builder works on it.
 The option also declares `reconciliation`, the type of the card the kernel opens when two agents finished one card: it waits for the accepted work's check, is offered to `builder_roles`, and closes with evidence carrying `decision`.
@@ -803,7 +805,7 @@ Among the cards an agent may take, the most urgent is offered first: `urgent`, t
 A card counts as being as urgent as the most urgent unfinished card that depends on it, directly or through others, so an urgent card is never left behind a less urgent card that something else is keeping back.
 Between equally urgent cards, the one that more unfinished cards directly depend on goes first, and then the oldest.
 Only the dependencies the cards declare count.
-Two exceptions remain, both for software building: a subtask, which only Marcus's own decomposer makes, is offered before any card, and a card whose name or label contains `deploy`, `release`, `production`, `launch` or `rollout` waits while the agent can be offered anything else.
+One exception remains, for software building: a card whose name or label contains `deploy`, `release`, `production`, `launch` or `rollout` waits while the agent can be offered anything else.
 
 **Dependencies.**
 A card is offered only when every card it depends on is done.

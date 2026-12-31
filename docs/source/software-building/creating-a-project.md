@@ -48,7 +48,6 @@ Two habits make it better:
 | Most features kept, when you did not list them | 5 | 15 | 30 |
 | Quality requirements, such as speed or security, that get a card | none | up to 2 | all |
 | Setup and deployment cards | none | if `deployment` is not `"none"` | if `deployment` is not `"none"` |
-| Cards split into subtasks | never | when a card looks large | every "Implement" card, and others that look large |
 
 The limits on features are soft: a feature that serves something you asked for is kept even past the limit.
 Choosing `"enterprise"` does not turn on `deployment`; set both.
@@ -101,10 +100,9 @@ The number depends on your description, so this lists what is paid for rather th
 - reading the description, listing what a user must be able to do, and grouping features into areas;
 - writing the text of each builder's card, one call per card;
 - checking that the cards cover the description, with more calls when something is missing;
-- splitting large cards into subtasks, one call per card split, then linking subtasks that need each other;
 - writing design documents, five calls per area, and one call for the starting files.
 
-A larger `complexity` costs more mainly through the number of cards and splits.
+A larger `complexity` costs more mainly through the number of cards.
 Work costs more later: Marcus calls a model to write an agent's instructions when it takes a card.
 In a launched run the verifier also asks a model to review builders' cards, through Claude Code, on the subscription of whoever runs it.
 The agents' own model use is separate again.

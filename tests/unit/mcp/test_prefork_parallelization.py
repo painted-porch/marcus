@@ -172,7 +172,6 @@ class TestPreforkTasksAssignedInParallel:
         state.agent_status = {"agent_1": Mock(skills=[])}
         state.project_state = Mock()
         state.tasks_being_assigned = set()
-        state.subtask_manager = None
         state.ai_engine = None
         state.assignment_persistence = AsyncMock()
         state.assignment_persistence.get_all_assigned_task_ids = AsyncMock(

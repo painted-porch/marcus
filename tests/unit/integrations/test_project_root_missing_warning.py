@@ -271,7 +271,6 @@ class TestCreateTasksDefaultsToFeatureBased:
             return_value=(await mock_state.project_manager.get_kanban_client(), "B")
         )
         mock_state.ai_engine = MagicMock()
-        mock_state.subtask_manager = None
 
         mock_result = {"success": True, "tasks_created": 3}
 
@@ -334,7 +333,6 @@ class TestCreateTasksDefaultsToFeatureBased:
             return_value=(await mock_state.project_manager.get_kanban_client(), "B")
         )
         mock_state.ai_engine = MagicMock()
-        mock_state.subtask_manager = None
 
         with patch(
             "src.integrations.nlp_tools.NaturalLanguageProjectCreator"

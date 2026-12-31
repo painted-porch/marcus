@@ -1,6 +1,5 @@
 # Core runtime dependencies — mirrors [project.dependencies] in pyproject.toml.
 # Optional extras live in pyproject.toml. Install via:
-#   pip install -e ".[embeddings]"     # adds sentence-transformers + torch (+ CUDA on Linux)
 #   pip install -e ".[dev]"            # dev tooling (see pyproject.toml)
 
 mcp>=1.10.0,<2.0.0

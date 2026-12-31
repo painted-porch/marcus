@@ -53,8 +53,6 @@ def _make_task(
         actual_hours=0.0,
         dependencies=[],
         labels=[],
-        is_subtask=False,
-        parent_task_id=None,
         project_id=project_id,
         project_name=project_name,
     )

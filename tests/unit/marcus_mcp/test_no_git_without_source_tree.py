@@ -104,7 +104,6 @@ def _state(card: Task, registry: ProjectRegistry) -> Mock:
     state.memory = None
     state.provider = "sqlite"
     state.code_analyzer = None
-    state.subtask_manager = None
     state.project_registry = registry
     return state
 

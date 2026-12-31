@@ -7,7 +7,6 @@ then to the oldest.
 """
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import List, Optional
 
 import pytest
@@ -230,13 +229,11 @@ def test_the_board_is_not_read_again_for_each_card_offered() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_search_hands_out_the_card_this_rule_puts_first(
-    tmp_path: Path,
-) -> None:
+async def test_the_search_hands_out_the_card_this_rule_puts_first() -> None:
     """Through the server's own search, on cards listed in another order."""
     board = [pull_card(name) for name in ("medium", "low", "waiting")]
     board[1].priority = Priority.LOW
     board[2].priority = Priority.URGENT
     board[2].dependencies = ["low"]
 
-    assert await hand_out(board, tmp_path) == "low"
+    assert await hand_out(board) == "low"

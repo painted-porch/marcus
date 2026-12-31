@@ -312,8 +312,8 @@ class KanbanClientWithCreate(KanbanClient):
                         session, created_card["id"], task_data["labels"]
                     )
 
-                # Add subtasks/acceptance criteria if provided
-                if task_data.get("acceptance_criteria") or task_data.get("subtasks"):
+                # Add acceptance criteria if provided
+                if task_data.get("acceptance_criteria"):
                     checklist_items = []
 
                     # Add acceptance criteria as checklist items
@@ -324,15 +324,6 @@ class KanbanClientWithCreate(KanbanClient):
                         )
                         for criteria in task_data["acceptance_criteria"]:
                             checklist_items.append(f"✓ {criteria}")
-
-                    # Add subtasks as checklist items
-                    if task_data.get("subtasks"):
-                        logger.debug(
-                            f"Found {len(task_data['subtasks'])} subtasks for task "
-                            f"'{card_name}'"
-                        )
-                        for subtask in task_data["subtasks"]:
-                            checklist_items.append(f"• {subtask}")
 
                     if checklist_items:
                         logger.debug(
@@ -466,7 +457,7 @@ class KanbanClientWithCreate(KanbanClient):
         self, session: Any, card_id: str, items: List[str]
     ) -> None:
         """
-        Add checklist items (subtasks/acceptance criteria) to a card.
+        Add checklist items (acceptance criteria) to a card.
 
         Parameters
         ----------

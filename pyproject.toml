@@ -65,12 +65,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Embedding-based cross-parent dependency matching.
-# Pulls torch (+ CUDA wheels on Linux). Without this extra, Marcus falls back
-# to LLM-only matching.
-embeddings = [
-    "sentence-transformers>=2.2.0",
-]
 test = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",

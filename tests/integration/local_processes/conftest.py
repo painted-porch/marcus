@@ -23,7 +23,6 @@ import pytest
 
 from tests.utils.hermetic_fixtures import (  # noqa: F401  (autouse fixtures)
     model_off_default_config,
-    no_embedding_model,
 )
 
 # The experiment runners live under ``dev-tools/experiments/runners``; the

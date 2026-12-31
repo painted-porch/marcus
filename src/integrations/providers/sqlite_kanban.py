@@ -167,15 +167,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     actual_hours REAL DEFAULT 0.0,
     project_id TEXT,
     project_name TEXT,
-    is_subtask INTEGER DEFAULT 0,
-    parent_task_id TEXT REFERENCES tasks(id),
-    subtask_index INTEGER,
     source_type TEXT,
     source_context TEXT,
     completion_criteria TEXT,
     acceptance_criteria TEXT,
-    provides TEXT,
-    requires TEXT,
     recovery_info TEXT,
     completed_at TEXT,
     original_id TEXT,
@@ -190,8 +185,6 @@ CREATE INDEX IF NOT EXISTS idx_tasks_assigned
     ON tasks(assigned_to);
 CREATE INDEX IF NOT EXISTS idx_tasks_project
     ON tasks(project_id);
-CREATE INDEX IF NOT EXISTS idx_tasks_parent
-    ON tasks(parent_task_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_available
     ON tasks(status, assigned_to);
 
@@ -645,11 +638,9 @@ class SQLiteKanban(KanbanInterface):
                         id, name, description, status, priority,
                         assigned_to, created_at, updated_at,
                         due_date, estimated_hours, actual_hours,
-                        project_id, project_name, is_subtask,
-                        parent_task_id, subtask_index, source_type,
+                        project_id, project_name, source_type,
                         source_context, completion_criteria,
                         acceptance_criteria,
-                        provides, requires,
                         original_id, task_type, inputs,
                         output_schema
                     ) VALUES (
@@ -657,10 +648,8 @@ class SQLiteKanban(KanbanInterface):
                         ?, ?, ?,
                         ?, ?, ?,
                         ?, ?, ?,
+                        ?, ?,
                         ?,
-                        ?, ?, ?,
-                        ?, ?,
-                        ?, ?,
                         ?, ?, ?,
                         ?
                     )
@@ -679,9 +668,6 @@ class SQLiteKanban(KanbanInterface):
                         task_data.get("actual_hours", 0.0),
                         task_data.get("project_id", self.project_id),
                         task_data.get("project_name", self.project_name),
-                        1 if task_data.get("is_subtask") else 0,
-                        task_data.get("parent_task_id"),
-                        task_data.get("subtask_index"),
                         task_data.get("source_type"),
                         (
                             json.dumps(
@@ -707,8 +693,6 @@ class SQLiteKanban(KanbanInterface):
                             if task_data.get("acceptance_criteria")
                             else None
                         ),
-                        task_data.get("provides"),
-                        task_data.get("requires"),
                         task_data.get("original_id"),
                         task_data.get("task_type", DEFAULT_TASK_TYPE),
                         (
@@ -1170,36 +1154,21 @@ class SQLiteKanban(KanbanInterface):
     async def add_comment(self, task_id: str, comment: str) -> bool:
         """Add a comment to a task.
 
-        Subtask IDs (formatted ``{parent_id}_sub_{N}``) are automatically
-        resolved to their parent task, since subtasks live in marcus.db's
-        ``subtasks`` collection rather than as rows in this DB's ``tasks``
-        table. This matches how subtasks are presented to users (as
-        checklist items on the parent card) and avoids ``FOREIGN KEY
-        constraint failed`` errors that would otherwise drop the comment.
-
         Parameters
         ----------
         task_id : str
-            Task to comment on. Subtask IDs are accepted and routed to
-            the parent.
+            Task to comment on.
         comment : str
             Comment content (supports markdown).
 
         Returns
         -------
         bool
-            True if the comment was stored. False if the resolved task
-            does not exist or the insert failed for any other reason.
+            True if the comment was stored. False if the task does
+            not exist or the insert failed for any other reason.
         """
         if not self.connected:
             await self.connect()
-
-        # Resolve subtask IDs to parent. Subtask IDs always have the
-        # form "{parent_uuid_hex}_sub_{N}". Anything before "_sub_" is
-        # the parent task id.
-        resolved_id = task_id
-        if "_sub_" in task_id:
-            resolved_id = task_id.split("_sub_", 1)[0]
 
         comment_id = uuid.uuid4().hex
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -1209,7 +1178,7 @@ class SQLiteKanban(KanbanInterface):
                 "INSERT INTO comments "
                 "(id, task_id, content, author, created_at) "
                 "VALUES (?, ?, ?, ?, ?)",
-                (comment_id, resolved_id, comment, None, now_iso),
+                (comment_id, task_id, comment, None, now_iso),
             )
             conn.commit()
 
@@ -2173,11 +2142,6 @@ class SQLiteKanban(KanbanInterface):
             recovery_info=recovery_info,
             completion_criteria=completion_criteria,
             acceptance_criteria=acceptance_criteria,
-            is_subtask=bool(row["is_subtask"]),
-            parent_task_id=row["parent_task_id"],
-            subtask_index=row["subtask_index"],
-            provides=row["provides"],
-            requires=row["requires"],
             task_type=task_type,
             inputs=inputs,
             output_schema=output_schema,

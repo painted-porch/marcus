@@ -11,15 +11,12 @@ Every card is seeded (``source_type="seeded"``), as an extension's are.
 
 import asyncio
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Callable, List, Optional, Type
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
-from src.config.settings import Settings
 from src.core.models import Priority, Task, TaskStatus, WorkerStatus
 from src.core.project_registry import ProjectConfig, ProjectRegistry
 from src.marcus_mcp.coordinator.drain import DrainVerdict, compute_board_drain
-from src.marcus_mcp.coordinator.subtask_manager import SubtaskManager
 from src.marcus_mcp.tools.task import find_optimal_task_for_agent
 
 NOW = datetime(2026, 12, 11, tzinfo=timezone.utc)
@@ -37,9 +34,6 @@ def card(
     name: Optional[str] = None,
     deps: Optional[List[str]] = None,
     labels: Optional[List[str]] = None,
-    is_subtask: bool = False,
-    parent_task_id: Optional[str] = None,
-    subtask_index: Optional[int] = None,
     cls: Type[Task] = Task,
 ) -> Task:
     """Build one seeded card in ``PROJECT``.
@@ -56,8 +50,6 @@ def card(
         Ids of the cards it waits on.
     labels : Optional[List[str]]
         Its labels; ``["load"]`` unless given.
-    is_subtask, parent_task_id, subtask_index
-        Set together to make the card a subtask of another card.
     cls : Type[Task]
         The class to build, for a test that wraps ``Task`` to observe it.
 
@@ -81,9 +73,6 @@ def card(
         labels=list(labels) if labels is not None else ["load"],
         project_id=PROJECT,
         source_type="seeded",
-        is_subtask=is_subtask,
-        parent_task_id=parent_task_id,
-        subtask_index=subtask_index,
     )
 
 
@@ -124,55 +113,19 @@ def release_board(size: int, make: CardFactory = card) -> List[Task]:
     return cards
 
 
-def _decomposed(size: int, first_subtask: TaskStatus, make: CardFactory) -> List[Task]:
-    """Build parents of four subtasks each, each subtask after its sibling."""
-    cards: List[Task] = []
-    for p in range(size // 5):
-        parent = f"p{p}"
-        cards.append(make(parent))
-        for s in range(4):
-            cards.append(
-                make(
-                    f"{parent}-s{s}",
-                    first_subtask if s == 0 else TaskStatus.TODO,
-                    deps=[f"{parent}-s{s - 1}"] if s else [],
-                    is_subtask=True,
-                    parent_task_id=parent,
-                    subtask_index=s,
-                )
-            )
-    return cards
-
-
-def subtask_board(size: int, make: CardFactory = card) -> List[Task]:
-    """A decomposed board with one subtask free under every parent."""
-    return _decomposed(size, TaskStatus.TODO, make)
-
-
-def subtask_blocked_board(size: int, make: CardFactory = card) -> List[Task]:
-    """A decomposed board where the first subtask under every parent is blocked.
-
-    No subtask can be handed out, so the search looks at every one of them
-    and then at every card again in the ordinary search.
-    """
-    return _decomposed(size, TaskStatus.BLOCKED, make)
-
-
-def search_state(tasks: List[Task], tmp_path: Path) -> Mock:
+def search_state(tasks: List[Task]) -> Mock:
     """Assemble the server state a pull reads to choose a card.
 
     Parameters
     ----------
     tasks : List[Task]
         The board.
-    tmp_path : Path
-        A directory for the real subtask manager's state file.
 
     Returns
     -------
     Mock
-        A state with one registered agent, ``AGENT``, in ``PROJECT``; a real
-        subtask manager; no leases, no file locks and no task-type registry.
+        A state with one registered agent, ``AGENT``, in ``PROJECT``;
+        no leases, no file locks and no task-type registry.
     """
     state = Mock()
     registry = Mock(spec=ProjectRegistry)
@@ -193,7 +146,6 @@ def search_state(tasks: List[Task], tmp_path: Path) -> Mock:
     )
     state.lease_manager = Mock()
     state.lease_manager.active_leases = {}
-    state.subtask_manager = SubtaskManager(state_file=tmp_path / "subtasks.json")
     worker = WorkerStatus(
         worker_id=AGENT,
         name=AGENT,
@@ -218,59 +170,38 @@ def search_state(tasks: List[Task], tmp_path: Path) -> Mock:
     return state
 
 
-async def hand_out(
-    tasks: List[Task],
-    tmp_path: Path,
-    *,
-    subtasks_enabled: bool = True,
-) -> Optional[str]:
+async def hand_out(tasks: List[Task]) -> Optional[str]:
     """Run one pull's search for a card and return the id it hands out.
 
     Parameters
     ----------
     tasks : List[Task]
         The board.
-    tmp_path : Path
-        A directory for the subtask manager's state file.
-    subtasks_enabled : bool
-        Whether the server's subtask feature is on. Off, subtask cards go
-        through the ordinary search.
 
     Returns
     -------
     Optional[str]
         The chosen card's id, or None when nothing can be handed out.
     """
-    state = search_state(tasks, tmp_path)
-    with patch.object(Settings, "is_subtasks_enabled", return_value=subtasks_enabled):
-        chosen = await find_optimal_task_for_agent(AGENT, state)
+    state = search_state(tasks)
+    chosen = await find_optimal_task_for_agent(AGENT, state)
     return chosen.id if chosen is not None else None
 
 
-async def pull(
-    tasks: List[Task],
-    tmp_path: Path,
-    *,
-    subtasks_enabled: bool = True,
-) -> "tuple[Optional[str], DrainVerdict]":
+async def pull(tasks: List[Task]) -> "tuple[Optional[str], DrainVerdict]":
     """Choose a card and count the board, as one pull does.
 
     Parameters
     ----------
     tasks : List[Task]
         The board.
-    tmp_path : Path
-        A directory for the subtask manager's state file.
-    subtasks_enabled : bool
-        Whether the server's subtask feature is on.
 
     Returns
     -------
     tuple[Optional[str], DrainVerdict]
         The chosen card's id (or None) and the board's drain verdict.
     """
-    state = search_state(tasks, tmp_path)
-    with patch.object(Settings, "is_subtasks_enabled", return_value=subtasks_enabled):
-        chosen = await find_optimal_task_for_agent(AGENT, state)
-        verdict = await compute_board_drain(state, PROJECT)
+    state = search_state(tasks)
+    chosen = await find_optimal_task_for_agent(AGENT, state)
+    verdict = await compute_board_drain(state, PROJECT)
     return (chosen.id if chosen is not None else None), verdict

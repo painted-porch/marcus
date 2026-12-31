@@ -66,7 +66,6 @@ class _MockState:
         self.context = _MockContext()
         self.kanban_client = None
         self.events = None
-        self.subtask_manager: Any = None
 
 
 class _MockKanbanClient:

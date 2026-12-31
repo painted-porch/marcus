@@ -52,8 +52,6 @@ class TestCreateProjectWithDiscovery:
         state.kanban_client.create_task = AsyncMock(return_value={"id": "task-123"})
 
         state.ai_engine = Mock()
-        state.subtask_manager = Mock()
-        state._subtasks_migrated = False
 
         state.project_registry = Mock()
         state.project_registry.list_projects = AsyncMock(return_value=[])

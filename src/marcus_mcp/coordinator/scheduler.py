@@ -268,33 +268,12 @@ def calculate_optimal_agents(tasks: List[Task]) -> ProjectSchedule:
     2. Maximum parallelism at any time point
     3. Optimal agent count for maximum efficiency
 
-    Workable Task Selection
-    -----------------------
-    Schedules tasks that represent actual work, filtering based on structure:
-
-    - **Subtasks**: Always included (decomposed work items)
-    - **Atomic parents**: Parents with NO subtasks (atomic work or prototype mode)
-    - **Container parents**: Excluded (parents that HAVE subtasks are just containers)
-    - **Completed tasks**: Always excluded
-
-    This handles three project modes:
-    1. **Standard mode**: Mix of decomposed (parents+subtasks) and atomic tasks
-    2. **Prototype mode**: All tasks are atomic parents (no decomposition)
-    3. **Hybrid mode**: Some tasks decomposed, others atomic
-
-    Example:
-        tasks = [
-            Task(id="parent_A", is_subtask=False),  # Has subtasks → excluded
-            Task(id="parent_A_sub1", is_subtask=True, parent="parent_A"),  # → included
-            Task(id="parent_A_sub2", is_subtask=True, parent="parent_A"),  # → included
-            Task(id="parent_B", is_subtask=False),  # No subtasks → included (atomic)
-        ]
-        # Schedules: parent_A_sub1, parent_A_sub2, parent_B (3 tasks)
+    Completed tasks are left out.
 
     Parameters
     ----------
     tasks : List[Task]
-        All tasks in the project (parents + subtasks)
+        All tasks in the project
 
     Returns
     -------
@@ -317,46 +296,7 @@ def calculate_optimal_agents(tasks: List[Task]) -> ProjectSchedule:
             parallel_opportunities=[],
         )
 
-    # Filter to only workable tasks based on project structure:
-    # - Subtasks (decomposed work)
-    # - Parent tasks that have NO subtasks (atomic work or prototype mode)
-    # - Exclude parent tasks that HAVE subtasks (they're just containers)
-    # - Always exclude completed tasks
-
-    # Build map of parent tasks to their subtasks
-    parent_to_subtasks: Dict[str, List[Task]] = {}
-    for task in tasks:
-        if getattr(task, "is_subtask", False):
-            parent_id = getattr(task, "parent_task_id", None)
-            if parent_id:
-                if parent_id not in parent_to_subtasks:
-                    parent_to_subtasks[parent_id] = []
-                parent_to_subtasks[parent_id].append(task)
-
-    # Select workable tasks:
-    # 1. All subtasks (decomposed work)
-    # 2. Parent tasks with NO subtasks (atomic work)
-    workable_tasks = []
-    for task in tasks:
-        if task.status == TaskStatus.DONE:
-            continue  # Skip completed tasks
-
-        is_subtask = getattr(task, "is_subtask", False)
-        has_children = task.id in parent_to_subtasks
-
-        if is_subtask:
-            # Include all subtasks (they're actual work)
-            workable_tasks.append(task)
-        elif not has_children:
-            # Include parent tasks with no subtasks (atomic work)
-            workable_tasks.append(task)
-        # else: parent with subtasks - skip (it's just a container)
-
-    logger.debug(
-        f"Scheduling {len(workable_tasks)} workable tasks "
-        f"from {len(tasks)} total tasks "
-        f"(subtasks + atomic parents, excluding containers)"
-    )
+    workable_tasks = [task for task in tasks if task.status != TaskStatus.DONE]
 
     if not workable_tasks:
         logger.info("No workable tasks found (all tasks completed)")
@@ -430,7 +370,7 @@ def calculate_optimal_agents(tasks: List[Task]) -> ProjectSchedule:
     logger.info(
         f"Calculated optimal agents: {optimal} agents for "
         f"{len(workable_tasks)} workable tasks "
-        f"({len(tasks) - len(workable_tasks)} parents/done filtered out)"
+        f"({len(tasks) - len(workable_tasks)} done filtered out)"
     )
     logger.info(f"Critical path: {critical_path}h, Max parallelism: {max_parallelism}")
     logger.info(
@@ -454,84 +394,38 @@ def calculate_optimal_agents(tasks: List[Task]) -> ProjectSchedule:
 # ---------------------------------------------------------------------------
 
 
-def _workable_tasks(tasks: List[Task], *, include_done: bool = True) -> List[Task]:
-    """
-    Select tasks that represent real work, mirroring ``calculate_optimal_agents``.
-
-    Workable = subtasks plus *atomic* parent tasks (parents with no
-    subtasks). Container parents — parents that have subtasks — are
-    organizational, not work, and are excluded.
-
-    Parameters
-    ----------
-    tasks : List[Task]
-        All project tasks.
-    include_done : bool, default True
-        Keep completed tasks when True. Layer-structure computation needs
-        them so the structure is stable as work completes; callers that
-        only want outstanding work pass False.
-
-    Returns
-    -------
-    List[Task]
-        The workable subset, original order preserved.
-    """
-    parent_ids_with_subtasks: Set[str] = set()
-    for task in tasks:
-        if getattr(task, "is_subtask", False):
-            parent_id = getattr(task, "parent_task_id", None)
-            if parent_id:
-                parent_ids_with_subtasks.add(parent_id)
-
-    workable: List[Task] = []
-    for task in tasks:
-        if not include_done and task.status == TaskStatus.DONE:
-            continue
-        is_subtask = getattr(task, "is_subtask", False)
-        is_container = task.id in parent_ids_with_subtasks
-        if is_subtask or not is_container:
-            workable.append(task)
-    return workable
-
-
 def compute_dag_layers(tasks: List[Task]) -> List[List[Task]]:
     """
-    Partition workable tasks into dependency layers (topological generations).
+    Partition tasks into dependency layers (topological generations).
 
-    Layer 0 holds workable tasks with no workable-task dependency. Layer
-    N holds workable tasks whose every workable dependency sits in a
-    layer earlier than N — i.e. a task is placed one layer after its
-    deepest dependency. This is pure graph topology: it uses no time
-    estimates, so the structure is stable regardless of estimate quality
-    (issue #595 Fix 3).
+    Layer 0 holds tasks with no dependency. Layer N holds tasks whose
+    every dependency sits in a layer earlier than N — i.e. a task is
+    placed one layer after its deepest dependency. This is pure graph
+    topology: it uses no time estimates, so the structure is stable
+    regardless of estimate quality (issue #595 Fix 3).
 
-    Dependencies pointing outside the workable set — to a container
-    parent, or to a task absent from ``tasks`` — are ignored, so a task
-    is layered only against the workable dependencies it actually has.
+    Dependencies on a task absent from ``tasks`` are ignored.
 
     Parameters
     ----------
     tasks : List[Task]
-        All project tasks. Containers are filtered out; completed tasks
-        are retained so the layer structure stays complete and stable.
+        All project tasks, the completed ones too, so that the layer
+        structure stays complete and stable.
 
     Returns
     -------
     List[List[Task]]
-        Layers in dependency order. Empty list when there is no workable
-        task.
+        Layers in dependency order. Empty list when there is no task.
 
     Raises
     ------
     ValueError
-        If the workable dependency graph contains a cycle.
+        If the dependency graph contains a cycle.
     """
-    workable = _workable_tasks(tasks, include_done=True)
-    if not workable:
+    if not tasks:
         return []
 
-    by_id: Dict[str, Task] = {t.id: t for t in workable}
-    workable_ids = set(by_id)
+    by_id: Dict[str, Task] = {t.id: t for t in tasks}
     layer_index: Dict[str, int] = {}
     visiting: Set[str] = set()
 
@@ -542,17 +436,17 @@ def compute_dag_layers(tasks: List[Task]) -> List[List[Task]]:
         if task_id in visiting:
             raise ValueError(f"Dependency cycle detected involving task {task_id}")
         visiting.add(task_id)
-        deps = [dep for dep in by_id[task_id].dependencies if dep in workable_ids]
+        deps = [dep for dep in by_id[task_id].dependencies if dep in by_id]
         result = 0 if not deps else 1 + max(depth(dep) for dep in deps)
         visiting.discard(task_id)
         layer_index[task_id] = result
         return result
 
-    for task in workable:
+    for task in tasks:
         depth(task.id)
 
     layers: List[List[Task]] = [[] for _ in range(max(layer_index.values()) + 1)]
-    for task in workable:
+    for task in tasks:
         layers[layer_index[task.id]].append(task)
     return layers
 

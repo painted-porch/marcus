@@ -185,7 +185,6 @@ async def _registered_state(
         )
     )
     state = Mock(agent_tasks={}, lease_manager=None)
-    state.subtask_manager = None
     state.project_tasks = [task]
     state.project_registry = registry
     return state
@@ -711,7 +710,6 @@ class TestVerifyTaskContext:
             inputs={"excerpt": "Collectively...", **claim},
         )
         state = _declared_state()
-        state.subtask_manager = None
         state.project_tasks = [verify]
         state.context = None
 

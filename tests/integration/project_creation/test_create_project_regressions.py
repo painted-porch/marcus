@@ -4,23 +4,18 @@ Integration tests for create_project regressions from visualization cleanup.
 These tests verify critical functionality that was accidentally broken in commit
 e1bad09 (Dec 20, 2025) when pipeline_tracked_nlp.py was deleted:
 
-1. Project Registration: Newly created projects must be registered in ProjectRegistry
-2. Subtask Creation: Tasks must be decomposed into subtasks using AI
+Newly created projects must be registered in ProjectRegistry.
 
 Without these tests, silent regressions can occur during refactoring.
 """
 
-import asyncio
-import json
-import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from src.core.models import Priority, Task, TaskStatus
-from src.core.project_registry import ProjectConfig, ProjectRegistry
+from src.core.project_registry import ProjectConfig
 
 
 @pytest.mark.integration
@@ -68,10 +63,8 @@ async def test_create_project_registers_in_project_registry(tmp_path: Path) -> N
     state = Mock()
     state.log_event = Mock()
     state.ai_engine = Mock()
-    state.subtask_manager = Mock()
     state.project_registry = project_registry
     state.project_manager = mock_project_manager
-    state._subtasks_migrated = False
 
     # Mock kanban_client with Planka IDs
     state.kanban_client = Mock()
@@ -125,119 +118,6 @@ async def test_create_project_registers_in_project_registry(tmp_path: Path) -> N
         # Verify project was switched to
         mock_project_manager.switch_project.assert_called_with(marcus_project_id)
 
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-async def test_create_project_creates_subtasks(tmp_path: Path) -> None:
-    """
-    Integration test: Verify create_project decomposes tasks into subtasks.
-
-    This test ensures that when a project is created with AI engine available:
-    1. Tasks are decomposed into subtasks using AI
-    2. Subtasks are registered with SubtaskManager
-    3. Subtasks are added to Planka as checklist items
-
-    Regression: commit e1bad09 deleted pipeline_tracked_nlp.py which passed
-    the complexity parameter, potentially breaking subtask decomposition.
-    """
-    from src.marcus_mcp.tools.nlp import create_project
-
-    # Mock state
-    state = Mock()
-    state.log_event = Mock()
-
-    # Mock ProjectRegistry with get_active_project
-    mock_project_registry = Mock()
-    mock_project_registry.get_active_project = AsyncMock(return_value=None)
-    state.project_registry = mock_project_registry
-    state.project_manager = None
-
-    # Mock SubtaskManager to track subtask registration
-    mock_subtask_manager = Mock()
-    mock_subtask_manager.add_subtasks = Mock()
-    state.subtask_manager = mock_subtask_manager
-
-    # Mock AI engine for decomposition
-    mock_ai_engine = Mock()
-    state.ai_engine = mock_ai_engine
-
-    # Mock kanban_client
-    state.kanban_client = Mock()
-    state.kanban_client.project_id = "1234567890123456789"
-    state.kanban_client.board_id = "9876543210987654321"
-    state.kanban_client.add_checklist_items = AsyncMock()
-
-    # Track decompose_task calls
-    decompose_task_called = []
-
-    # Mock NaturalLanguageProjectCreator to create real tasks
-    with (
-        patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator,
-        patch("src.marcus_mcp.coordinator.decomposer.decompose_task") as mock_decompose,
-    ):
-        mock_instance = MockCreator.return_value
-
-        # Mock decompose_task to track calls
-        async def track_decompose_call(
-            task: Task, ai_engine: Any, project_context: Optional[Dict[str, Any]] = None
-        ) -> Dict[str, Any]:
-            decompose_task_called.append(
-                {
-                    "task_name": task.name,
-                    "complexity": (
-                        project_context.get("complexity") if project_context else None
-                    ),
-                }
-            )
-            return {
-                "success": True,
-                "subtasks": [
-                    {
-                        "name": f"Subtask 1 for {task.name}",
-                        "description": "First subtask",
-                    },
-                    {
-                        "name": f"Subtask 2 for {task.name}",
-                        "description": "Second subtask",
-                    },
-                ],
-                "shared_conventions": {},
-            }
-
-        mock_decompose.side_effect = track_decompose_call
-
-        # Mock create_project_from_description to return success
-        mock_instance.create_project_from_description = AsyncMock(
-            return_value={
-                "success": True,
-                "project_name": "Test Auth App",
-                "tasks_created": 2,
-                "board": {
-                    "project_name": "Test Auth App",
-                    "board_name": "Main Board",
-                },
-            }
-        )
-
-        # Call create_project with standard complexity
-        result = await create_project(
-            description="Create a web app with authentication",
-            project_name="Test Auth App",
-            options={"complexity": "standard"},
-            state=state,
-        )
-
-        # Verify project was created successfully
-        assert result["success"] is True
-
-        # CRITICAL: Verify complexity parameter was passed to creator
-        creator_init_call = MockCreator.call_args
-        assert creator_init_call is not None
-        assert "complexity" in creator_init_call[1]
-        assert creator_init_call[1]["complexity"] == "standard"
-
         # NOTE: This test mocks create_project_from_description completely,
         # which bypasses the real _create_tasks_on_board logic that calls
         # _decompose_and_add_subtasks. To properly test subtask creation,
@@ -255,7 +135,6 @@ async def test_create_project_passes_complexity_parameter() -> None:
     This test ensures that the complexity parameter from options is:
     1. Extracted from the options dict
     2. Passed to NaturalLanguageProjectCreator
-    3. Used for decomposition decisions (prototype mode disables decomposition)
 
     Regression: commit e1bad09 removed the complexity parameter extraction.
     """
@@ -265,7 +144,6 @@ async def test_create_project_passes_complexity_parameter() -> None:
     state = Mock()
     state.log_event = Mock()
     state.ai_engine = Mock()
-    state.subtask_manager = Mock()
 
     # Mock ProjectRegistry with get_active_project
     mock_project_registry = Mock()
@@ -282,7 +160,6 @@ async def test_create_project_passes_complexity_parameter() -> None:
     def capture_creator_init(
         kanban_client: Any,
         ai_engine: Any,
-        subtask_manager: Any = None,
         complexity: str = "standard",
     ) -> Mock:
         nonlocal captured_complexity
@@ -340,8 +217,6 @@ async def test_create_project_end_to_end_regression_check() -> None:
     1. Project is created in Kanban provider
     2. Project is registered in ProjectRegistry
     3. Marcus project_id is returned
-    4. Tasks are decomposed into subtasks
-    5. Subtasks are registered with SubtaskManager
 
     This test would have caught both regressions from commit e1bad09.
     """
@@ -351,12 +226,6 @@ async def test_create_project_end_to_end_regression_check() -> None:
     state = Mock()
     state.log_event = Mock()
     state.ai_engine = Mock()
-    state._subtasks_migrated = False
-
-    # Mock SubtaskManager
-    mock_subtask_manager = Mock()
-    mock_subtask_manager.add_subtasks = Mock()
-    state.subtask_manager = mock_subtask_manager
 
     # Mock ProjectRegistry
     mock_project_registry = Mock()

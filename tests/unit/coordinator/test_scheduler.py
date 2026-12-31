@@ -539,7 +539,6 @@ class TestCalculateOptimalAgents:
                 due_date=None,
                 estimated_hours=2.0,
                 dependencies=[],
-                is_subtask=True,
             ),
             Task(
                 id="B",
@@ -553,7 +552,6 @@ class TestCalculateOptimalAgents:
                 due_date=None,
                 estimated_hours=3.0,
                 dependencies=["A"],
-                is_subtask=True,
             ),
             Task(
                 id="C",
@@ -567,7 +565,6 @@ class TestCalculateOptimalAgents:
                 due_date=None,
                 estimated_hours=2.0,
                 dependencies=["B"],
-                is_subtask=True,
             ),
         ]
 
@@ -597,7 +594,6 @@ class TestCalculateOptimalAgents:
                 due_date=None,
                 estimated_hours=2.0,
                 dependencies=[],
-                is_subtask=True,
             ),
             Task(
                 id="B",
@@ -611,7 +607,6 @@ class TestCalculateOptimalAgents:
                 due_date=None,
                 estimated_hours=3.0,
                 dependencies=[],
-                is_subtask=True,
             ),
             Task(
                 id="C",
@@ -625,7 +620,6 @@ class TestCalculateOptimalAgents:
                 due_date=None,
                 estimated_hours=2.0,
                 dependencies=[],
-                is_subtask=True,
             ),
         ]
 
@@ -661,7 +655,6 @@ class TestCalculateOptimalAgents:
                 due_date=None,
                 estimated_hours=2.0,
                 dependencies=[],
-                is_subtask=True,
             ),
             Task(
                 id="B",
@@ -675,7 +668,6 @@ class TestCalculateOptimalAgents:
                 due_date=None,
                 estimated_hours=3.0,
                 dependencies=["A"],
-                is_subtask=True,
             ),
             Task(
                 id="C",
@@ -689,7 +681,6 @@ class TestCalculateOptimalAgents:
                 due_date=None,
                 estimated_hours=2.0,
                 dependencies=["A"],
-                is_subtask=True,
             ),
             Task(
                 id="D",
@@ -703,7 +694,6 @@ class TestCalculateOptimalAgents:
                 due_date=None,
                 estimated_hours=2.0,
                 dependencies=["A"],
-                is_subtask=True,
             ),
             Task(
                 id="E",
@@ -717,7 +707,6 @@ class TestCalculateOptimalAgents:
                 due_date=None,
                 estimated_hours=1.0,
                 dependencies=["B", "C"],
-                is_subtask=True,
             ),
         ]
 
@@ -732,67 +721,6 @@ class TestCalculateOptimalAgents:
         # Optimal: Use max_parallelism (peak demand) since agents can't auto-scale
         assert schedule.optimal_agents == 3
         assert schedule.single_agent_hours == 10.0
-
-    def test_calculate_optimal_agents_with_subtasks(self):
-        """Test optimal agents calculation includes subtasks."""
-        # Arrange - Parent A with subtasks A1, A2
-        tasks = [
-            Task(
-                id="A",
-                name="Task A",
-                description="Parent",
-                status=TaskStatus.TODO,
-                priority=Priority.MEDIUM,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-                due_date=None,
-                estimated_hours=5.0,
-                dependencies=[],
-                is_subtask=False,
-            ),
-            Task(
-                id="A_sub_1",
-                name="Subtask A1",
-                description="First subtask",
-                status=TaskStatus.TODO,
-                priority=Priority.MEDIUM,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-                due_date=None,
-                estimated_hours=2.0,
-                dependencies=[],
-                is_subtask=True,
-                parent_task_id="A",
-                subtask_index=0,
-            ),
-            Task(
-                id="A_sub_2",
-                name="Subtask A2",
-                description="Second subtask",
-                status=TaskStatus.TODO,
-                priority=Priority.MEDIUM,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-                due_date=None,
-                estimated_hours=3.0,
-                dependencies=["A_sub_1"],
-                is_subtask=True,
-                parent_task_id="A",
-                subtask_index=1,
-            ),
-        ]
-
-        # Act
-        schedule = calculate_optimal_agents(tasks)
-
-        # Assert
-        # All 3 tasks are in the graph, but parent is likely a container
-        # Critical path through subtasks: A_sub_1(2) → A_sub_2(3) = 5h
-        assert schedule.critical_path_hours >= 5.0
-        assert schedule.optimal_agents >= 1
 
 
 class TestProjectSchedule:

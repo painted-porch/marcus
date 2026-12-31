@@ -174,7 +174,6 @@ def _state(card: Task) -> Mock:
     state.memory = None
     state.provider = "sqlite"
     state.code_analyzer = None
-    state.subtask_manager = None
     return state
 
 

@@ -200,18 +200,6 @@ class TestGetTaskType:
         )
         assert _get_task_type(task) == "testing"
 
-    def test_parent_task_type_takes_precedence(self) -> None:
-        """Test _parent_task_type attribute overrides inference."""
-        task = create_test_task(
-            name="Design something",  # Would infer as "design"
-            description="Create design",
-            labels=[],
-        )
-        # Simulate subtask with parent task type
-        task._parent_task_type = "implementation"  # type: ignore[attr-defined]
-
-        assert _get_task_type(task) == "implementation"
-
     def test_case_insensitive_name_matching(self) -> None:
         """Test name matching is case-insensitive."""
         task = create_test_task(
@@ -319,11 +307,6 @@ class TestTieredInstructionsWithWorkflow:
             dependencies=["task-100"],
             estimated_hours=4.0,
         )
-        # Set subtask attributes
-        task._is_subtask = True  # type: ignore[attr-defined]
-        task._parent_task_name = "Parent Task"  # type: ignore[attr-defined]
-        task._complexity = "standard"  # type: ignore[attr-defined]
-
         context_data = {
             "previous_implementations": [{"file": "test.py"}],
             "dependent_tasks": ["task-200", "task-201", "task-202"],
@@ -350,7 +333,6 @@ class TestTieredInstructionsWithWorkflow:
         # All layers should be present
         assert "MANDATORY WORKFLOW" in instructions  # Layer 0
         assert "Base instructions" in instructions  # Layer 1
-        assert "TIME BUDGET" in instructions  # Layer 1.5 (subtask)
         assert "IMPLEMENTATION CONTEXT" in instructions  # Layer 2
         assert "DEPENDENCY AWARENESS" in instructions  # Layer 3
         assert "ARCHITECTURAL DECISIONS" in instructions  # Layer 4

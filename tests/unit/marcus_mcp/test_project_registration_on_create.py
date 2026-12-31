@@ -1,7 +1,5 @@
 """Test that create_project properly registers projects with ProjectRegistry."""
 
-import os
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import AsyncMock, Mock, patch
@@ -83,7 +81,6 @@ async def test_create_project_registers_with_project_registry() -> None:
     state.kanban_client.project_id = "1670692878487127607"
     state.kanban_client.board_id = "1670692878621345337"
     state.ai_engine = Mock()
-    state.subtask_manager = Mock()
     state.project_registry = Mock()
     state.project_manager = Mock()
 
@@ -95,7 +92,6 @@ async def test_create_project_registers_with_project_registry() -> None:
     state.project_manager.get_kanban_client = AsyncMock(
         return_value=state.kanban_client
     )
-    state._subtasks_migrated = False
 
     # Mock the NaturalLanguageProjectCreator
     mock_creator_result: Dict[str, Any] = {
@@ -162,7 +158,6 @@ async def test_a_project_that_cannot_be_registered_is_not_reported_as_created(
     state.kanban_client.project_id = "1670692878487127607"
     state.kanban_client.board_id = "1670692878621345337"
     state.ai_engine = Mock()
-    state.subtask_manager = Mock()
     state.project_registry = Mock()
     state.project_manager = Mock()
 
@@ -223,7 +218,6 @@ async def test_create_project_stamps_task_type_registrations_on_the_record() -> 
     state.kanban_client.project_id = "1670692878487127607"
     state.kanban_client.board_id = "1670692878621345337"
     state.ai_engine = Mock()
-    state.subtask_manager = Mock()
     state.project_registry = Mock()
     state.project_manager = Mock()
     state.project_registry.add_project = AsyncMock(return_value="reg-1")
@@ -232,7 +226,6 @@ async def test_create_project_stamps_task_type_registrations_on_the_record() -> 
     state.project_manager.get_kanban_client = AsyncMock(
         return_value=state.kanban_client
     )
-    state._subtasks_migrated = False
     declaration = {
         "find": {"evidence_schema": {"required": ["headline", "url"]}},
         "verify": {
@@ -278,7 +271,6 @@ async def test_create_project_without_the_option_registers_no_types() -> None:
     state.kanban_client.project_id = "1670692878487127607"
     state.kanban_client.board_id = "1670692878621345337"
     state.ai_engine = Mock()
-    state.subtask_manager = Mock()
     state.project_registry = Mock()
     state.project_manager = Mock()
     state.project_registry.add_project = AsyncMock(return_value="reg-2")
@@ -287,7 +279,6 @@ async def test_create_project_without_the_option_registers_no_types() -> None:
     state.project_manager.get_kanban_client = AsyncMock(
         return_value=state.kanban_client
     )
-    state._subtasks_migrated = False
 
     with patch(
         "src.integrations.nlp_tools.NaturalLanguageProjectCreator"

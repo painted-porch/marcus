@@ -4,7 +4,7 @@ This page follows a description through the code that turns it into cards, in th
 
 This code is the **decomposer**.
 It still runs inside the Marcus server, and is leaving for marcus-software in [#932](https://github.com/painted-porch/marcus/issues/932), with the main move in [#992](https://github.com/painted-porch/marcus/issues/992).
-A seeded board, one whose caller sends the exact cards, skips stages 3 to 7 and stage 9 below.
+A seeded board, one whose caller sends the exact cards, skips stages 3 to 7 below.
 
 ## The whole path
 
@@ -18,10 +18,9 @@ A seeded board, one whose caller sends the exact cards, skips stages 3 to 7 and 
 | 6. Add ordering rules, then the integration and README cards | `_augment_tasks` in `src/integrations/nlp_tools.py` |
 | 7. Repair the graph | `validate_and_fix` in `src/core/task_graph_validator.py` |
 | 8. Write the cards | `create_tasks_on_board` in `src/integrations/nlp_base.py` |
-| 9. Split large cards | `_decompose_and_add_subtasks` in `src/integrations/nlp_base.py` |
-| 10. Design documents and starting files, in the background | `_run_design_phase` in `src/integrations/nlp_tools.py` |
+| 9. Design documents and starting files, in the background | `_run_design_phase` in `src/integrations/nlp_tools.py` |
 
-`create_project_from_description` in `src/integrations/nlp_tools.py` calls stages 2 to 10, and a server runs only one `create_project` at a time.
+`create_project_from_description` in `src/integrations/nlp_tools.py` calls stages 2 to 9, and a server runs only one `create_project` at a time.
 
 ## 2. Choose a strategy
 
@@ -120,17 +119,7 @@ Each repair is only a log line, so a dependency you expected and cannot find may
 If the board refuses one card, the others are still written, except on a seeded board or one with verification cards, where the whole call fails.
 The "About" card is added last, already finished.
 
-## 9. Split large cards
-
-`should_decompose` in `src/marcus_mcp/coordinator/decomposer.py` decides from the project's `complexity`, the estimated time and the wording of the card.
-`decompose_task` in `src/marcus_mcp/coordinator/decomposer.py` asks a model for the pieces, for all chosen cards at once.
-A failed split leaves the card whole.
-The pieces, called subtasks, are kept by `SubtaskManager` in `src/marcus_mcp/coordinator/subtask_manager.py`, not as cards on the board.
-Links between subtasks of different cards are added later, when the server refreshes the project, by `wire_cross_parent_dependencies` in `src/marcus_mcp/coordinator/dependency_wiring.py`.
-Design, documentation, deployment and typed verification cards are never split.
-Splitting leaves the kernel with [#990](https://github.com/painted-porch/marcus/issues/990) and [#992](https://github.com/painted-porch/marcus/issues/992); the store of subtasks stays.
-
-## 10. Finish the design cards
+## 9. Finish the design cards
 
 `_run_design_phase` starts as the call returns.
 It writes four documents and a list of decisions per domain, records them so agents find them in their context, and only then marks the design cards done.
@@ -143,7 +132,6 @@ Last, `_generate_project_scaffold` in `src/integrations/nlp_tools.py` writes sha
 | You want to change | Start in |
 | --- | --- |
 | How many cards a feature becomes | `_select_task_pattern` in `src/ai/advanced/prd/advanced_parser.py` |
-| When a card is split | `should_decompose` in `src/marcus_mcp/coordinator/decomposer.py` |
 | What the integration card asks for | `IntegrationTaskGenerator` in `src/integrations/integration_verification.py` |
 
 Some code in these files has no caller, including `_enhance_task_with_ai` in `src/ai/advanced/prd/advanced_parser.py`.

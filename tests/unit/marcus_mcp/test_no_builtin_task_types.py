@@ -121,7 +121,6 @@ async def _state(
         )
     )
     state = Mock()
-    state.subtask_manager = None
     state.context = None
     state.project_tasks = tasks
     state.project_registry = registry

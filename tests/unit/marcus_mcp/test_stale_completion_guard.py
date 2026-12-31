@@ -103,7 +103,6 @@ def _make_state_with_assignment(agent_id: str, task_id: str | None) -> Mock:
     state.memory = None
     state.provider = "sqlite"
     state.code_analyzer = None
-    state.subtask_manager = None
     return state
 
 
@@ -857,51 +856,6 @@ class TestAlreadyDoneCompletionGuard:
         # Only the first call ran the pipeline: exactly one DONE write.
         assert state.kanban_client.update_task.await_count == 1
 
-    @pytest.mark.asyncio
-    async def test_done_subtask_is_not_refused_by_done_guard(self) -> None:
-        """A DONE subtask must NOT be refused by the DONE guard.
-
-        A subtask's status is set to DONE (update_subtask_status) before
-        the commit-verification gate accepts the completion, so a subtask
-        can be DONE in memory while its completion was rejected (e.g.
-        no_commits). The guard must let a subtask through so the agent's
-        retry after committing can still complete (Codex P1 on PR #780).
-        """
-        now = datetime.now(timezone.utc)
-        subtask = Task(
-            id="sub-1",
-            name="A subtask",
-            description="",
-            status=TaskStatus.DONE,
-            priority=Priority.MEDIUM,
-            assigned_to="agent-001",
-            created_at=now,
-            updated_at=now,
-            due_date=None,
-            estimated_hours=1.0,
-            dependencies=[],
-            task_type="design",
-            is_subtask=True,
-        )
-        state = _make_state_with_assignment("agent-001", task_id="sub-1")
-        # Subtasks are resolved from project_tasks, not the board.
-        state.project_tasks = [subtask]
-        state.kanban_client.get_all_tasks = AsyncMock(return_value=[])
-
-        result = await report_task_progress(
-            agent_id="agent-001",
-            task_id="sub-1",
-            status="completed",
-            progress=100,
-            message="retry after committing",
-            state=state,
-        )
-
-        # The guard must not short-circuit a subtask; the completion
-        # proceeds into the pipeline instead of being refused.
-        assert result.get("status") != "task_already_complete"
-        state.kanban_client.update_task.assert_called()
-
 
 class TestDeclinedCompletionGuard:
     """Codex P2, round 5 on PR #834.
@@ -915,7 +869,7 @@ class TestDeclinedCompletionGuard:
     report, the exact property K5 exists to guarantee.
     """
 
-    def _declined_task(self, task_id: str, is_subtask: bool = False) -> Task:
+    def _declined_task(self, task_id: str) -> Task:
         now = datetime.now(timezone.utc)
         return Task(
             id=task_id,
@@ -930,7 +884,6 @@ class TestDeclinedCompletionGuard:
             estimated_hours=1.0,
             dependencies=[],
             task_type="verify",
-            is_subtask=is_subtask,
         )
 
     @pytest.mark.asyncio
@@ -957,28 +910,4 @@ class TestDeclinedCompletionGuard:
         assert result["success"] is False
         assert result["status"] == "task_declined"
         assert "verify-1" in result["message"]
-        state.kanban_client.update_task.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_a_declined_subtask_is_also_refused(self) -> None:
-        """Unlike the DONE guard, DECLINED is never set provisionally
-        by this completion path -- only request_task_decline sets it --
-        so there is no legitimate retry to protect. Subtasks are not
-        exempt."""
-        subtask = self._declined_task("sub-1", is_subtask=True)
-        state = _make_state_with_assignment("agent-001", task_id="sub-1")
-        state.project_tasks = [subtask]
-        state.kanban_client.get_all_tasks = AsyncMock(return_value=[])
-
-        result = await report_task_progress(
-            agent_id="agent-001",
-            task_id="sub-1",
-            status="completed",
-            progress=100,
-            message="finished",
-            state=state,
-        )
-
-        assert result["success"] is False
-        assert result["status"] == "task_declined"
         state.kanban_client.update_task.assert_not_called()

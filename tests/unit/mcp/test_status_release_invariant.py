@@ -22,7 +22,7 @@ stale leases alive.
 
 from datetime import datetime, timezone
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -93,7 +93,6 @@ def _make_blocked_state(task: Task) -> Any:
 
     state.code_analyzer = None
     state.provider = "sqlite"
-    state.subtask_manager = None
     state.memory = None
     state.context = None
 
@@ -477,7 +476,6 @@ class TestStaleBlockedReportDoesNotClearACurrentTask:
 
         state.code_analyzer = None
         state.provider = "sqlite"
-        state.subtask_manager = None
         state.memory = None
         state.context = None
 
@@ -652,7 +650,6 @@ class TestCompletionReleasesLease:
         state.code_analyzer = None
         state.provider = "sqlite"
         # Disable optional paths the completion code skips when None
-        state.subtask_manager = None
         state.memory = None
         state.context = None
 
@@ -737,7 +734,6 @@ class TestStaleCompletedReportDoesNotClearACurrentTask:
 
         state.code_analyzer = None
         state.provider = "sqlite"
-        state.subtask_manager = None
         state.memory = None
         state.context = None
 

@@ -10,21 +10,16 @@ All external MCP server calls and HTTP requests are mocked to ensure fast,
 isolated unit tests that don't require external services.
 """
 
-import asyncio
 import json
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
-from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
+from typing import Any, Dict
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from src.core.error_framework import (
-    ConfigurationError,
-    ErrorContext,
-    KanbanIntegrationError,
-)
+from src.core.error_framework import ConfigurationError, KanbanIntegrationError
 from src.core.models import Priority, Task, TaskStatus
 from src.integrations.kanban_client_with_create import KanbanClientWithCreate
 
@@ -101,12 +96,6 @@ class TestKanbanClientWithCreate:
                 "Users can register with email/password",
                 "Users can login and receive JWT token",
                 "Protected endpoints require valid JWT",
-            ],
-            "subtasks": [
-                "Create user model",
-                "Implement registration endpoint",
-                "Implement login endpoint",
-                "Add JWT middleware",
             ],
         }
 
@@ -202,7 +191,7 @@ class TestKanbanClientWithCreate:
 
         # Mock checklist responses
         checklist_responses = []
-        for i in range(7):  # 3 acceptance criteria + 4 subtasks
+        for i in range(3):  # 3 acceptance criteria
             response = Mock()
             response.content = [Mock(text=json.dumps({"id": f"checklist-{i}"}))]
             checklist_responses.append(response)
@@ -654,7 +643,7 @@ class TestKanbanClientWithCreate:
         mock_session_context,
         mock_client_session,
     ):
-        """Test task creation with only acceptance criteria (no subtasks)."""
+        """Test task creation with acceptance criteria."""
         # Setup mocks
         mock_stdio.return_value = mock_stdio_client()
         mock_session_class.return_value = mock_session_context()

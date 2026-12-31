@@ -49,7 +49,6 @@ def state(done: List[str]) -> SimpleNamespace:
             get_kanban_client=AsyncMock(return_value="the project's own client"),
         ),
         kanban_client="the board it was made on",
-        _subtasks_migrated=True,
     )
     return state
 
@@ -113,10 +112,9 @@ async def test_it_becomes_the_active_project_and_its_board_is_served(
         state, _board(project_id="p-1"), provider="sqlite", project_name="Tool"
     )
 
-    assert (done, state.kanban_client, state._subtasks_migrated) == (
+    assert (done, state.kanban_client) == (
         ["registered", "switched to p-1"],
         "the project's own client",
-        False,
     )
 
 

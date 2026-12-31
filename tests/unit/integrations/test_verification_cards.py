@@ -501,9 +501,7 @@ def _project_creator() -> Any:
         patch("src.integrations.nlp_tools.BoardAnalyzer"),
         patch("src.integrations.nlp_tools.ContextDetector"),
     ):
-        creator = NaturalLanguageProjectCreator(
-            kanban_client=Mock(), ai_engine=Mock(), subtask_manager=None
-        )
+        creator = NaturalLanguageProjectCreator(kanban_client=Mock(), ai_engine=Mock())
     creator.kanban_client.update_task = AsyncMock()
 
     async def write(cards: List[Task]) -> List[Task]:
@@ -566,8 +564,7 @@ class TestCodexP1s:
     def test_every_card_under_the_contract_is_marked(self) -> None:
         """Every card the option types is marked, design and documentation too (#967).
 
-        Each is closed once, by its claimant, with evidence, so none may be
-        split into subtasks that would close it with none.
+        Each is closed once, by its claimant, with evidence.
         """
         cards = _by_id(vc.add_verification_cards(_board(), _config()))
 
@@ -597,27 +594,6 @@ class TestCodexP1s:
             "`files_changed`" in t and "`commit`" in t and "verifier" not in t
             for t in texts
         )
-
-    @pytest.mark.asyncio
-    async def test_a_card_under_the_contract_is_never_decomposed(self) -> None:
-        """Splitting it would close it through subtasks, with no evidence or verdict."""
-        from unittest.mock import patch
-
-        cards = vc.add_verification_cards(_board()[1:2], _config())
-        plain = _card("p", "Build the docs site")
-        kanban = Mock()
-        kanban.board_id = "b"
-        creator = _Creator(kanban_client=kanban)
-        creator.ai_engine = Mock()
-        decompose = AsyncMock(return_value={"success": False})
-        with (
-            patch("src.marcus_mcp.coordinator.should_decompose", return_value=True),
-            patch("src.marcus_mcp.coordinator.decompose_task", decompose),
-        ):
-            await creator._decompose_and_add_subtasks(cards + [plain], cards + [plain])
-
-        queued = [c.args[0].name for c in decompose.await_args_list]
-        assert queued == ["Build the docs site"]
 
 
 @pytest.mark.asyncio

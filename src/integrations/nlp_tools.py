@@ -324,7 +324,6 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         self,
         kanban_client: Any,
         ai_engine: Any,
-        subtask_manager: Any = None,
         complexity: str = "standard",
         recorder: Optional[PlanRecorder] = None,
     ) -> None:
@@ -336,8 +335,6 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             Kanban board client for task creation.
         ai_engine : Any
             AI engine for PRD parsing and task generation.
-        subtask_manager : Any, optional
-            Subtask manager for decomposed task tracking.
         complexity : str, default="standard"
             Project complexity mode: prototype / standard / enterprise.
         recorder : PlanRecorder, optional
@@ -345,7 +342,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             one, design documents are still written to disk but are not
             recorded, so ``get_task_context`` does not find them.
         """
-        super().__init__(kanban_client, ai_engine, subtask_manager, complexity)
+        super().__init__(kanban_client, ai_engine, complexity)
         self.prd_parser = AdvancedPRDParser()
         self.board_analyzer = BoardAnalyzer()
         self.context_detector = ContextDetector(self.board_analyzer)
@@ -420,8 +417,8 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
 
         # Seeded board: the caller handed over the exact task list, so no
         # decomposer runs and no LLM is called. The tasks go on the board
-        # as given (the creator skips the safety-check additions and the
-        # subtask decomposer for a card marked as seeded), so a live
+        # as given (the creator skips the safety-check additions for a
+        # card marked as seeded), so a live
         # check can run on a one-, two- or three-task board.
         seed_specs = options.get("tasks") if isinstance(options, dict) else None
         if seed_specs is not None:
@@ -1426,8 +1423,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 hours = 2.0
 
             # #557: foundation tasks must carry acceptance_criteria so
-            # their subtasks can be grounded against them, and so their own
-            # work can be reviewed.
+            # their work can be reviewed.
             raw_criteria = item.get("acceptance_criteria", [])
             acceptance_criteria = (
                 [str(c) for c in raw_criteria if str(c).strip()]
@@ -1903,7 +1899,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                         )
                         tasks_with_real_ids.append(task_with_id)
 
-                # Create About task with hierarchical subtask information
+                # Create About task
                 about_kanban_task = None
                 about_task = self._create_about_task(
                     description, project_name, tasks_with_real_ids
@@ -2430,9 +2426,6 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         """
         Create an 'About' task card that documents the project.
 
-        Supports hierarchical formatting when subtasks are present.
-        Tasks with subtasks show their children indented underneath.
-
         Parameters
         ----------
         description : str
@@ -2447,30 +2440,12 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         Task
             About task card with project documentation
         """
-        # Get subtask manager if available
-        subtask_manager = getattr(self, "subtask_manager", None)
-
-        # Format task list with hierarchical structure
         task_list_md = "## Generated Tasks\n\n"
         for idx, task in enumerate(tasks, 1):
-            # Format parent/standalone task
             task_list_md += f"### {idx}. {task.name}\n"
             task_list_md += f"**Description:** {task.description}\n"
             task_list_md += f"**Estimated Hours:** {task.estimated_hours}\n"
             task_list_md += f"**Labels:** {', '.join(task.labels)}\n"
-
-            # Add subtasks if they exist (using legacy storage since
-            # we don't have project_tasks here)
-            if subtask_manager and subtask_manager.has_subtasks(task.id, None):
-                subtasks = subtask_manager.get_subtasks(task.id, None)
-                if subtasks:
-                    task_list_md += "\n**Subtasks:**\n"
-                    for sub_idx, subtask in enumerate(subtasks, 1):
-                        task_list_md += f"  {idx}.{sub_idx}. {subtask.name}\n"
-                        task_list_md += f"     - {subtask.description}\n"
-                        task_list_md += (
-                            f"     - Estimated: {subtask.estimated_hours}h\n"
-                        )
 
             task_list_md += "\n"
 

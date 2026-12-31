@@ -521,8 +521,6 @@ class TestDistinctAgentsNotRawCalls:
                 _make_state("agent-1", "task-1"), "agent-1", "task-1"
             )
         state = _make_state("agent-1", "task-1")
-        state.subtask_manager = MagicMock()
-        state.subtask_manager.subtasks = {"task-1": MagicMock()}
         state.kanban_client.update_task = AsyncMock(
             side_effect=RuntimeError("provider down")
         )
@@ -532,9 +530,6 @@ class TestDistinctAgentsNotRawCalls:
         assert failed["success"] is False
         assert "task-1" not in _blocker_repair_consumed_epoch
         assert state.project_tasks[0].status == TaskStatus.IN_PROGRESS
-        # The subtask store persists on write, so nothing may reach it
-        # until the board write has succeeded.
-        state.subtask_manager.update_subtask_status.assert_not_called()
 
         state.kanban_client.update_task = AsyncMock()
         final = await _terminal_blocker(state, "agent-1", "task-1")
@@ -542,7 +537,6 @@ class TestDistinctAgentsNotRawCalls:
         assert final["requeued_for_repair"] is False
         payload = state.kanban_client.update_task.await_args.args[1]
         assert payload["status"] == TaskStatus.BLOCKED
-        state.subtask_manager.update_subtask_status.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_distinct_agents_each_consume_one(self) -> None:
@@ -633,7 +627,7 @@ class TestBoundedRepairBudget:
 
     @pytest.mark.asyncio
     async def test_lane_death_write_is_complete(self) -> None:
-        """Dead means dead everywhere: memory, subtask store, card, provider column."""
+        """Dead means dead everywhere: memory, card, provider column."""
         from src.marcus_mcp.tools.task import (
             MAX_BLOCKER_REPAIR_REQUEUES,
             clear_repair_attempts,
@@ -646,19 +640,12 @@ class TestBoundedRepairBudget:
             )
         state = _make_state("agent-1", "task-1")
         task_obj = state.project_tasks[0]
-        state.subtask_manager = MagicMock()
-        state.subtask_manager.subtasks = {"task-1": MagicMock()}
         state.kanban_client.move_task_to_column = AsyncMock()
 
         await _terminal_blocker(state, "agent-1", "task-1")
 
         assert task_obj.status == TaskStatus.BLOCKED
         assert task_obj.assigned_to is None
-        state.subtask_manager.update_subtask_status.assert_called_once()
-        assert (
-            state.subtask_manager.update_subtask_status.call_args.args[1]
-            == TaskStatus.BLOCKED
-        )
         payload = state.kanban_client.update_task.await_args.args[1]
         assert payload["status"] == TaskStatus.BLOCKED
         assert payload["assigned_to"] is None

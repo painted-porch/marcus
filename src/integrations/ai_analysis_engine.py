@@ -531,24 +531,19 @@ Identify risks and provide JSON:
             # Fallback instructions when AI is not available
             return self._generate_fallback_instructions(task, agent)
 
-        # Determine task type from parent metadata, name, or labels
-        # CRITICAL: Check parent task type first for subtasks (GH-XXX)
-        if hasattr(task, "_parent_task_type"):
-            task_type = task._parent_task_type
-        else:
-            # Fall back to inferring from name or labels
-            task_type = "implementation"  # default
-            task_labels = getattr(task, "labels", []) or []
+        # Determine task type from name or labels
+        task_type = "implementation"  # default
+        task_labels = getattr(task, "labels", []) or []
 
-            if "design" in task.name.lower() or "type:design" in task_labels:
-                task_type = "design"
-            elif "test" in task.name.lower() or "type:testing" in task_labels:
-                task_type = "testing"
-            elif (
-                any(kw in task.name.lower() for kw in ("readme", "document", "docs"))
-                or "type:documentation" in task_labels
-            ):
-                task_type = "documentation"
+        if "design" in task.name.lower() or "type:design" in task_labels:
+            task_type = "design"
+        elif "test" in task.name.lower() or "type:testing" in task_labels:
+            task_type = "testing"
+        elif (
+            any(kw in task.name.lower() for kw in ("readme", "document", "docs"))
+            or "type:documentation" in task_labels
+        ):
+            task_type = "documentation"
 
         task_data: Dict[str, Any] = {
             "name": task.name,
@@ -619,17 +614,14 @@ Identify risks and provide JSON:
         """
         agent_name = agent.name if agent else "Team Member"
 
-        # Determine task type (check parent metadata first for subtasks)
-        if hasattr(task, "_parent_task_type"):
-            task_type = task._parent_task_type
-        else:
-            task_type = "implementation"
-            task_labels = getattr(task, "labels", []) or []
+        # Determine task type from name or labels
+        task_type = "implementation"
+        task_labels = getattr(task, "labels", []) or []
 
-            if "design" in task.name.lower() or "type:design" in task_labels:
-                task_type = "design"
-            elif "test" in task.name.lower() or "type:testing" in task_labels:
-                task_type = "testing"
+        if "design" in task.name.lower() or "type:design" in task_labels:
+            task_type = "design"
+        elif "test" in task.name.lower() or "type:testing" in task_labels:
+            task_type = "testing"
 
         # Generate type-specific instructions
         if task_type == "design":

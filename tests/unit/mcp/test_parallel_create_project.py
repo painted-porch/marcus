@@ -29,7 +29,6 @@ def _make_state_no_client() -> MagicMock:
     state = MagicMock()
     state.kanban_client = None
     state.ai_engine = MagicMock()
-    state.subtask_manager = None
     state.log_event = MagicMock()
     state.events = None
     state.project_registry.add_project = AsyncMock(side_effect=lambda c: c.name)
@@ -250,7 +249,6 @@ class TestCallsAtOnce:
         existing_client.board_id = "board-existing"
         state.kanban_client = existing_client
         state.ai_engine = MagicMock()
-        state.subtask_manager = None
         state.log_event = MagicMock()
         state.events = None
 

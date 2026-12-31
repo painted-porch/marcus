@@ -61,7 +61,7 @@ from src.core.task_classification import get_task_type
 from src.cost_tracking.report_cost import record_report_cost, resolve_report_run
 from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
-from src.marcus_mcp.card_project import is_subtask, state_for_card
+from src.marcus_mcp.card_project import state_for_card
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
 from src.marcus_mcp.coordinator.drain import compute_board_drain
 from src.marcus_mcp.coordinator.eligibility import (
@@ -1915,12 +1915,11 @@ def build_tiered_instructions(
     1.3. Contract responsibility (contract_first tasks only - GH-320)
     1.4. Feature-based design artifact framing (feature_based tasks with
          design deps — mirrors 1.3 but for the coordination-reference role)
-    2. Subtask context (if this is a subtask)
-    3. Implementation context (if previous work exists)
-    4. Dependency awareness (if task has dependents)
-    5. Decision logging (if task affects others)
-    6. Predictions and warnings (if available)
-    7. Task-specific guidance (based on labels)
+    2. Implementation context (if previous work exists)
+    3. Dependency awareness (if task has dependents)
+    4. Decision logging (if task affects others)
+    5. Predictions and warnings (if available)
+    6. Task-specific guidance (based on labels)
     """
     instructions_parts = []
 
@@ -1985,10 +1984,7 @@ def build_tiered_instructions(
 
     # Layer 1.3: Contract Responsibility (GH-320 PR 2)
     # When a task owns a contract interface (contract-first
-    # decomposition), surface that ownership with high signal. This
-    # layer fires BEFORE subtask context because contract ownership
-    # is structural — the agent must understand the contract before
-    # considering the task's subtask-vs-standalone status.
+    # decomposition), surface that ownership with high signal.
     #
     # Metadata is resolved via ``_parse_contract_metadata`` which
     # checks Task.source_context and then the
@@ -2190,56 +2186,6 @@ def build_tiered_instructions(
                 "- ``reference_only`` — coordination boundary; read it, do not "
                 "reimplement it"
             )
-
-    # Layer 1.5: Subtask Context (if this is a subtask)
-    if hasattr(task, "_is_subtask") and task._is_subtask:
-        parent_name = getattr(task, "_parent_task_name", "parent task")
-
-        # Calculate realistic time budget for subtask
-        # estimated_hours is already in reality-based format (minutes/60)
-        # Guard against None to prevent TypeError
-        estimated_minutes = (task.estimated_hours or 0) * 60
-
-        # Get complexity level (default to standard if not set)
-        complexity = getattr(task, "_complexity", "standard")
-
-        # Complexity-specific guidance (generic for all task types)
-        COMPLEXITY_GUIDANCE = {
-            "prototype": {
-                "scope": "Minimal - core functionality only",
-                "quality": "Works for the happy path",
-                "effort": "Quick implementation",
-            },
-            "standard": {
-                "scope": "Complete - production-ready",
-                "quality": "Handles errors, maintainable",
-                "effort": "Thorough implementation",
-            },
-            "enterprise": {
-                "scope": "Comprehensive - all edge cases",
-                "quality": "Production-grade, extensively validated",
-                "effort": "Complete with reviews",
-            },
-        }
-
-        guidance = COMPLEXITY_GUIDANCE.get(complexity, COMPLEXITY_GUIDANCE["standard"])
-
-        instructions_parts.append(
-            f"\n\n⏱️ TIME BUDGET: {estimated_minutes:.0f} MINUTES\n"
-            f"Complexity Mode: {complexity.upper()}\n\n"
-            f"This is a SUBTASK - complete it in ~{estimated_minutes:.0f} minutes.\n\n"
-            f"{complexity.upper()} MODE EXPECTATIONS:\n"
-            f"- Scope: {guidance['scope']}\n"
-            f"- Quality: {guidance['quality']}\n"
-            f"- Effort: {guidance['effort']}\n\n"
-            f"📋 SUBTASK CONTEXT:\n"
-            f"This is a SUBTASK of the larger task: '{parent_name}'\n\n"
-            f"FOCUS ONLY on completing this specific subtask:\n"
-            f"  Task: {task.name}\n"
-            f"  Description: {task.description}\n\n"
-            f"Do NOT work on the full parent task - only complete this "
-            f"specific subtask. Other agents will handle the remaining subtasks."
-        )
 
     # Layer 2: Implementation Context
     if context_data and context_data.get("previous_implementations"):
@@ -2941,9 +2887,6 @@ async def _confirm_card_is_still_free(
         ``chosen`` when the board confirms it; another card, chosen from the
         corrected reading and confirmed the same way; or None when no card
         is ready, or ``_CLAIM_ATTEMPTS`` chosen cards in a row were refused.
-        A subtask is returned unchecked: subtasks are kept in the server's
-        memory, which the server's own writes keep current, and are not
-        cards on the board.
 
     Raises
     ------
@@ -2954,7 +2897,7 @@ async def _confirm_card_is_still_free(
         the same board.
     """
     refused: List[str] = []
-    while chosen is not None and not chosen.is_subtask:
+    while chosen is not None:
         try:
             on_board = await _board_card(state, chosen.id)
         except Exception:
@@ -3361,7 +3304,7 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
 
                 # #206 MVP: atomically claim file locks JUST BEFORE
                 # the kanban write commits the assignment. The earlier
-                # filter in ``_find_optimal_task_original_logic``
+                # filter in ``find_optimal_task_for_agent``
                 # prevents most contention; this acquire catches the
                 # race where two agents passed the filter on the same
                 # poll and both reached the commit. On failure we bail
@@ -3459,22 +3402,6 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                 optimal_task.assigned_to = agent_id
                 if _reclaimed_context is not None:
                     optimal_task.source_context = _reclaimed_context
-
-                # Sync subtask manager's assigned_to so Cato/analytics
-                # see attribution immediately on pickup, not only at
-                # completion. Without this, Subtask.assigned_to stays
-                # None until report_task_progress(IN_PROGRESS) is called.
-                if (
-                    hasattr(state, "subtask_manager")
-                    and state.subtask_manager
-                    and optimal_task.id in state.subtask_manager.subtasks
-                ):
-                    state.subtask_manager.update_subtask_status(
-                        optimal_task.id,
-                        TaskStatus.IN_PROGRESS,
-                        state.project_tasks,
-                        assigned_to=agent_id,
-                    )
 
                 # If kanban update succeeded, track assignment
                 state.agent_tasks[agent_id] = assignment
@@ -3972,21 +3899,18 @@ def _resolve_completed_task(
 ) -> Optional[Task]:
     """Resolve the ``Task`` object for a completed task id (issue #557).
 
-    The kanban board only stores parent tasks, so ``get_all_tasks()``
-    misses subtasks. Subtask ``Task`` objects (``is_subtask=True``) live
-    in ``state.project_tasks``. When the board lookup misses, fall back
-    there so a subtask completion is not silently dropped by every step
-    that needs the card.
+    The board has the card. When reading it there fails, the server's own
+    copy, ``state.project_tasks``, is used, so that a completion is not
+    silently dropped by every step that needs the card.
 
     Parameters
     ----------
     task_id : str
-        Id of the completed task or subtask.
+        Id of the completed task.
     board_tasks : List[Task]
-        Tasks from ``kanban_client.get_all_tasks()`` (parent tasks only).
+        Tasks read from the board.
     project_tasks : List[Task]
-        ``state.project_tasks`` — the unified store that also holds
-        subtask ``Task`` objects.
+        ``state.project_tasks``.
 
     Returns
     -------
@@ -5633,8 +5557,6 @@ async def _record_progress(
             # CRITICAL: Fetch fresh task from Kanban to get current labels
             # state.project_tasks has stale data from project initialization
             # Labels are added AFTER task creation, so we need fresh data.
-            # #557: the board holds only parent tasks; subtasks are
-            # resolved from state.project_tasks by the helper below.
             # #1085: the card is read by its id. The whole board was read
             # here to find this one card.
             task = _resolve_completed_task(
@@ -5648,33 +5570,18 @@ async def _record_progress(
                 f"found task object: {task is not None}"
             )
 
-            # Guard: an already-DONE *parent* task is refused before the
+            # Guard: an already-DONE task is refused before the
             # gates. A re-sent completion -- a duplicate report,
             # or a second agent on a task that already closed -- must not
             # re-run the evidence and approval gates
             # on work that was already accepted. Mirrors the ``blocked``
             # branch below and report_blocker, which short-circuit a DONE
             # task the same way.
-            #
-            # Subtasks are excluded: a subtask's status is set to DONE by
-            # update_subtask_status() BEFORE the gates below accept the
-            # completion, so a subtask can be DONE in memory while its
-            # completion was rejected (e.g. for missing evidence).
-            # Refusing here would permanently block the legitimate retry
-            # after the agent fixes it (Codex P1 on PR #780). The in-flight
-            # guard below still dedupes overlapping subtask retries; making
-            # the subtask DONE mutation reflect acceptance is the deeper
-            # fix, owned by the subtask-completion lifecycle.
-            if (
-                task is not None
-                and not getattr(task, "is_subtask", False)
-                and task.status
-                in {
-                    TaskStatus.DONE,
-                    "done",
-                    "completed",
-                }
-            ):
+            if task is not None and task.status in {
+                TaskStatus.DONE,
+                "done",
+                "completed",
+            }:
                 logger.warning(
                     f"report_task_progress(completed) rejected: agent "
                     f"{agent_id} reported completion on task {task_id} "
@@ -5696,11 +5603,7 @@ async def _record_progress(
             # guarantee that nothing ever reopens a declined task is
             # false precisely when it matters most: a completion report
             # for the agent's prior work in flight when the decline
-            # landed. Unlike the DONE guard, subtasks are NOT excluded:
-            # DECLINED is only ever set by request_task_decline itself,
-            # never provisionally by this completion path, so there is
-            # no legitimate retry to protect (Codex P2, round 5 on PR
-            # #834).
+            # landed (Codex P2, round 5 on PR #834).
             if task is not None and task.status in {
                 TaskStatus.DECLINED,
                 "declined",
@@ -5761,7 +5664,7 @@ async def _record_progress(
             _completion_in_flight.add(task_id)
             _completion_inflight_acquired = True
 
-            if task is None and not is_subtask(state, task_id):
+            if task is None:
                 # Everything below asks the card what it needs. With no card
                 # to ask, the checks were passed over and it closed (#1216).
                 return {
@@ -5853,50 +5756,6 @@ async def _record_progress(
                 _clear_evidence_refusals(task_id)
                 await _handoff_evidence_to_dependents(task, evidence, state)
 
-            # Handle subtask completion
-            if hasattr(state, "subtask_manager") and state.subtask_manager:
-                if task_id in state.subtask_manager.subtasks:
-                    # This is a subtask - handle subtask-specific completion
-                    from src.marcus_mcp.coordinator.subtask_assignment import (
-                        check_and_complete_parent_task,
-                        update_subtask_progress_in_parent,
-                    )
-
-                    # Update subtask status in unified storage
-                    state.subtask_manager.update_subtask_status(
-                        task_id,
-                        TaskStatus.DONE,
-                        state.project_tasks,
-                        assigned_to=agent_id,
-                    )
-
-                    # Get parent task ID
-                    subtask = state.subtask_manager.subtasks[task_id]
-                    parent_task_id = subtask.parent_task_id
-
-                    # Update parent task progress
-                    await update_subtask_progress_in_parent(
-                        parent_task_id,
-                        task_id,
-                        state.subtask_manager,
-                        state.kanban_client,
-                    )
-
-                    # Check if parent should be auto-completed
-                    parent_completed = await check_and_complete_parent_task(
-                        parent_task_id,
-                        state.subtask_manager,
-                        state.kanban_client,
-                        state,  # CRITICAL: Pass state for artifact/decision rollup
-                        completing_agent_id=agent_id,
-                    )
-
-                    if parent_completed:
-                        logger.info(
-                            f"Parent task {parent_task_id} auto-completed "
-                            f"after subtask {task_id} completion"
-                        )
-
             # Calculate actual hours for the memory record below
             task_assignment = state.agent_tasks.get(agent_id)
             if task_assignment:
@@ -5908,11 +5767,6 @@ async def _record_progress(
                 actual_hours = (now_utc - start_time).total_seconds() / 3600
             else:
                 actual_hours = 1.0  # Default if no assignment found
-
-            _ws_state = None
-            if hasattr(state, "kanban_client") and state.kanban_client:
-                _ws_state = state.kanban_client._load_workspace_state()
-            _project_root = _ws_state.get("project_root") if _ws_state else None
 
             # The card is finished, so its claim is released. The kernel does
             # not look at git here: the check that follows the card rejects
@@ -6011,16 +5865,6 @@ async def _record_progress(
             # is withheld.
             if agent_id and not _live_lease_held_by_other(state, task_id, agent_id):
                 update_data["assigned_to"] = agent_id
-
-            # Handle subtask status update in unified storage
-            if hasattr(state, "subtask_manager") and state.subtask_manager:
-                if task_id in state.subtask_manager.subtasks:
-                    state.subtask_manager.update_subtask_status(
-                        task_id,
-                        TaskStatus.IN_PROGRESS,
-                        state.project_tasks,
-                        assigned_to=agent_id,
-                    )
 
         elif status == "blocked":
             # Guard 1: DONE tasks are immutable — cannot revert to BLOCKED.
@@ -6316,36 +6160,6 @@ async def _record_progress(
             fire_task_completed(_task_for_card)
             _warn_if_nobody_may_check(_task_for_card, agent_id, state)
 
-        # Stub debt check: warn when completed task's output files still
-        # contain placeholder markers (data-stub=, // REPLACE this stub).
-        # Non-blocking — completion proceeds; agents must resolve warnings.
-        if status == "completed" and _project_root:
-            _task_obj = next((t for t in state.project_tasks if t.id == task_id), None)
-            if _task_obj and getattr(_task_obj, "output_paths", None):
-                from pathlib import Path as _ScanPath
-
-                from src.marcus_mcp.coordinator.stub_scanner import scan_output_paths
-
-                _stub_findings = scan_output_paths(
-                    _task_obj.output_paths, _ScanPath(_project_root)
-                )
-                if _stub_findings:
-                    # Task is DONE in kanban — warnings are non-blocking.
-                    # Release file locks.
-                    _release_locks_on_exit = True
-                    return {
-                        "success": True,
-                        "message": "Progress updated successfully",
-                        "stub_warnings": _stub_findings,
-                        "stub_warning_message": (
-                            f"Task completed but "
-                            f"{len(_stub_findings)} output file(s) still "
-                            "contain stub markers (data-stub= or "
-                            "// REPLACE this stub). Replace each "
-                            "placeholder with a real implementation."
-                        ),
-                    }
-
         # #206 MVP Phase 4: normal success path. ``status == "completed"``
         # routes through the full completion pipeline (kanban DONE);
         # ``"blocked"`` writes BLOCKED to kanban earlier in the
@@ -6614,8 +6428,6 @@ async def _hold_verifier_for_claim(
         releases it once the claim has committed or failed; it is None for
         a card that checks nothing, and when the claim is refused.
     """
-    if getattr(task, "is_subtask", False):
-        return True, None
     if (
         verified_task_type(task.task_type, state, getattr(task, "project_id", None))
         is None
@@ -7736,22 +7548,6 @@ async def _close_card_as_declined(
                 move_err,
             )
 
-    # 2b. Subtask record (Codex P1, round 3 on PR #834): the board write
-    # above cannot substitute for this. SubtaskManager's store is what
-    # actually persists subtask state -- a migrated subtask may have no
-    # kanban row at all -- and is what request_next_task's own subtask
-    # path reads back. Mirrors report_blocker's lane-death path exactly
-    # (``isinstance(..., dict)`` guard, not just ``hasattr``, since a
-    # bare Mock state would otherwise always look like it has one).
-    _subtasks = getattr(getattr(state, "subtask_manager", None), "subtasks", None)
-    if isinstance(_subtasks, dict) and task_id in _subtasks:
-        try:
-            state.subtask_manager.update_subtask_status(
-                task_id, TaskStatus.DECLINED, state.project_tasks
-            )
-        except Exception as e:  # noqa: BLE001 - logged loudly, the rest goes on
-            logger.error("Decline: subtask %s not updated: %s", task_id, e)
-
     # 3. The claim: a declined card is terminal for its agent, and its file
     # locks (#206, Codex P1 on PR #834) would block other cards for good.
     await _release_claim_on(state, agent_id, task_id, "declined")
@@ -8287,10 +8083,8 @@ async def _report_blocker_body(
                 )
                 # The terminal write has to reach every place the task
                 # lives, or the lane is dead on the board and alive in
-                # memory (ultrareview on PR #770): the in-memory task, the
-                # subtask store (a subtask has no card of its own, so
-                # without this it stays IN_PROGRESS and its dependents
-                # starve, #595), the card, and the provider's blocked
+                # memory (ultrareview on PR #770): the in-memory task,
+                # the card, and the provider's blocked
                 # column (GitHub and Linear do not persist BLOCKED through
                 # update_task; the circuit breaker learned this on PR #707).
                 _dead_task = next(
@@ -8319,17 +8113,6 @@ async def _report_blocker_body(
                         _dead_task.status = TaskStatus.IN_PROGRESS
                         _dead_task.assigned_to = agent_id
                     raise
-                # The subtask store persists to disk on write, so it is
-                # updated only after the board write succeeded; otherwise a
-                # failed handoff would leave BLOCKED on disk for the next
-                # reload to resurrect (Codex P2 on PR #770).
-                _subtasks = getattr(
-                    getattr(state, "subtask_manager", None), "subtasks", None
-                )
-                if isinstance(_subtasks, dict) and task_id in _subtasks:
-                    state.subtask_manager.update_subtask_status(
-                        task_id, TaskStatus.BLOCKED, state.project_tasks
-                    )
                 if hasattr(state.kanban_client, "move_task_to_column"):
                     try:
                         await state.kanban_client.move_task_to_column(
@@ -8578,37 +8361,6 @@ def _scope_tasks_to_project(tasks: List[Task], project_id: str) -> List[Task]:
     return [t for t in tasks if t.project_id is None or t.project_id == project_id]
 
 
-async def find_optimal_task_for_agent(agent_id: str, state: Any) -> Optional[Task]:
-    """
-    Find the best task for an agent, prioritizing subtasks.
-
-    Checks for available subtasks first, then falls back to regular task
-    assignment if no subtasks are available.
-
-    Parameters
-    ----------
-    agent_id : str
-        The requesting agent's ID
-    state : Any
-        Marcus server state instance
-
-    Returns
-    -------
-    Optional[Task]
-        The best task for the agent (may be a subtask converted to Task),
-        or None if no suitable task found
-    """
-    # Import subtask integration helper
-    from src.marcus_mcp.coordinator.task_assignment_integration import (
-        find_optimal_task_with_subtasks,
-    )
-
-    # Use integrated finder that checks subtasks first
-    return await find_optimal_task_with_subtasks(
-        agent_id, state, _find_optimal_task_original_logic
-    )
-
-
 #: How many waiting cards the search's summary line names.
 _WAITING_NAMES_SHOWN = 3
 
@@ -8631,10 +8383,8 @@ class _SearchTally:
         TODO cards an agent already holds or is being handed.
     coordinator_owned : int
         Cards assigned to the coordinator itself, never offered to an agent.
-    with_subtasks : int
-        Parent cards; only their subtasks are work.
     waiting : int
-        Cards whose dependencies, or whose parent's, are not finished.
+        Cards whose dependencies are not finished.
     file_locked : int
         Cards that declare a file another card in progress holds.
     release_deferred : int
@@ -8651,7 +8401,6 @@ class _SearchTally:
     not_todo: int = 0
     held: int = 0
     coordinator_owned: int = 0
-    with_subtasks: int = 0
     waiting: int = 0
     file_locked: int = 0
     release_deferred: int = 0
@@ -8698,7 +8447,6 @@ class _SearchTally:
             (self.not_todo, f"{self.not_todo} not TODO"),
             (self.held, f"{self.held} held by an agent"),
             (self.coordinator_owned, f"{self.coordinator_owned} the coordinator's"),
-            (self.with_subtasks, f"{self.with_subtasks} with subtasks"),
             (self.waiting, waiting),
             (self.file_locked, f"{self.file_locked} file-locked"),
             (
@@ -8716,13 +8464,9 @@ class _SearchTally:
         return line
 
 
-async def _find_optimal_task_original_logic(
-    agent_id: str, state: Any
-) -> Optional[Task]:
+async def find_optimal_task_for_agent(agent_id: str, state: Any) -> Optional[Task]:
     """
-    Original task assignment logic (used as fallback when no subtasks available).
-
-    Find the best task for an agent using AI-powered analysis.
+    Find the best task for an agent.
 
     Parameters
     ----------
@@ -8797,22 +8541,6 @@ async def _find_optimal_task_original_logic(
             f"{dict(list(slug_to_id.items())[:5])}"  # Show first 5
         )
 
-        # Two questions are asked of every card below, and each was answered
-        # by scanning the whole board again: does this card have subtasks,
-        # and which card is this subtask's parent. That is work that grows
-        # with the square of the board, under the assignment lock (issue
-        # #1091). Both are answered for the whole board here, once.
-        # ``setdefault`` keeps the first card of an id, which is the one the
-        # scan it replaces returned.
-        decomposed_parents: Optional[Set[str]] = None
-        if hasattr(state, "subtask_manager") and state.subtask_manager:
-            decomposed_parents = state.subtask_manager.parents_with_subtasks(
-                state.project_tasks
-            )
-        board_task_by_id: Dict[str, Task] = {}
-        for board_task in state.project_tasks or []:
-            board_task_by_id.setdefault(board_task.id, board_task)
-
         # Filter tasks: TODO, not assigned, and all dependencies completed
         available_tasks = []
         for t in scoped_tasks:
@@ -8846,25 +8574,6 @@ async def _find_optimal_task_original_logic(
                 # card's record (``assignment_write_payload``).
                 tally.stranded_reclaimed += 1
                 _warn_stranded_once(state, t)
-
-            # GH-XX: Skip parent tasks that have subtasks
-            # Parent tasks should not be assigned - only their subtasks
-            if decomposed_parents is not None:
-                has_subtasks_result = t.id in decomposed_parents
-
-                # CRITICAL DEBUG: Log subtask check for every task
-                logger.debug(
-                    f"🔍 SUBTASK CHECK for task '{t.name}' (ID: {t.id}): "
-                    f"has_subtasks={has_subtasks_result}"
-                )
-
-                if has_subtasks_result:
-                    tally.with_subtasks += 1
-                    logger.debug(
-                        f"Skipping parent task '{t.name}' - "
-                        "has subtasks that should be assigned instead"
-                    )
-                    continue
 
             # Check dependencies - resolve slugs to actual IDs first
             deps = t.dependencies or []
@@ -8909,38 +8618,6 @@ async def _find_optimal_task_original_logic(
                     t.name,
                     [d["id"] for d in degraded_upstreams],
                 )
-
-            # CRITICAL: If this is a subtask, also check parent's dependencies
-            # Subtasks should not start until their parent's dependencies are met
-            if t.is_subtask and t.parent_task_id:
-                parent_task = board_task_by_id.get(t.parent_task_id)
-                if parent_task:
-                    parent_deps = parent_task.dependencies or []
-                    parent_resolved_deps = []
-                    for dep_id in parent_deps:
-                        if dep_id in slug_to_id:
-                            parent_resolved_deps.append(slug_to_id[dep_id])
-                        else:
-                            parent_resolved_deps.append(dep_id)
-
-                    parent_deps_complete = all(
-                        dep_id in completed_task_ids for dep_id in parent_resolved_deps
-                    )
-
-                    if not parent_deps_complete:
-                        tally.wait(t.name)
-                        if log_each_card:
-                            incomplete_parent_deps = [
-                                dep_id
-                                for dep_id in parent_resolved_deps
-                                if dep_id not in completed_task_ids
-                            ]
-                            logger.debug(
-                                f"Subtask '{t.name}' blocked: parent task "
-                                f"'{parent_task.name}' has incomplete "
-                                f"dependencies: {incomplete_parent_deps}"
-                            )
-                        continue
 
             # #206 MVP: skip tasks whose declared write files are
             # currently held by another in-progress task. The
