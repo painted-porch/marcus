@@ -96,6 +96,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An agent is told only of the cards that really depend on its own** (#992).
   The kernel guessed more from names and labels, and Marcus's own check cards kept the guessing on, so on a project with `verification_cards` an agent heard of cards that had nothing to do with its work.
   In a trial of three cards that did not depend on each other, it was told of five where one was right.
+- **A described project no longer fails when the model names what its users can do** (#992).
+  Since #991, unreleased, `create_project` answered "Object of type UserOutcome is not JSON serializable" and made nothing.
+  Every card carried a copy of the whole analysis, about 11,000 characters that nothing reads; it no longer does.
 - In the history, a design card that starts done keeps its type and its real dependencies, and a card that `add_feature` adds names its project, as other cards do (#1058).
 
 ## [0.5.1] - 2026-12-30
