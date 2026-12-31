@@ -54,9 +54,6 @@ def load_tasks_from_json(json_path: Path) -> list[Task]:
             labels=task_dict["labels"],
             project_id=task_dict["project_id"],
             project_name=task_dict["project_name"],
-            is_subtask=task_dict["is_subtask"],
-            parent_task_id=task_dict["parent_task_id"],
-            subtask_index=task_dict["subtask_index"],
         )
         tasks.append(task)
 
@@ -104,7 +101,6 @@ def main() -> None:
 
     print("\n📊 Scheduling Analysis:")
     print(f"   Total tasks: {len(tasks)}")
-    print(f"   Workable tasks (subtasks): {len([t for t in tasks if t.is_subtask])}")
     print(f"   Max parallelism: {schedule.max_parallelism}")
     print(f"   Optimal agents: {schedule.optimal_agents}")
     print(f"   Critical path: {schedule.critical_path_hours:.2f} hours")
@@ -116,7 +112,7 @@ def main() -> None:
     print("VERIFICATION")
     print("=" * 70)
 
-    expected_max_parallelism = len([t for t in tasks if t.is_subtask])
+    expected_max_parallelism = len(tasks)
     actual_max_parallelism = schedule.max_parallelism
 
     print("\n🧪 Expected Results:")
