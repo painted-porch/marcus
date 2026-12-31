@@ -6,9 +6,9 @@ Eliminates code duplication between create_project and add_feature.
 
 import logging
 from enum import Enum
-from typing import Any, Dict, FrozenSet, List
+from typing import FrozenSet, List
 
-from src.core.models import DEFAULT_TASK_TYPE, Task, is_seeded
+from src.core.models import Task
 
 logger = logging.getLogger(__name__)
 
@@ -167,115 +167,6 @@ class TaskClassifier:
     def filter_by_type(cls, tasks: List[Task], task_type: TaskType) -> List[Task]:
         """Filter tasks by type."""
         return [task for task in tasks if cls.classify(task) == task_type]
-
-
-class TaskBuilder:
-    """Build task data structures for kanban board creation."""
-
-    @staticmethod
-    def build_task_data(task: Task) -> Dict[str, Any]:
-        """
-        Build a dictionary of task data for kanban board creation.
-
-        Parameters
-        ----------
-        task : Task
-            Task object to convert
-
-        Returns
-        -------
-        Dict[str, Any]
-            Dictionary with task data ready for kanban API
-        """
-        # Convert status to string value
-        status_value = (
-            task.status.value if hasattr(task.status, "value") else task.status
-        )
-
-        # DEBUG: Log status conversion for About tasks
-        if "About" in task.name:
-            logger.info(
-                f"[DEBUG] build_task_data for '{task.name}': "
-                f"task.status={task.status} (type: {type(task.status).__name__}), "
-                f"status_value='{status_value}' (type: {type(status_value).__name__})"
-            )
-
-        result = {
-            "name": task.name,
-            "description": task.description,
-            "priority": (
-                task.priority.value
-                if hasattr(task.priority, "value")
-                else task.priority
-            ),
-            "labels": task.labels,
-            "estimated_hours": task.estimated_hours,
-            "dependencies": task.dependencies,
-            # Store the original task ID for dependency mapping
-            "original_id": task.id,
-            # Include acceptance criteria if available
-            "acceptance_criteria": getattr(task, "acceptance_criteria", []),
-            # Include completion criteria — list of behavior strings
-            # populated by #607 step 3 (test-coverage criteria) and
-            # step 4 (gap-fill rollup). Without this line both steps'
-            # output was silently dropped before kanban persistence,
-            # making the field empty for every task in the DB and
-            # both PRs functionally inert in production despite
-            # passing unit tests. Persisted by sqlite_kanban as a
-            # JSON blob; the persistence path gates on truthiness,
-            # so passing ``None`` here is the right "no criteria"
-            # signal for non-feature tasks (design / NFR / infra).
-            "completion_criteria": getattr(task, "completion_criteria", None),
-            # Additional fields that might be needed
-            "status": status_value,
-            "assigned_to": task.assigned_to,
-            "created_at": task.created_at.isoformat() if task.created_at else None,
-            "metadata": {"ai_generated": True, "source": "natural_language"},
-        }
-
-        # Pass through source_type and source_context if present (GH-297)
-        source_type = getattr(task, "source_type", None)
-        if source_type:
-            result["source_type"] = source_type
-        source_context = getattr(task, "source_context", None)
-        if source_context:
-            result["source_context"] = source_context
-
-        # Issue #911 (ADR-0013 K2): the typed-chain fields. ``task_type``
-        # and ``inputs`` always travel (their defaults, "task" and
-        # {}, are exactly what the SQLite provider minted when they were
-        # absent, so an untyped task's card is unchanged). The caller's
-        # own ``id`` travels only for a seeded task whose spec supplied
-        # one -- a decomposer's "task_1" is a placeholder the dependency
-        # remap replaces, and must keep being replaced.
-        result["task_type"] = getattr(task, "task_type", None) or DEFAULT_TASK_TYPE
-        result["inputs"] = dict(getattr(task, "inputs", None) or {})
-        if is_seeded(task) and (source_context or {}).get("caller_id"):
-            result["id"] = task.id
-
-        # DEBUG: Verify status is in result for About tasks
-        if "About" in task.name:
-            logger.info(
-                f"[DEBUG] build_task_data result for '{task.name}': "
-                f"'status' in result={('status' in result)}, "
-                f"result['status']='{result.get('status')}'"
-            )
-
-        return result
-
-    @staticmethod
-    def build_minimal_task_data(task: Task) -> Dict[str, Any]:
-        """Build minimal task data (for APIs with fewer fields)."""
-        return {
-            "name": task.name,
-            "description": task.description,
-            "priority": (
-                task.priority.value
-                if hasattr(task.priority, "value")
-                else task.priority
-            ),
-            "labels": task.labels,
-        }
 
 
 class SafetyChecker:

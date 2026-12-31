@@ -112,3 +112,25 @@ async def test_the_board_is_read_before_the_design_is_recorded(
         ).record_design({"Design it": {}}, "/work")
 
     assert (done, counts) == (["read", "recorded"], {"artifacts_registered": 1})
+
+
+@pytest.mark.asyncio
+async def test_designs_of_added_cards_go_on_those_cards_alone() -> None:
+    """Not on an older card of the same name, nor on the active project's.
+
+    ``create_tasks`` adds to any project the caller names (issue #1164).
+    """
+    older, added = (SimpleNamespace(id=i, name="Design it") for i in ("old", "new"))
+    state = SimpleNamespace(project_tasks=[older], refresh_project_state=AsyncMock())
+    recorder = ServerPlanRecorder(state)
+    recorder.cards = [added]  # type: ignore[list-item]
+    decision = {"what": "one file", "why": "it is small", "impact": "all"}
+
+    with patch(
+        "src.marcus_mcp.tools.context.log_decision",
+        AsyncMock(return_value={"success": True}),
+    ) as log:
+        await recorder.record_design({"Design it": {"decisions": [decision]}}, None)
+
+    assert [call.kwargs["task_id"] for call in log.await_args_list] == ["new"]
+    state.refresh_project_state.assert_not_awaited()

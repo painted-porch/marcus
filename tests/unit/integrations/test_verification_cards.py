@@ -20,7 +20,6 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.core.project_registry import validate_task_type_registrations
 from src.integrations import verification_cards as vc
-from src.integrations.nlp_base import NaturalLanguageTaskCreator
 from src.integrations.planned_cards import DESIGN_RECORD
 from src.integrations.seeded_tasks import validate_seed_specs
 
@@ -75,15 +74,6 @@ def _board() -> List[Task]:
 
 def _by_id(tasks: List[Task]) -> Dict[str, Task]:
     return {t.id: t for t in tasks}
-
-
-class _Creator(NaturalLanguageTaskCreator):
-    """The shared board write, with the decomposer step left out."""
-
-    async def process_natural_language(
-        self, description: str, **kwargs: Any
-    ) -> List[Task]:
-        return []
 
 
 def _config() -> vc.VerificationConfig:
@@ -414,34 +404,6 @@ class TestTheBoardWrite:
     """The cards reach the board, and the verify cards name real card ids."""
 
     @pytest.mark.asyncio
-    async def test_every_implement_card_on_the_board_has_a_verify_dependent(
-        self,
-    ) -> None:
-        """Through ``create_tasks_on_board``, each implement card gains a check."""
-        written: List[Dict[str, Any]] = []
-
-        async def create_task(data: Dict[str, Any]) -> Task:
-            written.append(data)
-            made = _card(f"uuid-{len(written)}", data["name"])
-            made.dependencies = list(data.get("dependencies") or [])
-            made.inputs = dict(data.get("inputs") or {})
-            made.task_type = data.get("task_type", "implement")
-            return made
-
-        kanban = Mock()
-        kanban.create_task = AsyncMock(side_effect=create_task)
-        kanban.update_task = AsyncMock()
-        kanban.board_id = "b"
-        creator = _Creator(kanban_client=kanban)
-
-        created = await creator.create_tasks_on_board(
-            vc.add_verification_cards(_board()[1:3], _config()), skip_validation=True
-        )
-
-        types = [c.task_type for c in created]
-        assert (types.count("implement"), types.count("verify")) == (2, 2)
-
-    @pytest.mark.asyncio
     async def test_the_card_a_verify_card_checks_is_named_by_its_board_id(
         self,
     ) -> None:
@@ -482,65 +444,6 @@ class TestOffChangesNothing:
     def test_apply_with_the_option_on_adds_the_cards(self) -> None:
         """One check for each of the four cards a builder works on."""
         assert len(vc.apply_option(_board(), {"verification_cards": OPTION})) == 9
-
-
-def _project_creator() -> Any:
-    """The decomposer's creator with its collaborators stubbed out."""
-    from unittest.mock import patch
-
-    from src.integrations.nlp_tools import NaturalLanguageProjectCreator
-
-    with (
-        patch("src.integrations.nlp_tools.AdvancedPRDParser"),
-        patch("src.integrations.nlp_tools.BoardAnalyzer"),
-        patch("src.integrations.nlp_tools.ContextDetector"),
-    ):
-        creator = NaturalLanguageProjectCreator(kanban_client=Mock(), ai_engine=Mock())
-    creator.kanban_client.update_task = AsyncMock()
-
-    async def write(cards: List[Task]) -> List[Task]:
-        written = []
-        for n, card in enumerate(cards):
-            made = _card(f"uuid-{n}", card.name)
-            made.task_type = card.task_type
-            made.inputs = dict(card.inputs or {})
-            written.append(made)
-        return written
-
-    board_write = AsyncMock(side_effect=write)
-    creator.create_tasks_on_board = board_write  # type: ignore[method-assign]
-    return creator
-
-
-class TestTheDecomposerPath:
-    """``create_project_from_description`` writes its cards through one seam."""
-
-    @pytest.mark.asyncio
-    async def test_with_the_option_on_the_verify_cards_are_written(self) -> None:
-        """The board write receives the checks, and their inputs are remapped."""
-        creator = _project_creator()
-
-        cards, _ = await creator._create_cards_with_checks(
-            _board()[1:3], {"verification_cards": OPTION}
-        )
-
-        assert (
-            [c.task_type for c in creator.create_tasks_on_board.await_args.args[0]],
-            creator.kanban_client.update_task.await_count,
-        ) == (["implement", "implement", "verify", "verify"], 2)
-
-    @pytest.mark.asyncio
-    async def test_with_the_option_off_the_cards_are_written_as_before(self) -> None:
-        """The same cards, unchanged, and no input is rewritten."""
-        creator = _project_creator()
-        board = _board()
-
-        cards, _ = await creator._create_cards_with_checks(board, {})
-
-        assert (
-            creator.create_tasks_on_board.await_args.args[0] is board,
-            creator.kanban_client.update_task.await_count,
-        ) == (True, 0)
 
 
 class TestCodexP1s:
@@ -587,33 +490,6 @@ class TestCodexP1s:
         assert all(
             "`files_changed`" in t and "`commit`" in t and "verifier" not in t
             for t in texts
-        )
-
-
-@pytest.mark.asyncio
-async def test_a_batch_whose_check_fails_to_be_created_is_refused() -> None:
-    """Codex P2 on #1147: a lost check would drop the edges that make it a gate.
-
-    The board refuses ``Verify: Build the lexer``; the write is refused as a
-    whole, as a seeded batch is, rather than leaving B claimable as soon as A
-    is done.
-    """
-    from src.core.error_framework import KanbanIntegrationError
-
-    async def create_task(data: Dict[str, Any]) -> Task:
-        if data["name"] == "Verify: Build the lexer":
-            raise ValueError("the board refused this card")
-        return _card(f"uuid-{data['name']}", data["name"])
-
-    kanban = Mock()
-    kanban.board_id = "b"
-    kanban.create_task = AsyncMock(side_effect=create_task)
-    kanban.update_task = AsyncMock()
-    creator = _Creator(kanban_client=kanban)
-
-    with pytest.raises(KanbanIntegrationError):
-        await creator.create_tasks_on_board(
-            vc.add_verification_cards(_board()[1:3], _config()), skip_validation=True
         )
 
 

@@ -86,28 +86,18 @@ def state(boards: Dict[str, MagicMock]) -> Any:
     )
 
 
-def _creator() -> MagicMock:
-    """A project creator that records which board it was given."""
-    created = MagicMock()
-    created.id, created.name = "rt-1", "Runtime card"
-    creator = MagicMock()
-    creator.create_tasks_on_board = AsyncMock(return_value=[created])
-    return creator
-
-
-async def _call(state: Any, **kwargs: Any) -> Tuple[Dict[str, Any], MagicMock, Any]:
-    """Call create_tasks with a seeded card; return reply, creator, its class."""
+async def _call(state: Any, **kwargs: Any) -> Tuple[Dict[str, Any], AsyncMock]:
+    """Call create_tasks with a seeded card; return the reply and the write."""
     from src.marcus_mcp.tools import nlp as nlp_module
 
-    creator = _creator()
-    with patch(
-        "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
-        return_value=creator,
-    ) as cls:
+    created = MagicMock()
+    created.id, created.name = "rt-1", "Runtime card"
+    write = AsyncMock(return_value=[created])
+    with patch.object(nlp_module, "write_cards", write):
         reply = await nlp_module.create_tasks(
             task_description="runtime card", options=SEED, state=state, **kwargs
         )
-    return reply, creator, cls
+    return reply, write
 
 
 class TestCreateTasksWritesToTheCallersProject:
@@ -118,22 +108,22 @@ class TestCreateTasksWritesToTheCallersProject:
         self, state: Any, boards: Dict[str, MagicMock]
     ) -> None:
         """The card is created through alpha's own client, not the active one's."""
-        reply, creator, cls = await _call(state, project_id="alpha-id")
+        reply, write = await _call(state, project_id="alpha-id")
         assert reply["success"] is True, reply
-        assert cls.call_args.kwargs["kanban_client"] is boards["alpha-id"]
+        assert write.call_args.args[0] is boards["alpha-id"]
 
     @pytest.mark.asyncio
     async def test_project_id_stamps_the_cards_with_that_project(
         self, state: Any
     ) -> None:
         """task_metadata carries the registry id the agents are registered to."""
-        _, creator, _ = await _call(state, project_id="alpha-id")
-        assert creator.active_project_id == "alpha-id"
+        _, write = await _call(state, project_id="alpha-id")
+        assert write.call_args.args[2] == "alpha-id"
 
     @pytest.mark.asyncio
     async def test_the_reply_names_the_board_the_card_went_to(self, state: Any) -> None:
         """The reply's board is alpha's, so a caller can check where it landed."""
-        reply, _, _ = await _call(state, project_id="alpha-id")
+        reply, _ = await _call(state, project_id="alpha-id")
         assert reply["board"]["project_id"] == "alpha-id"
 
     @pytest.mark.asyncio
@@ -141,25 +131,25 @@ class TestCreateTasksWritesToTheCallersProject:
         self, state: Any, boards: Dict[str, MagicMock]
     ) -> None:
         """A registered agent's project is the one its registration names."""
-        reply, _, cls = await _call(state, agent_id="alpha-agent")
+        reply, write = await _call(state, agent_id="alpha-agent")
         assert reply["success"] is True, reply
-        assert cls.call_args.kwargs["kanban_client"] is boards["alpha-id"]
+        assert write.call_args.args[0] is boards["alpha-id"]
 
     @pytest.mark.asyncio
     async def test_the_name_create_project_replied_with_finds_the_project(
         self, state: Any, boards: Dict[str, MagicMock]
     ) -> None:
         """``repro-alpha`` is accepted, not answered with "did you mean"."""
-        reply, _, cls = await _call(state, project_name="repro-alpha")
+        reply, write = await _call(state, project_name="repro-alpha")
         assert reply["success"] is True, reply
-        assert cls.call_args.kwargs["kanban_client"] is boards["alpha-id"]
+        assert write.call_args.args[0] is boards["alpha-id"]
 
     @pytest.mark.asyncio
     async def test_a_call_naming_no_project_is_refused(self, state: Any) -> None:
         """K6: the card is not sent to the active project; nothing is created."""
-        reply, _, cls = await _call(state)
+        reply, write = await _call(state)
         assert (reply["success"], reply["error_code"]) == (False, "project_required")
-        cls.assert_not_called()
+        write.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_call_for_another_project_leaves_the_active_state_alone(

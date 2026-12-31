@@ -139,7 +139,6 @@ def _make_creator(state: Any) -> Any:
     """
     from src.integrations.nlp_tools import NaturalLanguageProjectCreator
 
-    mock_kanban = MagicMock()
     mock_ai_engine = MagicMock()
 
     with (
@@ -149,7 +148,6 @@ def _make_creator(state: Any) -> Any:
         patch("src.ai.advanced.prd.advanced_parser.HybridDependencyInferer"),
     ):
         creator = NaturalLanguageProjectCreator(
-            kanban_client=mock_kanban,
             ai_engine=mock_ai_engine,
             recorder=ServerPlanRecorder(state) if state is not None else None,
         )

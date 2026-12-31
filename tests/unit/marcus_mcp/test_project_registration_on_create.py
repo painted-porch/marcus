@@ -2,9 +2,11 @@
 
 from pathlib import Path
 from typing import Any, Dict
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+
+from tests.utils.project_writing import writing_a_project
 
 pytestmark = pytest.mark.unit
 
@@ -105,14 +107,7 @@ async def test_create_project_registers_with_project_registry() -> None:
         },
     }
 
-    with patch(
-        "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-    ) as MockCreator:
-        mock_instance = MockCreator.return_value
-        mock_instance.record_design = AsyncMock(return_value=None)
-        mock_instance.create_project_from_description = AsyncMock(
-            return_value=mock_creator_result
-        )
+    with writing_a_project(return_value=mock_creator_result):
 
         # Call create_project — the fake KanbanFactory.create (patched
         # above) returns a client with the same project_id/board_id.
@@ -175,14 +170,7 @@ async def test_a_project_that_cannot_be_registered_is_not_reported_as_created(
         "tasks_created": 29,
     }
 
-    with patch(
-        "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-    ) as MockCreator:
-        mock_instance = MockCreator.return_value
-        mock_instance.record_design = AsyncMock(return_value=None)
-        mock_instance.create_project_from_description = AsyncMock(
-            return_value=mock_creator_result
-        )
+    with writing_a_project(return_value=mock_creator_result):
 
         result = await create_project(
             description="Build a flight simulator game",
@@ -236,19 +224,15 @@ async def test_create_project_stamps_task_type_registrations_on_the_record() -> 
         },
     }
 
-    with patch(
-        "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-    ) as MockCreator:
-        MockCreator.return_value.record_design = AsyncMock(return_value=None)
-        MockCreator.return_value.create_project_from_description = AsyncMock(
-            return_value={
-                "success": True,
-                "project_name": "Citations",
-                "tasks_created": 2,
-                "task_ids": ["t-1", "t-2"],
-                "board": {"project_name": "Citations", "board_name": "Main Board"},
-            }
-        )
+    with writing_a_project(
+        return_value={
+            "success": True,
+            "project_name": "Citations",
+            "tasks_created": 2,
+            "task_ids": ["t-1", "t-2"],
+            "board": {"project_name": "Citations", "board_name": "Main Board"},
+        }
+    ):
         result = await create_project(
             description="Verify two citations",
             project_name="Citations",
@@ -283,19 +267,15 @@ async def test_create_project_without_the_option_registers_no_types() -> None:
         return_value=state.kanban_client
     )
 
-    with patch(
-        "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-    ) as MockCreator:
-        MockCreator.return_value.record_design = AsyncMock(return_value=None)
-        MockCreator.return_value.create_project_from_description = AsyncMock(
-            return_value={
-                "success": True,
-                "project_name": "Plain",
-                "tasks_created": 1,
-                "task_ids": ["t-1"],
-                "board": {"project_name": "Plain", "board_name": "Main Board"},
-            }
-        )
+    with writing_a_project(
+        return_value={
+            "success": True,
+            "project_name": "Plain",
+            "tasks_created": 1,
+            "task_ids": ["t-1"],
+            "board": {"project_name": "Plain", "board_name": "Main Board"},
+        }
+    ):
         await create_project(
             description="Build a plain thing",
             project_name="Plain",

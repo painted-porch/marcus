@@ -13,12 +13,12 @@ anything (``src/marcus_mcp/tools/nlp.py``).
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.core.models import Priority, Task, TaskStatus
+from tests.utils.project_writing import writing_a_project
 
 pytestmark = pytest.mark.unit
 
@@ -73,13 +73,10 @@ class TestCreateProjectRefusesATakenId:
                     "src.integrations.kanban_factory.KanbanFactory.create",
                     return_value=_fake_client(taken),
                 ),
-                patch(
-                    "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-                ) as creator_cls,
-            ):
-                creator_cls.return_value.create_project_from_description = AsyncMock(
+                writing_a_project(
                     return_value={"success": False, "error": "stubbed pipeline"}
-                )
+                ) as write,
+            ):
                 result = await nlp_module.create_project(
                     description="Seed two cards",
                     project_name=name,
@@ -100,27 +97,27 @@ class TestCreateProjectRefusesATakenId:
                 )
         finally:
             nlp_module._recent_create_project_calls.clear()
-        return result, creator_cls
+        return result, write
 
     @pytest.mark.asyncio
     async def test_an_id_held_by_another_project_is_refused_before_any_card(
         self, tmp_path: Path
     ) -> None:
-        """The reply names the taken id and the creator never runs."""
-        result, creator_cls = await self._call(tmp_path, taken={"c1-find"})
+        """The reply names the taken id and nothing is written."""
+        result, write = await self._call(tmp_path, taken={"c1-find"})
         assert result["success"] is False
         assert result["error_code"] == "tasks_invalid"
         assert (
             "tasks[0].id 'c1-find' already identifies a board task" in result["error"]
         )
-        assert not creator_cls.called
+        assert not write.called
 
     @pytest.mark.asyncio
     async def test_free_ids_reach_the_creator(self, tmp_path: Path) -> None:
         """No collision: the pipeline runs (stubbed here)."""
-        result, creator_cls = await self._call(tmp_path, taken=set())
+        result, write = await self._call(tmp_path, taken=set())
         assert result.get("error_code") != "tasks_invalid"
-        assert creator_cls.called
+        assert write.called
 
 
 class TestCreateTasksRefusesATakenId:
@@ -140,9 +137,9 @@ class TestCreateTasksRefusesATakenId:
         state.project_manager.get_project_board = AsyncMock(
             return_value=(_fake_client({"taken-id"}), "Camp")
         )
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as creator_cls:
+        with writing_a_project(
+            return_value={"success": False, "error": "stubbed pipeline"}
+        ) as write:
             result = await nlp_module.create_tasks(
                 project_id="proj-registry-1",
                 task_description="seeded",
@@ -152,4 +149,4 @@ class TestCreateTasksRefusesATakenId:
         assert result["success"] is False
         assert result["error_code"] == "tasks_invalid"
         assert "'taken-id' already identifies a board task" in result["error"]
-        assert not creator_cls.called
+        assert not write.called

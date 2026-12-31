@@ -25,6 +25,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.utils.project_writing import writing_a_project
+
 pytestmark = pytest.mark.unit
 
 
@@ -56,10 +58,9 @@ async def _call(
                 "src.integrations.kanban_factory.KanbanFactory.create",
                 return_value=new_client,
             ),
-            patch(
-                "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
-                side_effect=RuntimeError("stop before the rest of the pipeline"),
-            ) as creator,
+            writing_a_project(
+                side_effect=RuntimeError("stop before the rest of the pipeline")
+            ) as write,
         ):
             try:
                 result = await nlp_module.create_project(
@@ -69,10 +70,10 @@ async def _call(
                     state=state,
                 )
             except RuntimeError:
-                # The planner was handed the client by this point; what
+                # The new project was given its client by this point; what
                 # comes after it is irrelevant to this test.
                 result = {"success": False}
-        state.handed_to_the_planner = creator.call_args.kwargs["kanban_client"]
+        state.written_on = write.call_args.args[0]
     finally:
         nlp_module._recent_create_project_calls.pop(dedup_key, None)
     return result, state, new_client
@@ -96,7 +97,7 @@ class TestCreateProjectBuildsAFreshKanbanClient:
         )
 
         assert result["success"] is False  # stopped early by design
-        assert state.handed_to_the_planner is new_client
+        assert state.written_on is new_client
         # Nothing came of the project, so the old board is served (#984).
         assert state.kanban_client is old_client
 

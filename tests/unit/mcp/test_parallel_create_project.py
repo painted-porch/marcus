@@ -21,6 +21,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.utils.project_writing import writing_a_project
+
 pytestmark = pytest.mark.unit
 
 
@@ -37,11 +39,11 @@ def _make_state_no_client() -> MagicMock:
     return state
 
 
-def _stub_creator_result(project_id: str) -> dict[str, Any]:
-    """Build a minimal create_project return for the NLPC mock."""
+def _made(*_: Any, project_name: str, **__: Any) -> dict[str, Any]:
+    """Answer for ``write_project``, at once."""
     return {
         "success": True,
-        "project_id": project_id,
+        "project_id": f"proj-{project_name}",
         "tasks_created": 1,
         "recommended_agents": 1,
     }
@@ -90,18 +92,6 @@ class TestCallsAtOnce:
             client.board_id = "board-test"
             return client
 
-        # Stub NaturalLanguageProjectCreator so create_project completes
-        # quickly without running real decomposition / LLM / persistence.
-        mock_creator_class = MagicMock()
-        mock_creator_instance = MagicMock()
-        mock_creator_instance.record_design = AsyncMock(return_value=None)
-        mock_creator_instance.create_project_from_description = AsyncMock(
-            side_effect=lambda **kwargs: _stub_creator_result(
-                f"proj-{kwargs['project_name']}"
-            )
-        )
-        mock_creator_class.return_value = mock_creator_instance
-
         # Stub get_config to bypass marcus_config.json validation
         # (kanban.provider is the only field create_project reads).
         cfg = MagicMock()
@@ -117,10 +107,7 @@ class TestCallsAtOnce:
                 "src.integrations.kanban_factory.KanbanFactory.create",
                 side_effect=_counted_factory_create,
             ),
-            patch(
-                "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
-                mock_creator_class,
-            ),
+            writing_a_project(side_effect=_made),
         ):
             results = await asyncio.gather(
                 *[
@@ -168,16 +155,6 @@ class TestCallsAtOnce:
             client.board_id = "board-test"
             return client
 
-        mock_creator_class = MagicMock()
-        mock_creator_instance = MagicMock()
-        mock_creator_instance.record_design = AsyncMock(return_value=None)
-        mock_creator_instance.create_project_from_description = AsyncMock(
-            side_effect=lambda **kwargs: _stub_creator_result(
-                f"proj-{kwargs['project_name']}"
-            )
-        )
-        mock_creator_class.return_value = mock_creator_instance
-
         start = time.monotonic()
         # Stub get_config to bypass marcus_config.json validation
         # (kanban.provider is the only field create_project reads).
@@ -194,10 +171,7 @@ class TestCallsAtOnce:
                 "src.integrations.kanban_factory.KanbanFactory.create",
                 side_effect=_factory_create,
             ),
-            patch(
-                "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
-                mock_creator_class,
-            ),
+            writing_a_project(side_effect=_made),
         ):
             await asyncio.gather(
                 *[
@@ -265,16 +239,6 @@ class TestCallsAtOnce:
             client.board_id = "board-test"
             return client
 
-        mock_creator_class = MagicMock()
-        mock_creator_instance = MagicMock()
-        mock_creator_instance.record_design = AsyncMock(return_value=None)
-        mock_creator_instance.create_project_from_description = AsyncMock(
-            side_effect=lambda **kwargs: _stub_creator_result(
-                f"proj-{kwargs['project_name']}"
-            )
-        )
-        mock_creator_class.return_value = mock_creator_instance
-
         # Stub get_config to bypass marcus_config.json validation
         # (kanban.provider is the only field create_project reads).
         cfg = MagicMock()
@@ -290,10 +254,7 @@ class TestCallsAtOnce:
                 "src.integrations.kanban_factory.KanbanFactory.create",
                 side_effect=_counted_factory_create,
             ),
-            patch(
-                "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
-                mock_creator_class,
-            ),
+            writing_a_project(side_effect=_made),
         ):
             await asyncio.gather(
                 *[

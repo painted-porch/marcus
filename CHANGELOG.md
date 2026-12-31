@@ -63,6 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It gets a recorder with two methods, one to publish an event and one to record the finished design, `PlanRecorder` in `src/integrations/plan_recorder.py`.
   The kernel's is `ServerPlanRecorder` in `src/marcus_mcp/plan_recorder.py`.
   Nothing behaves differently.
+- **Putting cards on a board no longer runs through the planner's code** (#1058, step 60 of the modularization program).
+  The planner answers with a list of cards, and the kernel writes it as it writes a caller's own list, in `src/integrations/card_writer.py` and `src/integrations/board_project.py`.
+  `create_project` with `options.tasks` and `create_tasks` with `options.tasks` reply as before, and work on a server from which the planner is missing.
+- The reply of `create_tasks` no longer has `dependencies_dropped` (#1058).
+  It named what was lost when a card could not be written; since 0.4 such a call is refused as a whole, so the field was never there.
 
 ### Fixed
 
@@ -80,6 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   When a card's id was already taken, `get_all_board_tasks` listed the cards of every project.
   Both lasted until something else, such as `get_project_status`, reset the board.
   Now the active project's board is served again, and a board that cannot be opened is never served at all.
+- **Work added by describing it joins the project it is for** (#1164).
+  `create_tasks` with a description made a new project, put the cards there, and pointed the server at it, so the first project's cards disappeared and its agents were told there was no work.
+  The cards now go on the named project's board, with its checks, and the reply lists them in `tasks`.
+- In the history, a design card that starts done keeps its type and its real dependencies, and a card that `add_feature` adds names its project, as other cards do (#1058).
 
 ## [0.5.1] - 2026-12-30
 

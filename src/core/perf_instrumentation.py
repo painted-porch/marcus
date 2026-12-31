@@ -7,7 +7,7 @@ Background
 inline ``_mark`` timing pattern that emits a structured log line per
 call. This module factors that pattern into a small reusable helper so
 other Marcus entry points (``report_task_progress``,
-``create_project_from_description``, etc.) can adopt the same shape
+``write_project``, etc.) can adopt the same shape
 without copying the boilerplate.
 
 The goal is observability of where Marcus spends time per task
@@ -16,7 +16,7 @@ decomposed into:
 
 - ``request_next_task`` (assignment cost)
 - ``report_task_progress`` (per-progress + completion processing)
-- ``create_project_from_description`` (one-time setup)
+- ``write_project`` (one-time setup)
 
 Plus the agent's actual execution time, which Marcus does not control.
 

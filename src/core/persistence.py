@@ -1133,8 +1133,8 @@ async def write_task_metadata(db_path: "str | Path", row: Dict[str, Any]) -> Non
 
     Cato renders its task universe from the ``task_metadata``
     persistence collection. Tasks created through the NLP pipeline land
-    there as a side effect of ``create_tasks_on_board``
-    (``src/integrations/nlp_base.py``); anything that creates tasks by
+    there as a side effect of ``write_cards``
+    (``src/integrations/card_writer.py``); anything that creates tasks by
     another route -- a directly-seeded board, a future intake adapter
     -- was previously left to open its own ``SQLitePersistence`` and
     write the collection by hand. This is that call, factored out so

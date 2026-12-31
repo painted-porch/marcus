@@ -16,6 +16,7 @@ import pytest
 from src.core.error_framework import BusinessLogicError
 from src.core.models import Priority, Task, TaskStatus
 from src.integrations import nlp_tools
+from src.integrations.board_project import Plan, seeded_plan, write_project
 from src.integrations.nlp_tools import NaturalLanguageProjectCreator
 from src.integrations.providers.sqlite_kanban import SQLiteKanban
 
@@ -154,35 +155,51 @@ async def _create(
 ) -> Any:
     """Make a project of ``cards`` on a real SQLite board; no model is asked."""
     board = SQLiteKanban({"db_path": str(tmp_path / "kanban.db")})
+    given = {"provider": "sqlite", "project_root": str(tmp_path), **options}
     with (
         patch.object(nlp_tools, "AdvancedPRDParser"),
         patch.object(nlp_tools, "BoardAnalyzer"),
         patch.object(nlp_tools, "ContextDetector"),
-        patch.object(nlp_tools, "marcus_db_path", return_value=tmp_path / "marcus.db"),
-        patch(
-            "src.integrations.nlp_base.marcus_db_path",
-            return_value=tmp_path / "marcus.db",
-        ),
     ):
-        creator = NaturalLanguageProjectCreator(board, MagicMock(), recorder=recorder)
-        if "tasks" not in options:
-            creator.process_natural_language = AsyncMock(return_value=cards)  # type: ignore[method-assign]
-            creator._augment_tasks = AsyncMock(return_value=cards)  # type: ignore[method-assign]
-        creator.ai_engine.cleanup = AsyncMock()
-        board.update_task = AsyncMock(side_effect=AssertionError("a card was edited"))  # type: ignore[method-assign]
-        reply = await creator.create_project_from_description(
-            "d", "p", {"provider": "sqlite", "project_root": str(tmp_path), **options}
+        planner = NaturalLanguageProjectCreator(MagicMock(), recorder=recorder)
+    facts = {"_actual_decomposer": "feature_based", "_project_domain": "cli"}
+    facts |= {"_project_structural_category": "tool"}
+    vars(planner).update(facts, _project_detected_tech_stack=[])
+    vars(planner).update(
+        dict.fromkeys(
+            (
+                "_project_intent_fidelity_score",
+                "_project_coverage_before_fill",
+                "_project_coverage_after_fill",
+            )
         )
-    return creator, board, reply
+    )
+    planner.process_natural_language = AsyncMock(return_value=cards)  # type: ignore[method-assign]
+    planner._augment_tasks = AsyncMock(return_value=cards)  # type: ignore[method-assign]
+    board.update_task = AsyncMock(side_effect=AssertionError("a card was edited"))  # type: ignore[method-assign]
+    plans: List[Plan] = []
+
+    async def make_plan(project_id: Optional[str]) -> Plan:
+        plans.append(
+            seeded_plan(given)
+            if "tasks" in given
+            else await planner.plan("d", "p", given, project_id)
+        )
+        return plans[0]
+
+    reply = await write_project(
+        board, description="d", project_name="p", options=given, make_plan=make_plan
+    )
+    return planner, board, reply, plans
 
 
 class TestTheCardsAreCompleteWhenTheyAppear:
-    """``create_project_from_description`` on a real board."""
+    """``write_project`` with the planner, on a real board."""
 
     async def test_no_card_is_edited_after_it_is_written(self, tmp_path: Path) -> None:
         """The design is done and the build has its file, from the first."""
         with _models():
-            _, board, reply = await _create(tmp_path, _Recorder(), _planned())
+            _, board, reply, _ = await _create(tmp_path, _Recorder(), _planned())
         cards = {card.name: card for card in await board.get_all_tasks()}
         design, build = cards["Design the parser"], cards["Build the parser"]
 
@@ -198,7 +215,7 @@ class TestTheCardsAreCompleteWhenTheyAppear:
     async def test_a_failed_design_leaves_no_card_behind(self, tmp_path: Path) -> None:
         """Whoever asked hears it at once, and can try again."""
         with _models(design=RuntimeError("model is down")):
-            _, board, reply = await _create(tmp_path, _Recorder(), _planned())
+            _, board, reply, _ = await _create(tmp_path, _Recorder(), _planned())
 
         assert (reply["success"], await board.get_all_tasks()) == (False, [])
 
@@ -209,7 +226,7 @@ class TestTheCardsAreCompleteWhenTheyAppear:
         """Not before; and if it cannot be, whoever asked is told."""
         recorder = _Recorder(registered)
         with _models():
-            creator, _, _ = await _create(tmp_path, recorder, _planned())
+            creator, *_ = await _create(tmp_path, recorder, _planned())
         before = list(recorder.designs)
 
         warning = await creator.record_design()
@@ -221,9 +238,9 @@ class TestTheCardsAreCompleteWhenTheyAppear:
         """What the planner hands over is ``options.tasks``, and nothing else."""
         (tmp_path / "again").mkdir()
         with _models():
-            creator, board, _ = await _create(tmp_path, _Recorder(), _planned())
-            _, other, reply = await _create(
-                tmp_path / "again", _Recorder(), [], tasks=creator.seed_specs
+            _, board, _, plans = await _create(tmp_path, _Recorder(), _planned())
+            _, other, reply, _ = await _create(
+                tmp_path / "again", _Recorder(), [], tasks=plans[0].specs
             )
 
         def look(cards: List[Task]) -> Any:
@@ -252,7 +269,7 @@ class TestTheCardsAreCompleteWhenTheyAppear:
             }
 
         with _models(), patch.object(nlp_tools, "_generate_design_content", write):
-            creator, board, _ = await _create(tmp_path, recorder, cards)
+            creator, board, *_ = await _create(tmp_path, recorder, cards)
             await creator.record_design()
         on_board = {card.name for card in await board.get_all_tasks()}
         recorded = recorder.designs[0][0]

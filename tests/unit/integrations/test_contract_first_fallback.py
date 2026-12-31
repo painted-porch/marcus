@@ -77,7 +77,6 @@ def _make_creator() -> NaturalLanguageProjectCreator:
     with patch("src.ai.advanced.prd.advanced_parser.LLMAbstraction") as mock_llm_class:
         mock_llm_class.return_value = MagicMock()
         return NaturalLanguageProjectCreator(
-            kanban_client=MagicMock(),
             ai_engine=MagicMock(),
             recorder=MagicMock(),
         )

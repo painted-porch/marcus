@@ -6,7 +6,9 @@ they promise.
 """
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
+
+from src.core.models import Task
 
 logger = logging.getLogger(__name__)
 
@@ -20,10 +22,18 @@ class ServerPlanRecorder:
     state : Any
         Marcus server state. It is the kernel's, and the planner has no
         business with it: a unit test fails if the planner reaches for it.
+
+    Attributes
+    ----------
+    cards : Optional[Sequence[Task]]
+        The cards that were just written, when they joined a project that has
+        others: it may not be the active one, and may have an older card of
+        the same name. None stands for the active project's cards.
     """
 
     def __init__(self, state: Any) -> None:
         self._state = state
+        self.cards: Optional[Sequence[Task]] = None
 
     async def publish(self, event_type: str, source: str, data: Dict[str, Any]) -> bool:
         """Publish an event, or return False when the server has no events."""
@@ -41,7 +51,7 @@ class ServerPlanRecorder:
         Without the refresh the new project's cards might not have been read
         yet, and nothing would be recorded (Codex on PR #326).
         """
-        if hasattr(self._state, "refresh_project_state"):
+        if self.cards is None and hasattr(self._state, "refresh_project_state"):
             try:
                 await self._state.refresh_project_state()
             except Exception as e:  # noqa: BLE001 - it may still find them
@@ -50,7 +60,10 @@ class ServerPlanRecorder:
                     f"failed: {e}. Phase B may see stale project_tasks."
                 )
         return await register_design(
-            state=self._state, design_content=design_content, project_root=project_root
+            state=self._state,
+            design_content=design_content,
+            project_root=project_root,
+            cards=self.cards,
         )
 
 
@@ -58,6 +71,7 @@ async def register_design(
     state: Any,
     design_content: Dict[str, Dict[str, Any]],
     project_root: Optional[str] = None,
+    cards: Optional[Sequence[Task]] = None,
 ) -> Dict[str, Any]:
     """
     Register a project's design documents and decisions on their cards.
@@ -75,6 +89,9 @@ async def register_design(
         From Phase A: task name → {artifacts, decisions}.
     project_root : Optional[str]
         Project root for log_artifact.
+    cards : Optional[Sequence[Task]]
+        The cards to look for the designs' own among; the active project's
+        when None.
 
     Returns
     -------
@@ -90,11 +107,12 @@ async def register_design(
         "decisions_logged": 0,
     }
 
-    if not design_content or not state.project_tasks:
+    cards = state.project_tasks if cards is None else cards
+    if not design_content or not cards:
         return result
 
-    # Match state tasks to Phase A content by name
-    for task in state.project_tasks:
+    # Match the cards to Phase A content by name
+    for task in cards:
         name = getattr(task, "name", "")
         if name not in design_content:
             continue

@@ -17,6 +17,8 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
+WRITE = "src.marcus_mcp.tools.nlp.write_cards"
+
 SEED = [
     {
         "name": "Address mobs.north",
@@ -61,13 +63,11 @@ def _state() -> MagicMock:
 
 class TestCreateTasksSeeded:
     @pytest.mark.asyncio
-    async def test_malformed_seed_is_rejected_before_the_creator_runs(self) -> None:
+    async def test_malformed_seed_is_rejected_before_anything_is_written(self) -> None:
         from src.marcus_mcp.tools import nlp as nlp_module
 
         state = _state()
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as creator_cls:
+        with patch(WRITE) as write:
             result = await nlp_module.create_tasks(
                 project_id="proj-registry-1",
                 task_description="curated",
@@ -76,7 +76,7 @@ class TestCreateTasksSeeded:
             )
         assert result["success"] is False
         assert result["error_code"] == "tasks_invalid"
-        creator_cls.assert_not_called()
+        write.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_card_of_a_type_the_project_declared_cannot_start_done(
@@ -113,15 +113,7 @@ class TestCreateTasksSeeded:
         created_task = MagicMock()
         created_task.id = "k-77"
         created_task.name = "Address mobs.north"
-        creator = MagicMock()
-        creator.create_tasks_on_board = AsyncMock(return_value=[created_task])
-        creator.create_project_from_description = AsyncMock(
-            side_effect=AssertionError("a seeded list must not be decomposed")
-        )
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
-            return_value=creator,
-        ):
+        with patch(WRITE, AsyncMock(return_value=[created_task])) as write:
             result = await nlp_module.create_tasks(
                 project_id="proj-registry-1",
                 task_description="curated",
@@ -132,11 +124,11 @@ class TestCreateTasksSeeded:
         assert result["success"] is True
         assert result["tasks_created"] == 1
         assert result["tasks"] == [{"id": "k-77", "name": "Address mobs.north"}]
-        tasks = creator.create_tasks_on_board.call_args.args[0]
+        tasks = write.call_args.args[1]
         assert [t.name for t in tasks] == ["Address mobs.north"]
         assert all(t.source_type == "seeded" for t in tasks)
         # task_metadata is stamped with the project the agents are registered to.
-        assert creator.active_project_id == "proj-registry-1"
+        assert write.call_args.args[2] == "proj-registry-1"
         state.refresh_project_state.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -165,12 +157,7 @@ class TestCreateTasksSeeded:
         created_task = MagicMock()
         created_task.id = "k-78"
         created_task.name = "Torches on the north wall"
-        creator = MagicMock()
-        creator.create_tasks_on_board = AsyncMock(return_value=[created_task])
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
-            return_value=creator,
-        ):
+        with patch(WRITE, AsyncMock(return_value=[created_task])) as write:
             result = await nlp_module.create_tasks(
                 project_id="proj-registry-1",
                 task_description="curated",
@@ -186,7 +173,7 @@ class TestCreateTasksSeeded:
             )
 
         assert result["success"] is True
-        tasks = creator.create_tasks_on_board.call_args.args[0]
+        tasks = write.call_args.args[1]
         (torches,) = tasks
         # Resolved to the SAME project's task, never the other
         # project's same-named one.
@@ -223,12 +210,7 @@ class TestCreateTasksSeeded:
         created_task = MagicMock()
         created_task.id = "k-78"
         created_task.name = "Torches on the north wall"
-        creator = MagicMock()
-        creator.create_tasks_on_board = AsyncMock(return_value=[created_task])
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
-            return_value=creator,
-        ):
+        with patch(WRITE, AsyncMock(return_value=[created_task])) as write:
             result = await nlp_module.create_tasks(
                 project_id="uuid-registry-1",
                 task_description="curated",
@@ -244,76 +226,6 @@ class TestCreateTasksSeeded:
             )
 
         assert result["success"] is True
-        tasks = creator.create_tasks_on_board.call_args.args[0]
+        tasks = write.call_args.args[1]
         (torches,) = tasks
         assert torches.dependencies == ["board-task-1"]
-
-    @pytest.mark.asyncio
-    async def test_a_dropped_dependency_is_named_in_the_reply(self) -> None:
-        """Codex P2, round 3 on PR #855: when create_tasks_on_board
-
-        drops an edge (an in-batch dependency whose target failed
-        creation), the reply must name it -- a caller reading only
-        ``tasks_created``/``tasks`` has no way to see that its graph
-        is not what it asked for."""
-        from src.marcus_mcp.tools import nlp as nlp_module
-
-        state = _state()
-        created_task = MagicMock()
-        created_task.id = "k-77"
-        created_task.name = "Torches"
-        creator = MagicMock()
-        creator.create_tasks_on_board = AsyncMock(return_value=[created_task])
-        creator.dependencies_dropped = [
-            {"task": "Torches", "missing_dependency": "Wall"}
-        ]
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
-            return_value=creator,
-        ):
-            result = await nlp_module.create_tasks(
-                project_id="proj-registry-1",
-                task_description="curated",
-                options={
-                    "tasks": [
-                        {"name": "Wall"},
-                        {"name": "Torches", "depends_on": ["Wall"]},
-                    ]
-                },
-                state=state,
-            )
-
-        assert result["success"] is True
-        assert result["dependencies_dropped"] == [
-            {"task": "Torches", "missing_dependency": "Wall"}
-        ]
-
-    @pytest.mark.asyncio
-    async def test_no_dropped_dependencies_key_when_nothing_was_dropped(self) -> None:
-        """The field must not appear at all on the ordinary success
-
-        path -- a caller checking ``"dependencies_dropped" in result``
-        must see False when nothing was dropped, not an empty list
-        with its own meaning to parse."""
-        from src.marcus_mcp.tools import nlp as nlp_module
-
-        state = _state()
-        created_task = MagicMock()
-        created_task.id = "k-77"
-        created_task.name = "Address mobs.north"
-        creator = MagicMock()
-        creator.create_tasks_on_board = AsyncMock(return_value=[created_task])
-        creator.dependencies_dropped = []
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
-            return_value=creator,
-        ):
-            result = await nlp_module.create_tasks(
-                project_id="proj-registry-1",
-                task_description="curated",
-                options={"tasks": SEED},
-                state=state,
-            )
-
-        assert result["success"] is True
-        assert "dependencies_dropped" not in result

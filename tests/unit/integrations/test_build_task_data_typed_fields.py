@@ -1,10 +1,10 @@
 """
-Unit tests: ``TaskBuilder.build_task_data`` carries the typed-chain fields.
+Unit tests: ``card_data`` carries the typed-chain fields.
 
 Issue #911: a seeded card may now carry ``task_type``, ``inputs`` and a
 caller-supplied ``id`` (``src/integrations/seeded_tasks.py``). Those three
 only reach the board if the Task-to-``task_data`` conversion in
-``src/integrations/nlp_task_utils.py`` passes them on; before this change
+``src/integrations/card_writer.py`` passes them on; before this change
 it dropped all three, so every seeded card landed as an ``implement`` card
 with no inputs and a board-minted id (the same silent-drop shape #608 and
 #611 hit with ``completion_criteria``).
@@ -13,12 +13,12 @@ with no inputs and a board-minted id (the same silent-drop shape #608 and
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 import pytest
 
 from src.core.models import Priority, Task, TaskStatus
-from src.integrations.nlp_task_utils import TaskBuilder
+from src.integrations.card_writer import card_data
 
 pytestmark = pytest.mark.unit
 
@@ -46,7 +46,7 @@ class TestTypedFieldsReachTheBoard:
 
     def test_task_type_and_inputs_are_in_the_result(self) -> None:
         """A typed task's type and inputs survive the conversion."""
-        data = TaskBuilder.build_task_data(
+        data = card_data(
             _task(task_type="find", inputs={"case_id": "c1", "query": "q"})
         )
         assert data["task_type"] == "find"
@@ -54,14 +54,14 @@ class TestTypedFieldsReachTheBoard:
 
     def test_defaults_are_the_providers_defaults(self) -> None:
         """An untyped task converts to the plain card the provider makes."""
-        data = TaskBuilder.build_task_data(_task())
+        data = card_data(_task())
         assert data["task_type"] == "task"
         assert data["inputs"] == {}
         assert "id" not in data
 
     def test_a_caller_supplied_seeded_id_is_passed_as_the_cards_id(self) -> None:
         """Seeded with ``caller_id``: the Task's id becomes ``task_data["id"]``."""
-        data = TaskBuilder.build_task_data(
+        data = card_data(
             _task(
                 id="tow-0001-find",
                 source_type="seeded",
@@ -73,14 +73,12 @@ class TestTypedFieldsReachTheBoard:
 
     def test_a_synthetic_seeded_id_is_not_passed(self) -> None:
         """Seeded without a caller id: the board still mints the id, as before."""
-        data = TaskBuilder.build_task_data(
-            _task(source_type="seeded", source_context={"seeded": True})
-        )
+        data = card_data(_task(source_type="seeded", source_context={"seeded": True}))
         assert "id" not in data
 
     def test_a_decomposed_tasks_id_is_never_passed(self) -> None:
         """Decomposer ids are placeholders for the remap; the board must mint real ones."""
-        data = TaskBuilder.build_task_data(
+        data = card_data(
             _task(
                 id="task_1",
                 source_type="nlp_project",

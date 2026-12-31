@@ -17,10 +17,10 @@ from src.core.models import Priority, Task, TaskStatus
 # Test imports
 from src.integrations.nlp_tools import (
     NaturalLanguageFeatureAdder,
-    NaturalLanguageProjectCreator,
     add_feature_natural_language,
 )
 from src.marcus_mcp.tools.nlp import create_project
+from tests.utils.project_writing import writing_a_project
 
 
 @pytest.fixture(autouse=True)
@@ -117,18 +117,12 @@ class TestCreateProjectFromNaturalLanguage:
         }
 
         with (
-            patch(
-                "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-            ) as MockCreator,
+            writing_a_project(return_value=creator_result),
             patch(
                 "src.integrations.kanban_factory.KanbanFactory.create"
             ) as mock_factory,
         ):
             mock_factory.return_value = mock_state.kanban_client
-            mock_creator = MockCreator.return_value
-            mock_creator.create_project_from_description = AsyncMock(
-                return_value=creator_result
-            )
 
             result = await create_project(
                 description=description,
@@ -164,18 +158,12 @@ class TestCreateProjectFromNaturalLanguage:
         }
 
         with (
-            patch(
-                "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-            ) as MockCreator,
+            writing_a_project(return_value=creator_result),
             patch(
                 "src.integrations.kanban_factory.KanbanFactory.create"
             ) as mock_factory,
         ):
             mock_factory.return_value = mock_state.kanban_client
-            mock_creator = MockCreator.return_value
-            mock_creator.create_project_from_description = AsyncMock(
-                return_value=creator_result
-            )
 
             result = await create_project(
                 description=description,
@@ -386,52 +374,6 @@ class TestAddFeatureNaturalLanguage:
 
 class TestNaturalLanguageCreators:
     """Test the underlying creator classes"""
-
-    @pytest.mark.asyncio
-    async def test_project_creator_phases(self):
-        """Test project phase extraction"""
-        mock_client = AsyncMock()
-        mock_ai = AsyncMock()
-
-        creator = NaturalLanguageProjectCreator(mock_client, mock_ai)
-
-        tasks = [
-            Task(
-                id="1",
-                name="Setup infra",
-                labels=["infrastructure"],
-                status=TaskStatus.TODO,
-                priority=Priority.HIGH,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-            ),
-            Task(
-                id="2",
-                name="API development",
-                labels=["backend"],
-                status=TaskStatus.TODO,
-                priority=Priority.HIGH,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-            ),
-            Task(
-                id="3",
-                name="UI components",
-                labels=["frontend"],
-                status=TaskStatus.TODO,
-                priority=Priority.MEDIUM,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-            ),
-        ]
-
-        phases = creator._extract_phases(tasks)
-        assert "infrastructure" in phases
-        assert "backend" in phases
-        assert "frontend" in phases
 
     @pytest.mark.asyncio
     async def test_feature_adder_complexity(self):

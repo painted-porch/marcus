@@ -1376,7 +1376,7 @@ def _gap_contract_round_trip(
     """Make a synthesized gap task's contract ownership survive the board.
 
     Codex P1 on PR #687. A contract-first gap carries ``responsibility``.
-    The kanban conversion path (``TaskBuilder.build_task_data``) persists
+    The kanban conversion path (``card_data``) persists
     ``source_context`` and the description, so it goes there.
 
     ``_parse_contract_metadata`` in ``marcus_mcp/tools/task.py`` reads

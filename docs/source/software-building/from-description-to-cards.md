@@ -18,9 +18,11 @@ A seeded board, one whose caller sends the exact cards, skips stages 3 to 8 belo
 | 6. Add ordering rules, then the integration and README cards | `_augment_tasks` in `src/integrations/nlp_tools.py` |
 | 7. Repair the graph | `validate_and_fix` in `src/core/task_graph_validator.py` |
 | 8. Write the design documents and the starting files | `_finish_designs` in `src/integrations/nlp_tools.py` |
-| 9. Write the cards | `seed_specs_of` in `src/integrations/planned_cards.py`, then `create_tasks_on_board` in `src/integrations/nlp_base.py` |
+| 9. Write the cards | `seed_specs_of` in `src/integrations/planned_cards.py`, then `write_cards` in `src/integrations/card_writer.py` |
 
-`create_project_from_description` in `src/integrations/nlp_tools.py` calls stages 2 to 9, and a server runs only one `create_project` at a time.
+`plan` in `src/integrations/nlp_tools.py` calls stages 2 to 8 and answers with a list of cards.
+The planner writes nothing on a board: `write_project` in `src/integrations/board_project.py`, which is kernel code, does stage 9.
+A server runs only one `create_project` at a time.
 
 ## 2. Choose a strategy
 
@@ -133,9 +135,15 @@ It gives each card a type, adds a check after every card a builder works on, and
 The check commands come from the caller of `create_project`; no model writes them.
 This one step also applies to a seeded board that asks for it.
 
-`create_tasks_on_board` then writes the cards, all of them or none: if the board refuses one, the whole call fails.
+`write_cards` in `src/integrations/card_writer.py` then writes the cards, all of them or none: if the board refuses one, the whole call fails.
+A seeded board is written by the same two functions.
 The "About" card is added last, already finished.
 When the project is open, `record_design` in `src/marcus_mcp/plan_recorder.py` records the documents, so that agents find them in their context.
+
+## Adding work by describing it
+
+`create_tasks` with a description runs stages 2 to 8 as well, for a project that is already there.
+The cards join that project's board, get its checks if its other cards have them, and there is no second "About" card.
 
 ## What to change where
 

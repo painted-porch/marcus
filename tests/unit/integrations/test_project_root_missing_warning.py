@@ -1,18 +1,14 @@
 """
-Unit tests for issue #478: contract_first fail-fast when project_root absent.
+Unit tests for planning without a ``project_root`` (issue #478).
 
-When the active decomposer strategy is ``contract_first`` but the caller
-omits ``project_root`` from ``options``, Marcus must fail fast and return an
-actionable error — not silently degrade to feature_based and return success:True
-with a buried warning key that most callers will never check.
+``contract_first`` writes the contracts between its cards to files, so it needs
+a folder. Without one the planner says so in the log, plans ``feature_based``
+and goes on.
 
-Two layers are tested:
-
-1. ``_build_decomposer_warning`` — the pure detection helper.  Its logic
-   is the same; only where we use it changes.
-2. ``create_project_from_description`` fail-fast integration — verifies that
-   the method returns ``success: False`` with a clear, actionable error message
-   before any expensive kanban/LLM work is attempted.
+1. ``_build_decomposer_warning`` tells when that will happen.
+2. ``plan`` logs it and still plans.
+3. ``create_tasks`` asks for ``feature_based`` itself: it adds to a project
+   that is there, and takes no ``project_root``.
 """
 
 from typing import Any
@@ -20,6 +16,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.core.error_framework import BusinessLogicError
+from src.integrations.board_project import Plan
 from src.integrations.nlp_tools import _build_decomposer_warning
 
 # ---------------------------------------------------------------------------
@@ -92,133 +90,37 @@ class TestBuildDecomposerWarning:
 
 
 # ---------------------------------------------------------------------------
-# Layer 2: fail-fast integration in create_project_from_description
+# Layer 2: the planner goes on without a project_root
 # ---------------------------------------------------------------------------
 
 
-def _make_creator() -> Any:
-    """Build a NaturalLanguageProjectCreator with minimal mocked deps."""
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_without_a_project_root_the_planner_says_so_and_goes_on(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The plan that was asked for falls back, visibly, and the project is made."""
+    from src.integrations.nlp_tools import NaturalLanguageProjectCreator
+
     with (
         patch("src.integrations.nlp_tools.AdvancedPRDParser"),
         patch("src.integrations.nlp_tools.BoardAnalyzer"),
         patch("src.integrations.nlp_tools.ContextDetector"),
     ):
-        from src.integrations.nlp_tools import NaturalLanguageProjectCreator
+        planner = NaturalLanguageProjectCreator(MagicMock())
+    planner.process_natural_language = AsyncMock(return_value=[])  # type: ignore[method-assign]
 
-        mock_kanban = MagicMock()
-        mock_kanban.board_id = "test-board"
-        mock_kanban.project_id = "proj-1"
-        # Async methods must be AsyncMock so await doesn't crash
-        mock_kanban.auto_setup_project = AsyncMock()
-        mock_ai = MagicMock()
-        inst = NaturalLanguageProjectCreator(
-            kanban_client=mock_kanban,
-            ai_engine=mock_ai,
-        )
-        inst.active_project_id = None
-        return inst
+    with (
+        caplog.at_level("WARNING", logger="src.integrations.nlp_tools"),
+        pytest.raises(BusinessLogicError, match="Failed to generate any tasks"),
+    ):
+        await planner.plan("Build a todo app", "Todo", {"decomposer": "contract_first"})
 
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-class TestContractFirstFallback:
-    """
-    ``create_project_from_description`` must NOT abort when contract_first
-    is active and project_root is absent. Instead it proceeds: the
-    decomposer falls back to feature_based and project creation continues.
-
-    A warning is logged so the degraded strategy is visible.
-    """
-
-    @pytest.fixture(autouse=True)
-    def _stub_config(self) -> Any:
-        """Stub get_config so the test does not depend on a local
-        config_marcus.json / AI key. create_project_from_description calls
-        get_config() to pick the default kanban provider; in a clean
-        environment that path validates config and errors out before the
-        fallback reaches kanban setup (Codex review #558). A sqlite-provider
-        stub keeps the test exercising the fallback, not local config.
-        """
-        cfg = MagicMock()
-        cfg.kanban.provider = "sqlite"
-        with patch("src.config.marcus_config.get_config", return_value=cfg):
-            yield
-
-    async def test_no_project_root_does_not_abort_default_strategy(
-        self,
-    ) -> None:
-        """
-        Default options (contract_first, no project_root) must NOT short
-        circuit on a project_root error — creation proceeds past the guard
-        into kanban setup.
-        """
-        creator = _make_creator()
-        with patch("src.integrations.nlp_tools.log_agent_event"):
-            await creator.create_project_from_description(
-                description="Build a snake game",
-                project_name="SnakeGame",
-                options=None,
-            )
-
-        # Got past the project_root guard: kanban setup was attempted.
-        creator.kanban_client.auto_setup_project.assert_called()
-
-    async def test_fallback_warning_logged_when_no_project_root(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """
-        The fallback to feature_based must be logged as a warning so the
-        degraded strategy is visible rather than silent.
-        """
-        creator = _make_creator()
-        with (
-            patch("src.integrations.nlp_tools.log_agent_event"),
-            caplog.at_level("WARNING", logger="src.integrations.nlp_tools"),
-        ):
-            await creator.create_project_from_description(
-                description="Build a todo app",
-                project_name="TodoApp",
-                options={"decomposer": "contract_first"},
-            )
-
-        assert any(
-            "project_root" in rec.message and "feature_based" in rec.message
-            for rec in caplog.records
-        ), "Expected a warning mentioning project_root and the feature_based fallback"
-
-    async def test_process_natural_language_called_on_fallback(self) -> None:
-        """
-        With contract_first + no project_root, creation proceeds — so
-        process_natural_language IS called (decomposition still happens,
-        via the feature_based fallback).
-        """
-        creator = _make_creator()
-        creator.process_natural_language = AsyncMock(return_value=[])
-
-        with patch("src.integrations.nlp_tools.log_agent_event"):
-            await creator.create_project_from_description(
-                description="Build a chess game",
-                project_name="Chess",
-                options=None,
-            )
-
-        creator.process_natural_language.assert_called()
-
-    async def test_kanban_setup_called_on_fallback(self) -> None:
-        """
-        Creation proceeds past the project_root guard, so kanban setup
-        runs — a board IS created for the (feature_based) project.
-        """
-        creator = _make_creator()
-
-        with patch("src.integrations.nlp_tools.log_agent_event"):
-            await creator.create_project_from_description(
-                description="Build a chess game",
-                project_name="Chess",
-                options=None,
-            )
-
-        creator.kanban_client.auto_setup_project.assert_called()
+    planner.process_natural_language.assert_awaited_once()
+    assert any(
+        "project_root" in line.message and "feature_based" in line.message
+        for line in caplog.records
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +136,7 @@ class TestCreateTasksDefaultsToFeatureBased:
     ``project_root`` option.  It must not trip the contract_first fail-fast.
 
     The fix: ``create_tasks`` must inject ``decomposer=feature_based`` into
-    options before calling ``create_project_from_description`` when neither
+    options before calling the planner when neither
     ``decomposer`` nor ``project_root`` is already set by the caller.
     """
 
@@ -272,15 +174,15 @@ class TestCreateTasksDefaultsToFeatureBased:
         )
         mock_state.ai_engine = MagicMock()
 
-        mock_result = {"success": True, "tasks_created": 3}
-
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
+        with (
+            patch(
+                "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
+            ) as MockCreator,
+            patch("src.marcus_mcp.tools.nlp.write_cards", AsyncMock(return_value=[])),
+        ):
             mock_creator_inst = MagicMock()
-            mock_creator_inst.create_project_from_description = AsyncMock(
-                return_value=mock_result
-            )
+            mock_creator_inst.plan = AsyncMock(return_value=Plan([{"name": "Log in"}]))
+            mock_creator_inst.record_design = AsyncMock(return_value=None)
             MockCreator.return_value = mock_creator_inst
 
             from src.marcus_mcp.tools.nlp import create_tasks
@@ -296,10 +198,7 @@ class TestCreateTasksDefaultsToFeatureBased:
         ), f"create_tasks must succeed without project_root. Got: {result}"
 
         # Verify feature_based was injected into the options passed downstream
-        call_kwargs = mock_creator_inst.create_project_from_description.call_args
-        passed_options = call_kwargs.kwargs.get(
-            "options", call_kwargs.args[2] if len(call_kwargs.args) > 2 else {}
-        )
+        passed_options = mock_creator_inst.plan.call_args.args[2]
         assert passed_options.get("decomposer") == "feature_based", (
             f"create_tasks must inject decomposer=feature_based when no "
             f"project_root is set. Options passed: {passed_options}"
@@ -334,13 +233,15 @@ class TestCreateTasksDefaultsToFeatureBased:
         )
         mock_state.ai_engine = MagicMock()
 
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
+        with (
+            patch(
+                "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
+            ) as MockCreator,
+            patch("src.marcus_mcp.tools.nlp.write_cards", AsyncMock(return_value=[])),
+        ):
             mock_creator_inst = MagicMock()
-            mock_creator_inst.create_project_from_description = AsyncMock(
-                return_value={"success": True, "tasks_created": 1}
-            )
+            mock_creator_inst.plan = AsyncMock(return_value=Plan([{"name": "Log in"}]))
+            mock_creator_inst.record_design = AsyncMock(return_value=None)
             MockCreator.return_value = mock_creator_inst
 
             from src.marcus_mcp.tools.nlp import create_tasks
@@ -355,10 +256,7 @@ class TestCreateTasksDefaultsToFeatureBased:
                 state=mock_state,
             )
 
-        call_kwargs = mock_creator_inst.create_project_from_description.call_args
-        passed_options = call_kwargs.kwargs.get(
-            "options", call_kwargs.args[2] if len(call_kwargs.args) > 2 else {}
-        )
+        passed_options = mock_creator_inst.plan.call_args.args[2]
         assert (
             passed_options.get("decomposer") == "contract_first"
         ), "Explicit decomposer must not be overwritten by create_tasks injection."

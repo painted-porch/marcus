@@ -13,7 +13,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, cast
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -22,12 +22,11 @@ from src.core.error_framework import (
     ErrorContext,
     KanbanIntegrationError,
 )
-from src.core.models import Priority, RiskLevel, TaskStatus, WorkerStatus
+from src.core.models import Priority, TaskStatus
 from src.marcus_mcp.handlers import handle_tool_call
 from src.marcus_mcp.server import MarcusServer
 from tests.fixtures.factories import (
     AgentFactory,
-    BlockerFactory,
     ProjectStateFactory,
     TaskFactory,
     reset_all_counters,
@@ -420,12 +419,10 @@ class TestProjectCreationAndTaskGeneration(BaseTestCase):
         mock_kanban = cast(AsyncMock, server.kanban_client)
         mock_kanban.get_all_tasks.return_value = existing_tasks
 
-        # Mock add_feature response. Issue #884 group C: nlp.py does
-        # `from src.integrations.nlp_tools import
-        # add_feature_natural_language`, binding its own local
-        # reference -- patching nlp_tools's copy never intercepted
-        # the real call nlp.py's own add_feature makes.
-        with patch("src.marcus_mcp.tools.nlp.add_feature_natural_language") as mock_add:
+        # Mock add_feature response. The tool imports it when it is called.
+        with patch(
+            "src.integrations.nlp_tools.add_feature_natural_language"
+        ) as mock_add:
             mock_add.return_value = {
                 "success": True,
                 "tasks_created": 3,
