@@ -8,10 +8,8 @@ Maintenance and setup utilities for managing Marcus projects and boards.
 |------|---------|--------|
 | `clear_board.py` | Clear all tasks from Kanban board | ⚠️ Destructive |
 | `delete_projects.py` | Remove Marcus projects (all or selected) | ⚠️ Destructive |
-| `create_fresh_project.py` | Create new test project | ✅ Safe |
 | `run_through_board.py` | Process tasks through board | ⚠️ Modifies state |
 | `setup_marcus_project.sh` | Initial Marcus project setup | ✅ Safe |
-| `test_subtask_fixes.sh` | Test subtask handling fixes | ✅ Safe |
 
 ## Quick Reference
 
@@ -20,18 +18,12 @@ Maintenance and setup utilities for managing Marcus projects and boards.
 # Remove all projects and clear board
 python delete_projects.py
 python clear_board.py
-
-# Create fresh test project
-python create_fresh_project.py
 ```
 
 ### Setup
 ```bash
 # Initial Marcus setup
 ./setup_marcus_project.sh
-
-# Test subtask functionality
-./test_subtask_fixes.sh
 ```
 
 ## Detailed Tool Documentation
@@ -133,13 +125,6 @@ python delete_projects.py --yes
 ```bash
 # Start selection mode
 python delete_projects.py --select
-
-# Then enter selections like:
-# Single: 1 3 5
-# Range: 1-5
-# Mixed: 1 3-5 7
-# All: all
-# Cancel: cancel or q
 ```
 
 **Output Example (Selection Mode)**:
@@ -203,89 +188,6 @@ Type 'DELETE' to confirm (case-sensitive): DELETE
 - Type 'DELETE' confirmation exactly (case-sensitive)
 - Consider using `manage_projects_interactive.py` for more complex filtering
 - Coordinate with team on shared instances
-
----
-
-### create_fresh_project.py ✅
-
-Creates a new test project in Marcus with configurable specifications.
-
-**Features**:
-- Quick project creation
-- Customizable project specs
-- Template support
-- Default configurations
-
-**Usage**:
-```bash
-# Create with default settings
-python create_fresh_project.py
-
-# Create with custom name
-python create_fresh_project.py --name "My Test Project"
-
-# Use custom spec file
-python create_fresh_project.py --spec my_project.md
-
-# Use example template
-python create_fresh_project.py --template calculator
-
-# Set complexity level
-python create_fresh_project.py --complexity medium
-
-# Choose board provider
-python create_fresh_project.py --provider planka
-```
-
-**Available Templates**:
-- `calculator` - Simple calculator application
-- `todo` - Todo list application
-- `api` - REST API project
-- `fullstack` - Full-stack web app
-
-**Output Example**:
-```
-=== CREATE FRESH PROJECT ===
-Name: My Test Project
-Template: calculator
-Complexity: simple
-Provider: planka
-
-Creating project...
-  ✓ Project created: project_id_12345
-  ✓ Board created: board_id_67890
-  ✓ Tasks generated: 8 tasks
-  ✓ Dependencies configured
-
-✅ Project ready!
-   Project ID: 12345
-   Board URL: https://kanban.example.com/board/67890
-   Tasks: 8
-   Estimated time: 2-3 hours
-```
-
-**When to Use**:
-- Testing Marcus functionality
-- Experimenting with configurations
-- Creating examples or demos
-- Quick project prototyping
-
-**Custom Spec File**:
-```markdown
-# My Project
-
-## Overview
-Brief description of what to build
-
-## Features
-- Feature 1
-- Feature 2
-
-## Technical Stack
-- Language: Python
-- Framework: FastAPI
-- Database: PostgreSQL
-```
 
 ---
 
@@ -417,72 +319,6 @@ Initial setup script for Marcus project environment.
 
 ---
 
-### test_subtask_fixes.sh ✅
-
-Tests subtask handling and fixes in Marcus.
-
-**Features**:
-- Validates subtask registration
-- Tests dependency resolution
-- Checks error handling
-- Generates test report
-
-**Usage**:
-```bash
-# Run all subtask tests
-./test_subtask_fixes.sh
-
-# Run specific test suite
-./test_subtask_fixes.sh --suite registration
-
-# Verbose output
-./test_subtask_fixes.sh --verbose
-
-# Generate report
-./test_subtask_fixes.sh --report subtask_report.txt
-```
-
-**Test Suites**:
-- `registration` - Subtask registration tests
-- `dependencies` - Dependency resolution tests
-- `lifecycle` - Subtask lifecycle tests
-- `errors` - Error handling tests
-
-**Output Example**:
-```
-=== SUBTASK FIXES TEST SUITE ===
-
-[1/4] Testing subtask registration...
-  ✓ Register single subtask
-  ✓ Register multiple subtasks
-  ✓ Register with dependencies
-  ✓ Handle duplicate registration
-
-[2/4] Testing dependency resolution...
-  ✓ Simple dependency chain
-  ✓ Complex dependency graph
-  ✓ Circular dependency detection
-
-[3/4] Testing lifecycle...
-  ✓ Subtask creation
-  ✓ Subtask assignment
-  ✓ Subtask completion
-  ✓ Subtask cancellation
-
-[4/4] Testing error handling...
-  ✓ Invalid subtask ID
-  ✓ Missing dependencies
-  ✓ Malformed subtask data
-
-✅ All tests passed (16/16)
-```
-
-**When to Use**:
-- After modifying subtask code
-- Validating fixes
-- Regression testing
-- Before major releases
-
 ## Common Workflows
 
 ### Fresh Start Workflow
@@ -494,13 +330,6 @@ python delete_projects.py --select  # Choose specific projects
 python delete_projects.py           # Delete all with confirmation
 python clear_board.py --dry-run          # Preview
 python clear_board.py                    # Confirm and clear
-
-# 2. Create fresh project
-python create_fresh_project.py --name "Clean Test" --template api
-
-# 3. Verify setup
-cd ../diagnostics
-python preview_project_plan.py
 ```
 
 ### Development Environment Setup
@@ -509,13 +338,7 @@ python preview_project_plan.py
 # 1. Initial setup
 ./setup_marcus_project.sh --dev
 
-# 2. Validate subtasks
-./test_subtask_fixes.sh
-
-# 3. Create test project
-python create_fresh_project.py --template calculator
-
-# 4. Test workflow
+# 2. Test workflow
 python run_through_board.py --simulate
 ```
 
@@ -525,14 +348,6 @@ python run_through_board.py --simulate
 # 1. Clean slate
 python delete_projects.py
 python clear_board.py
-
-# 2. Create multiple test projects
-python create_fresh_project.py --name "Experiment 1" --template api
-python create_fresh_project.py --name "Experiment 2" --template fullstack
-
-# 3. Validate
-cd ../diagnostics
-python preview_project_plan.py
 ```
 
 ## Safety Guidelines

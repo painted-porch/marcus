@@ -238,7 +238,6 @@ experiments/
 
 ---
 
-
 ## 📊 ANALYSIS/ - Analysis and Visualization Tools
 
 **Purpose**: Tools for analyzing experiment results and generating insights
@@ -535,68 +534,23 @@ experiments/
 
 ---
 
-### `test_optimal_agents.py`
-- **Type**: Executable Python script
-- **Status**: ✅ Functional
-- **Purpose**: **Calculate optimal agent count BEFORE running experiments**
-- **Lines**: ~384
-- **Usage**:
-  ```bash
-  python testing/test_optimal_agents.py ~/experiments/my-project
-  ```
-- **What It Does**:
-  1. Reads experiment configuration
-  2. Creates project in Marcus/Planka
-  3. Calls `get_optimal_agent_count` MCP tool
-  4. Analyzes task dependency graph
-  5. Calculates maximum parallelism
-  6. Shows optimal agent configuration
-  7. Offers to update `config.yaml`
-- **Output Example**:
-  ```
-  📊 Project Analysis:
-     Total tasks: 87
-     Critical path: 12.50 hours
-     Max parallelism: 12 tasks can run simultaneously
-
-  ✅ RECOMMENDED: 12 agents
-
-  ⚠️  WARNING: You have 6 more agents than needed
-  ```
-- **Why This Matters**:
-  - Prevents spawning too many agents (waste)
-  - Prevents spawning too few agents (missed parallelism)
-  - Avoids agents dying while waiting
-  - Optimizes cost and performance
-- **Dependencies**:
-  - Claude Code CLI
-  - Marcus MCP server
-  - Planka board
-- **Method**: Uses Claude Code to call Marcus MCP tools
-- **Last Modified**: 2026-03-16
-
----
-
 ### `create_and_analyze_project.py`
 - **Type**: Executable Python script
 - **Status**: 🔧 Functional (Fixed)
-- **Purpose**: **Direct API approach for project creation & analysis**
+- **Purpose**: **Calculate the optimal agent count BEFORE running an experiment**
 - **Lines**: ~271
 - **Usage**:
   ```bash
   python testing/create_and_analyze_project.py ~/experiments/test1
   ```
 - **What It Does**:
-  - Bypasses Claude Code CLI
   - Runs the planner of marcus-software, which makes the project, or sends the config's own cards
   - Asks Marcus for the optimal agent count
   - Faster for testing/debugging
-  - Same output as `test_optimal_agents.py`
 - **Use Cases**:
   - Testing Marcus API directly
   - Debugging project creation
   - Automating batch project analysis
-  - When Claude Code CLI has issues
 - **Dependencies**:
   - `src.worker.inspector.Inspector`
   - Marcus HTTP API (localhost:4298)
@@ -726,7 +680,6 @@ experiments/
 
 ---
 
-
 ### `config_single_agent.yaml`
 - **Type**: YAML configuration template
 - **Status**: ✅ Functional
@@ -768,7 +721,6 @@ experiments/
 - **Last Modified**: 2026-11-03
 
 ---
-
 
 ### `single_agent_prompt.template.md`
 - **Type**: Markdown template
@@ -1125,15 +1077,14 @@ All scripts are now **100% functional** after fixes applied on 2026-03-18.
 - ✅ `llm_score_project.py`
 - ✅ `compare_scores.py`
 
-### Testing (3/3 working)
-- ✅ `test_optimal_agents.py`
+### Testing (2/2 working)
 - ✅ `create_and_analyze_project.py`
 - ✅ `analyze_100_tasks.py`
 
 ### Utils (1/1 working)
 - ✅ `clean_experiment.sh`
 
-**Total: 15/15 executable scripts fully functional** ✅
+**Total: 14/14 executable scripts fully functional** ✅
 
 ---
 
@@ -1143,7 +1094,7 @@ All scripts are now **100% functional** after fixes applied on 2026-03-18.
 1. **`README.md`** - Start here for comprehensive guide
 2. **`runners/run_experiment.py`** - Main multi-agent runner
 3. **`runners/run_single_agent_experiment.py`** - Single-agent baseline
-4. **`testing/test_optimal_agents.py`** - Find optimal config before running
+4. **`testing/create_and_analyze_project.py`** - Find optimal config before running
 5. **`scoring/score_project.py`** - Evaluate results
 
 ### Common Workflows

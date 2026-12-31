@@ -688,7 +688,7 @@ Package by package:
 | `src/reports/` | Dead | Report templates that nothing renders. |
 | `src/telemetry/` | Kernel (`events.py` mixed) | Product analytics with no domain content apart from a few software event types. |
 | `src/ttt2/` | Dead | A tic-tac-toe game Marcus agents committed during an experiment on 2025-10-07; its tests are in `tests/unit/ttt2/`, `tests/unit/moves/`, `tests/unit/input/`, `tests/unit/validation/` and `tests/integration/test_player_move_flow.py`. |
-| `src/utils/` | Kernel and software | `json_parser.py` is kernel; `structured_llm.py` serves only the planner. |
+| `src/utils/` | Kernel and software | `structured_llm.py` and `json_parser.py` served only the planner in the end, and left with it (#992). |
 | `src/visualization/` | Kernel | `board_renderer`, `live_board` and `board_simulator` back `marcus board` in the launcher; `stall_dashboard` and `causal_analyzer` draw the replay of the documented stall diagnostic, `dev-tools/diagnostics/analyze_stall.py`. |
 | `src/worker/` | Kernel | `inspector.py` is an MCP client that behaves like an agent; 15 dev-tools scripts and `cli/approvals.py` use it, and the server does not. |
 | `src/workflow/` | Dead | An empty package. |

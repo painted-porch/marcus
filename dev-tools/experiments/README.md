@@ -65,7 +65,7 @@ Edit `project_spec.md` with your project description.
 ### 3. Test Optimal Agent Count (Recommended)
 
 ```bash
-python testing/test_optimal_agents.py ~/my-experiments/podcast-generator
+python testing/create_and_analyze_project.py ~/my-experiments/podcast-generator
 ```
 
 Analyzes your project and recommends the optimal number of agents based on task dependencies.
@@ -444,21 +444,16 @@ python scoring/compare_scores.py \
 
 Tools for testing and validating Marcus functionality.
 
-#### `test_optimal_agents.py`
-**Purpose**: Calculate optimal agent count BEFORE running experiments
+#### `create_and_analyze_project.py`
+**Purpose**: Calculate the optimal agent count BEFORE running an experiment
 **Usage**:
 ```bash
-python testing/test_optimal_agents.py ~/my-experiments/podcast-generator
+python testing/create_and_analyze_project.py ~/my-experiments/test1
 ```
 
 **What it does**:
-1. Reads experiment configuration
-2. Creates project in Marcus/Planka
-3. Calls `get_optimal_agent_count` MCP tool
-4. Analyzes task dependency graph
-5. Calculates maximum parallelism
-6. Shows optimal agent configuration
-7. Offers to update `config.yaml`
+- Runs the planner of marcus-software, which makes the project, or sends the config's own cards. The planner asks a language model, which costs money
+- Asks Marcus for the optimal agent count
 
 **Output**:
 ```
@@ -484,28 +479,6 @@ python testing/test_optimal_agents.py ~/my-experiments/podcast-generator
 - Prevents spawning too few agents (missed parallelism)
 - Avoids agents dying while waiting for dependencies
 - Optimizes cost and performance
-
----
-
-#### `create_and_analyze_project.py`
-**Purpose**: Direct API approach for project creation & analysis
-**Usage**:
-```bash
-python testing/create_and_analyze_project.py ~/my-experiments/test1
-```
-
-**What it does**:
-- Bypasses Claude Code CLI
-- Runs the planner of marcus-software, which makes the project, or sends the config's own cards
-- Asks Marcus for the optimal agent count
-- Faster for testing/debugging
-- Same output as `test_optimal_agents.py`
-
-**Use when**:
-- Testing Marcus API directly
-- Debugging project creation
-- Automating batch project analysis
-- Claude Code CLI issues
 
 ---
 
@@ -661,7 +634,7 @@ vim ~/experiments/my-project/config.yaml
 vim ~/experiments/my-project/project_spec.md
 
 # 3. Test optimal agents
-python testing/test_optimal_agents.py ~/experiments/my-project
+python testing/create_and_analyze_project.py ~/experiments/my-project
 
 # 4. Run experiment
 python runners/run_experiment.py ~/experiments/my-project
@@ -822,7 +795,7 @@ cd /Users/lwgray/dev/marcus/dev-tools/experiments
 
 # Run with correct paths
 python runners/run_experiment.py <experiment_dir>
-python testing/test_optimal_agents.py <experiment_dir>
+python testing/create_and_analyze_project.py <experiment_dir>
 python analysis/parse_single_agent_timing.py <log_file>
 ```
 

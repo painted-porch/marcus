@@ -8,8 +8,6 @@ Debugging and analysis utilities for diagnosing issues in Marcus multi-agent pro
 |------|---------|----------|
 | `analyze_stall.py` | Capture and replay project stalls | Projects stop making progress |
 | `diagnose_task_descriptions.py` | Validate task descriptions | Tasks seem unclear or malformed |
-| `show_ai_input.py` | Display AI reasoning context | Understanding agent decisions |
-| `preview_project_plan.py` | Show planned project structure | Validating before creation |
 | `query_memory_data.py` | Query stored memory/context | Investigating context issues |
 | `view_experiment_data.py` | View experiment metadata | Analyzing experiment results |
 
@@ -34,24 +32,6 @@ python diagnose_task_descriptions.py
 
 # With specific project
 python diagnose_task_descriptions.py --project "My Project"
-```
-
-### View AI Context
-```bash
-# Show AI input for current context
-python show_ai_input.py
-
-# With specific agent or task
-python show_ai_input.py --agent agent_123
-```
-
-### Preview Project Structure
-```bash
-# Preview project before creation
-python preview_project_plan.py --spec project_spec.md
-
-# Show detailed breakdown
-python preview_project_plan.py --spec project_spec.md --detailed
 ```
 
 ## Detailed Tool Documentation
@@ -158,136 +138,6 @@ Task #5: "Handle user authentication"
 
 ---
 
-### show_ai_input.py
-
-Displays the context and prompts sent to AI agents, helping understand their reasoning.
-
-**Features**:
-- Shows complete AI context
-- Displays prompt templates used
-- Reveals context limitations
-- Helps identify missing information
-
-**Usage**:
-```bash
-# Show current AI context
-python show_ai_input.py
-
-# Show for specific agent
-python show_ai_input.py --agent agent_backend_001
-
-# Show for specific task
-python show_ai_input.py --task task_42
-
-# Include full context (may be large)
-python show_ai_input.py --full-context
-
-# Export to file
-python show_ai_input.py --output ai_context.txt
-```
-
-**Output**:
-```
-=== AI INPUT CONTEXT ===
-Agent: agent_backend_001
-Task: task_42 - Implement user authentication
-
-SYSTEM PROMPT:
-You are a backend developer agent...
-
-TASK CONTEXT:
-Description: Implement JWT-based authentication
-Dependencies: [task_15: Database setup]
-Requirements:
-  - Use bcrypt for password hashing
-  - Generate JWT tokens
-  ...
-
-CODE CONTEXT:
-[Shows relevant files and code snippets]
-
-CONVERSATION HISTORY:
-[Recent agent interactions]
-
-CONTEXT SIZE: 15,234 tokens
-```
-
-**When to Use**:
-- Agent makes unexpected decisions
-- Need to understand why agent skipped information
-- Debugging context window issues
-- Validating prompt engineering
-
----
-
-### preview_project_plan.py
-
-Shows the planned project structure before Marcus creates it, allowing validation.
-
-**Features**:
-- Previews task breakdown
-- Shows dependency graph
-- Estimates effort and complexity
-- Identifies potential issues
-
-**Usage**:
-```bash
-# Preview from spec file
-python preview_project_plan.py --spec project_spec.md
-
-# Preview with detailed breakdown
-python preview_project_plan.py --spec project_spec.md --detailed
-
-# Show as JSON
-python preview_project_plan.py --spec project_spec.md --format json
-
-# Include dependency graph
-python preview_project_plan.py --spec project_spec.md --show-deps
-
-# Estimate timeline
-python preview_project_plan.py --spec project_spec.md --estimate-time
-```
-
-**Output**:
-```
-=== PROJECT PREVIEW ===
-Name: Task Management API
-Complexity: MEDIUM
-
-TASK BREAKDOWN (15 tasks):
-
-Foundation (3 tasks):
-  ✓ task_1: Setup project structure
-  ✓ task_2: Configure database
-  ✓ task_3: Setup testing framework
-
-Authentication (2 tasks):
-  → task_4: User model and migrations
-    Depends on: [task_2]
-  → task_5: JWT authentication endpoints
-    Depends on: [task_4]
-
-...
-
-DEPENDENCY GRAPH:
-task_1 → task_2 → task_4 → task_5
-              ↘ → task_6 → task_7
-
-ESTIMATES:
-  Total Tasks: 15
-  Parallelizable: 8 (53%)
-  Sequential: 7 (47%)
-  Estimated Time: 4-6 hours (with 3 agents)
-```
-
-**When to Use**:
-- Before creating project (validation)
-- Estimating project complexity
-- Identifying problematic dependencies
-- Optimizing agent allocation
-
----
-
 ### query_memory_data.py
 
 Queries Marcus's stored memory and context data for debugging.
@@ -360,50 +210,39 @@ python view_experiment_data.py --experiment-id 12345 --export results.csv
 # 1. Capture current state
 python analyze_stall.py capture --description "Agent stuck on task 10"
 
-# 2. Check what AI sees
-python show_ai_input.py --agent <agent_id>
-
-# 3. Validate task description
+# 2. Validate task description
 python diagnose_task_descriptions.py --task 10
 
-# 4. Check conversation history
+# 3. Check conversation history
 cd ../conversation-debugger
 python app.py
-# Filter by agent and check last messages
 ```
 
 ### Workflow: Poor Task Quality
 
 ```bash
-# 1. Preview project structure
-python preview_project_plan.py --spec project_spec.md
-
-# 2. Diagnose tasks
+# 1. Diagnose tasks
 python diagnose_task_descriptions.py --verbose
 
-# 3. Review problematic tasks
+# 2. Review problematic tasks
 python diagnose_task_descriptions.py --task <task_id> --detailed
 
-# 4. Revise spec and re-preview
+# 3. Revise the spec
 vim project_spec.md
-python preview_project_plan.py --spec project_spec.md --show-deps
 ```
 
 ### Workflow: Understanding Agent Behavior
 
 ```bash
-# 1. Check AI context
-python show_ai_input.py --agent <agent_id> --full-context
-
-# 2. Query memory
+# 1. Query memory
 python query_memory_data.py --agent <agent_id> --recent 1h
 
-# 3. View conversation
+# 2. View conversation
 cd ../conversation-debugger
 python app.py
 # Filter by agent
 
-# 4. Replay if stalled
+# 3. Replay if stalled
 cd ../diagnostics
 python analyze_stall.py replay <snapshot>
 ```
@@ -434,7 +273,6 @@ python analyze_stall.py replay <snapshot>
 When reporting issues:
 1. Capture stall snapshot
 2. Run diagnose_task_descriptions.py
-3. Export show_ai_input.py output
 4. Include conversation debugger filters used
 5. Note exact timestamps
 
