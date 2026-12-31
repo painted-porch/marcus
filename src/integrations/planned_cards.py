@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from typing import Any, Dict, List, Sequence
+from typing import Any, Collection, Dict, List, Sequence
 
 from src.core.models import DEFAULT_TASK_TYPE, Task, TaskStatus
 from src.integrations.verification_cards import IMPLEMENT
@@ -23,14 +23,14 @@ from src.integrations.verification_cards import IMPLEMENT
 DESIGN_RECORD = "design-record"
 
 
-def _unique_names(cards: Sequence[Task]) -> List[str]:
+def _unique_names(cards: Sequence[Task], used: Collection[str] = ()) -> List[str]:
     """Return the cards' names, the second of one name with a number.
 
     The planner may give two cards one name. A seeded card is named by its
     dependents, so a name has to say which card is meant.
     """
     wanted = Counter(card.name.strip() for card in cards)
-    taken: set[str] = set()
+    taken = set(used)
     names: List[str] = []
     for card in cards:
         name = plain = card.name.strip()
@@ -43,7 +43,7 @@ def _unique_names(cards: Sequence[Task]) -> List[str]:
     return names
 
 
-def name_apart(cards: Sequence[Task]) -> None:
+def name_apart(cards: Sequence[Task], board: Sequence[Task] = ()) -> None:
     """
     Give every planned card a name of its own.
 
@@ -54,8 +54,12 @@ def name_apart(cards: Sequence[Task]) -> None:
     ----------
     cards : Sequence[Task]
         The planner's cards, edited in place.
+    board : Sequence[Task]
+        The cards of the project they join. A design's document is named after
+        its card, so one more of an old name would be written over the old one.
     """
-    for card, name in zip(cards, _unique_names(cards)):
+    used = {card.name.strip() for card in board}
+    for card, name in zip(cards, _unique_names(cards, used)):
         card.name = name
 
 

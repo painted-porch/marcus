@@ -144,6 +144,8 @@ When the project is open, `record_design` in `src/marcus_mcp/plan_recorder.py` r
 
 `create_tasks` with a description runs stages 2 to 8 as well, for a project that is already there.
 The cards join that project's board, get its checks if its other cards have them, and there is no second "About" card.
+The designs go in the project's own folder.
+No starting files are written, because they could replace the project's code.
 
 ## What to change where
 

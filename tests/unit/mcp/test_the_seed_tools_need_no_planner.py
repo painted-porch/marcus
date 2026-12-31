@@ -194,6 +194,36 @@ async def test_the_planner_hears_how_large_a_project_to_plan(
     assert planner.call_args.kwargs["complexity"] == given
 
 
+async def test_the_planner_hears_of_the_project_it_adds_to(server: _Server) -> None:
+    """Its folder for the designs, and its cards, so that no name is used twice."""
+    project = await server.with_project({"name": "one card"})
+    server.projects[project].provider_config["project_root"] = "/work/fort"
+
+    with _planner({"name": "Search page"}) as planner:
+        await _describe(server, project)
+
+    asked = planner.return_value.plan.call_args
+    assert asked.args[2]["project_root"] == "/work/fort"
+    assert {card.name for card in asked.kwargs["board"]} >= {"one card"}
+
+
+async def test_only_the_project_says_whether_its_cards_are_checked(
+    server: _Server,
+) -> None:
+    """A caller who asks for checks here gets none, and must hear so."""
+    project = await server.with_project({"name": "one card"})
+    options = {
+        "verification_cards": {"commands": ["true"]},
+        "tasks": [{"name": "Search page", "labels": ["implementation"]}],
+    }
+
+    reply = await nlp.create_tasks(
+        task_description="d", project_id=project, options=options, state=server
+    )
+
+    assert "NO VERIFIER" in reply["warnings"][0]
+
+
 async def test_a_plan_that_names_no_card_is_an_error(server: _Server) -> None:
     """Rather than a success with nothing in it."""
     project = await server.with_project({"name": "one card"})

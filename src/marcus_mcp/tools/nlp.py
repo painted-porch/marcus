@@ -1826,12 +1826,11 @@ async def create_tasks(
         # way they join this project: its board, its checks and its id. (Work
         # that was described used to make a project of its own and hide this
         # one, issue #1164.)
+        # Whether they are checked is the project's to say, not this call's.
         planner = None
         recorder = ServerPlanRecorder(state)
-        given = {
-            **options,
-            "task_type_registrations": current_project.task_type_registrations,
-        }
+        given = {key: value for key, value in options.items() if key != OPTION}
+        given["task_type_registrations"] = current_project.task_type_registrations
         if isinstance(options.get("tasks"), list):
             plan = seeded_plan(given)
         else:
@@ -1840,6 +1839,8 @@ async def create_tasks(
             )
             if checks := option_of_board(existing_tasks):
                 given[OPTION] = checks
+            if folder := current_project.provider_config.get("project_root"):
+                given.setdefault("project_root", folder)
             plan = await planner.plan(
                 task_description,
                 # The name it was created by, not the registry's "x - Main Board".
@@ -1847,6 +1848,7 @@ async def create_tasks(
                 or current_project.name,
                 given,
                 current_project.id,
+                board=existing_tasks,
             )
         # Issue #841: a dependency may name a card that is on the board.
         listed = build_seeded_tasks(
@@ -1882,14 +1884,11 @@ async def create_tasks(
             "tasks": [{"id": str(card.id), "name": card.name} for card in created],
             "seeded": planner is None,
         }
-        warnings = [
-            (
-                ("" if cards is not listed else no_checks_warning(listed, given))
-                if plan.warning is None
-                else plan.warning
-            ),
-            await planner.record_design() if planner is not None else None,
-        ]
+        if planner is not None:
+            warnings = [plan.warning, await planner.record_design()]
+        else:
+            # A project with checks has just had them added.
+            warnings = [no_checks_warning(listed, given) if cards is listed else None]
         if told := [warning for warning in warnings if warning]:
             logger.warning("create_tasks: %s", "; ".join(told))
             response["warnings"] = told

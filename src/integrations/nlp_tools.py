@@ -14,7 +14,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
@@ -1536,6 +1536,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         project_name: str,
         options: Optional[Dict[str, Any]] = None,
         project_id: Optional[str] = None,
+        board: Sequence[Task] = (),
     ) -> Plan:
         """
         Turn a description into the cards of a project, complete.
@@ -1555,6 +1556,8 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         project_id : Optional[str]
             The project's id; its files go to a folder of that name when
             ``options`` names no ``project_root``.
+        board : Sequence[Task]
+            The cards of the project the new ones join; none for a new project.
 
         Returns
         -------
@@ -1595,7 +1598,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
 
         # The planner's own work comes first, so that every card is complete
         # when it is written and is never edited (#991).
-        name_apart(planned)
+        name_apart(planned, board)
         project_root = _resolve_project_root(options, project_id)
         if project_root:
             self._designs = await _finish_designs(
@@ -1606,6 +1609,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 pre_generated_content=getattr(
                     self, "_contract_first_design_content", None
                 ),
+                first_files=not board,
             )
             self._designs_root = project_root
         return Plan(
@@ -3555,6 +3559,7 @@ async def _finish_designs(
     project_name: str,
     project_root: str,
     pre_generated_content: Optional[Dict[str, Dict[str, Any]]] = None,
+    first_files: bool = True,
 ) -> Dict[str, Dict[str, Any]]:
     """
     Do the planner's own work on a project before its cards are written.
@@ -3579,6 +3584,9 @@ async def _finish_designs(
         Where the documents and files are written.
     pre_generated_content : Optional[Dict[str, Dict[str, Any]]]
         The designs, when contract-first planning has made them already.
+    first_files : bool
+        Write the first files as well. Not for a project that has begun: they
+        would replace files of the same name, and be committed (issue #1164).
 
     Returns
     -------
@@ -3616,6 +3624,8 @@ async def _finish_designs(
         )
     for task in designs:
         task.status = TaskStatus.DONE
+    if not first_files:
+        return content
 
     try:
         written, path_of = await _generate_project_scaffold(

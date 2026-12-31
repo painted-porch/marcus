@@ -129,6 +129,18 @@ class TestThePlannersOwnWork:
 
         assert ([t.name for t in asked], len(content)) == (["Design the output"], 2)
 
+    async def test_no_first_files_for_a_project_that_has_begun(self) -> None:
+        """They would be written over the files that are there (#1164)."""
+        design, build = _planned()
+
+        with _models():
+            await nlp_tools._finish_designs(
+                [design, build], "d", "p", "/work", first_files=False
+            )
+            nlp_tools._generate_project_scaffold.assert_not_called()  # type: ignore[attr-defined]
+
+        assert (design.status, build.source_context) == (TaskStatus.DONE, None)
+
     async def test_a_plan_without_designs_asks_no_model(self) -> None:
         """Nor does it get any first files, as before."""
         with _models():

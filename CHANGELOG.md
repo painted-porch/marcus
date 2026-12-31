@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Work added by describing it joins the project it is for** (#1164).
   `create_tasks` with a description made a new project, put the cards there, and pointed the server at it, so the first project's cards disappeared and its agents were told there was no work.
   The cards now go on the named project's board, with its checks, and the reply lists them in `tasks`.
+  Their designs go in that project's folder, and no starting files are written there.
 - In the history, a design card that starts done keeps its type and its real dependencies, and a card that `add_feature` adds names its project, as other cards do (#1058).
 
 ## [0.5.1] - 2026-12-30
