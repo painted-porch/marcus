@@ -30,10 +30,8 @@ __all__ = [
     "fire_epictetus_result",
     "fire_error_occurred",
     "fire_lease_expired",
-    "fire_planning_intent_fidelity",
     "fire_project_cost_summary",
     "fire_project_created",
-    "fire_structured_llm_retry",
     "fire_task_blocked",
     "fire_task_completed",
     "sanitize_epictetus_recommendations",
@@ -82,11 +80,14 @@ _BLOCKER_TYPE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # -- project_created ----------------------------------------------------------
 
 
+#: The words ``project_created`` may send for who thought of the cards.
+_STRATEGIES = frozenset({"explicit", "feature_based", "contract_first"})
+
+
 def fire_project_created(
     result: Dict[str, Any],
     options: Optional[Dict[str, Any]],
     actual_decomposer: Optional[str],
-    requested_decomposer: Optional[str] = None,
 ) -> None:
     """Emit the ``project_created`` event after a successful ``create_project``.
 
@@ -98,50 +99,27 @@ def fire_project_created(
     ----------
     result : dict
         The ``create_project`` return value.  Reads ``success``,
-        ``tasks_created``, ``domain`` and ``structural_category``.
-        The last two are taxonomy-bucketed by the PRD planner (see
-        ``src/ai/advanced/prd/advanced_parser.py``) — they are never
-        free text, so ``project_created`` cannot leak project detail.
+        ``tasks_created``.
     options : dict, optional
         The ``options`` arg passed to ``create_project``.  Reads
         ``complexity`` only; never reads keys that could carry
         secrets (``anthropic_api_key``, etc.).
     actual_decomposer : str, optional
-        The decomposer strategy that actually ran.
-    requested_decomposer : str, optional
-        The decomposer strategy the caller asked for.  Used only to
-        derive ``was_fallback`` — see below.  Not shipped directly.
-
-    Notes
-    -----
-    ``was_fallback`` is ``True`` when the caller requested
-    ``contract_first`` but the run actually used ``feature_based`` —
-    i.e. contract-first decomposition failed (no project root, weak
-    contracts, empty domains) and silently fell back.  Without this
-    flag a fallback is indistinguishable from a genuine feature_based
-    request in telemetry, hiding how often contract_first is failing.
+        Who thought of the cards: a strategy of marcus-software's planner,
+        or ``"explicit"`` for a caller's own list.  Any other word is sent
+        as ``"other"``, since a caller can write what it likes.
     """
     try:
         if not result or not result.get("success"):
             return
 
         options = options or {}
-        was_fallback = (
-            requested_decomposer == "contract_first"
-            and actual_decomposer == "feature_based"
-        )
         properties = {
             "task_count": result.get("tasks_created"),
             "complexity_mode": options.get("complexity", "standard"),
-            "decomposer_strategy": actual_decomposer or "unknown",
-            # True when contract_first was requested but fell back to
-            # feature_based — surfaces contract_first failure rate.
-            "was_fallback": was_fallback,
-            # Taxonomy-bucketed by the PRD planner (#546 Phase 0).
-            # "unknown" when the planner omitted the label or an early
-            # return skipped decomposition.
-            "structural_category": result.get("structural_category", "unknown"),
-            "domain": result.get("domain", "unknown"),
+            "decomposer_strategy": (
+                actual_decomposer if actual_decomposer in _STRATEGIES else "other"
+            ),
         }
         get_telemetry_client().capture("project_created", properties)
     except Exception as exc:  # noqa: BLE001 - never crash the tool path
@@ -322,49 +300,6 @@ def fire_lease_expired(
         logger.debug("fire_lease_expired failed: %s", exc)
 
 
-# -- structured_llm_retry -----------------------------------------------------
-
-
-def fire_structured_llm_retry(
-    operation: str,
-    retry_count: int,
-    reason: str,
-    final: str,
-) -> None:
-    """Emit ``structured_llm_retry`` for the ``safe_structured_call`` helper.
-
-    Per PR #542 — the truncation-retry helper centralizes structured
-    LLM calls.  This event tags each retry so the dashboard can
-    answer "is the retry helper firing in the wild and is it
-    succeeding?".
-
-    Best-effort.  Errors swallowed.
-
-    Parameters
-    ----------
-    operation : str
-        Cost-event operation key (e.g. ``"parse_prd"``).
-    retry_count : int
-        Which attempt this was (1 = first retry, 2 = second, ...).
-    reason : str
-        Why the retry fired.  Conventional values: ``"truncation"``,
-        ``"rate_limit"``, ``"timeout"``, ``"validation_fail"``.
-    final : str
-        Outcome of the retry.  ``"ok"`` if the retry parsed, ``"fail"``
-        if the retry also failed.
-    """
-    try:
-        properties = {
-            "operation": operation,
-            "retry_count": retry_count,
-            "reason": reason,
-            "final": final,
-        }
-        get_telemetry_client().capture("structured_llm_retry", properties)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("fire_structured_llm_retry failed: %s", exc)
-
-
 # -- error_occurred -----------------------------------------------------------
 
 
@@ -427,39 +362,6 @@ def fire_agent_registered(
         get_telemetry_client().capture("agent_registered", properties)
     except Exception as exc:  # noqa: BLE001
         logger.debug("fire_agent_registered failed: %s", exc)
-
-
-# -- planning_intent_fidelity -------------------------------------------------
-
-
-def fire_planning_intent_fidelity(
-    decomposer: str,
-    intent_fidelity_score: float,
-    coverage_before_fill: float,
-    coverage_after_fill: float,
-    gap_filled_outcomes: int,
-) -> None:
-    """Forward the internal ``PLANNING_INTENT_FIDELITY`` event to telemetry.
-
-    The internal event (emitted by
-    ``src.integrations.nlp_tools._emit_planning_intent_fidelity_event``)
-    carries ``project_name`` for Cato.  This forwarder accepts
-    everything BUT ``project_name`` — the function signature is the
-    regression net that prevents accidentally shipping the name.
-
-    Best-effort.  Errors swallowed.
-    """
-    try:
-        properties = {
-            "decomposer": decomposer,
-            "intent_fidelity_score": intent_fidelity_score,
-            "coverage_before_fill": coverage_before_fill,
-            "coverage_after_fill": coverage_after_fill,
-            "gap_filled_outcomes": gap_filled_outcomes,
-        }
-        get_telemetry_client().capture("planning_intent_fidelity", properties)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("fire_planning_intent_fidelity failed: %s", exc)
 
 
 # -- project_cost_summary -----------------------------------------------------

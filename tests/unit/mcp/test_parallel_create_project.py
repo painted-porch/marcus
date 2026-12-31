@@ -116,6 +116,7 @@ class TestCallsAtOnce:
                         project_name=f"proj_{i}",
                         options={
                             "provider": "sqlite",
+                            "tasks": [{"name": "A card"}],
                             "project_root": str(tmp_path / f"impl_{i}"),
                         },
                         state=state,
@@ -180,6 +181,7 @@ class TestCallsAtOnce:
                         project_name=f"budget_test_{i}",
                         options={
                             "provider": "sqlite",
+                            "tasks": [{"name": "A card"}],
                             "project_root": str(tmp_path / f"impl_{i}"),
                         },
                         state=state,
@@ -263,6 +265,7 @@ class TestCallsAtOnce:
                         project_name=f"existing_client_{i}",
                         options={
                             "provider": "sqlite",
+                            "tasks": [{"name": "A card"}],
                             "project_root": str(tmp_path / f"impl_{i}"),
                         },
                         state=state,

@@ -95,7 +95,7 @@ async def test_create_project_registers_with_project_registry() -> None:
         return_value=state.kanban_client
     )
 
-    # Mock the NaturalLanguageProjectCreator
+    # What writing the project answers
     mock_creator_result: Dict[str, Any] = {
         "success": True,
         "project_name": "Flight Simulator",
@@ -114,7 +114,7 @@ async def test_create_project_registers_with_project_registry() -> None:
         result = await create_project(
             description="Build a flight simulator game",
             project_name="Flight Simulator",
-            options={"provider": "planka"},
+            options={"tasks": [{"name": "A card"}], "provider": "planka"},
             state=state,
         )
 
@@ -177,7 +177,7 @@ async def test_a_project_that_cannot_be_registered_is_not_reported_as_created(
             project_name="Flight Simulator",
             # #588: the sqlite default now requires a project_root up front;
             # these tests are about registry failures, not that rule.
-            options={"project_root": str(tmp_path)},
+            options={"tasks": [{"name": "A card"}], "project_root": str(tmp_path)},
             state=state,
         )
 
@@ -236,7 +236,11 @@ async def test_create_project_stamps_task_type_registrations_on_the_record() -> 
         result = await create_project(
             description="Verify two citations",
             project_name="Citations",
-            options={"provider": "planka", "task_type_registrations": declaration},
+            options={
+                "tasks": [{"name": "A card"}],
+                "provider": "planka",
+                "task_type_registrations": declaration,
+            },
             state=state,
         )
 
@@ -279,7 +283,7 @@ async def test_create_project_without_the_option_registers_no_types() -> None:
         await create_project(
             description="Build a plain thing",
             project_name="Plain",
-            options={"provider": "planka"},
+            options={"tasks": [{"name": "A card"}], "provider": "planka"},
             state=state,
         )
 

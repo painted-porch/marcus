@@ -54,6 +54,7 @@ from runners.run_report import (
 )
 from runners.verification import (
     MARCUS_SOFTWARE_SOURCE,
+    PLANNER_MODULE,
     REVIEW_MODULE,
     REVIEW_PROGRAM,
     VERIFIER_LOG_NAME,
@@ -66,7 +67,7 @@ from runners.verification import (
     untested_work,
     verification_cards_option,
 )
-from runners.worker_host import WorkerHost, check_mcp_health
+from runners.worker_host import WorkerHost, check_mcp_health, marcus_config_file
 
 SESSION_DONE_MARKER = ".marcus_session_done"
 # Written by the worker when it no longer holds a task (completion accepted
@@ -99,6 +100,9 @@ CREATE_PROJECT_TIMEOUT_SECONDS = 1500.0
 #: Where the launcher keeps what the run came to, in the experiment's folder.
 RESULT_FILE_NAME = "result.json"
 RUNNER_LOG_NAME = "runner.log"
+PLANNER_LOG_NAME = "planner.log"
+#: What the planner was asked for, beside the description.
+PLANNER_OPTIONS_NAME = "planner-options.json"
 # The one worker contract. The session header (templates/session_prompt.md)
 # adds only what is specific to a chore and points workers at this file,
 # which the launcher writes into every workspace as CLAUDE.md / AGENTS.md /
@@ -783,6 +787,8 @@ class SessionLauncher:
         # The review came with a later version, and an older verifier would
         # stop at an option it does not know.
         needed = REVIEW_MODULE if self.verification["review"] else VERIFIER_MODULE
+        if not self.has_cards():
+            needed += f", {PLANNER_MODULE}"
         try:
             found = subprocess.run(
                 [python, "-c", f"import {needed}"],
@@ -798,8 +804,8 @@ class SessionLauncher:
             ok, why = False, str(exc)
         if not ok:
             print(
-                "Error: a run needs marcus-software, whose verifier puts the "
-                f"finished work on main, and {python} cannot import "
+                "Error: a run needs marcus-software, which plans the project and "
+                f"puts the finished work on main, and {python} cannot import "
                 f"{needed} ({why}). Install its newest version with:\n"
                 f"  {python} -m pip install --upgrade {MARCUS_SOFTWARE_SOURCE}\n"
                 "or set verification.python in config.yaml to an interpreter "
@@ -923,8 +929,82 @@ class SessionLauncher:
             verification_cards=option,
         )
 
+    def has_cards(self) -> bool:
+        """Say whether the config lists the cards, so that nothing is planned."""
+        return (self.config.project_options or {}).get("tasks") is not None
+
+    def plan_project(
+        self, options: Dict[str, Any], timeout: float
+    ) -> Optional[Dict[str, Any]]:
+        """Have marcus-software's planner make the project from the description.
+
+        Marcus itself takes a list of cards only (issue #992). The planner asks
+        the language model that Marcus's configuration file names.
+
+        Parameters
+        ----------
+        options : Dict[str, Any]
+            The ``create_project`` options.
+        timeout : float
+            Seconds it may take.
+
+        Returns
+        -------
+        Optional[Dict[str, Any]]
+            Marcus's reply to the planner, or what went wrong.
+        """
+        folder = Path(self.config.experiment_dir)
+        options_file = folder / PLANNER_OPTIONS_NAME
+        options_file.write_text(json.dumps(options, indent=2))
+        log_file = folder / "logs" / PLANNER_LOG_NAME
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        command = [
+            str(self.verification["python"]),
+            "-m",
+            PLANNER_MODULE,
+            "--url",
+            self.host.marcus_mcp_url,
+            "--name",
+            self.config.project_name,
+            "--project-root",
+            str(self.config.implementation_dir),
+            "--options",
+            f"@{options_file}",
+        ]
+        settings = marcus_config_file()
+        if settings.exists():
+            command += ["--config", str(settings.resolve())]
+        command.append(f"@{Path(self.config.project_spec_file).resolve()}")
+        self.say(
+            f"[Project] planning '{self.config.project_name}' (this takes a few "
+            f"minutes); follow it with: tail -f {log_file}"
+        )
+        try:
+            with open(log_file, "w", encoding="utf-8") as log:
+                planned = subprocess.run(
+                    command,
+                    cwd=folder,
+                    stdout=subprocess.PIPE,
+                    stderr=log,
+                    text=True,
+                    check=False,
+                    timeout=timeout,
+                )
+            reply = json.loads(planned.stdout)
+        except subprocess.TimeoutExpired:
+            return {
+                "error": f"the planner was stopped after {timeout:.0f} seconds; "
+                "raise timeouts.project_creation in config.yaml for a large project"
+            }
+        except (OSError, ValueError) as error:
+            return {"error": f"the planner gave no answer ({error}); see {log_file}"}
+        return dict(reply) if isinstance(reply, dict) else {"error": str(reply)}
+
     def create_project(self) -> bool:
-        """Create the project over MCP and make sure ``project_info.json`` exists.
+        """Create the project and make sure ``project_info.json`` exists.
+
+        The config's own cards go to Marcus as they are; a description goes to
+        the planner first.
 
         Returns
         -------
@@ -937,27 +1017,38 @@ class SessionLauncher:
             if callable(get_timeout)
             else CREATE_PROJECT_TIMEOUT_SECONDS
         )
-        mcp = self._mcp_factory(timeout)
-        if not mcp.connect():
-            print("Error: could not open an MCP session with Marcus")
-            return False
-        description = Path(self.config.project_spec_file).read_text()
         options = self.create_project_options()
-        print(
-            f"[Project] create_project '{self.config.project_name}' "
-            "(this takes a minute)..."
-        )
-        result = mcp.call_tool(
-            "create_project",
-            {
-                "description": description,
-                "project_name": self.config.project_name,
-                "options": options,
-            },
-        )
+        if self.has_cards():
+            mcp = self._mcp_factory(timeout)
+            if not mcp.connect():
+                print("Error: could not open an MCP session with Marcus")
+                return False
+            print(f"[Project] create_project '{self.config.project_name}'...")
+            result = mcp.call_tool(
+                "create_project",
+                {
+                    "description": Path(self.config.project_spec_file).read_text(),
+                    "project_name": self.config.project_name,
+                    "options": options,
+                },
+            )
+        else:
+            result = self.plan_project(options, timeout)
         if not result or not result.get("success"):
-            print(f"Error: create_project failed: {result}")
+            why = (result or {}).get("error") or result
+            self.say(f"Error: the project was not created: {why}")
+            if paid := (result or {}).get("cost"):
+                tokens = sum(
+                    call.get("input_tokens", 0) + call.get("output_tokens", 0)
+                    for call in paid
+                )
+                self.say(
+                    f"  The planner asked the model {len(paid)} times by then, "
+                    f"{tokens} tokens."
+                )
             return False
+        for warning in result.get("warnings") or []:
+            self.say(f"  Warning: {warning}")
         self.project_info = {
             "project_id": result.get("project_id", ""),
             "board_id": (result.get("board") or {}).get(

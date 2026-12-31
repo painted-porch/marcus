@@ -11,6 +11,7 @@ from typing import Any, Dict
 
 from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
+from src.marcus_mcp.kernel_contract import KERNEL_CONTRACT_VERSION
 from src.monitoring.assignment_monitor import AssignmentHealthChecker
 
 
@@ -80,6 +81,7 @@ async def ping(echo: str, state: Any) -> Dict[str, Any]:
     response = {
         "success": True,
         "status": "online",
+        "contract_version": KERNEL_CONTRACT_VERSION,
         "provider": state.provider,
         "echo": echo or "pong",
         "timestamp": datetime.now(timezone.utc).isoformat(),

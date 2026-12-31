@@ -20,7 +20,6 @@ import pytest
 from src.core.models import Priority, Task, TaskStatus
 from src.core.project_registry import validate_task_type_registrations
 from src.integrations import verification_cards as vc
-from src.integrations.planned_cards import DESIGN_RECORD
 from src.integrations.seeded_tasks import validate_seed_specs
 
 pytestmark = pytest.mark.unit
@@ -51,7 +50,7 @@ def _card(
         created_at=NOW,
         updated_at=NOW,
         due_date=None,
-        task_type=DESIGN_RECORD if finished else "task",
+        task_type="design-record" if finished else "task",
         source_context={vc.SEEDED_TYPE_GIVEN_KEY: True} if finished else None,
     )
 

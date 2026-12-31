@@ -55,7 +55,7 @@ A refused agent gets the ordinary reply for no work, on purpose, and the reason 
 
 A file lock stops two cards from changing the same file at the same time.
 The files are the list `declared_files` in the card's `source_context`.
-**Only the software decomposer writes that list**, so a board of cards you wrote yourself has no file locks.
+**Only the planner of marcus-software writes that list**, so a board of cards you wrote yourself has no file locks.
 The locks are checked in the search and taken by `try_acquire` in `src/core/file_lock_registry.py` just before the claim is written, and [a restart loses them](leases.md#after-a-server-restart).
 
 ## Which of the rest goes first
@@ -72,7 +72,7 @@ A `low` card that an `urgent` one needs is therefore offered before every `mediu
 Without that, the urgent card would be stuck behind them.
 
 So an `urgent` card at the end of a whole project makes everything before it urgent, and priorities stop telling the cards apart.
-The software decomposer gives its integration card `high` for this reason.
+The planner of marcus-software gives its integration card `high` for this reason.
 
 Only the dependencies the cards declare count, and an agent's skills do not.
 If the order must hold whatever the priorities say, write it as a dependency.

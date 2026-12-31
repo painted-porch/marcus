@@ -39,7 +39,6 @@ async def log_artifact(
     project_root: Optional[str] = None,
     description: Optional[str] = None,
     location: Optional[str] = None,  # Optional override
-    artifact_role: Optional[str] = None,
     agent_id: Optional[str] = None,
     guidance: Optional[str] = None,
     state: Any = None,
@@ -94,13 +93,6 @@ async def log_artifact(
         Optional description of the artifact
     location : Optional[str], optional
         Optional override for storage location (relative path)
-    artifact_role : Optional[str], optional
-        Semantic role of the artifact — ``"interface_contract"``,
-        ``"implementation_spec"``, or ``"design_guide"``.  Stored on
-        the artifact entry so ``_collect_task_artifacts`` can inject
-        role-aware ``usage_guidance`` for dependent agents (Option C).
-        When ``None``, guidance falls back to label-based detection
-        (Option B).
     agent_id : Optional[str], optional
         Who made it. The artifact is then filed under the project that agent
         is registered to, whichever project is open, and under the agent's
@@ -352,8 +344,6 @@ async def log_artifact(
             "description": description,
             "is_default_location": location is None,
         }
-        if artifact_role is not None:
-            artifact_entry["artifact_role"] = artifact_role
         if guidance:
             artifact_entry["usage_guidance"] = guidance
 

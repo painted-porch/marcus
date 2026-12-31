@@ -1,19 +1,9 @@
 """Shared task-type classification (implementation / design / testing).
 
 A single source of truth for "what kind of task is this?" so every
-consumer agrees. Two callers rely on it today:
-
-* ``src/marcus_mcp/tools/task.py`` — instruction layering and workflow
-  enforcement (the mandatory-workflow prompt only fires for
-  ``implementation`` tasks).
-* ``src/marcus_mcp/coordinator/outcome_coverage.py`` — #680 gotcha
-  placement, which must land failure-mode criteria on the tasks whose
-  code can actually break the outcome (implementation tasks), not on
-  design/testing tasks.
-
-Living in ``src.core`` (which depends on neither ``tools`` nor
-``coordinator``) keeps both importers free of the import cycle that a
-``coordinator -> tools.task`` dependency would create.
+consumer agrees. ``src/marcus_mcp/tools/task.py`` relies on it for
+instruction layering and workflow enforcement (the mandatory-workflow
+prompt only fires for ``implementation`` tasks).
 
 The classification mirrors the logic in
 ``src/integrations/ai_analysis_engine.py`` so instruction generation and

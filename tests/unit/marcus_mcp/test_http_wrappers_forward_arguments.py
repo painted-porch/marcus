@@ -12,9 +12,7 @@ reply that did not do what it asked:
 * ``list_projects`` took no arguments, so its ``provider`` and
   ``filter_tags`` filters were unreachable over HTTP;
 * ``switch_project`` took ``project_name`` but the implementation reads
-  ``name``, so switching by name always failed;
-* ``add_feature`` named its arguments differently from stdio and dropped
-  ``integration_point``.
+  ``name``, so switching by name always failed.
 
 Each test calls the real wrapper through FastMCP with the implementation
 patched, and asserts what the implementation received.
@@ -137,25 +135,6 @@ class TestSwitchProject:
 
         arguments = impl.await_args.args[1]
         assert (arguments["project_id"], arguments["project_name"]) == ("p-1", "Alpha")
-
-
-class TestAddFeature:
-    """The HTTP wrapper takes the arguments stdio takes."""
-
-    @pytest.mark.asyncio
-    async def test_integration_point_reaches_the_implementation(self) -> None:
-        """A caller's integration choice is not replaced by a constant."""
-        impl = await _call(
-            "add_feature",
-            {"feature_description": "Add a pause key", "integration_point": "parallel"},
-            "src.marcus_mcp.tools.nlp.add_feature",
-        )
-
-        kwargs = impl.await_args.kwargs
-        assert (kwargs["feature_description"], kwargs["integration_point"]) == (
-            "Add a pause key",
-            "parallel",
-        )
 
 
 class TestGetCostSummary:

@@ -85,9 +85,6 @@ class TestFireProjectCreated:
             "task_count",
             "complexity_mode",
             "decomposer_strategy",
-            "was_fallback",
-            "structural_category",
-            "domain",
         }
         missing = required - set(props.keys())
         assert not missing, (
@@ -123,6 +120,22 @@ class TestFireProjectCreated:
         props = mock_client.capture.call_args[0][1]
         assert props["complexity_mode"] == "standard"
 
+    @pytest.mark.parametrize("said", ["my-secret-project", ""])
+    def test_a_word_of_the_callers_own_is_not_sent(
+        self, isolated_home: Path, mock_client: Any, said: str
+    ) -> None:
+        """``options.decomposer`` is free text, and could name anything."""
+        from src.telemetry.events import fire_project_created
+
+        fire_project_created(
+            result={"success": True, "tasks_created": 5},
+            options={},
+            actual_decomposer=said,
+        )
+
+        props = mock_client.capture.call_args[0][1]
+        assert props["decomposer_strategy"] == "other"
+
     def test_decomposer_from_argument(
         self, isolated_home: Path, mock_client: Any
     ) -> None:
@@ -136,104 +149,6 @@ class TestFireProjectCreated:
         )
         props = mock_client.capture.call_args[0][1]
         assert props["decomposer_strategy"] == "feature_based"
-
-    def test_was_fallback_true_when_contract_first_fell_back(
-        self, isolated_home: Path, mock_client: Any
-    ) -> None:
-        """contract_first requested + feature_based ran → was_fallback True.
-
-        This is the signal that contract-first decomposition failed.
-
-        Falsification recipe: hard-code ``was_fallback`` to False in
-        ``fire_project_created`` — this test fails.
-        """
-        from src.telemetry.events import fire_project_created
-
-        fire_project_created(
-            result={"success": True, "tasks_created": 5},
-            options={},
-            actual_decomposer="feature_based",
-            requested_decomposer="contract_first",
-        )
-        assert mock_client.capture.call_args[0][1]["was_fallback"] is True
-
-    def test_was_fallback_false_when_decomposer_matches(
-        self, isolated_home: Path, mock_client: Any
-    ) -> None:
-        """Requested == actual → not a fallback."""
-        from src.telemetry.events import fire_project_created
-
-        # contract_first ran as requested.
-        fire_project_created(
-            result={"success": True, "tasks_created": 5},
-            options={},
-            actual_decomposer="contract_first",
-            requested_decomposer="contract_first",
-        )
-        assert mock_client.capture.call_args[0][1]["was_fallback"] is False
-
-    def test_was_fallback_false_when_feature_based_requested(
-        self, isolated_home: Path, mock_client: Any
-    ) -> None:
-        """feature_based requested + feature_based ran → not a fallback.
-
-        A genuine feature_based request must not be miscounted as a
-        contract_first failure.
-        """
-        from src.telemetry.events import fire_project_created
-
-        fire_project_created(
-            result={"success": True, "tasks_created": 5},
-            options={},
-            actual_decomposer="feature_based",
-            requested_decomposer="feature_based",
-        )
-        assert mock_client.capture.call_args[0][1]["was_fallback"] is False
-
-    def test_domain_and_category_default_to_unknown(
-        self, isolated_home: Path, mock_client: Any
-    ) -> None:
-        """When the result dict omits the classification, both are 'unknown'.
-
-        An early return in the decomposer (e.g. PRD produced no
-        tasks) can skip classification entirely.  ``"unknown"`` is
-        the honest value for that case.
-        """
-        from src.telemetry.events import fire_project_created
-
-        fire_project_created(
-            result={"success": True, "tasks_created": 5},
-            options={},
-            actual_decomposer="contract_first",
-        )
-        props = mock_client.capture.call_args[0][1]
-        assert props["domain"] == "unknown"
-        assert props["structural_category"] == "unknown"
-
-    def test_domain_and_category_read_from_result(
-        self, isolated_home: Path, mock_client: Any
-    ) -> None:
-        """Planner-supplied classification is forwarded to the event.
-
-        Falsification recipe: revert ``fire_project_created`` to the
-        hard-coded ``"unknown"`` placeholders.  Confirm this test
-        fails because the planner labels no longer reach PostHog.
-        """
-        from src.telemetry.events import fire_project_created
-
-        fire_project_created(
-            result={
-                "success": True,
-                "tasks_created": 12,
-                "domain": "fintech",
-                "structural_category": "web app",
-            },
-            options={},
-            actual_decomposer="feature_based",
-        )
-        props = mock_client.capture.call_args[0][1]
-        assert props["domain"] == "fintech"
-        assert props["structural_category"] == "web app"
 
     def test_does_not_fire_on_failed_create(
         self, isolated_home: Path, mock_client: Any

@@ -13,6 +13,8 @@ chore at a time until the worker leaves the drained marker, never restarts
 a dead worker, waits for all of them to go home, and tears tmux down.
 """
 
+import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -1012,3 +1014,100 @@ fi
         proc.communicate(timeout=20)
         assert time.monotonic() - started < 10
         assert not workspace.exists()
+
+
+class TestADescriptionIsPlanned:
+    """Marcus takes cards; marcus-software's planner makes them (issue #992)."""
+
+    @pytest.fixture
+    def launcher(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+        """A launcher whose config lists no cards, and the planner's stand-in.
+
+        ``answer`` says what the stand-in prints, and it notes how it was
+        called.
+        """
+        config = _config(tmp_path)
+        config.project_options = {"complexity": "prototype"}
+        settings = tmp_path / "marcus.json"
+        settings.write_text("{}")
+        monkeypatch.setenv("MARCUS_CONFIG", str(settings))
+        made = SessionLauncher(
+            config,
+            TEMPLATE.parent,
+            sessions=1,
+            host=_host(tmp_path),
+            mcp_factory=lambda timeout: pytest.fail("Marcus was asked itself"),
+        )
+
+        def answer(text: str, wait: float = 0) -> None:
+            stand_in = tmp_path / "python"
+            stand_in.write_text(
+                f"#!{sys.executable}\nimport json, sys, time\n"
+                f"json.dump(sys.argv[1:], open({str(tmp_path / 'argv')!r}, 'w'))\n"
+                f"print('thinking', file=sys.stderr)\ntime.sleep({wait})\n"
+                f"print({text!r})\n"
+            )
+            stand_in.chmod(0o755)
+            made.verification = dict(made.verification, python=str(stand_in))
+
+        made.answer = answer  # type: ignore[attr-defined]
+        made.argv = lambda: json.loads((tmp_path / "argv").read_text())  # type: ignore[attr-defined]
+        return made
+
+    def test_the_planner_gets_what_marcus_used_to(self, launcher: Any) -> None:
+        """The options, the description, the server and the model's settings."""
+        launcher.answer('{"success": true, "project_id": "p1", "tasks_created": 4}')
+
+        assert launcher.create_project() is True
+
+        argv = launcher.argv()
+        given = dict(zip(argv[2:-1:2], argv[3:-1:2]))
+        options = json.loads(Path(given["--options"][1:]).read_text())
+        assert argv[:2] == ["-m", "marcus_software.planner"]
+        assert (given["--url"], given["--name"]) == (
+            "http://127.0.0.1:4298/mcp",
+            "tiny",
+        )
+        assert given["--project-root"] == str(launcher.config.implementation_dir)
+        assert given["--config"].endswith("marcus.json")
+        assert "prints 2" in Path(argv[-1][1:]).read_text()
+        assert options["complexity"] == "prototype" and options["verification_cards"]
+        assert launcher.project_info["tasks_created"] == 4
+
+    def test_its_log_is_kept_and_its_warnings_are_said(self, launcher: Any) -> None:
+        """Planning takes minutes, and an operator wants to see it go on."""
+        launcher.answer(
+            '{"success": true, "project_id": "p1", "warnings": ["No design"]}'
+        )
+
+        launcher.create_project()
+
+        logs = launcher.config.experiment_dir / "logs"
+        assert "thinking" in (logs / "planner.log").read_text()
+        assert "No design" in (logs / "runner.log").read_text()
+
+    @pytest.mark.parametrize(
+        ("answer", "said"),
+        [
+            ('{"success": false, "error": "too vague"}', "too vague"),
+            (
+                '{"success": false, "error": "x", "cost": [{"input_tokens": 7}]}',
+                "1 times by then, 7 tokens",
+            ),
+            ("Traceback", "gave no answer"),
+        ],
+    )
+    def test_a_failure_says_why(self, launcher: Any, answer: str, said: str) -> None:
+        """And what it cost, since there is no project to charge it to."""
+        launcher.answer(answer)
+
+        assert launcher.create_project() is False
+        assert said in launcher.runner_log.read_text()
+
+    def test_it_is_stopped_after_the_configs_timeout(self, launcher: Any) -> None:
+        """``timeouts.project_creation``, as before."""
+        launcher.answer("{}", wait=5)
+        launcher.config.get_timeout = lambda key, default: 1
+
+        assert launcher.create_project() is False
+        assert "stopped after 1 seconds" in launcher.runner_log.read_text()

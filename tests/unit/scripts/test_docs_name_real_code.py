@@ -19,6 +19,8 @@ DEFAULT_FILE = "src/marcus_mcp/tools/task.py"
 PATH = re.compile(r"`((?:src|tests|scripts|docs|dev-tools|prompts)/[\w./-]+)`")
 #: The pages' one way to place a name: `name` in `src/file.py`.
 PLACED = re.compile(r"`([A-Za-z_][\w.]*)`,? in `((?:src|dev-tools)/[\w./-]+\.py)`")
+#: A name in marcus-software, which this repository does not have at hand.
+ELSEWHERE = re.compile(r"`([A-Za-z_][\w.]*)`,? in `marcus_software/[\w./-]+\.py`")
 
 
 def _pages() -> List[Path]:
@@ -91,7 +93,10 @@ def test_pages_named_functions_exist() -> None:
 
 
 def test_pages_private_names_exist_somewhere() -> None:
-    """A name such as ``_fence_stale_epoch`` given without a file still exists."""
+    """A name such as ``_fence_stale_epoch`` given without a file still exists.
+
+    Names a page places in marcus-software are that repository's to keep.
+    """
     code = "\n".join(
         path.read_text()
         for folder in ("src", "dev-tools")
@@ -101,8 +106,9 @@ def test_pages_private_names_exist_somewhere() -> None:
         (page.name, name)
         for page in _pages()
         for name in re.findall(r"`(_[a-z]\w+)`", page.read_text())
+        if name not in ELSEWHERE.findall(page.read_text())
     }
-    assert len(named) > 40
+    assert len(named) > 20
     assert sorted(item for item in named if item[1] not in code) == []
 
 

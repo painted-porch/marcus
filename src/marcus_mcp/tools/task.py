@@ -1608,19 +1608,16 @@ def _best_effort_addendum(degraded_upstreams: List[Dict[str, str]]) -> str:
 
 
 def _is_composition_task(task: Task) -> bool:
-    """Detect whether a task is a Marcus-synthesized composition task.
+    """Detect whether a task is a composition task of the planner's.
 
-    Composition tasks are produced by
-    :func:`src.integrations.composition_synthesis.build_composition_task`
-    when a multi-domain contract-first project needs an explicit
-    entry-point wiring step.  They carry the ``"composition"`` label
+    Composition tasks are produced by marcus-software's planner when a
+    multi-domain contract-first project needs an explicit entry-point
+    wiring step.  They carry the ``"composition"`` label
     and ``source_type == "composition_synthesis"``.
 
     Detection accepts either signal so kanban round-trips that strip
     labels (preserving ``source_type`` in ``source_context``) still
-    surface as composition tasks.  Mirror of the existing
-    ``_has_existing_composition_task`` detection in
-    ``src/integrations/composition_synthesis.py``.
+    surface as composition tasks.
 
     Parameters
     ----------
@@ -2065,8 +2062,7 @@ def build_tiered_instructions(
         # the contract-first path, or whatever the DAG provides).
         #
         # IMPORTANT: skip this layer for composition tasks (Codex P1).
-        # ``build_composition_task()`` in
-        # ``src/integrations/composition_synthesis.py`` sets
+        # marcus-software's planner sets
         # ``source_type="composition_synthesis"`` and a non-empty
         # responsibility ("Wires the application entry point"), so
         # ``_parse_contract_metadata`` reports it as a

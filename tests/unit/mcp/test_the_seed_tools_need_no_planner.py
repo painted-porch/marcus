@@ -1,30 +1,27 @@
 """
-Unit tests: the kernel's ways to write a card work without the planner.
+Unit tests: the kernel writes the cards it is given, and thinks of none.
 
-``create_project`` with ``options.tasks`` and ``create_tasks`` put cards on a
-board as they are given. The planner, which turns a description into cards,
-moves to a repository of its own, so nothing of it may be loaded for them
-(issue #1058). Work added by describing it is planned, and then takes the same
-way to the same project's board (issue #1164).
+``create_project`` and ``create_tasks`` put the list in ``options.tasks`` on a
+board as it is. A description alone is refused: turning it into cards is the
+work of marcus-software's planner, a program of its own (issue #992), and the
+refusal says how to run it.
 """
 
-import sys
+import shlex
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.core.project_registry import ProjectConfig
-from src.integrations.board_project import Plan
 from src.integrations.providers.sqlite_kanban import SQLiteKanban
 from src.marcus_mcp.tools import nlp
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
-PLANNER = "src.integrations.nlp_tools"
 SEED = [{"name": "Wall"}, {"name": "Torches", "depends_on": ["Wall"]}]
 
 
@@ -50,15 +47,11 @@ class _Server:
 
     async def with_project(self, *cards: Dict[str, Any], **options: Any) -> str:
         """Write a project of these cards, and register it."""
-        from src.integrations.board_project import seeded_plan, write_project
+        from src.integrations.board_project import write_project
 
         given = {"provider": "sqlite", "tasks": list(cards), **options}
-
-        async def plan(_: Any) -> Plan:
-            return seeded_plan(given)
-
         reply = await write_project(
-            self.board, description="d", project_name="p", options=given, make_plan=plan
+            self.board, description="d", project_name="p", options=given
         )
         assert reply["success"], reply
         project_id = str(self.board.project_id)
@@ -85,126 +78,68 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Server:
     return _Server(tmp_path)
 
 
-async def test_cards_are_added_without_the_planner(server: _Server) -> None:
-    """``create_tasks`` with a list, when the planner cannot be imported."""
+async def test_cards_are_added_as_they_are(server: _Server) -> None:
+    """``create_tasks`` with a list."""
     project = await server.with_project({"name": "Floor"})
 
-    with patch.dict(sys.modules, {PLANNER: None}):
-        reply = await nlp.create_tasks(
-            task_description="more",
-            project_id=project,
-            options={"tasks": SEED},
-            state=server,
-        )
+    reply = await nlp.create_tasks(
+        task_description="more",
+        project_id=project,
+        options={"tasks": SEED},
+        state=server,
+    )
 
     cards = await server.cards()
     assert reply["success"] is True, reply
     assert cards["Torches"].dependencies == [cards["Wall"].id]
 
 
-async def test_a_listed_project_never_reaches_for_the_planner(
-    server: _Server, tmp_path: Path
+@pytest.mark.parametrize("options", [None, {}, {"complexity": "standard"}])
+async def test_a_description_alone_is_refused_with_the_command_to_run(
+    tmp_path: Path, options: Any
 ) -> None:
-    """``create_project`` with a list, when the planner cannot be imported."""
-    with (
-        patch.dict(sys.modules, {PLANNER: None}),
-        patch.object(nlp, "open_board_for_new_project", AsyncMock()) as opened,
-        patch.object(nlp, "register_new_project", AsyncMock(return_value="reg-1")),
-        patch.object(nlp, "open_new_project", AsyncMock()),
-        patch.object(nlp, "_store_config_snapshot", AsyncMock()),
-    ):
-        opened.return_value = server.board
-        reply = await nlp._create_project_inner(
-            "d",
-            "listed without a planner",
-            {"provider": "sqlite", "project_root": str(tmp_path), "tasks": SEED},
-            MagicMock(),
-        )
+    """Whoever sent it, a person or a model, can run it as it stands."""
+    folder = str(tmp_path / "my work")
+    if options is not None:
+        options = {**options, "project_root": folder}
 
-    assert (reply["success"], reply["actual_decomposer"]) == (True, "explicit"), reply
+    reply = await nlp.create_project("Build it", "It's mine", options, MagicMock())
+
+    command = shlex.split(reply["command"])
+    given = dict(zip(command[3:-1:2], command[4:-1:2]))
+    assert (reply["success"], reply["error_code"]) == (False, "cards_required")
+    assert command[:3] == ["python", "-m", "marcus_software.planner"]
+    assert given["--url"].endswith("/mcp") and given["--name"] == "It's mine"
+    assert given["--project-root"] == (folder if options else "FOLDER")
+    assert reply["command"] in reply["error"]
 
 
-def _planner(*specs: Dict[str, Any], warning: str = "") -> Any:
-    """Stand in for the planner's class; it answers with these cards."""
-    planner = MagicMock()
-    planner.return_value.plan = AsyncMock(
-        return_value=Plan(specs=list(specs), made_by="feature_based", warning=warning)
-    )
-    planner.return_value.record_design = AsyncMock(return_value=None)
-    return patch(f"{PLANNER}.NaturalLanguageProjectCreator", planner)
+async def test_nothing_is_touched_for_a_description(tmp_path: Path) -> None:
+    """Neither a board nor the folder, and it can be tried again at once."""
+    folder = tmp_path / "work"
+    options = {"project_root": str(folder)}
+
+    with patch.object(nlp, "open_board_for_new_project", AsyncMock()) as opened:
+        replies = [
+            await nlp.create_project("Build it", "p", options, MagicMock())
+            for _ in range(2)
+        ]
+
+    assert [reply["error_code"] for reply in replies] == ["cards_required"] * 2
+    assert (opened.await_count, folder.exists()) == (0, False)
 
 
-async def _describe(server: _Server, project: str) -> Dict[str, Any]:
-    return await nlp.create_tasks(
+async def test_described_work_is_refused_with_the_projects_id(server: _Server) -> None:
+    """The planner's ``--add-to`` takes it."""
+    project = await server.with_project({"name": "one card"})
+
+    reply = await nlp.create_tasks(
         task_description="Add a search page", project_id=project, state=server
     )
 
-
-async def test_described_work_joins_the_project_it_is_for(server: _Server) -> None:
-    """Issue #1164: it went into a project of its own, and hid the first one."""
-    project = await server.with_project({"name": "one card"})
-
-    with _planner({"name": "Search page"}):
-        reply = await _describe(server, project)
-
-    cards = await server.cards()
-    assert reply["tasks"] == [{"id": cards["Search page"].id, "name": "Search page"}]
-    assert {card.project_id for card in cards.values()} == {project}
-    assert len([name for name in cards if name.startswith("About")]) == 1
-
-
-async def test_described_work_is_checked_when_the_project_is(server: _Server) -> None:
-    """As a card added by a list is, or its work would never be merged."""
-    checks = {"verification_cards": {"commands": ["true"]}}
-    project = await server.with_project({"name": "one card"}, **checks)
-
-    with _planner({"name": "Search page", "task_type": "implement"}):
-        await _describe(server, project)
-
-    cards = await server.cards()
-    check = cards["Verify: Search page"]
-    assert check.inputs["implement_card"] == cards["Search page"].id
-
-
-async def test_what_the_planner_warns_of_is_in_the_reply(server: _Server) -> None:
-    """Nobody reads the server's log."""
-    project = await server.with_project({"name": "one card"})
-
-    with _planner({"name": "Search page"}, warning="nobody checks this"):
-        reply = await _describe(server, project)
-
-    assert reply["warnings"] == ["nobody checks this"]
-
-
-@pytest.mark.parametrize(
-    ("options", "given"),
-    [({}, "standard"), ({"complexity": "prototype"}, "prototype")],
-)
-async def test_the_planner_hears_how_large_a_project_to_plan(
-    server: _Server, options: Dict[str, Any], given: str
-) -> None:
-    """``options.complexity``, or standard."""
-    project = await server.with_project({"name": "one card"})
-
-    with _planner({"name": "Search page"}) as planner:
-        await nlp.create_tasks(
-            task_description="d", project_id=project, options=options, state=server
-        )
-
-    assert planner.call_args.kwargs["complexity"] == given
-
-
-async def test_the_planner_hears_of_the_project_it_adds_to(server: _Server) -> None:
-    """Its folder for the designs, and its cards, so that no name is used twice."""
-    project = await server.with_project({"name": "one card"})
-    server.projects[project].provider_config["project_root"] = "/work/fort"
-
-    with _planner({"name": "Search page"}) as planner:
-        await _describe(server, project)
-
-    asked = planner.return_value.plan.call_args
-    assert asked.args[2]["project_root"] == "/work/fort"
-    assert {card.name for card in asked.kwargs["board"]} >= {"one card"}
+    assert reply["error_code"] == "cards_required"
+    assert f"--add-to {project}" in reply["command"]
+    assert len(await server.cards()) == 2
 
 
 async def test_only_the_project_says_whether_its_cards_are_checked(
@@ -224,12 +159,12 @@ async def test_only_the_project_says_whether_its_cards_are_checked(
     assert "NO VERIFIER" in reply["warnings"][0]
 
 
-async def test_a_plan_that_names_no_card_is_an_error(server: _Server) -> None:
+async def test_an_empty_list_is_an_error(server: _Server) -> None:
     """Rather than a success with nothing in it."""
     project = await server.with_project({"name": "one card"})
-    specs: List[Dict[str, Any]] = []
 
-    with _planner(*specs):
-        reply = await _describe(server, project)
+    reply = await nlp.create_tasks(
+        task_description="d", project_id=project, options={"tasks": []}, state=server
+    )
 
-    assert reply["success"] is False
+    assert (reply["success"], reply["error_code"]) == (False, "tasks_invalid")

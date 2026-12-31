@@ -49,8 +49,8 @@ They are leaving the kernel, so do not build new kernel features on them.
 
 | Part | Where |
 | --- | --- |
-| Breaking a description into cards | `src/ai/advanced/prd/advanced_parser.py`, `src/integrations/nlp_tools.py` |
-| AI model providers | `src/ai/providers/llm_abstraction.py` |
+| Breaking a description into cards | the planner, in [marcus-software](https://github.com/painted-porch/marcus-software) |
+| Asking a model how a card is to be worked on | `src/integrations/ai_analysis_engine.py` |
 
 `src/marcus_mcp/tools/task.py` is the hardest file to read, because both halves still meet there.
 It is about 10,000 lines long.

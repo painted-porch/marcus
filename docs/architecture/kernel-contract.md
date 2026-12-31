@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 4.3.0**
+**Contract version: 5.0.0**
 
 ## What this is, briefly
 
@@ -57,6 +57,7 @@ Version 3.2.0 (issue #989) lets a seeded card say where it comes from, and lets 
 Version 4.0.0 (issue #1057) makes a card that names no `task_type` a plain card of type `task`, where it was an `implement` card (section 4).
 Version 4.1.0 (issue #990) says that no card is split into subtasks any more, so nothing is offered before the most urgent card on that account (sections 3 and 6).
 Version 4.2.0 (issue #991) lets a card that starts done take no time (section 4), and says that `create_project` answers when the designs of a described project are written (section 3).
+Version 5.0.0 (issue #992) makes `options.tasks` required on `create_project` and `create_tasks`: Marcus takes cards and thinks of none itself. `ping` states the contract version (section 3).
 Version 4.3.0 (issue #992) lets `log_artifact` say who made an artifact, so that it is filed under that agent's project, and how others are to use it (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
@@ -118,6 +119,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 5.0.0 | #992 | MAJOR. `create_project` and `create_tasks` refuse a call without `options.tasks` with `error_code: "cards_required"`, and name the command of marcus-software's planner, which turns a description into cards and seeds the board like any extension. An extension that seeds its board is not affected. The tool `add_feature`, which was outside the door, is gone, and with it the tier of tools leaving with Track C. The options `complexity`, `deployment`, `team_size`, `tech_stack` and `deadline` steer nothing and are not checked. MINOR as well: the reply of `ping` carries `contract_version`. |
 | 4.3.0 | #992 | MINOR. `log_artifact` takes two optional arguments. `agent_id` names who made the artifact: it is filed under the project that agent is registered to and under its name, and a card of another project is refused. Without it, as before, it is filed under the server's active project, with the author `unknown`; section 6 said otherwise and is corrected. `guidance` says how the agents of dependent cards are to use the artifact, and comes to them as its `usage_guidance`. |
 | 4.2.0 | #991 | MINOR. The seed spec takes `estimated_hours: 0` for a card that starts done. The software-building decomposer finishes the designs and first files of a described project before it writes the cards: `create_project` replies when they are there, no card is changed afterwards, and a design that cannot be written refuses the call, where the project was made and its cards waited for ever. Its finished design cards have the type `design-record`, no assignee and, with `verification_cards`, no text about evidence. |
 | 4.1.0 | #990 | MINOR. The software-building decomposer splits no card into subtasks, so section 6 has one exception to the order of offers left. `is_subtask` in the reply of `get_task_context` stays and is always false. A comment on a card whose `id` contains `_sub_` goes to that card; it went to the card named by what stands before it, because subtasks had such ids. |
@@ -164,7 +166,7 @@ Three rules sit on top of the table.
 | 2.0.1 | #940 | PATCH. Corrected to match the kernel, as found by the contract test suite: `query_project_history`'s reply for each `query_type` (section 3) and the cost receipt written as named fields (section 7). Known gaps 5 to 7 added (section 9). |
 | 2.0.0 | #1014 | MAJOR. `create_tasks` refuses a call that names no project (`error_code: "project_required"`) instead of writing to the server's active project. It gains `project_id` and `agent_id`, accepts the name `create_project` replied with, refuses a name two projects share, and never switches the active project. `get_project_status` gains `project_id` and `agent_id`, and its `workers` counts only the agents registered to the reported project. |
 
-What is outside the door can change in any release without a version bump: the operator tools and the tools leaving with Track C (section 3.2 and 3.3), any reply field not listed here, and every internal module.
+What is outside the door can change in any release without a version bump: the operator tools (section 3.2), any reply field not listed here, and every internal module.
 An extension that depends on something outside the door is depending on an accident.
 
 ## 2. Transport
@@ -183,14 +185,13 @@ A reply may carry fields this document does not list; they are outside the door.
 
 ## 3. The tools
 
-Every tool the HTTP server registers is in exactly one of three tiers.
-The tiers are `CONTRACT_TOOLS`, `OPERATOR_TOOLS` and `LEAVING_WITH_TRACK_C` in `src/marcus_mcp/kernel_contract.py`, and a unit test fails if a registered tool is in none of them.
+Every tool the HTTP server registers is in exactly one of two tiers.
+The tiers are `CONTRACT_TOOLS` and `OPERATOR_TOOLS` in `src/marcus_mcp/kernel_contract.py`, and a unit test fails if a registered tool is in none of them.
 
 | Tier | Count | What it means for an extension |
 | --- | --- | --- |
 | Contract | 21 | Rely on it. Specified below; a change bumps the version. |
 | Operator | 21 | Kernel code a person running a server uses. Do not depend on it. |
-| Leaving with Track C | 1 | A software-building tool moving to `marcus-software`. Do not depend on it. |
 
 ### 3.1 Contract tools
 
@@ -205,7 +206,12 @@ Each lists its arguments, exactly as the server advertises them, then its reply 
 | --- | --- | --- | --- |
 | `echo` | string | no | `""` |
 
-**Reply:** `success`, `status` (`"online"`), `provider` (the board provider), `echo`, `timestamp`, `server_info.instance_id`.
+**Reply:** `success`, `status` (`"online"`), `contract_version` (5.0.0), `provider` (the board provider), `echo`, `timestamp`, `server_info.instance_id`.
+
+**Rules.**
+`contract_version` is the version of this document the server implements, for example `"5.0.0"`.
+A program that needs a newer one can say so before it does anything else.
+A server older than 5.0.0 does not send the field.
 
 #### Registration and the pull loop
 
@@ -482,27 +488,30 @@ Without `agent_id` the artifact is filed under the server's active project, whic
 | `project_name` | string | yes |  |
 | `options` | object | no | `null` |
 
-**Reply:** `success`, `project_id` (the registry id), `project_name`, `task_ids`, `tasks_created`, `task_count`, `created_at`, `dependencies_mapped` and `actual_decomposer` (`"explicit"` for a seeded board); `warnings`, a list of sentences for whoever creates the project, is there only when there is something to say.
+`options.tasks` and `options.project_root` are required in practice.
+
+**Reply:** `success`, `project_id` (the registry id), `project_name`, `task_ids`, `tasks_created`, `task_count`, `created_at`, `dependencies_mapped` and `actual_decomposer` (always `"explicit"`: the cards are the caller's); `warnings`, a list of sentences for whoever creates the project, is there only when there is something to say.
 
 **Rules.**
 An extension seeds a board by sending `options.tasks`, a list of seed specs (section 4), and `options.task_type_registrations`, its task-type declaration (section 5).
-With `options.tasks` the kernel creates exactly those cards and makes no model call.
+The kernel creates exactly those cards and makes no model call.
+A call without `options.tasks` is refused with `error_code: "cards_required"` (5.0.0); `command` in the reply is the planner of marcus-software that turns a description into cards on this server.
 `options.provider` is `"sqlite"`, the one supported provider.
 `options.project_root` is required, an absolute path, even for a board with no code (see section 9).
-`options.mode: "new_project"` creates a new project rather than adding to an existing one.
+`create_project` always creates a new project.
 Every project gets one extra finished card named `About: <project name>`, so `tasks_created` is the number of seed specs plus one.
-The other options (`complexity`, `deployment`, `team_size`, `tech_stack`, `deadline`) steer the software-building decomposer and leave with Track C.
-So does `verification_cards` (#966), off by default: an object with `commands`, a list of shell commands, and optionally `product_commands` and `builder_roles`.
+`options.decomposer` is a word of yours for who thought of the cards; the cost record keeps it, and `"explicit"` without it.
+`verification_cards` (#966) is software building and leaves with Track C. It is off by default: an object with `commands`, a list of shell commands, and optionally `product_commands` and `builder_roles`.
 From 2.13.0 either list of commands may be empty, which says there is nothing to run; `commands` itself is required.
-When it is on, the decomposer declares the types `implement`, `verify`, `integration` and `verify-product` on the project (merged into `task_type_registrations`, a type the caller declares itself winning), and, from 2.11.0, `design` and `documentation`, whose close carries `files_changed`, `branch` and `commit`; with `builder_roles` named, every type but the check types is offered to those roles alone, writes a `verify` card after every `implement` card and a `verify-product` card after every `integration` card, each carrying the commands as `verification_commands` and the card it checks as `implement_card` or `integration_card`, and makes every card that depended on a builder's card also depend on its check.
+When it is on, the kernel declares the types `implement`, `verify`, `integration` and `verify-product` on the project (merged into `task_type_registrations`, a type the caller declares itself winning), and, from 2.11.0, `design` and `documentation`, whose close carries `files_changed`, `branch` and `commit`; with `builder_roles` named, every type but the check types is offered to those roles alone, writes a `verify` card after every `implement` card and a `verify-product` card after every `integration` card, each carrying the commands as `verification_commands` and the card it checks as `implement_card` or `integration_card`, and makes every card that depended on a builder's card also depend on its check.
 From 2.19.0 each `verify` card also carries `checked_card`, an object with the `name`, `description`, `labels`, `completion_criteria` and `acceptance_criteria` of the card it checks, as they were when the project was created.
 Each of these cards is closed once, by the agent that claimed it, with its evidence, and the check types are declared with `requires_source_tree: false`, since a verifier commits nothing to a branch of its own.
 From 2.13.0 every `documentation` card is followed by a `verify-documentation` card and every `design` card by a `verify-design` card, naming it as `documentation_card` or `design_card`, with an empty `verification_commands`: there is nothing to run, but the verifier still has to put the work on `main` (section 6).
-A design the decomposer writes itself while creating the project is a finished card of the type `design-record`, and gets none, since no builder works on it (4.2.0).
+A design the planner has written itself is a finished card of the type `design-record`, and gets none, since no builder works on it (4.2.0).
 The option also declares `reconciliation`, the type of the card the kernel opens when two agents finished one card: it waits for the accepted work's check, is offered to `builder_roles`, and closes with evidence carrying `decision`.
 A card added to the project later, with `create_tasks`, gets its check too (2.21.0).
 An `implement` card closes with evidence carrying `files_changed`, `tests_run`, `branch` and `commit`; an `integration` card carries the same and `composition` and `start_command`, the command that starts the finished product, or null when there is nothing to start (3.0.0).
-From 2.12.0 the option applies to a seeded board (`options.tasks`) too: a seeded card whose spec names its `task_type` keeps it (an `implement`, `integration`, `design` or `documentation` card gets its check and says what its close must carry; any other type is the caller's own and is left alone, so nothing checks it or puts its work on `main`), and a card that names no type is typed as the decomposer's are.
+A card whose spec names its `task_type` keeps it (an `implement`, `integration`, `design` or `documentation` card gets its check and says what its close must carry; any other type is the caller's own and is left alone, so nothing checks it or puts its work on `main`), and a card that names no type gets the one its labels say.
 A malformed `verification_cards` is refused with `error_code: "verification_cards_invalid"`.
 With the option on, the board write is all or nothing, as a seeded board's is: if the board refuses one card, the call fails rather than leave a card that waited on a lost check claimable.
 A check counts as settled only when it is done: a best-effort integration card, which otherwise starts once its dependencies are settled and 80% are done, still waits on every check, so a blocked or declined check keeps it waiting.
@@ -526,7 +535,8 @@ One of `project_id`, `agent_id` and `project_name` is required in practice: a ca
 **Reply:** `success`, `tasks_created`, `tasks` (`id` and `name` of each new card), `board` (`project_id`, `board_id`, `board_name`) and `seeded`; `warnings`, a list of sentences, is there only when the project has no checks and an added card says that it holds code.
 
 **Rules.**
-With `options.tasks` it adds seed specs to a running board, with no model call.
+It adds the seed specs in `options.tasks` to a running board, with no model call.
+Without them it is refused with `error_code: "cards_required"` (5.0.0), as `create_project` is.
 A `depends_on` may name an existing card on the board, by name or id, scoped to the project; an ambiguous name is refused naming every candidate (ADR-0013 K10).
 It never rewires an existing card, leased or not.
 On a project made with `verification_cards` each added builder's card is followed by its check, with the commands the project was created with (2.21.0); the checks are among the reply's `tasks`, and a new card that depends on an earlier builder's card waits for that card's check as well.
@@ -542,6 +552,7 @@ A refusal carries `success: false`, an `error` naming the tool, a `hint` and an 
 
 | `error_code` | When |
 | --- | --- |
+| `cards_required` | there is no `options.tasks` (5.0.0) |
 | `project_required` | no project is named |
 | `project_not_found` | the `project_id` or `project_name` names no project; for a name, `similar` lists up to five close names, but no guess is ever used as the target |
 | `project_ambiguous` | the name is carried by more than one project; `matches` lists each `id` and `name`, and the caller passes `project_id` |
@@ -683,14 +694,6 @@ They are served and they work, but they can change in any release, and an extens
 | Board administration and health | `unassign_task`, `list_registered_agents`, `get_all_board_tasks`, `check_task_dependencies`, `check_assignment_health`, `check_board_health`, `get_usage_report`, `get_optimal_agent_count`, `list_project_history_files` |
 | Diagnostics | `diagnose_project`, `capture_stall_snapshot`, `replay_snapshot_conversations` |
 
-### 3.3 Leaving with Track C
-
-This one is software building and moves to `painted-porch/marcus-software` with the extraction (epic #924).
-
-| Tool | Why it is software building |
-| --- | --- |
-| `add_feature` | adds a feature to a project through the software decomposer |
-
 ## 4. The seed spec
 
 A seed spec is one entry of `options.tasks` on `create_project` or `create_tasks`.
@@ -722,7 +725,7 @@ A cycle is refused, naming its path.
 `source_type` and `source_context` stay on the card as given, and a reader finds them under those names in the `tasks` table of `kanban.db` (section 8).
 Neither changes that the card was seeded: it is still taken exactly as written, whatever its `source_type` says.
 The kernel keeps its own record of a card in `source_context` too, so these keys are refused there: `seeded`, `caller_id`, `task_type_given`, `evidence`, `refused_attempts`, `blocker`, `stranded_assignment`, `degraded_upstreams`, `verification_check`, `verification_contract` and `verification_option`.
-A few words still mean something to the kernel, because its software-building planner writes them: the source types `project_about`, `pre_fork_synthesis` and `composition_synthesis`, and the keys `declared_files` (a list of file names, refused when it is anything else), `responsibility`, `contract_file`, `product_intent` and `scaffold_path`.
+A few words still mean something to the kernel, because the planner of marcus-software writes them: the source types `project_about`, `pre_fork_synthesis` and `composition_synthesis`, and the keys `declared_files` (a list of file names, refused when it is anything else), `responsibility`, `contract_file`, `product_intent` and `scaffold_path`.
 They leave with Track C, so an extension uses words of its own.
 
 **A card that starts done (3.2.0).**

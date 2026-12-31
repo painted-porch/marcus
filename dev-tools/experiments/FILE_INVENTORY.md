@@ -213,7 +213,7 @@ experiments/
 - **What It Does**:
   - Initialises the implementation repository on `main`
   - Writes the one worker contract (`prompts/Agent_prompt.md`) into `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`
-  - Calls `create_project` over MCP (no project-creator agent) and commits the scaffold
+  - Runs the planner of marcus-software on the description, or sends the config's own cards with `create_project`, and commits the scaffold
   - Starts one session per identity in `worktrees/<agent_id>`, one chore per harness invocation; fresh worktree and branch from `main` per finished chore, worktree removed on exit or kill (#628)
   - Waits for every session to exit on `BOARD_DRAINED`, prints the board counts, tears down tmux
   - Mirrors progress to `logs/runner.log`
@@ -460,7 +460,7 @@ experiments/
     --output-file llm_score.json
   ```
 - **What It Does**:
-  - Uses LLM (via Marcus LLMAbstraction) to evaluate code
+  - Uses an LLM, asked through marcus-software, to evaluate code
   - Same categories as `score_project.py` but with qualitative reasoning
   - Provides strengths, weaknesses, and recommendations
   - More nuanced understanding of architecture and design
@@ -479,9 +479,9 @@ experiments/
   - Requires API access (costs money)
   - Slower than rule-based
   - Non-deterministic
-  - Requires Marcus LLMAbstraction
+  - Requires marcus-software
 - **Dependencies**:
-  - `src.ai.providers.llm_abstraction.LLMAbstraction`
+  - `marcus_software.planner.providers`
   - LLM API access (OpenAI, Anthropic, etc.)
 - **Fixed Issues**:
   - ✅ Marcus root path calculation

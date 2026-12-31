@@ -65,7 +65,7 @@ pip install pytest
 claude mcp add --scope user --transport http marcus http://localhost:4298/mcp
 ```
 
-marcus-software holds the verifier, the agent that checks each finished card and puts the work on the app's `main` branch.
+marcus-software holds the planner, which turns your description into cards, and the verifier, the agent that checks each finished card and puts the work on the app's `main` branch.
 A run does not start without it.
 
 Then make an empty folder for the app and start Claude Code there:
@@ -100,7 +100,7 @@ Any agent that speaks MCP (the Model Context Protocol) can work the board.
 
 1. Connect it to `http://localhost:4298/mcp`.
 2. Give it the instructions in `prompts/Agent_prompt.md`, which explain how to take and finish cards.
-3. Ask one agent to call `create_project`. [Create a project from a description](../software-building/creating-a-project.md) shows what to send.
+3. Run the planner of marcus-software, which puts the project's cards on the board. [Create a project from a description](../software-building/creating-a-project.md) shows the command.
 4. Start as many agents as you want. Give each its own name and the project's id, and they will take different cards.
 
 If they edit the same repository, give each its own git worktree, or they will overwrite each other's files.

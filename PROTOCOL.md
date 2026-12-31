@@ -30,7 +30,7 @@ An agent must be capable of calling these tools:
 
 | Tool | Purpose |
 |---|---|
-| `create_project` | Bootstrap the project: decompose a description into tasks on the board |
+| `create_project` | Bootstrap the project: put a list of tasks on the board |
 | `register_agent` | Announce agent identity to Marcus at startup |
 | `request_next_task` | Pull the next available task from the board |
 | `get_task_context` | Fetch dependency artifacts before starting work |
@@ -54,14 +54,22 @@ The creator calls `create_project` once to bootstrap the board:
 
 ```
 create_project(
-    description:  str,   # natural language description of what to build
+    description:  str,   # what the project is
     project_name: str,   # name for the project board
-    options:      dict   # optional — e.g. {"num_agents": 3}
+    options:      dict   # required: {"tasks": [...], "project_root": "/abs/path"}
 )
 ```
 
-Returns `recommended_agents`, `project_id`, and the full task graph. When
-`create_project` returns, tasks are on the board and immediately available.
+Marcus takes ready-made tasks and refuses a description on its own.
+To have a description turned into tasks, run the planner of [marcus-software](https://github.com/painted-porch/marcus-software) instead; it makes this call itself:
+
+```
+python -m marcus_software.planner --url http://localhost:4298/mcp \
+    --name NAME --project-root /abs/path "WHAT TO BUILD"
+```
+
+Either way the reply holds `recommended_agents` and `project_id`. When it
+is there, tasks are on the board and immediately available.
 
 ### Workers
 
@@ -158,8 +166,8 @@ These are non-negotiable. Violating them breaks the coordination model:
 
 A runner is any system that:
 
-1. Creates the project — it calls `create_project` via Marcus (with
-   `project_root` set) and makes sure `project_info.json` exists for the
+1. Creates the project — it calls `create_project` with a list of tasks, or
+   runs the planner of marcus-software for a description — and makes sure `project_info.json` exists for the
    workers.
 2. Starts N **worker sessions** — each registers once, then enters the work
    loop above, one task at a time.
@@ -194,7 +202,7 @@ To add support for a different agent runtime (LangGraph, AutoGen, Codex, etc.):
 ## Quick Reference
 
 ```
-Creator:   create_project(description, project_name) → board populated, tasks ready
+Creator:   planner, or create_project with options.tasks → board populated, tasks ready
 Startup:   register_agent
 Work loop: request_next_task → [get_task_context] → work → log_decision/log_artifact → report_task_progress(100%) → repeat
 No task:   sleep retry_after_seconds → retry (do not exit)

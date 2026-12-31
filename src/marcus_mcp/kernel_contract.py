@@ -19,10 +19,6 @@ tier:
     health checks, diagnostics). Served, but outside the
     door: it may change in any release without a version bump, and an
     extension must not depend on it.
-``leaving_with_track_c``
-    Software-building tools, which move to ``painted-porch/marcus-software``
-    with the extraction (epic #924). Outside the door for the same reason.
-
 ``tests/unit/marcus_mcp/test_kernel_contract_surface.py`` fails when a
 registered tool is in no tier, when the tiers overlap, or when the document
 and this module disagree about the version or the contract tools.
@@ -37,8 +33,8 @@ from typing import Dict, FrozenSet
 #: required, or a field's meaning changes. MINOR: a contract tool, an optional
 #: argument or a reply field is added. PATCH: the specification's wording is
 #: corrected without changing behaviour. A kernel release states the version
-#: it implements.
-KERNEL_CONTRACT_VERSION = "4.3.0"
+#: it implements, and the server states it in ``ping``'s reply.
+KERNEL_CONTRACT_VERSION = "5.0.0"
 
 CONTRACT_TOOLS: FrozenSet[str] = frozenset(
     {
@@ -102,17 +98,10 @@ OPERATOR_TOOLS: FrozenSet[str] = frozenset(
     }
 )
 
-LEAVING_WITH_TRACK_C: FrozenSet[str] = frozenset(
-    {
-        "add_feature",
-    }
-)
-
 #: Tier name to the tools in it.
 TIERS: Dict[str, FrozenSet[str]] = {
     "contract": CONTRACT_TOOLS,
     "operator": OPERATOR_TOOLS,
-    "leaving_with_track_c": LEAVING_WITH_TRACK_C,
 }
 
 

@@ -51,7 +51,7 @@ async def _call(options: Any, name: str) -> tuple[dict, MagicMock]:
             result = await nlp_module.create_project(
                 description="Build a small calculator with a CLI",
                 project_name=name,
-                options=options,
+                options={**(options or {}), "tasks": [{"name": "A card"}]},
                 state=state,
             )
     finally:
@@ -73,14 +73,14 @@ class TestSqliteRequiresProjectRoot:
         assert not _reached_pipeline(state)
 
     @pytest.mark.asyncio
-    async def test_options_none_is_rejected_when_the_default_provider_is_sqlite(
+    async def test_no_provider_is_rejected_when_the_default_provider_is_sqlite(
         self,
     ) -> None:
-        """options omitted entirely counts as missing when sqlite is the default."""
+        """Naming no provider counts as sqlite when that is the default."""
         cfg = MagicMock()
         cfg.kanban.provider = "sqlite"
         with patch("src.config.marcus_config.get_config", return_value=cfg):
-            result, state = await _call(None, "NoOptions")
+            result, state = await _call({}, "NoOptions")
 
         assert result["success"] is False
         assert result["error_code"] == "project_root_required"

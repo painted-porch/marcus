@@ -90,59 +90,6 @@ class TestFireAgentRegistered:
         fire_agent_registered(role="x", skills=[])  # Must not raise.
 
 
-class TestFirePlanningIntentFidelity:
-    def test_event_name_and_keys(self, isolated_home: Path, mock_client: Any) -> None:
-        from src.telemetry.events import fire_planning_intent_fidelity
-
-        fire_planning_intent_fidelity(
-            decomposer="contract_first",
-            intent_fidelity_score=0.87,
-            coverage_before_fill=0.71,
-            coverage_after_fill=0.94,
-            gap_filled_outcomes=3,
-        )
-        args, _ = mock_client.capture.call_args
-        assert args[0] == "planning_intent_fidelity"
-        assert args[1] == {
-            "decomposer": "contract_first",
-            "intent_fidelity_score": 0.87,
-            "coverage_before_fill": 0.71,
-            "coverage_after_fill": 0.94,
-            "gap_filled_outcomes": 3,
-        }
-
-    def test_project_name_not_accepted_by_signature(
-        self, isolated_home: Path, mock_client: Any
-    ) -> None:
-        """The internal PLANNING_INTENT_FIDELITY event carries
-        ``project_name`` for Cato.  The PostHog forwarder MUST NOT.
-        Signature pin so a future refactor can't silently start
-        accepting (and shipping) the name.
-        """
-        import inspect
-
-        from src.telemetry.events import fire_planning_intent_fidelity
-
-        sig = inspect.signature(fire_planning_intent_fidelity)
-        assert "project_name" not in sig.parameters
-
-    def test_swallows_exceptions(
-        self, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from src.telemetry.events import fire_planning_intent_fidelity
-
-        broken = MagicMock()
-        broken.capture.side_effect = RuntimeError("simulated")
-        monkeypatch.setattr("src.telemetry.events.get_telemetry_client", lambda: broken)
-        fire_planning_intent_fidelity(
-            decomposer="x",
-            intent_fidelity_score=0.5,
-            coverage_before_fill=0.5,
-            coverage_after_fill=0.5,
-            gap_filled_outcomes=0,
-        )  # Must not raise.
-
-
 class TestFireProjectCostSummary:
     def test_event_name_and_keys(self, isolated_home: Path, mock_client: Any) -> None:
         from src.telemetry.events import fire_project_cost_summary

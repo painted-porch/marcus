@@ -387,69 +387,6 @@ class TestProjectCreationAndTaskGeneration(BaseTestCase):
         # Verify that the natural language processor was called
         mock_create.assert_called_once()
 
-    @pytest.mark.anyio
-    @pytest.mark.parametrize("anyio_backend", ["asyncio"])
-    async def test_add_feature_workflow(self) -> None:
-        """
-        Test adding features to existing project:
-        1. Have an existing project with tasks
-        2. Add new feature using natural language
-        3. Verify feature tasks are created and integrated
-        """
-        server = await self._create_test_server()
-
-        # Setup existing project tasks
-        existing_tasks = [
-            TaskFactory.create(
-                id="TASK-001",
-                name="User authentication API",
-                description="Basic auth implementation",
-                status=TaskStatus.DONE,
-                labels=["backend", "api"],
-            ),
-            TaskFactory.create(
-                id="TASK-002",
-                name="Product catalog API",
-                description="CRUD for products",
-                status=TaskStatus.IN_PROGRESS,
-                labels=["backend", "api"],
-            ),
-        ]
-
-        mock_kanban = cast(AsyncMock, server.kanban_client)
-        mock_kanban.get_all_tasks.return_value = existing_tasks
-
-        # Mock add_feature response. The tool imports it when it is called.
-        with patch(
-            "src.integrations.nlp_tools.add_feature_natural_language"
-        ) as mock_add:
-            mock_add.return_value = {
-                "success": True,
-                "tasks_created": 3,
-                "feature_phase": "current",
-                "integration_detected": True,
-                "task_breakdown": {"feature": 3},
-            }
-
-            # Add shopping cart feature
-            result = await handle_tool_call(
-                "add_feature",
-                {
-                    "feature_description": "Add shopping cart functionality with add/remove items and checkout",
-                    "integration_point": "auto_detect",
-                },
-                server,
-            )
-
-        data = self._parse_result(result)
-
-        assert data["success"] is True
-        assert data["tasks_created"] == 3
-        assert data["integration_detected"] is True
-
-        # Verify the feature was added correctly
-        mock_add.assert_called_once()
-
     async def _create_test_server(self) -> MarcusServer:
         """Create a test server with mocked dependencies."""
         import os

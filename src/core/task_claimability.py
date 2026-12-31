@@ -196,12 +196,11 @@ def resolve_dependency_ids(task: Task, slug_to_id: Dict[str, str]) -> List[str]:
     return [slug_to_id.get(dep_id, dep_id) for dep_id in (task.dependencies or [])]
 
 
-# Issue #900: the coordinator's own name as a card's assignee. Design ghosts
-# are born DONE with this assignee (``src/integrations/nlp_tools.py``); one
-# left TODO is coordinator-owned residue that agents are never offered (the
-# eligibility filter's call), but it is still stranded by the rule below,
-# so the drain verdict and the status tool count it instead of treating it
-# as live work.
+# Issue #900: the coordinator's own name as a card's assignee. Boards made
+# before 2026-12-30 have finished design cards with it; one left TODO is
+# coordinator-owned residue that agents are never offered (the eligibility
+# filter's call), but it is still stranded by the rule below, so the drain
+# verdict and the status tool count it instead of treating it as live work.
 COORDINATOR_ASSIGNEE = "Marcus"
 
 

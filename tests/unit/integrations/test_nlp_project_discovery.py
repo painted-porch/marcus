@@ -129,7 +129,7 @@ class TestCreateProjectWithDiscovery:
             result = await create_project(
                 description="Build a REST API",
                 project_name="MyAPI",
-                options={"provider": "planka"},
+                options={"provider": "planka", "tasks": [{"name": "A card"}]},
                 state=mock_state,
             )
 
@@ -175,7 +175,7 @@ class TestCreateProjectWithDiscovery:
             result = await create_project(
                 description="Build a REST API v2",
                 project_name="MyAPI 2",
-                options={"provider": "planka"},
+                options={"provider": "planka", "tasks": [{"name": "A card"}]},
                 state=mock_state,
             )
 
@@ -230,7 +230,7 @@ class TestCreateProjectWithDiscovery:
             result = await create_project(
                 description="Build a notification system",
                 project_name="Real-Time Notification System",
-                options={"provider": "planka"},
+                options={"provider": "planka", "tasks": [{"name": "A card"}]},
                 state=mock_state,
             )
 
@@ -268,7 +268,7 @@ class TestCreateProjectWithDiscovery:
             result = await create_project(
                 description="Build a REST API for new API",
                 project_name="NewAPI",
-                options={"provider": "planka"},
+                options={"provider": "planka", "tasks": [{"name": "A card"}]},
                 state=mock_state,
             )
 

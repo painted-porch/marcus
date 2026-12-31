@@ -22,7 +22,6 @@ TOOL_GROUPS: Dict[str, Set[str]] = {
         "get_current_project",
         "create_project",  # NLP project creation
         "create_tasks",  # Create tasks on existing project/board
-        "add_feature",  # NLP feature addition
         "get_usage_report",
         "get_cost_summary",  # Per-run / per-project cost (#409, #742)
         "report_cost",  # Model calls with or without a card (#1116)
@@ -109,7 +108,6 @@ TOOL_GROUPS: Dict[str, Set[str]] = {
         # NLP tools
         "create_project",
         "create_tasks",
-        "add_feature",
         # Scheduling
         "get_optimal_agent_count",  # Calculate optimal agent count using CPM
         "get_desired_agent_count",  # Live layered-spawning signal (#595 Fix 3)

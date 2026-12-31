@@ -51,7 +51,7 @@ Untrusted work goes in; work you can actually act on comes out.
 That one idea powers two very different things you can run today.
 
 **1. Coordinate AI coding agents.**
-You describe what you want built, and Marcus breaks it into tasks on the shared board. The board is a [kanban](https://en.wikipedia.org/wiki/Kanban_board) board, which is a set of to-do cards that move across columns to "done."
+You describe what you want built, and a planner breaks it into tasks on the shared board. The board is a [kanban](https://en.wikipedia.org/wiki/Kanban_board) board, which is a set of to-do cards that move across columns to "done."
 Several AI agents (Claude Code, Codex, Gemini CLI, or any [MCP](https://modelcontextprotocol.io/)-compatible tool) each grab tasks, write the code, and coordinate only through the board, never by chatting at each other.
 You walk away; you come back to working software.
 
@@ -218,7 +218,7 @@ Get an Anthropic key at [console.anthropic.com](https://console.anthropic.com), 
 | OpenAI    | Paid | Set `OPENAI_API_KEY` in `.env`, set `ai.provider` to `"openai"` in `config_marcus.json` |
 | Ollama    | Free | Install [Ollama](https://ollama.ai), pull a model, set `ai.provider` to `"local"` |
 
-> This is the LLM Marcus uses for task decomposition. Your coding agents use their own keys separately.
+> This is the LLM the planner uses to break your description into tasks. Your coding agents use their own keys separately.
 
 ### Step 3: Start Marcus
 
@@ -326,19 +326,24 @@ For non-Claude runtimes, paste the contents into your agent's system prompt inst
 
 ---
 
-**Step 3 — Bootstrap the board (one agent, once)**
+**Step 3 — Bootstrap the board (once)**
 
-One agent must call `create_project` to decompose the work and populate the board.
-Do this before workers start:
+The planner is a program in [marcus-software](https://github.com/painted-porch/marcus-software).
+It turns your description into tasks and puts them on the board.
+Run it before workers start, or ask one agent to:
 
-Ask your agent to call the `create_project` MCP tool:
+```bash
+pip install git+https://github.com/painted-porch/marcus-software
+python -m marcus_software.planner --url http://localhost:4298/mcp \
+    --name my-todo-app --project-root ~/projects/my-todo-app \
+    "Build a to-do app"
+```
 
-- `description` — what you want to build, in plain language
-- `project_name` — a name for the board
+It prints the `project_id` and the `recommended_agents` count. When it returns, tasks are on the board and immediately available.
 
-Marcus returns a `project_id`, `recommended_agents` count, and the full task graph. When it returns, tasks are on the board and immediately available.
+If you already know the exact tasks, send them yourself with the `create_project` tool, as `options.tasks`. That uses no model.
 
-That same agent can then join the work loop as a worker.
+An agent that ran it can then join the work loop as a worker.
 
 ---
 

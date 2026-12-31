@@ -1,9 +1,8 @@
 """
 Provider-agnostic project auto-setup for create_project.
 
-This module extracts auto-creation logic from nlp_tools.py to support
-multiple providers (Planka, GitHub, Linear) and provide cleaner
-separation of concerns.
+It gives a new project its place on a board of any provider (Planka,
+GitHub, Linear).
 """
 
 import logging

@@ -53,7 +53,6 @@ ROLE_TOOLS = {
         "get_optimal_agent_count",  # Calculate optimal agent count using CPM
         # Project creation and management
         "create_project",  # NLP project creation
-        "add_feature",  # NLP feature addition
         "switch_project",  # Change active project
         "add_project",  # Add existing project
         "update_project",  # Modify project config

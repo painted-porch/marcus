@@ -10,7 +10,7 @@ The **verifier** is a separate agent, from [marcus-software](https://github.com/
 | Step | Runs in | Leaving the kernel with |
 | --- | --- | --- |
 | Give each agent its own working folder and branch | the launcher | never in the kernel |
-| Write the starting files | the kernel, in the decomposer | [#992](https://github.com/painted-porch/marcus/issues/992) |
+| Write the starting files | the planner, in marcus-software | done |
 | Compare the interface documents | the kernel, before the cards are written | [#992](https://github.com/painted-porch/marcus/issues/992) |
 | Review a builder's code | the verifier | already out, since [#976](https://github.com/painted-porch/marcus/issues/976) |
 | Start the finished product | the verifier | already out, since [#981](https://github.com/painted-porch/marcus/issues/981) |
@@ -130,7 +130,7 @@ Where there is no recorded start, the verifier measures from the last commit the
 An agent's branch may also hold work that was refused, and that stays behind.
 The code is `marcus_software/verifier.py`, `marcus_software/review.py` and `marcus_software/landing.py` in the marcus-software repository.
 
-Cards added later, with `create_tasks` or `add_feature`, get their checks too, with the commands the project was created with (`add_checks_to_added` in the same file as `add_verification_cards`).
+Cards added later, with `create_tasks`, get their checks too, with the commands the project was created with (`add_checks_to_added` in the same file as `add_verification_cards`).
 
 ## What a run came to
 
@@ -176,7 +176,7 @@ Marcus warns you in two cases:
 | There are check cards, and no registered agent may take them | the server log (`NO VERIFIER`) and an `operator_needed` event, the first time a card is closed whose check nobody may take |
 
 In the second case nothing is lost: the check waits, with everything behind it, until a verifier starts.
-Cards added later to a project without checks get the same warning, in the reply to `create_tasks` or `add_feature`.
+Cards added later to a project without checks get the same warning, in the reply to `create_tasks`.
 
 ## What to change where
 

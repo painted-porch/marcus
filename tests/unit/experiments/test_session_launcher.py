@@ -448,7 +448,7 @@ def _config(tmp_path: Path, agents: int = 2) -> SimpleNamespace:
     return SimpleNamespace(
         project_name="tiny",
         project_spec_file=spec,
-        project_options={"provider": "sqlite", "complexity": "prototype"},
+        project_options={"provider": "sqlite", "tasks": [{"name": "Print 2"}]},
         agents=_agents(agents),
         experiment_dir=experiment,
         implementation_dir=experiment / "implementation",
@@ -758,6 +758,32 @@ class TestRunnerLog:
         assert "started" in text
         assert "tail -f" in text
         assert "gone home" in text
+
+
+class TestThePlannerIsNeededForADescription:
+    """Not for a config that lists its cards (issue #992)."""
+
+    @pytest.mark.parametrize("cards", [None, [{"name": "a"}]])
+    def test_the_planner_has_to_be_there_only_when_it_is_needed(
+        self, tmp_path: Path, cards: Any
+    ) -> None:
+        """Said before anything is made, with how to install it."""
+        config = _config(tmp_path)
+        config.project_options = {"tasks": cards} if cards else {}
+        launcher = SessionLauncher(
+            config, TEMPLATE.parent, sessions=1, host=_host(tmp_path)
+        )
+        with (
+            patch("runners.session_launcher.shutil.which", return_value="/x"),
+            patch("runners.session_launcher.check_mcp_health", return_value=True),
+            patch(
+                "runners.session_launcher.subprocess.run",
+                return_value=Mock(returncode=0),
+            ) as run,
+        ):
+            assert launcher.preflight() is True
+
+        assert ("marcus_software.planner" in run.call_args.args[0][2]) is (not cards)
 
 
 class TestCreateProjectTimeout:

@@ -52,22 +52,19 @@ This is the reliable way to use any variable you like, and the way to keep keys 
 | `MARCUS_CONFIG` | Chooses the config file | `resolve_config_candidates` in `src/config/config_path.py` |
 | `MARCUS_DATA_DIR` | Chooses the folder for the board, records, logs and cost ledger | `src/core/paths.py` |
 | `MARCUS_AI_ENABLED` | Turns the AI model on or off. It wins over the file, and a misspelt value stops the server. | `MarcusConfig` in `src/config/marcus_config.py` |
-| `CLAUDE_API_KEY`, `OPENAI_API_KEY` | The model key, when the file has none | `LLMAbstraction` in `src/ai/providers/llm_abstraction.py` |
-| `MARCUS_CLOUD_LLM_KEY`, `MARCUS_CLOUD_LLM_URL` | Key and address for the `cloud` provider, when the file has none | `LLMAbstraction` in `src/ai/providers/llm_abstraction.py` |
-| `MARCUS_LOCAL_LLM_URL`, `MARCUS_LOCAL_LLM_KEY` | Address and key for a model on your machine. They win over the file. | `LocalLLMProvider` in `src/ai/providers/local_provider.py` |
-| `MARCUS_LOCAL_LLM_PATH` | Name of the local model, when the file has none | `LLMAbstraction` in `src/ai/providers/llm_abstraction.py` |
+| `CLAUDE_API_KEY` | The model key, when the file has none | `AIAnalysisEngine` in `src/integrations/ai_analysis_engine.py` |
 | `MARCUS_TELEMETRY` | `off` stops usage reports | `src/telemetry/client.py` |
 | `MARCUS_DEBUG_LEASE` | Any value logs every decision about leases | `setup_logging` in `src/config/marcus_config.py` |
 | `KANBAN_MCP_PATH` | Where the `kanban-mcp` program is, for a Planka board | `KanbanClient` in `src/integrations/kanban_client.py` |
 
-Exporting `CLAUDE_API_KEY` or `OPENAI_API_KEY` is not enough by itself.
+Exporting `CLAUDE_API_KEY` is not enough by itself.
 The startup check looks only at the file, so put `"anthropic_api_key": "${CLAUDE_API_KEY}"` in the `ai` section too.
 
 The `marcus` launcher also loads variables from a `.env` file in the checkout.
 Starting the server with `python -m` does not.
 
-Software building reads two more: `MARCUS_DECOMPOSER` and `MARCUS_OUTCOME_COVERAGE`.
-They do not affect a board whose cards you write yourself.
+The planner in marcus-software is a program of its own and reads its own variables: the keys above and `OPENAI_API_KEY`, the `MARCUS_LOCAL_LLM_` and `MARCUS_CLOUD_LLM_` names for other models, `MARCUS_DECOMPOSER` and `MARCUS_OUTCOME_COVERAGE`.
+The server does not ask those models.
 
 `ANTHROPIC_API_KEY` is not read, on purpose.
 Setting it in your shell also changes how Claude Code bills you.

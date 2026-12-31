@@ -1,22 +1,16 @@
 """Make a new project on a board, out of a list of cards.
 
 ``write_project`` gives the project a place on the board, writes its cards and
-its About card, and records how long the planning took. The list it writes is
-the same whoever made it: the caller (``options.tasks``), or the planner, for a
-project that was described. A :class:`Plan` is that list, with what its maker
-says about the project.
-
-This is kernel code. It loads nothing of the planner; the caller hands it a
-function that makes the plan (issue #1058).
+its About card, and records how long that took. The cards are the caller's
+(``options.tasks``); Marcus thinks of none itself (issue #992).
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 from src.core.error_framework import (
     BusinessLogicError,
@@ -47,64 +41,12 @@ PHASE_LABELS = frozenset(
 )
 
 
-@dataclass
-class Plan:
-    """
-    The cards of a project, and what their maker says about it.
-
-    Attributes
-    ----------
-    specs : List[Dict[str, Any]]
-        The cards, as ``options.tasks`` lists them (``seeded_tasks``).
-    made_by : str, optional
-        ``"explicit"`` for a caller's own list; else how it was planned.
-    warning : str, optional
-        What to tell whoever asked. None lets the kernel look at the cards.
-    domain, structural_category, detected_tech_stack
-        The kind of project, for statistics.
-    intent_fidelity_score, coverage_before_fill, coverage_after_fill
-        How well the cards cover what was asked, when that was measured.
-    """
-
-    specs: List[Dict[str, Any]]
-    made_by: Optional[str] = "explicit"
-    warning: Optional[str] = None
-    domain: str = "unknown"
-    structural_category: str = "unknown"
-    detected_tech_stack: List[str] = field(default_factory=list)
-    intent_fidelity_score: Optional[float] = None
-    coverage_before_fill: Optional[float] = None
-    coverage_after_fill: Optional[float] = None
-
-
-#: Makes the plan, given the project's id on the board.
-PlanMaker = Callable[[Optional[str]], Awaitable[Plan]]
-
-
-def seeded_plan(options: Dict[str, Any]) -> Plan:
-    """
-    Return the plan of a caller who listed the cards.
-
-    Parameters
-    ----------
-    options : Dict[str, Any]
-        ``create_project``'s options, with ``tasks``.
-
-    Returns
-    -------
-    Plan
-        The caller's list, as it is.
-    """
-    return Plan(specs=options["tasks"])
-
-
 async def write_project(
     board: Any,
     *,
     description: str,
     project_name: str,
     options: Dict[str, Any],
-    make_plan: PlanMaker,
 ) -> Dict[str, Any]:
     """
     Make a project on a board.
@@ -114,13 +56,11 @@ async def write_project(
     board : Any
         A board of its own for the project, connected.
     description : str
-        What was asked for; the About card says it.
+        What the project is; the About card says it.
     project_name : str
         The project's name.
     options : Dict[str, Any]
-        ``create_project``'s options, already checked.
-    make_plan : PlanMaker
-        Makes the plan, once the project has its place on the board.
+        ``create_project``'s options, already checked, with ``tasks``.
 
     Returns
     -------
@@ -138,9 +78,8 @@ async def write_project(
     try:
         project_id = await _make_room(board, project_name, options)
         timer.mark("kanban_setup")
-        plan = await make_plan(project_id)
         listed = build_seeded_tasks(
-            plan.specs,
+            options["tasks"],
             project_name,
             declared_types=options.get("task_type_registrations"),
         )
@@ -163,10 +102,8 @@ async def write_project(
         await _record_what_is_done(cards, made, about, about_made, project_id)
         timer.mark("kanban_persist")
 
-        reply = _reply(project_name, plan, cards, [*made, about_made])
-        warning = (
-            no_checks_warning(listed, options) if plan.warning is None else plan.warning
-        )
+        reply = _reply(project_name, cards, [*made, about_made])
+        warning = no_checks_warning(listed, options)
         if warning:
             logger.warning("Project '%s': %s", project_name, warning)
             reply["warnings"] = [warning]
@@ -363,8 +300,7 @@ async def _record_planning(
                 "task_id": planning,
                 "name": name,
                 "description": (
-                    "LLM synthesis, task decomposition, and board "
-                    "setup before agents begin parallel work."
+                    "Writing the project's cards on the board, before " "agents begin."
                 ),
                 "priority": "high",
                 "estimated_hours": 0.0,
@@ -394,7 +330,7 @@ async def _record_planning(
 
 
 def _reply(
-    project_name: str, plan: Plan, cards: Sequence[Task], made: Sequence[Task]
+    project_name: str, cards: Sequence[Task], made: Sequence[Task]
 ) -> Dict[str, Any]:
     """
     Put together ``create_project``'s reply.
@@ -403,8 +339,6 @@ def _reply(
     ----------
     project_name : str
         The project's name.
-    plan : Plan
-        What the cards came from.
     cards : Sequence[Task]
         The cards as they were written, without the About card.
     made : Sequence[Task]
@@ -437,13 +371,7 @@ def _reply(
         "recommended_agents": recommended_agents,
         "confidence": 0.85,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "actual_decomposer": plan.made_by,
-        "domain": plan.domain,
-        "structural_category": plan.structural_category,
-        "detected_tech_stack": plan.detected_tech_stack,
-        "intent_fidelity_score": plan.intent_fidelity_score,
-        "coverage_before_fill": plan.coverage_before_fill,
-        "coverage_after_fill": plan.coverage_after_fill,
+        "actual_decomposer": "explicit",
     }
 
 

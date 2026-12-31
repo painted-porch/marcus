@@ -2,13 +2,13 @@
 
 from contextlib import contextmanager
 from typing import Any, Iterator
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 
 @contextmanager
 def writing_a_project(**answer: Any) -> Iterator[AsyncMock]:
     """
-    Stand in for the planner and for the write to the board.
+    Stand in for the write to the board.
 
     Parameters
     ----------
@@ -21,9 +21,5 @@ def writing_a_project(**answer: Any) -> Iterator[AsyncMock]:
     AsyncMock
         ``write_project``.
     """
-    planner = Mock(record_design=AsyncMock(return_value=None))
-    with (
-        patch("src.marcus_mcp.tools.nlp._planner", return_value=planner),
-        patch("src.marcus_mcp.tools.nlp.write_project", AsyncMock(**answer)) as write,
-    ):
+    with patch("src.marcus_mcp.tools.nlp.write_project", AsyncMock(**answer)) as write:
         yield write

@@ -43,7 +43,12 @@ async def _call(
     from src.marcus_mcp.tools import nlp as nlp_module
 
     state = _state()
-    options = {"provider": "sqlite", "project_root": str(tmp_path / "impl"), **options}
+    options = {
+        "provider": "sqlite",
+        "project_root": str(tmp_path / "impl"),
+        "tasks": [{"name": "A card"}],
+        **options,
+    }
     dedup_key = f"{name}:Build a tiny thing"
     nlp_module._recent_create_project_calls.pop(dedup_key, None)
     fake_config = MagicMock()

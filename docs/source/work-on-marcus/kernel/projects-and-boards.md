@@ -69,7 +69,7 @@ Only two functions put a board in place while a project is made, both in `src/ma
 
 A new board belongs to no project yet, so it shows the cards of every project in the file.
 Call `serve_active_board` whenever nothing comes of the project; `create_project` does.
-The planner, `src/marcus_mcp/tools/nlp.py`, never assigns `state.kanban_client` itself, and a unit test fails if it does.
+`src/marcus_mcp/tools/nlp.py`, where `create_project` is, never assigns `state.kanban_client` itself, and a unit test fails if it does.
 
 ## Creating, adding and switching
 

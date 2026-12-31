@@ -10,9 +10,8 @@ You describe what you want built, it is broken into cards on a shared board, and
 Two more pages are for people changing this code: [from a description to cards](from-description-to-cards.md) and [checking and merging](checking-and-merging.md).
 
 ```{note}
-This extension still lives inside the Marcus repository.
-It is moving to its own, [marcus-software](https://github.com/painted-porch/marcus-software), one step at a time.
-These pages describe how it works today.
+Most of this extension lives in [marcus-software](https://github.com/painted-porch/marcus-software): the planner, the verifier and the review of the code.
+What is left in the Marcus repository moves there one step at a time.
 ```
 
 ```{toctree}

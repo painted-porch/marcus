@@ -557,47 +557,6 @@ class Memory:
             "sample_size": len(agent_outcomes),
         }
 
-    def get_median_duration_by_type(self, task_type: str) -> Optional[float]:
-        """
-        Get median task duration for a given task type.
-
-        Parameters
-        ----------
-        task_type : str
-            Task type label (e.g., "design", "implement", "test")
-
-        Returns
-        -------
-        Optional[float]
-            Median duration in hours, or None if no data available
-
-        Examples
-        --------
-        >>> memory.get_median_duration_by_type("design")
-        0.1  # 6 minutes
-
-        Notes
-        -----
-        Uses median instead of average to be robust to outliers
-        (tasks that sat for hours waiting for user input, etc.)
-        """
-        # Try exact match first
-        if task_type in self.semantic["task_patterns"]:
-            pattern: TaskPattern = self.semantic["task_patterns"][task_type]
-            if pattern.recent_durations:
-                median: float = pattern.median_duration
-                return median
-
-        # Try patterns that contain this task type
-        for pattern_key, pattern_obj in self.semantic["task_patterns"].items():
-            pattern_typed: TaskPattern = pattern_obj
-            if task_type in pattern_key.split("_"):
-                if pattern_typed.recent_durations:
-                    median_val: float = pattern_typed.median_duration
-                    return median_val
-
-        return None
-
     async def predict_blockage_probability(
         self, agent_id: str, task: Task
     ) -> Dict[str, Any]:

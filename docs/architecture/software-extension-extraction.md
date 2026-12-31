@@ -728,6 +728,8 @@ The decomposer the server actually runs also includes, none of it named in §1 t
 
 That is about 24,000 lines against the 3,900 §1 priced.
 Most of it imports only itself and kernel models, so it can travel as one unit with step 7.5 (#992); the cost is in the places the kernel calls into it, which follow.
+It left on 2026-12-31 (step 63, #992) for `marcus_software/planner/` in marcus-software, which seeds the board over MCP.
+`src/core/task_classification.py` stays until step 66 (#996), because agents' instructions use it.
 
 **Kernel code that calls software-building code, beyond what §1 to §6 already list.**
 Each of these has to be cut before the decomposer can leave, and each is the same kind of work §5's tangled functions are.

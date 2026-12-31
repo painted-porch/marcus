@@ -64,35 +64,19 @@ batch runner).
 
 ### Project events
 
-**`project_created`** — fired when a new project is decomposed.
+**`project_created`** — fired when a new project is created.
 
 ```json
 {
   "task_count": 14,
   "complexity_mode": "standard",
-  "decomposer_strategy": "contract_first",
-  "was_fallback": false,
-  "structural_category": "web app",
-  "domain": "fintech"
+  "decomposer_strategy": "contract_first"
 }
 ```
 
-`decomposer_strategy` is the strategy that **actually ran**.
-`was_fallback` is `true` when `contract_first` was requested but the run
-fell back to `feature_based` — it lets us measure how often contract-first
-decomposition fails. Both are fixed labels; no project text is involved.
-
-`structural_category` is one of: `web app`, `data pipeline`, `CLI tool`,
-`game`, `API service`, `ML/AI`, `library`, `automation`, `other`.
-
-`domain` is one of: `fintech`, `healthtech`, `edtech`, `ecommerce`, `social`,
-`productivity`, `devtools`, `gaming`, `media`, `iot`, `data_analytics`,
-`ml_ai`, `enterprise`, `consumer`, `other`.
-
-Both labels are produced by the planner LLM call you are already paying for
-when it decomposes your project. We do **not** make a separate LLM call to
-produce these labels, and we do **not** ship your project description text.
-Only the bucket labels above leave your machine.
+`decomposer_strategy` is one of four words: the strategy of the planner in
+marcus-software (`feature_based` or `contract_first`), `explicit` for a list
+of tasks the caller wrote, or `other`. No project text is involved.
 
 **`project_cost_summary`** — fired when a run finishes, summarizing
 aggregate token cost.
@@ -170,19 +154,6 @@ completed it is observed separately via `task_completed` — the lease-
 expiry code path cannot see downstream completion.
 
 ### Quality and error events
-
-**`planning_intent_fidelity`** — fired after planning, measures how well
-the planner covered your stated intent.
-
-```json
-{
-  "decomposer": "contract_first",
-  "intent_fidelity_score": 0.87,
-  "coverage_before_fill": 0.71,
-  "coverage_after_fill": 0.94,
-  "gap_filled_outcomes": 3
-}
-```
 
 **`epictetus_result`** — fired only when post-run code grading runs. The
 recommendations are sanitized: file paths, absolute paths, code snippets,

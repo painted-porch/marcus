@@ -36,8 +36,9 @@ migration (epic #706).
 
 ## 3. Lifecycle
 
-**Bootstrap (creator role, once):** `create_project(description, project_name)`
-→ Marcus decomposes into a dependency-ordered task graph on the board.
+**Bootstrap (creator role, once):** the planner of marcus-software turns a
+description into a dependency-ordered task graph and sends it with
+`create_project`.
 
 **Session loop (workers):**
 
