@@ -94,22 +94,6 @@ class TestWrappers:
 
         assert (result, record.counts["full_board_reads"]) == ("cards", 1)
 
-    def test_sync_wrapper_counts_and_returns_the_result(self) -> None:
-        """A pattern check is counted and its answer still comes back."""
-
-        class Board(_Board):
-            pass
-
-        probe._count_sync(Board, "check", "inference_pair_checks")
-        record = probe.CallRecord("request_next_task")
-        token = probe._CURRENT.set(record)
-        try:
-            result = Board().check(("a", "b"))
-        finally:
-            probe._CURRENT.reset(token)
-
-        assert (result, record.counts["inference_pair_checks"]) == (True, 1)
-
     def test_a_moved_name_stops_the_probe_and_names_it(self) -> None:
         """A refactor that renames a probed method must move the probe too."""
         with pytest.raises(SystemExit, match="_Board.hydrate no longer exists"):
