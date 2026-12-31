@@ -15,13 +15,37 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from src.config import marcus_config
 from src.core.project_registry import ProjectConfig
 from tests.utils.project_writing import writing_a_project
 
 
+@pytest.fixture(autouse=True)
+def no_model_and_no_real_board(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """
+    Keep a test off the developer's model and Planka server.
+
+    Yields
+    ------
+    Callable
+        Says which client the new project's board is.
+    """
+    monkeypatch.setattr(marcus_config, "_config", marcus_config.MarcusConfig())
+    with patch("src.integrations.kanban_factory.KanbanFactory.create") as create:
+
+        def serve(client: Mock) -> None:
+            client.provider = "planka"
+            client.connect = AsyncMock()
+            create.return_value = client
+
+        yield serve
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_create_project_registers_in_project_registry(tmp_path: Path) -> None:
+async def test_create_project_registers_in_project_registry(
+    tmp_path: Path, no_model_and_no_real_board: Any
+) -> None:
     """
     Integration test: Verify create_project registers projects in ProjectRegistry.
 
@@ -72,6 +96,7 @@ async def test_create_project_registers_in_project_registry(tmp_path: Path) -> N
     state.kanban_client.project_id = "1234567890123456789"
     state.kanban_client.board_id = "9876543210987654321"
     mock_project_manager.get_kanban_client.return_value = state.kanban_client
+    no_model_and_no_real_board(state.kanban_client)
 
     with writing_a_project(
         return_value={
@@ -121,7 +146,9 @@ async def test_create_project_registers_in_project_registry(tmp_path: Path) -> N
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_create_project_end_to_end_regression_check() -> None:
+async def test_create_project_end_to_end_regression_check(
+    no_model_and_no_real_board: Any,
+) -> None:
     """
     End-to-end integration test for both regressions.
 
@@ -154,6 +181,7 @@ async def test_create_project_end_to_end_regression_check() -> None:
     state.project_manager = mock_project_manager
 
     state.kanban_client = mock_kanban
+    no_model_and_no_real_board(mock_kanban)
 
     with writing_a_project(
         return_value={
