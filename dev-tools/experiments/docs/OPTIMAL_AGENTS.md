@@ -33,7 +33,7 @@ Time 0:30 → First wave of 8 tasks complete
 
 ## The Solution: Test First
 
-Use `test_optimal_agents.py` to determine optimal configuration **before** running experiments.
+Use `create_and_analyze_project.py` to determine optimal configuration **before** running experiments.
 
 ### Workflow
 
@@ -65,7 +65,7 @@ Edit `~/experiments/my-project/project_spec.md` with detailed requirements.
 #### 3. Test Optimal Agent Count
 
 ```bash
-python test_optimal_agents.py ~/experiments/my-project
+python testing/create_and_analyze_project.py ~/experiments/my-project
 ```
 
 **What this does:**
@@ -249,7 +249,7 @@ python run_experiment.py ~/experiments/my-project
 ✅ **Do:**
 ```bash
 # Test first
-python test_optimal_agents.py ~/experiments/my-project
+python testing/create_and_analyze_project.py ~/experiments/my-project
 # Update config.yaml with recommendation
 python run_experiment.py ~/experiments/my-project
 ```
@@ -349,7 +349,7 @@ Re-test if you:
 ### ✅ Completed
 - CPM-based optimal agent calculation (`scheduler.py`)
 - MCP tool `get_optimal_agent_count`
-- Test script `test_optimal_agents.py`
+- Test script `create_and_analyze_project.py`
 
 ### 🚧 In Progress
 - Smart wait times in `request_next_task` response

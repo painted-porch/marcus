@@ -30,7 +30,6 @@ Analyze project stalls or task issues:
 cd dev-tools/diagnostics
 python analyze_stall.py capture          # Capture current state
 python diagnose_task_descriptions.py     # Validate task descriptions
-python show_ai_input.py                  # View AI context
 ```
 
 ### Monitoring Conversations
@@ -48,7 +47,6 @@ Clean boards or manage projects:
 cd dev-tools/utilities
 python clear_board.py                    # Clear Kanban board
 python delete_all_projects.py            # Remove all projects
-python create_fresh_project.py           # Create test project
 ```
 
 ## Documentation
@@ -74,7 +72,7 @@ Each subdirectory contains detailed documentation:
 
 **Key tools**:
 - `run_experiment.py` - Main experiment launcher
-- `test_optimal_agents.py` - Find optimal agent count
+- `create_and_analyze_project.py` - Find optimal agent count
 - `score_project.py` - Evaluate code quality
 - `compare_scores.py` - Compare experiment results
 
@@ -90,8 +88,6 @@ Each subdirectory contains detailed documentation:
 **Key tools**:
 - `analyze_stall.py` - Capture and replay stalls
 - `diagnose_task_descriptions.py` - Validate tasks
-- `show_ai_input.py` - View AI context
-- `preview_project_plan.py` - Preview structure
 
 ### 🛠️ Utilities
 **Purpose**: Maintenance and project management
@@ -105,7 +101,6 @@ Each subdirectory contains detailed documentation:
 **Key tools**:
 - `clear_board.py` - Clean Kanban boards
 - `delete_all_projects.py` - Remove projects
-- `create_fresh_project.py` - Generate test projects
 - `setup_marcus_project.sh` - Initial setup
 
 ### 🖥️ Conversation Debugger
@@ -133,9 +128,6 @@ Each subdirectory contains detailed documentation:
 - Implementing new features
 
 **Available examples**:
-- `autonomous_agent_workflow.py` - Full agent lifecycle
-- `agent_select_project.py` - Project selection pattern
-- `task_decomposition_demo.py` - Task breakdown
 - `inspector_demo.py` - Inspector tool usage
 - `demo_http_connection.py` - HTTP transport
 - `demo_stdio_connection.py` - Stdio transport
@@ -155,7 +147,7 @@ vim project_spec.md      # Define requirements
 
 # 3. Test optimal configuration
 cd /Users/lwgray/dev/marcus/dev-tools/experiments
-python test_optimal_agents.py ~/experiments/my-project
+python testing/create_and_analyze_project.py ~/experiments/my-project
 
 # 4. Run experiment
 python run_experiment.py ~/experiments/my-project
@@ -174,15 +166,12 @@ python analyze_stall.py capture
 # 2. Check task descriptions
 python diagnose_task_descriptions.py
 
-# 3. View AI context
-python show_ai_input.py
-
-# 4. Monitor conversations
+# 3. Monitor conversations
 cd ../conversation-debugger
 python app.py
 # Open http://localhost:5002 and filter by your project
 
-# 5. Replay stall scenario
+# 4. Replay stall scenario
 cd ../diagnostics
 python analyze_stall.py replay <snapshot_file>
 ```
@@ -193,13 +182,6 @@ python analyze_stall.py replay <snapshot_file>
 cd dev-tools/utilities
 python delete_all_projects.py
 python clear_board.py
-
-# 2. Create fresh test project
-python create_fresh_project.py
-
-# 3. Verify setup
-cd ../diagnostics
-python preview_project_plan.py
 ```
 
 ## Development Guidelines
