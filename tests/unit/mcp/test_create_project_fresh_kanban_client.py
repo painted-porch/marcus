@@ -66,7 +66,7 @@ async def _call(
                 result = await nlp_module.create_project(
                     description="Build a small calculator with a CLI",
                     project_name=name,
-                    options=options,
+                    options={**(options or {}), "tasks": [{"name": "A card"}]},
                     state=state,
                 )
             except RuntimeError:

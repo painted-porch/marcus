@@ -20,9 +20,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   With `agent_id` the artifact is filed under that agent's project and name.
   Until now it went to whichever project was open on the server, with the author `unknown`.
   `guidance` reaches the agents of dependent cards with the artifact.
+- **`ping` states the version of the kernel contract** the server implements, as `contract_version` (#992, kernel contract 5.0.0).
+  A program can stop before it does anything on a server that is too old for it.
 
 ### Removed
 
+- **Marcus turns no description into cards any more: the planner is a program of its own** (#992, step 63 of the modularization program, kernel contract 5.0.0, MAJOR).
+  It is in [marcus-software](https://github.com/painted-porch/marcus-software), talks to Marcus as any client does, and makes the same cards.
+  `create_project` and `create_tasks` take the cards in `options.tasks`.
+  A description without them is refused with `error_code: "cards_required"`, and the reply holds the command to run: `python -m marcus_software.planner --url ... --name ... --project-root ... "Build a to-do app"`.
+  **`/marcus` and `run_experiment.py` run the planner for you**; update marcus-software before the next run.
+  A board made from a list of cards is not affected, and neither is any extension.
+- The tool `add_feature`. Add work to a project with the planner's `--add-to <project id>` (#992).
+- The options `complexity`, `deployment`, `team_size`, `tech_stack` and `deadline` of `create_project` do nothing in Marcus and are no longer checked (#992).
+  The planner reads the first two.
+- What Marcus recorded of a described project: its field, its kind, its technologies and how well its cards cover the description (#992).
+  The columns of the cost ledger stay and are empty; the planner's reply has these under `planned`.
+  The telemetry events `planning_intent_fidelity` and `structured_llm_retry` are gone, and `project_created` is shorter.
 - **Subtasks** (#990, step 58 of the modularization program, kernel contract 4.1.0).
   The planner used to split a card it took for large into pieces that agents worked on one by one.
   They date from May 2025, when a card was often too big for one agent; one agent now does most cards alone.

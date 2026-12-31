@@ -81,26 +81,11 @@ def _fire_calls() -> dict:
             progress_pct_at_expiry=0,
             recovery_attempted=True,
         ),
-        "fire_structured_llm_retry": lambda: ev.fire_structured_llm_retry(
-            operation="parse_prd",
-            retry_count=1,
-            reason="truncation",
-            final="ok",
-        ),
         "fire_error_occurred": lambda: ev.fire_error_occurred(
             error_type="KanbanIntegrationError"
         ),
         "fire_agent_registered": lambda: ev.fire_agent_registered(
             role="backend", skills=["python"]
-        ),
-        "fire_planning_intent_fidelity": lambda: (
-            ev.fire_planning_intent_fidelity(
-                decomposer="feature_based",
-                intent_fidelity_score=0.9,
-                coverage_before_fill=0.5,
-                coverage_after_fill=0.9,
-                gap_filled_outcomes=2,
-            )
         ),
         "fire_project_cost_summary": lambda: ev.fire_project_cost_summary(
             {"input_tokens": 1, "output_tokens": 1}

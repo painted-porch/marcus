@@ -79,6 +79,9 @@ KNOWN_KEYS = ("commands", "product_commands", "python", "review", "review_model"
 REVIEW_PROGRAM = "claude"
 #: What marcus-software has from the version that can review.
 REVIEW_MODULE = "marcus_software.review"
+
+#: The program that turns a description into cards on the board.
+PLANNER_MODULE = "marcus_software.planner"
 #: Provider keys the verifier's environment never holds: its one use of a
 #: model is Claude Code, which would spend a key it finds instead of using the
 #: subscription it is signed in to.

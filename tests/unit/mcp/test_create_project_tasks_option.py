@@ -93,13 +93,6 @@ class TestTasksOptionValidation:
         assert _reached_pipeline(state)
 
     @pytest.mark.asyncio
-    async def test_without_tasks_option_nothing_changes(self, tmp_path: Path) -> None:
-        """No tasks option: the validator is a no-op."""
-        result, state = await _call({}, "no-seed", tmp_path)
-        assert result.get("error_code") != "tasks_invalid"
-        assert _reached_pipeline(state)
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "declares",
         [

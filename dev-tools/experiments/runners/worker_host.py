@@ -332,14 +332,7 @@ class ExperimentConfig:
         if yaml_model:
             return str(yaml_model)
 
-        env_config_path = os.environ.get("MARCUS_CONFIG", "").strip()
-        if env_config_path:
-            config_marcus_path = Path(env_config_path)
-        else:
-            # <marcus_root>/dev-tools/experiments/runners/worker_host.py
-            marcus_root = Path(__file__).resolve().parents[3]
-            config_marcus_path = marcus_root / "config_marcus.json"
-
+        config_marcus_path = marcus_config_file()
         if not config_marcus_path.exists():
             return None
         try:
@@ -350,6 +343,21 @@ class ExperimentConfig:
         ai_block = marcus_cfg.get("ai") or {}
         model = ai_block.get("model")
         return str(model) if model else None
+
+
+def marcus_config_file() -> Path:
+    """Return where Marcus's configuration file is, if there is one.
+
+    Returns
+    -------
+    Path
+        The file ``MARCUS_CONFIG`` names, as for
+        ``src/config/marcus_config.py``, else ``config_marcus.json`` in this
+        checkout.
+    """
+    named = os.environ.get("MARCUS_CONFIG", "").strip()
+    # <marcus_root>/dev-tools/experiments/runners/worker_host.py
+    return Path(named or Path(__file__).resolve().parents[3] / "config_marcus.json")
 
 
 class WorkerHost:

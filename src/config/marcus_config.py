@@ -748,9 +748,10 @@ class MarcusConfig:
                         "OPENAI_API_KEY"
                     )
             elif self.ai.provider == "cloud":
-                # Honor env var fallbacks — LLMAbstraction applies them at
-                # runtime, so validation must check them too or it rejects
-                # valid configs that rely on env-var credentials.
+                # Honor env var fallbacks — marcus-software's planner, which
+                # reads this file, applies them at runtime, so validation must
+                # check them too or it rejects valid configs that rely on
+                # env-var credentials.
                 effective_key = self.ai.cloud_api_key or os.environ.get(
                     "MARCUS_CLOUD_LLM_KEY", ""
                 )

@@ -4,14 +4,14 @@ import json
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.core.models import Priority, TaskStatus
 from src.integrations import board_project
-from src.integrations.board_project import Plan, about_card, seeded_plan, write_project
+from src.integrations.board_project import about_card, write_project
 from src.integrations.providers.sqlite_kanban import SQLiteKanban
 from src.integrations.seeded_tasks import build_seeded_tasks
 from src.integrations.verification_cards import KEPT_OPTION_KEY
@@ -41,20 +41,12 @@ def events() -> Any:
         yield told
 
 
-async def _make(board: Any, plan: Any = None, **options: Any) -> Dict[str, Any]:
-    given = {"provider": "sqlite", "tasks": SEED, **options}
-
-    async def make_plan(project_id: Optional[str]) -> Plan:
-        if isinstance(plan, Exception):
-            raise plan
-        return plan or seeded_plan(given)
-
+async def _make(board: Any, **options: Any) -> Dict[str, Any]:
     return await write_project(
         board,
         description="Build a wall",
         project_name="Fort",
-        options=given,
-        make_plan=make_plan,
+        options={"provider": "sqlite", "tasks": SEED, **options},
     )
 
 
@@ -136,31 +128,7 @@ class TestTheProject:
             "recommended_agents": 1,
             "confidence": 0.85,
             "actual_decomposer": "explicit",
-            "domain": "unknown",
-            "structural_category": "unknown",
-            "detected_tech_stack": [],
-            "intent_fidelity_score": None,
-            "coverage_before_fill": None,
-            "coverage_after_fill": None,
         }
-
-    async def test_what_the_planner_knows_is_in_the_reply(
-        self, board: SQLiteKanban
-    ) -> None:
-        """The server keeps it with the project's costs."""
-        plan = Plan(SEED, "contract_first", "take care", "game", "tool", ["python"], 1)
-
-        reply = await _make(board, plan)
-
-        assert (reply["actual_decomposer"], reply["warnings"], reply["domain"]) == (
-            "contract_first",
-            ["take care"],
-            "game",
-        )
-        assert (reply["detected_tech_stack"], reply["intent_fidelity_score"]) == (
-            ["python"],
-            1,
-        )
 
     @pytest.mark.parametrize(("checked", "told"), [(False, True), (True, False)])
     async def test_whoever_lists_code_that_nobody_checks_is_told(
@@ -201,14 +169,17 @@ class TestTheProject:
             "Marcus Planning: Fort": ("Marcus", True),
         }
 
-    async def test_a_plan_that_fails_leaves_no_card_and_no_record(
+    async def test_a_list_that_fails_leaves_no_card_and_no_record(
         self, board: SQLiteKanban, tmp_path: Path
     ) -> None:
         """Whoever asked is told why."""
-        reply = await _make(board, RuntimeError("the model is down"))
+        with patch.object(
+            board_project, "build_seeded_tasks", side_effect=OSError("no such card")
+        ):
+            reply = await _make(board)
 
         assert (reply["success"], await board.get_all_tasks()) == (False, [])
-        assert "the model is down" in json.dumps(reply)
+        assert "no such card" in json.dumps(reply)
         assert _history(tmp_path, "task_outcomes") == []
 
     async def test_a_failure_after_the_planning_is_recorded_as_one(

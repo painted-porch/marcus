@@ -44,6 +44,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from runners.harness import HARNESSES
 from runners.marcus_client import MarcusMCPClient
+from runners.planning import log_file, plan_project
 from runners.run_report import (
     SUCCESS,
     RunResult,
@@ -54,6 +55,7 @@ from runners.run_report import (
 )
 from runners.verification import (
     MARCUS_SOFTWARE_SOURCE,
+    PLANNER_MODULE,
     REVIEW_MODULE,
     REVIEW_PROGRAM,
     VERIFIER_LOG_NAME,
@@ -783,6 +785,8 @@ class SessionLauncher:
         # The review came with a later version, and an older verifier would
         # stop at an option it does not know.
         needed = REVIEW_MODULE if self.verification["review"] else VERIFIER_MODULE
+        if not self.has_cards():
+            needed += f", {PLANNER_MODULE}"
         try:
             found = subprocess.run(
                 [python, "-c", f"import {needed}"],
@@ -798,8 +802,8 @@ class SessionLauncher:
             ok, why = False, str(exc)
         if not ok:
             print(
-                "Error: a run needs marcus-software, whose verifier puts the "
-                f"finished work on main, and {python} cannot import "
+                "Error: a run needs marcus-software, which plans the project and "
+                f"puts the finished work on main, and {python} cannot import "
                 f"{needed} ({why}). Install its newest version with:\n"
                 f"  {python} -m pip install --upgrade {MARCUS_SOFTWARE_SOURCE}\n"
                 "or set verification.python in config.yaml to an interpreter "
@@ -923,8 +927,15 @@ class SessionLauncher:
             verification_cards=option,
         )
 
+    def has_cards(self) -> bool:
+        """Say whether the config lists the cards, so that nothing is planned."""
+        return (self.config.project_options or {}).get("tasks") is not None
+
     def create_project(self) -> bool:
-        """Create the project over MCP and make sure ``project_info.json`` exists.
+        """Create the project and make sure ``project_info.json`` exists.
+
+        The config's own cards go to Marcus as they are; a description goes to
+        the planner first.
 
         Returns
         -------
@@ -937,27 +948,52 @@ class SessionLauncher:
             if callable(get_timeout)
             else CREATE_PROJECT_TIMEOUT_SECONDS
         )
-        mcp = self._mcp_factory(timeout)
-        if not mcp.connect():
-            print("Error: could not open an MCP session with Marcus")
-            return False
-        description = Path(self.config.project_spec_file).read_text()
         options = self.create_project_options()
-        print(
-            f"[Project] create_project '{self.config.project_name}' "
-            "(this takes a minute)..."
-        )
-        result = mcp.call_tool(
-            "create_project",
-            {
-                "description": description,
-                "project_name": self.config.project_name,
-                "options": options,
-            },
-        )
+        if self.has_cards():
+            mcp = self._mcp_factory(timeout)
+            if not mcp.connect():
+                print("Error: could not open an MCP session with Marcus")
+                return False
+            print(f"[Project] create_project '{self.config.project_name}'...")
+            result = mcp.call_tool(
+                "create_project",
+                {
+                    "description": Path(self.config.project_spec_file).read_text(),
+                    "project_name": self.config.project_name,
+                    "options": options,
+                },
+            )
+        else:
+            self.say(
+                f"[Project] planning '{self.config.project_name}' (this takes a few "
+                "minutes); follow it with: "
+                f"tail -f {log_file(self.config.experiment_dir)}"
+            )
+            result = plan_project(
+                python=str(self.verification["python"]),
+                url=self.host.marcus_mcp_url,
+                name=self.config.project_name,
+                root=self.config.implementation_dir,
+                options=options,
+                spec=self.config.project_spec_file,
+                folder=self.config.experiment_dir,
+                timeout=timeout,
+            )
         if not result or not result.get("success"):
-            print(f"Error: create_project failed: {result}")
+            why = (result or {}).get("error") or result
+            self.say(f"Error: the project was not created: {why}")
+            if paid := (result or {}).get("cost"):
+                tokens = sum(
+                    call.get("input_tokens", 0) + call.get("output_tokens", 0)
+                    for call in paid
+                )
+                self.say(
+                    f"  The planner asked the model {len(paid)} times by then, "
+                    f"{tokens} tokens."
+                )
             return False
+        for warning in result.get("warnings") or []:
+            self.say(f"  Warning: {warning}")
         self.project_info = {
             "project_id": result.get("project_id", ""),
             "board_id": (result.get("board") or {}).get(

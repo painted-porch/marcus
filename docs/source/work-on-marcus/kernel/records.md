@@ -110,7 +110,6 @@ It is on by default, and servers started by `marcus-toolkit` turn it off.
 | No card is free | The median duration of past cards helps decide how long the agent should wait before asking again |
 | The server starts | The newest 500 outcomes and 100 profiles are loaded |
 
-The software-building decomposer also asks `Memory.get_median_duration_by_type` for a duration when it writes cards.
 Which card an agent has started is held in memory only, so if the server restarts while a card is held, its completion is not recorded.
 Patterns by card label are not saved either.
 The "procedural" part is never filled, and the `min_samples` setting is never used.
@@ -122,7 +121,7 @@ Inside the kernel there are two ways in, and both end in the `token_events` tabl
 
 | Who made the call | Path |
 | --- | --- |
-| Marcus | The provider calls `CostRecorder.record_planner_call` in `src/cost_tracking/cost_recorder.py` |
+| Marcus | `AIAnalysisEngine` calls `CostRecorder.record_planner_call` in `src/cost_tracking/cost_recorder.py` |
 | An agent or launcher | `record_report_cost` or `record_standalone_cost`, both in `src/cost_tracking/report_cost.py` |
 
 For a call Marcus makes, wrap it in `CostRecorder.planner_context` with a `PlannerContext`, or it is filed under the project `unassigned`.

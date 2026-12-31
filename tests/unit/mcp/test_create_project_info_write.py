@@ -63,6 +63,7 @@ class TestCreateProjectInfoWrite:
             options: dict[str, Any] = {
                 "project_info_path": str(info_path),
                 "provider": "sqlite",
+                "tasks": [{"name": "A card"}],
                 "project_root": str(tmp_path / "impl"),
             }
 
@@ -114,6 +115,7 @@ class TestCreateProjectInfoWrite:
             # No project_info_path option
             options: dict[str, Any] = {
                 "provider": "sqlite",
+                "tasks": [{"name": "A card"}],
                 "project_root": str(tmp_path / "impl"),
             }
 

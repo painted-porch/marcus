@@ -1,11 +1,14 @@
 """
-Canonical taxonomy of LLM operations used by Marcus's planner.
+Canonical taxonomy of LLM operations of Marcus and of its planner.
+
+The planner is in marcus-software (#992) and names its calls by these keys in
+``report_cost``.
 
 Every planner-side LLM call should be tagged with one of the keys in
 :data:`OPERATIONS`. The mapping flows two directions:
 
-- **Producer**: call sites pass the key as ``operation=`` to
-  :meth:`LLMAbstraction.analyze` (or directly through provider hooks).
+- **Producer**: call sites name the key, as ``operation=`` here and as
+  ``api`` in a call reported from outside.
   The recorder stamps it onto ``token_events.operation``.
 - **Consumer**: the Cato dashboard fetches this catalog via the
   ``/api/cost/operations`` endpoint and renders the human label and
@@ -32,9 +35,7 @@ Adding new operations
 ---------------------
 1. Add the key to :data:`OPERATIONS` with a ``label``, ``description``,
    and ``category``.
-2. At the call site, pass ``operation="<your_key>"`` to
-   :meth:`LLMAbstraction.analyze` (or wrap the call in
-   :meth:`CostRecorder.operation_context`).
+2. Name it at the call site.
 3. The dashboard will pick it up automatically on next reload.
 
 If a call lands without an operation key, the recorder falls back to

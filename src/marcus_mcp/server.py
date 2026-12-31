@@ -1960,26 +1960,23 @@ class MarcusServer:
                 options: Optional[Dict[str, Any]] = None,
             ) -> Dict[str, Any]:
                 """
-                Create a complete project from natural language description.
+                Create a project out of a list of ready-made cards.
 
-                Automatically discovers existing projects by name or creates new ones.
-                Breaks down description into tasks with priorities and dependencies.
+                A description without cards is refused, with the command of the
+                planner that turns it into cards and puts them here.
 
                 Parameters
                 ----------
                 description : str
-                    Natural language project description
+                    What the project is, for the people and agents who read it
                 project_name : str
                     Name for the project
                 options : Optional[Dict[str, Any]]
-                    Optional settings:
-                    - mode: "new_project" (default) | "auto" | "select_project"
-                      - new_project: Force create new (skip discovery) [DEFAULT]
-                      - auto: Find existing or create new
-                      - select_project: Find and select existing (no task creation)
-                    - project_id: Use specific project ID (skips discovery)
-                    - complexity: "prototype" | "standard" | "enterprise"
-                    - provider: "planka" | "github" | "linear"
+                    Two settings are required:
+                    - tasks: the cards; each needs a "name", and can have a
+                      "description", "depends_on" (names or ids),
+                      "acceptance_criteria" and more
+                    - project_root: absolute path of the folder agents work in
 
                 Returns
                 -------
@@ -2022,18 +2019,19 @@ class MarcusServer:
                 agent_id: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """
-                Create tasks on an existing project and board using natural language.
+                Add ready-made cards to an existing project.
 
-                This tool is similar to create_project but works on existing
-                projects. Name the project with project_id, agent_id or
-                project_name (every one given must agree); a call that names
-                none is refused rather than sent to the server's active
-                project (issue #1014, ADR-0013 K6).
+                The cards come in options.tasks, as for create_project; a
+                description alone is refused, with the command of the planner.
+                Name the project with project_id, agent_id or project_name
+                (every one given must agree); a call that names none is refused
+                rather than sent to the server's active project (issue #1014,
+                ADR-0013 K6).
 
                 Parameters
                 ----------
                 task_description : str
-                    Natural language description of the tasks to create
+                    What the cards are for
                 board_name : Optional[str]
                     Board name to use. If not provided, uses the project's own
                     board. If the board doesn't exist, it will be created.
@@ -2045,9 +2043,8 @@ class MarcusServer:
                 agent_id : Optional[str]
                     A registered agent; the cards go to its project.
                 options : Optional[Dict[str, Any]]
-                    Optional configuration:
-                    - complexity: "prototype", "standard" (default), "enterprise"
-                    - team_size: 1-20 for estimation (default: 1)
+                    Settings:
+                    - tasks: the cards, required
                     - create_board: bool - Force create new board (default: False)
 
                 Returns
@@ -2245,31 +2242,6 @@ class MarcusServer:
                 from .tools.project_management import get_current_project as impl
 
                 return await impl(server, {})
-
-        if "add_feature" in allowed_tools:
-
-            @app.tool()  # type: ignore[misc]
-            async def add_feature(
-                feature_description: str,
-                integration_point: str = "auto_detect",
-            ) -> Dict[str, Any]:
-                """Add a feature to existing project using natural language.
-
-                Parameters
-                ----------
-                feature_description : str
-                    The feature to add, in plain language.
-                integration_point : str
-                    ``auto_detect``, ``after_current``, ``parallel`` or
-                    ``new_phase``.
-                """
-                from .tools.nlp import add_feature as impl
-
-                return await impl(
-                    feature_description=feature_description,
-                    integration_point=integration_point,
-                    state=server,
-                )
 
         if "get_usage_report" in allowed_tools:
 

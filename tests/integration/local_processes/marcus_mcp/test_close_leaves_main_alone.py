@@ -366,12 +366,8 @@ def test_cards_added_to_a_checked_project_are_checked_too(
             },
         },
     )
-    feature = caller.call(
-        "add_feature",
-        {"feature_description": "print it", "integration_point": "auto_detect"},
-    )
 
-    assert (seeded["success"], feature["success"]) == (True, True), (seeded, feature)
+    assert seeded["success"] is True, seeded
     cards = _cards(server, run.project)
     builders = [c for c in cards.values() if c["task_type"] == "implement"]
     checks = {
@@ -380,20 +376,11 @@ def test_cards_added_to_a_checked_project_are_checked_too(
         if c["task_type"] == "verify"
     }
     built = [c["id"] for c in builders if not c["name"].startswith("About")]
-    assert len(built) > 2 and checks == {card: ["true"] for card in built}
+    assert len(built) == 2 and checks == {card: ["true"] for card in built}
     assert cards["Export it"]["waits_for"] == {"Build it", "Verify: Build it"}
     # No card of the first board was checked as a product.
     joined = cards["Verify: Join it"]
     assert joined["inputs"]["verification_commands"] == ["test -d ."]
-    # The feature's cards too: the graph check used to take links to earlier
-    # cards for mistakes, and removed them.
-    linked = [
-        c["name"]
-        for c in builders
-        if c["name"] not in ("Build it", "Export it")
-        and {"Build it", "Verify: Build it"} <= c["waits_for"]
-    ]
-    assert linked, {c["name"]: c["waits_for"] for c in builders}
 
 
 @pytest.mark.parametrize("labels", [["implement"], ["case:1"]])

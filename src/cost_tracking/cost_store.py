@@ -1546,8 +1546,8 @@ class CostStore:
             True when the configured AI provider runs the model
             locally (no per-token cost).
         domain, structural_category : str, optional
-            Taxonomy-bucketed project classification from the planner
-            (see ``src/ai/advanced/prd/advanced_parser.py``).
+            The kind of project. Empty since the planner left the kernel
+            (#992); older rows have them.
 
         Returns
         -------

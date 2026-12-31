@@ -417,34 +417,6 @@ async def test_create_project_validation():
     assert "required" in data["error"].lower()
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize("anyio_backend", ["asyncio"])
-async def test_add_feature_validation():
-    """Test add_feature validates inputs"""
-    server = await create_test_server()
-
-    # First authenticate as a developer
-    auth_result = await handle_tool_call(
-        "authenticate",
-        {
-            "client_id": "test-client-005",
-            "client_type": "developer",
-            "role": "feature_developer",
-        },
-        server,
-    )
-
-    result = await handle_tool_call(
-        "add_feature",
-        {"feature_description": "", "integration_point": "auto_detect"},
-        server,
-    )
-
-    data = json.loads(get_text_content(result[0]))
-    assert "error" in data
-    assert "required" in data["error"].lower()
-
-
 if __name__ == "__main__":
     # Run without pytest-asyncio to avoid introspection issues
     pytest.main([__file__, "-v", "-p", "no:asyncio"])

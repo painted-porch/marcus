@@ -69,38 +69,6 @@ class TestFireLeaseExpired:
         )  # Must not raise.
 
 
-class TestFireStructuredLLMRetry:
-    def test_event_name_and_keys(self, isolated_home: Path, mock_client: Any) -> None:
-        from src.telemetry.events import fire_structured_llm_retry
-
-        fire_structured_llm_retry(
-            operation="parse_prd",
-            retry_count=1,
-            reason="truncation",
-            final="ok",
-        )
-        args, _ = mock_client.capture.call_args
-        assert args[0] == "structured_llm_retry"
-        assert args[1] == {
-            "operation": "parse_prd",
-            "retry_count": 1,
-            "reason": "truncation",
-            "final": "ok",
-        }
-
-    def test_swallows_exceptions(
-        self, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from src.telemetry.events import fire_structured_llm_retry
-
-        broken = MagicMock()
-        broken.capture.side_effect = RuntimeError("simulated")
-        monkeypatch.setattr("src.telemetry.events.get_telemetry_client", lambda: broken)
-        fire_structured_llm_retry(
-            operation="x", retry_count=0, reason="x", final="ok"
-        )  # Must not raise.
-
-
 class TestFireErrorOccurred:
     def test_event_name_and_keys(self, isolated_home: Path, mock_client: Any) -> None:
         from src.telemetry.events import fire_error_occurred

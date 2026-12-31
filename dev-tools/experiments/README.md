@@ -151,7 +151,7 @@ Before the session starts its next card, its script keeps such files as a commit
 
 **What it does**:
 - Initialises the implementation repository on `main` and writes the one worker contract (`prompts/Agent_prompt.md`) into `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md`; each chore is handed a short session header (`templates/session_prompt.md`) that points at it
-- Calls `create_project` over MCP with `project_root` set and commits the scaffold
+- Runs the planner of marcus-software on the description, or sends the config's own cards with `create_project`, and commits the scaffold
 - Gives each session a worktree at `worktrees/<agent_id>` and a script that runs the harness one chore at a time, fresh context each chore; a chore that follows a finished or handed-back one gets a fresh worktree and branch cut from `main` at the same path, and the script removes the worktree when the session goes home or is killed (#628)
 - Never restarts a dead session and has no watchdog; sessions go home when `request_next_task` returns `BOARD_DRAINED`
 - Mirrors its progress to `<experiment_dir>/logs/runner.log`
@@ -385,7 +385,7 @@ python scoring/llm_score_project.py \
 ```
 
 **What it does**:
-- Uses LLM (via Marcus LLMAbstraction) to evaluate code
+- Uses an LLM, asked through marcus-software, to evaluate code
 - Same categories as `score_project.py` but with qualitative reasoning
 - Provides strengths, weaknesses, and recommendations
 - More nuanced understanding of architecture and design
@@ -496,8 +496,8 @@ python testing/create_and_analyze_project.py ~/my-experiments/test1
 
 **What it does**:
 - Bypasses Claude Code CLI
-- Directly uses Marcus HTTP API (Inspector client)
-- Creates project and gets optimal agent count
+- Runs the planner of marcus-software, which makes the project, or sends the config's own cards
+- Asks Marcus for the optimal agent count
 - Faster for testing/debugging
 - Same output as `test_optimal_agents.py`
 

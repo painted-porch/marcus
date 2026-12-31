@@ -21,7 +21,11 @@ MARCUS_ROOT = EXPERIMENTS_DIR.parent.parent  # Go up to marcus root
 if str(MARCUS_ROOT) not in sys.path:
     sys.path.insert(0, str(MARCUS_ROOT))
 
-from src.ai.providers.llm_abstraction import LLMAbstraction  # noqa: E402
+# The models are asked through marcus-software, where the planner lives:
+# pip install git+https://github.com/painted-porch/marcus-software
+from marcus_software.planner.providers.llm_abstraction import (  # noqa: E402
+    LLMAbstraction,
+)
 
 
 class LLMContext:

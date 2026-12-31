@@ -65,6 +65,7 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
         "default": {
             "success": {"$value": True},
             "status": {"$value": "online"},
+            "contract_version": None,
             "provider": None,
             "echo": None,
             "timestamp": None,

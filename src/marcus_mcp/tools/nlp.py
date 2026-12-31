@@ -1,31 +1,30 @@
-"""Natural Language Processing Tools for Marcus MCP.
+"""The tools that put cards on a board: ``create_project`` and ``create_tasks``.
 
-This module contains tools for natural language project/task creation:
-- create_project: Create complete project from natural language description
-- add_feature: Add feature to existing project using natural language
+Both take a list of ready-made cards in ``options.tasks``. A description alone
+is refused, with the command that turns it into cards: the planner is a program
+of its own now, in marcus-software (issue #992). The module keeps its old name
+until the software-building parts have left.
 """
 
 import asyncio
 import inspect
 import logging
+import shlex
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Collection, Dict, List, Optional, Tuple
 
 from src.core.paths import marcus_db_path
-from src.integrations.board_project import Plan, seeded_plan, write_project
+from src.integrations.board_project import write_project
 from src.integrations.card_writer import write_cards
 from src.integrations.seeded_tasks import build_seeded_tasks
 from src.integrations.verification_cards import (
     OPTION,
     add_checks_to_added,
     no_checks_warning,
-    option_of_board,
 )
-from src.marcus_mcp.card_project import ProjectView
 from src.marcus_mcp.coordinator.caller_project import resolve_caller_project
-from src.marcus_mcp.plan_recorder import ServerPlanRecorder
 from src.marcus_mcp.project_board import (
     open_board_for_new_project,
     serve_active_board,
@@ -35,6 +34,12 @@ from src.marcus_mcp.project_registration import open_new_project, register_new_p
 from src.marcus_mcp.tools.context import record_project_objective
 
 logger = logging.getLogger(__name__)
+
+#: How the cost record names a list of cards whose caller does not say more.
+EXPLICIT = "explicit"
+
+#: Where the planner is installed from.
+MARCUS_SOFTWARE = "git+https://github.com/painted-porch/marcus-software"
 
 #: Process-wide mutex that serializes the entire ``create_project``
 #: body across both event loops AND threads. Issue #610:
@@ -100,22 +105,16 @@ def _persist_phase0_open_signals(
     *,
     run_id: str,
     description: str,
-    result: Dict[str, Any],
 ) -> None:
     """Write Phase 0 forecasting signals onto the ``runs`` row.
 
-    Phase 0 of the ML cost-forecasting umbrella (Marcus #546).  Nine
-    of the twelve forecasting columns are knowable by the time
-    ``create_project`` returns — this helper persists them via
-    ``CostStore.persist_phase0_run_signals``.  The remaining three
-    (``did_complete``, ``completion_pct_final``,
-    ``total_wall_time_seconds``) are derived later at run-close.
+    Phase 0 of the ML cost-forecasting umbrella (Marcus #546): what the
+    kernel knows of a run when it opens. What its planner knew of the
+    project, such as its domain, went with the planner (#992); those
+    columns stay empty.
 
-    Critically, this is called *after* ``record_run`` has INSERTed the
-    ``runs`` row.  The planner intent-fidelity signals are gathered
-    during decomposition but written here, not at emit time — at emit
-    time the row does not exist yet and the UPDATE would match zero
-    rows (Kaia review of #546).
+    Called *after* ``record_run`` has INSERTed the ``runs`` row, which this
+    updates.
 
     Best-effort: every error is swallowed so a persistence hiccup can
     never break ``create_project``.
@@ -129,10 +128,6 @@ def _persist_phase0_open_signals(
     description : str
         The raw project description; only its character length is
         persisted (``prd_length_chars``), never the text itself.
-    result : dict
-        The ``create_project`` return value.  Reads ``domain``,
-        ``structural_category``, ``detected_tech_stack`` and the three
-        intent-fidelity signals stashed by the decomposer.
     """
     try:
         # The same set as the ``session_started`` telemetry uses, so that
@@ -145,23 +140,11 @@ def _persist_phase0_open_signals(
         except Exception:  # noqa: BLE001 - config may be unavailable
             provider = ""
 
-        tech = result.get("detected_tech_stack") or []
-        tech_csv = ",".join(tech) if isinstance(tech, list) else None
-
         cost_store.persist_phase0_run_signals(
             run_id,
             prd_length_chars=len(description),
-            detected_tech_stack=tech_csv,
             started_at_tz_offset_min=_local_utc_offset_minutes(),
             is_local_llm=(provider in LOCAL_LLM_PROVIDERS),
-            domain=result.get("domain"),
-            structural_category=result.get("structural_category"),
-            # Fidelity signals — None when outcome coverage did not
-            # run; persist_phase0_run_signals' COALESCE guards leave
-            # the columns NULL in that case.
-            intent_fidelity_score=result.get("intent_fidelity_score"),
-            coverage_before_fill=result.get("coverage_before_fill"),
-            coverage_after_fill=result.get("coverage_after_fill"),
         )
     except Exception:  # noqa: BLE001 - never break create_project
         logger.exception("Phase 0 open-signal persistence failed for run %s", run_id)
@@ -411,21 +394,9 @@ async def create_project(
     # Path discriminator — see docstring. Defaults to 'direct' so
     # human MCP callers get the right label without supplying it.
     _path = (options or {}).get("path", "direct")
-    # Decomposer label for cost slicing (Marcus #519). Resolved here as
-    # a fallback only — the authoritative value is the
-    # ``actual_decomposer`` the inner function reports on success,
-    # because contract_first can silently fall back to feature_based
-    # (no project_root, weak contracts, empty domains) and the cost
-    # row must reflect what RAN, not what was requested. See the
-    # request-vs-reality fix in the result-building block below.
-    #
-    # resolve_decomposer honors options, the MARCUS_DECOMPOSER env
-    # var, and validates the strategy name; unknown values resolve to
-    # 'feature_based'. The no-env, no-options default is
-    # 'feature_based' (see resolve_decomposer docstring) — but that
-    # default never lands as a label, because the inner function
-    # always reports its actual_decomposer on success.
-    _requested_decomposer = _strategy_asked_for(options)
+    # Who thought of the cards, for cost slicing (Marcus #519): what the caller
+    # says, as marcus-software's planner does, or "explicit" for its own list.
+    _made_by = str((options or {}).get("decomposer") or EXPLICIT)
     logger.debug(
         "cost_recorder: PUSHING placeholder context for create_project "
         "name=%s placeholder=%s run_id=%s path=%s",
@@ -490,13 +461,6 @@ async def create_project(
         _real_id = result.get("project_id")
         if _real_id:
             _canonical = canonical_project_id(str(_real_id))
-            # Prefer the actual_decomposer the inner function reports
-            # over the resolve-time requested value. Diverges when
-            # contract_first falls back to feature_based — the cost row
-            # must reflect what ran, not what was asked (Marcus #519
-            # Kaia review).
-            _actual = result.get("actual_decomposer")
-            _decomposer = _actual if _actual else _requested_decomposer
             if _canonical and hasattr(state, "cost_store"):
                 try:
                     state.cost_store.record_run(
@@ -506,7 +470,7 @@ async def create_project(
                             project_name=project_name,
                             started_at=_started_at,
                             path=_path,
-                            decomposer=_decomposer,
+                            decomposer=_made_by,
                         )
                     )
                     n = state.cost_store.rebind_project_id(
@@ -531,7 +495,6 @@ async def create_project(
                         state.cost_store,
                         run_id=_run_id,
                         description=description,
-                        result=result,
                     )
                 except Exception:
                     logger.exception(
@@ -559,10 +522,7 @@ async def create_project(
         fire_project_created(
             result=result,
             options=options,
-            actual_decomposer=result.get("actual_decomposer"),
-            # Requested strategy — lets the event derive ``was_fallback``
-            # (contract_first asked for, feature_based actually ran).
-            requested_decomposer=_requested_decomposer,
+            actual_decomposer=_made_by,
         )
 
     return result
@@ -952,139 +912,93 @@ async def _name_the_project_on_its_cards(
         logger.warning(f"Failed to backfill project_id: {e}")
 
 
-def _strategy_asked_for(options: Optional[Dict[str, Any]]) -> Optional[str]:
+def _cards_required(
+    tool: str,
+    call: str,
+    options: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
     """
-    Return the planning strategy a caller asked for, for the cost record.
+    Refuse a description that comes without cards, and say what to run instead.
 
     Parameters
     ----------
+    tool : str
+        The tool that was called.
+    call : str
+        What the planner's command needs to know about the project: its
+        ``--name``, or ``--add-to`` and its id.
     options : Optional[Dict[str, Any]]
-        ``create_project``'s options.
+        The tool's options.
 
     Returns
     -------
-    Optional[str]
-        None when the caller listed the cards: nothing is planned, and the
-        planner, which knows the strategies, is not loaded.
+    Optional[Dict[str, Any]]
+        None when there is a ``tasks`` option, whatever is in it.
     """
     if (options or {}).get("tasks") is not None:
         return None
-    from src.config.decomposer_config import resolve_decomposer
+    from src.config.marcus_config import get_config
 
-    return resolve_decomposer(options)
-
-
-def _planner(recorder: ServerPlanRecorder, ai_engine: Any, complexity: str) -> Any:
-    """
-    Return the planner, which turns a description into a list of cards.
-
-    Loaded here and nowhere else in this module, so that the tools take a list
-    of cards on a server that has no planner (issue #1058).
-
-    Parameters
-    ----------
-    recorder : ServerPlanRecorder
-        All the planner may ask of this server.
-    ai_engine : Any
-        The model to plan with.
-    complexity : str
-        How large a project to plan: prototype, standard or enterprise.
-
-    Returns
-    -------
-    Any
-        A ``NaturalLanguageProjectCreator``.
-    """
-    from src.integrations.nlp_tools import NaturalLanguageProjectCreator
-
-    return NaturalLanguageProjectCreator(
-        ai_engine=ai_engine, complexity=complexity, recorder=recorder
+    http = get_config().transport
+    url = f"http://localhost:{http.http_port}{http.http_path}"
+    root = str((options or {}).get("project_root") or "FOLDER")
+    command = (
+        f"python -m marcus_software.planner --url {url} {call} "
+        f'--project-root {shlex.quote(root)} "WHAT TO BUILD"'
     )
+    return {
+        "success": False,
+        "error": (
+            f"{tool} takes ready-made cards in options.tasks, and none came. "
+            "Marcus does not turn a description into cards. The planner of "
+            f"marcus-software does, and puts them on this board: {command}"
+        ),
+        "error_code": "cards_required",
+        "command": command,
+        "install": f"pip install {MARCUS_SOFTWARE}",
+        "hint": (
+            "The planner asks a language model, which costs money. To write the "
+            "cards yourself, see section 4 of docs/architecture/kernel-contract.md."
+        ),
+    }
 
 
 async def _create_project_inner(
     description: str, project_name: str, options: Optional[Dict[str, Any]], state: Any
 ) -> Dict[str, Any]:
     """
-    Create a NEW project from natural language description.
+    Create a NEW project out of a list of cards.
 
     Internal implementation invoked by :func:`create_project`. The
-    public wrapper owns cost attribution; this function does the
-    actual decomposition + persistence work.
+    public wrapper owns cost attribution; this function checks the call,
+    writes the cards and registers the project.
 
     This tool ALWAYS creates a new project - it does not search for or reuse
     existing projects. For working with existing projects, use select_project
     or create_tasks tools instead.
 
-    Uses AI to parse natural language project requirements and automatically:
-    - Breaks down into tasks
-    - Assigns priorities and dependencies
-    - Estimates time requirements
-    - Creates organized kanban board structure
-    - Registers the new project in Marcus
-
     Parameters
     ----------
     description : str
-        Natural language project description
+        What the project is, for its About card
     project_name : str
         Name for the new project
     options : Optional[Dict[str, Any]]
-        Optional configuration dictionary with the following keys:
+        The keys a caller may rely on are in section 3 of
+        ``docs/architecture/kernel-contract.md``. Two are required:
 
-        Provider Config:
-        - provider (str): Kanban provider - "planka" (default), "github", "linear"
-        - planka_project_name (str): Custom Planka project name
-          (defaults to project_name)
-        - planka_board_name (str): Custom Planka board name
-          (defaults to "Main Board")
-
-        Project Settings:
-        - project_root (str): **REQUIRED** Absolute path to project directory
-          where implementation files will be created
-          Example: "/Users/username/experiments/myproject/implementation"
-          This is critical for the validation system to locate source files.
-          Validated up front for the sqlite provider (#588): missing,
+        - tasks (List[Dict]): the cards, as section 4 there describes them
+        - project_root (str): absolute path of the folder agents work in.
+          Checked up front for the sqlite provider (#588): missing,
           relative, or not-a-directory values are rejected before any
           state changes; an absolute path that does not exist is created.
-        - complexity (str): "prototype", "standard" (default), "enterprise"
-        - deployment (str): "none" (default), "internal", "production"
-        - team_size (int): Team size 1-20 for estimation (default: 1)
-        - tech_stack (List[str]): Technologies to use (e.g., ["React", "Python"])
-        - deadline (str): Project deadline in YYYY-MM-DD format
-        - tags (List[str]): Tags for project organization
-        - decomposer (str): Task decomposition strategy. One of:
-            - "contract_first" — generates domain contracts before
-              decomposition; each task owns a contract interface.
-              Recommended for projects where agents must coordinate
-              against shared interfaces (most multi-agent runs).
-              Requires ``project_root``.
-            - "feature_based" (default) — shapes tasks directly from
-              functional requirements. Faster to plan; weaker
-              coordination signal. Falls back here automatically if
-              ``contract_first`` is selected but ``project_root`` is
-              absent or contract generation fails.
-          Overrides the ``MARCUS_DECOMPOSER`` environment variable.
 
-        Stigmergy primer:
-        - objective (str): The project author's statement of what the crew
-          is building and why. Relayed verbatim to the board at creation as
-          a project-level Decision (``task_id=None``, ``kind="objective"``,
-          subject ``project.objective``) so every agent can read it before
-          its first pick via ``query_project_history(project_id,
-          "opinions", kind="objective")``. Marcus never writes one itself.
-          The result carries ``objective_recorded`` (bool).
+        And for the program that starts the agents:
 
-        Runner Integration:
         - project_info_path (str): Absolute path where Marcus should write
           project_info.json. When set, Marcus writes project_id, board_id,
           tasks_created, and recommended_agents to this file at the end of
-          create_project. The experiment runner reads from this file instead
-          of querying Marcus via a second HTTP session (which was racy).
-
-        Legacy Options:
-        - deployment_target (str): "local", "dev", "prod", "remote"
-          (mapped to deployment setting for backwards compatibility)
+          create_project.
     state : Any
         Marcus server state instance
 
@@ -1101,9 +1015,7 @@ async def _create_project_inner(
                 "board_id": str,
                 "provider": str
             },
-            "phases": List[str],
-            "estimated_duration": str,
-            "complexity_score": float
+            "phases": List[str]
         }
 
         On error:
@@ -1114,24 +1026,13 @@ async def _create_project_inner(
 
     Examples
     --------
-    Create new project with defaults:
         >>> create_project(
-        ...     description="Build a REST API with user authentication",
-        ...     project_name="MyAPI"
-        ... )
-
-    Create with advanced configuration:
-        >>> create_project(
-        ...     description="E-commerce platform with payment integration",
-        ...     project_name="ShopFlow",
+        ...     description="A command that counts words",
+        ...     project_name="wc",
         ...     options={
-        ...         "project_root": "/Users/agent/projects/shopflow/implementation",
-        ...         "complexity": "enterprise",
-        ...         "deployment": "production",
-        ...         "team_size": 5,
-        ...         "tech_stack": ["React", "Node.js", "PostgreSQL"],
-        ...         "tags": ["client:acme", "priority:high"]
-        ...     }
+        ...         "project_root": "/home/me/wc",
+        ...         "tasks": [{"name": "Count the words of a file"}],
+        ...     },
         ... )
     """
     # Easter eggs: instant return before any processing or dedup registration.
@@ -1148,6 +1049,11 @@ async def _create_project_inner(
         from src.marcus_mcp.tools.easter_eggs import easter_egg_quokka_project
 
         return easter_egg_quokka_project()
+
+    named = f"--name {shlex.quote(project_name)}"
+    if (refusal := _cards_required("create_project", named, options)) is not None:
+        logger.warning("create_project for %r refused: no cards", project_name)
+        return refusal
 
     import time
     import traceback
@@ -1237,123 +1143,13 @@ async def _create_project_inner(
     # so that legitimate retries are not blocked for the full 10-minute window.
     _recent_create_project_calls[dedup_key] = (now, None)
 
-    # Validate required parameters
-    if (
-        not description
-        or not description.strip()
-        or description.lower() in ["test", "dummy", "example", "help"]
-    ):
-        del _recent_create_project_calls[dedup_key]
-        return {
-            "success": False,
-            "error": "Please provide a real project description",
-            "usage": {
-                "description": "Natural language description of what you want to build",
-                "project_name": "A short name for your project",
-                "options": {
-                    "complexity": "prototype | standard | enterprise",
-                    "deployment": "none | internal | production",
-                    "team_size": "1-20 (optional)",
-                    "tech_stack": ["array", "of", "technologies"],
-                    "deadline": "YYYY-MM-DD",
-                },
-            },
-            "examples": [
-                {
-                    "description": (
-                        "Create a task management app with user "
-                        "authentication and team collaboration"
-                    ),
-                    "project_name": "TeamTasks",
-                    "options": {
-                        "complexity": "standard",
-                        "deployment": "internal",
-                        "planka_project_name": "Team Tasks Project",
-                        "planka_board_name": "Development Board",
-                    },
-                },
-                {
-                    "description": "Build a simple blog with markdown support",
-                    "project_name": "MiniBlog",
-                    "options": {"complexity": "prototype", "deployment": "none"},
-                },
-                {
-                    "description": (
-                        "Develop an e-commerce platform with inventory "
-                        "management, payment processing, and analytics"
-                    ),
-                    "project_name": "ShopFlow",
-                    "options": {
-                        "complexity": "enterprise",
-                        "deployment": "production",
-                        "tech_stack": [
-                            "React",
-                            "Node.js",
-                            "PostgreSQL",
-                            "Stripe",
-                        ],
-                        "team_size": 5,
-                        "planka_project_name": "ShopFlow Production",
-                    },
-                },
-            ],
-        }
-
-    if not project_name or not project_name.strip():
-        return {
-            "success": False,
-            "error": "Missing required parameter: 'project_name'",
-            "hint": "Please provide a name for your project",
-        }
-
-    # Validate options if provided
-    if options:
-        # Validate complexity
-        if "complexity" in options:
-            valid_complexity = ["prototype", "standard", "enterprise"]
-            if options["complexity"] not in valid_complexity:
-                return {
-                    "success": False,
-                    "error": f"Invalid complexity: '{options['complexity']}'",
-                    "valid_options": valid_complexity,
-                    "description": {
-                        "prototype": "Quick MVP with minimal features (3-8 tasks)",
-                        "standard": "Full-featured project (10-20 tasks)",
-                        "enterprise": "Production-ready with all features (25+ tasks)",
-                    },
-                }
-
-        # Validate deployment
-        if "deployment" in options:
-            valid_deployment = ["none", "internal", "production"]
-            if options["deployment"] not in valid_deployment:
-                return {
-                    "success": False,
-                    "error": f"Invalid deployment: '{options['deployment']}'",
-                    "valid_options": valid_deployment,
-                    "description": {
-                        "none": "Local development only",
-                        "internal": "Deploy for team/staging use",
-                        "production": "Deploy for customers with full infrastructure",
-                    },
-                }
-
-        # Validate team_size
-        if "team_size" in options:
-            try:
-                team_size = int(options["team_size"])
-                if team_size < 1 or team_size > 20:
-                    return {
-                        "success": False,
-                        "error": "team_size must be between 1 and 20",
-                        "current_value": options["team_size"],
-                    }
-            except (ValueError, TypeError):
-                return {
-                    "success": False,
-                    "error": "team_size must be a number",
-                    "current_value": options["team_size"],
-                }
+    for key, value in (("description", description), ("project_name", project_name)):
+        if not value or not value.strip():
+            _recent_create_project_calls.pop(dedup_key, None)
+            return {
+                "success": False,
+                "error": f"Missing required parameter: '{key}'",
+            }
 
     try:
         # Issue #588: project_root is validated before anything is touched.
@@ -1400,12 +1196,6 @@ async def _create_project_inner(
         log = CreationLog(state, project_name)
         log.planning_starts()
 
-        # Extract complexity from options (default to "standard")
-        # Restored from deleted pipeline_tracked_nlp.py
-        complexity = "standard"
-        if options:
-            complexity = options.get("complexity", "standard")
-
         # The new project's own board, of the requested kind
         from src.config.marcus_config import get_config
 
@@ -1439,32 +1229,14 @@ async def _create_project_inner(
             _recent_create_project_calls.pop(dedup_key, None)
             return _collision
 
-        logger.info(f"Creating NEW project '{project_name}' (complexity={complexity})")
-
-        # The caller listed the cards, or the planner thinks of them; the kernel
-        # writes the list either way (issue #1058).
         given = options or {}
-        planner = (
-            None
-            if given.get("tasks") is not None
-            else _planner(ServerPlanRecorder(state), state.ai_engine, complexity)
-        )
-
-        async def make_plan(board_project_id: Optional[str]) -> Plan:
-            if planner is None:
-                return seeded_plan(given)
-            plan: Plan = await planner.plan(
-                description, project_name, given, board_project_id
-            )
-            return plan
-
+        logger.info(f"Creating NEW project '{project_name}'")
         try:
             result: Dict[str, Any] = await write_project(
                 board,
                 description=description,
                 project_name=project_name,
                 options=given,
-                make_plan=make_plan,
             )
         except Exception as e:
             log.planning_failed(e)
@@ -1498,7 +1270,7 @@ async def _create_project_inner(
                 marcus_project_id,
                 project_name,
                 requested_provider,
-                complexity,
+                str(given.get("complexity", "standard")),
                 options,
             )
             await _name_the_project_on_its_cards(result, marcus_project_id)
@@ -1510,15 +1282,6 @@ async def _create_project_inner(
 
         log.registration_done(result)
         await open_new_project(state, project_name, result, log)
-
-        # Before project_info.json below: a launcher starts agents when it is
-        # there, and an agent finds the designs through its card (#991).
-        if (
-            planner is not None
-            and result.get("success")
-            and (warning := await planner.record_design())
-        ):
-            result.setdefault("warnings", []).append(warning)
 
         # Write project_info.json when the runner passes project_info_path.
         # Marcus writes the file server-side so the spawner gets
@@ -1587,41 +1350,6 @@ async def _create_project_inner(
         raise
 
 
-async def add_feature(
-    feature_description: str, integration_point: str, state: Any
-) -> Dict[str, Any]:
-    """
-    Add a feature to existing project using natural language.
-
-    Uses AI to understand feature requirements and:
-    - Creates appropriate tasks for implementation
-    - Integrates with existing project structure
-    - Sets dependencies and priorities
-    - Updates project timeline
-
-    Parameters
-    ----------
-    feature_description : str
-        Natural language description of the feature
-    integration_point : str
-        How to integrate (auto_detect, after_current, parallel, new_phase)
-    state : Any
-        Marcus server state instance
-
-    Returns
-    -------
-    Dict[str, Any]
-        Dict with created feature tasks and integration details
-    """
-    from src.integrations.nlp_tools import add_feature_natural_language
-
-    return await add_feature_natural_language(
-        feature_description=feature_description,
-        integration_point=integration_point,
-        state=state,
-    )
-
-
 async def create_tasks(
     task_description: str,
     board_name: Optional[str] = None,
@@ -1632,10 +1360,10 @@ async def create_tasks(
     agent_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Create tasks on an existing project and board using natural language.
+    Add cards to an existing project.
 
-    This tool is similar to create_project but works on existing projects.
-    It can either use an existing board or create a new board within the project.
+    The cards come in ``options.tasks``; a description alone is refused, as
+    :func:`create_project` refuses it.
 
     The caller names the project (issue #1014, ADR-0013 K6) with any of
     ``project_id``, ``agent_id`` or ``project_name``; every one given must
@@ -1645,7 +1373,7 @@ async def create_tasks(
     Parameters
     ----------
     task_description : str
-        Natural language description of the tasks to create
+        What the cards are for
     board_name : Optional[str]
         Board name to use. If not provided, uses the project's own board.
         If the board doesn't exist, it will be created.
@@ -1654,9 +1382,8 @@ async def create_tasks(
         ``list_projects`` shows. A name more than one project carries is
         refused; pass ``project_id``.
     options : Optional[Dict[str, Any]]
-        Optional configuration:
-        - complexity: "prototype", "standard" (default), "enterprise"
-        - team_size: 1-20 for estimation (default: 1)
+        - tasks: the cards, required, as section 4 of
+          ``docs/architecture/kernel-contract.md`` describes them
         - create_board: bool - Force create new board (default: False)
     state : Any
         Marcus server state instance
@@ -1687,41 +1414,21 @@ async def create_tasks(
 
     Examples
     --------
-    Create tasks on the project an agent is registered to:
+    Add a card to the project an agent is registered to:
         >>> create_tasks(
-        ...     task_description="Add user authentication with OAuth2",
+        ...     task_description="Log in with a password",
         ...     agent_id="planner-1",
-        ... )
-
-    Create tasks on specific project and board:
-        >>> create_tasks(
-        ...     task_description="Implement payment processing",
-        ...     project_name="E-commerce",
-        ...     board_name="Sprint 2"
-        ... )
-
-    Create tasks on new board:
-        >>> create_tasks(
-        ...     task_description="Add admin dashboard",
-        ...     board_name="Admin Features",
-        ...     options={"create_board": True}
+        ...     options={"tasks": [{"name": "Build the login page"}]},
         ... )
     """
     if not task_description or not task_description.strip():
         return {
             "success": False,
             "error": "Please provide a task description",
-            "hint": "Describe the tasks you want to create in natural language",
+            "hint": "Say what the cards are for",
         }
 
     options = options or {}
-
-    # create_tasks operates on an existing project — contract_first structural
-    # scaffolding is not applicable.  Inject feature_based unless the caller
-    # has already set a decomposer or supplied a project_root explicitly.
-    if "decomposer" not in options and "project_root" not in options:
-        options = {**options, "decomposer": "feature_based"}
-
     # Issue #1014, ADR-0013 K6: the project is the one the caller names.
     # It used to be the server's active project (whichever was created or
     # switched to last), and a call by name *switched* the active project
@@ -1739,6 +1446,17 @@ async def create_tasks(
         return found.error
     current_project = found.project
     assert current_project is not None  # resolved, since require=True
+
+    refusal = _cards_required(
+        "create_tasks",
+        f"--add-to {shlex.quote(current_project.id)}",
+        {
+            "project_root": current_project.provider_config.get("project_root"),
+            **options,
+        },
+    )
+    if refusal is not None:
+        return refusal
 
     # The project's own board, opened without switching to it.
     board = await state.project_manager.get_project_board(current_project.id)
@@ -1843,37 +1561,12 @@ async def create_tasks(
         }
 
     try:
-        # The caller listed the cards, or the planner thinks of them. Either
-        # way they join this project: its board, its checks and its id. (Work
-        # that was described used to make a project of its own and hide this
-        # one, issue #1164.)
         # Whether they are checked is the project's to say, not this call's.
-        planner = None
-        recorder = ServerPlanRecorder(state)
         given = {key: value for key, value in options.items() if key != OPTION}
         given["task_type_registrations"] = current_project.task_type_registrations
-        if isinstance(options.get("tasks"), list):
-            plan = seeded_plan(given)
-        else:
-            planner = _planner(
-                recorder, state.ai_engine, options.get("complexity", "standard")
-            )
-            if checks := option_of_board(existing_tasks):
-                given[OPTION] = checks
-            if folder := current_project.provider_config.get("project_root"):
-                given.setdefault("project_root", folder)
-            plan = await planner.plan(
-                task_description,
-                # The name it was created by, not the registry's "x - Main Board".
-                current_project.provider_config.get("project_name")
-                or current_project.name,
-                given,
-                current_project.id,
-                board=existing_tasks,
-            )
         # Issue #841: a dependency may name a card that is on the board.
         listed = build_seeded_tasks(
-            plan.specs,
+            options["tasks"],
             current_project.name or "project",
             existing_tasks=existing_tasks,
             declared_types=current_project.task_type_registrations,
@@ -1881,15 +1574,6 @@ async def create_tasks(
         cards = add_checks_to_added(listed, existing_tasks)
         created = await write_cards(
             kanban_client, cards, current_project.id, has_checks=cards is not listed
-        )
-        recorder.adds_to(
-            ProjectView(
-                state,
-                current_project.id,
-                current_project.name,
-                kanban_client,
-                list(created),
-            )
         )
         # The server's in-memory state belongs to the active project; a card on
         # another project is read from that project's own board when it is
@@ -1911,16 +1595,13 @@ async def create_tasks(
                 "board_name": board_name or current_board_name,
             },
             "tasks": [{"id": str(card.id), "name": card.name} for card in created],
-            "seeded": planner is None,
+            "seeded": True,
         }
-        if planner is not None:
-            warnings = [plan.warning, await planner.record_design()]
-        else:
-            # A project with checks has just had them added.
-            warnings = [no_checks_warning(listed, given) if cards is listed else None]
-        if told := [warning for warning in warnings if warning]:
-            logger.warning("create_tasks: %s", "; ".join(told))
-            response["warnings"] = told
+        # A project with checks has just had them added.
+        warning = no_checks_warning(listed, given) if cards is listed else None
+        if warning:
+            logger.warning("create_tasks: %s", warning)
+            response["warnings"] = [warning]
         return response
 
     except Exception as e:

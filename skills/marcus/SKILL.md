@@ -118,14 +118,14 @@ If `--harness gemini` and Marcus MCP is not yet registered with gemini, print an
 gemini mcp add --transport http --scope user marcus http://localhost:4298/mcp
 ```
 
-**Check 4 — marcus-software is installed.** Its verifier checks each finished
-task and puts the work on `main`; Marcus itself does not, so a run without it
-would end with an empty `main`. Run
-`python3 -c "import marcus_software.verifier"`, using the `--verifier-python`
+**Check 4 — marcus-software is installed.** Its planner turns the description
+into tasks, and its verifier checks each finished task and puts the work on
+`main`; Marcus itself does neither. Run
+`python3 -c "import marcus_software.verifier, marcus_software.planner"`, using the `--verifier-python`
 interpreter instead when the user passed one. If it fails, print and stop:
 ```
-marcus-software is not installed. Install it first:
-  python3 -m pip install git+https://github.com/painted-porch/marcus-software
+marcus-software is not installed, or too old. Install it first:
+  python3 -m pip install --upgrade git+https://github.com/painted-porch/marcus-software
 ```
 
 **All four passed → go straight to Step 2. Do not pause. Do not ask.**
@@ -334,7 +334,7 @@ cd "${MARCUS_ROOT}/dev-tools/experiments" && python runners/run_experiment.py <c
 This will:
 - Create `prompts/`, `logs/`, `implementation/`, `worktrees/` directories
 - Initialize a git repo in `implementation/` on `main`
-- Call `create_project` over MCP itself (no project-creator agent) and commit the scaffold
+- Run the planner of marcus-software, which puts the tasks on the board, and commit the scaffold
 - Create a tmux session: `marcus_<project_name_lowercase>`
 - Start `sessions` worker sessions, each in its own tmux window and worktree
 - Wait until every session exits on `BOARD_DRAINED`, say what the run came to, tear down tmux
@@ -343,7 +343,7 @@ This will:
 
 **Do NOT verify the launch by tailing `logs/runner.log` right after launching.**
 The launcher creates `runner.log` only once the sessions start, after
-`create_project` finishes decomposing (~30–90s); `project_info.json` and
+the planner has finished (a few minutes; follow `logs/planner.log`); `project_info.json` and
 `worktrees/` appear then too. A `tail`/`cat` immediately after launch prints a
 misleading `No such file or directory` (exit 1) even though the run is healthy —
 never present that as an error. If you want a quick liveness check, confirm only
@@ -393,8 +393,8 @@ last lines of `<cwd>/logs/runner.log`.
 - Each session is a fully independent harness CLI process, re-invoked once per task: `claude --dangerously-skip-permissions --print` (default), `codex exec --dangerously-bypass-approvals-and-sandbox` when `--harness codex`, or `gemini --skip-trust --yolo` when `--harness gemini`
 - Agents coordinate via MCP tools (register_agent, request_next_task, report_task_progress, etc.)
 - Each session works in its own worktree (`worktrees/<agent_id>`, branch `marcus/<agent_id>`); the verifier puts each task's work on `main` in `implementation/` once it passes its check
-- The launcher calls `mcp__marcus__create_project` itself, which uses AI to decompose the
-  spec into tasks — this takes 30-90 seconds; sessions start after that
+- The launcher runs the planner of marcus-software, which uses AI to turn the spec into
+  tasks — this takes a few minutes; sessions start after that
 - A session keeps its identity for the whole run but gets a fresh context every task: it registers (idempotently), takes one task, does it, reports it, and exits; the session script invokes it again
 - A session exits for good when `request_next_task` returns `BOARD_DRAINED`; nothing restarts a dead session, and Marcus recovers its task for another session
 - There is no project-creator agent, no monitor agent, and no stall watchdog

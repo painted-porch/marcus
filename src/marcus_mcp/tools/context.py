@@ -659,12 +659,6 @@ _COORDINATION_REFERENCE_GUIDANCE = (
     "points — not as your implementation spec."
 )
 
-_IMPLEMENTATION_GUIDE_GUIDANCE = (
-    "IMPLEMENTATION GUIDE: This artifact provides data shapes and design "
-    "patterns. Use it to understand the expected structure and patterns — "
-    "adapt as needed for your complete feature."
-)
-
 _FOUNDATION_USAGE_GUIDANCE = (
     "SHARED FOUNDATION: This artifact was produced by a shared setup task "
     "that completed before parallel work began. Use it directly — import it, "
@@ -770,11 +764,9 @@ def _inject_usage_guidance(
     """
     Inject usage_guidance into a dependency artifact dict in-place.
 
-    Priority (highest to lowest):
-
-    1. ``artifact_role`` field — role-aware guidance (Option C).
-    2. ``is_design_dep`` label-based fallback for feature_based design
-       artifacts that predate the ``artifact_role`` field (Option B).
+    An artifact whose author said how to use it (``log_artifact``'s
+    ``guidance``) keeps those words. Otherwise a design's artifacts get a
+    sentence of the kernel's, found by the ``design`` label of their card.
 
     Foundation (pre-fork synthesis) artifacts are no longer handled here.
     They are delivered project-globally via ``project_contract`` and
@@ -792,13 +784,7 @@ def _inject_usage_guidance(
         labels (contract_first ghost tasks).  These already get framing from
         ``build_tiered_instructions`` and must not be overridden here.
     """
-    role = artifact.get("artifact_role")
-    if role == "interface_contract":
-        artifact.setdefault("usage_guidance", _COORDINATION_REFERENCE_GUIDANCE)
-    elif role == "implementation_spec":
-        artifact.setdefault("usage_guidance", _IMPLEMENTATION_GUIDE_GUIDANCE)
-    elif is_design_dep and not is_contract_first_ghost:
-        # Option B label-based fallback: feature_based design artifacts
+    if is_design_dep and not is_contract_first_ghost:
         artifact.setdefault("usage_guidance", _COORDINATION_REFERENCE_GUIDANCE)
 
 
@@ -1095,7 +1081,7 @@ async def _collect_task_artifacts(
         #
         # GH-356 scope annotation: determine which domain the requesting
         # task owns by extracting its ``domain:X`` labels.  These labels
-        # are added by the contract-first path in nlp_tools for both
+        # are added by the planner's contract-first path for both
         # ghost (design) and implementation tasks.  Feature-based tasks
         # carry no ``domain:`` labels, so ``requesting_domain_labels``
         # will be empty for that path.
@@ -1149,8 +1135,6 @@ async def _collect_task_artifacts(
                                 f"{artifact.get('description', '')} "
                                 f"(from dependency: {dep_task.name})"
                             )
-                            # Option C: artifact_role field takes precedence.
-                            # Option B: fall back to label-based detection.
                             _inject_usage_guidance(
                                 artifact, is_design_dep, is_contract_first_ghost
                             )

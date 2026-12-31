@@ -20,7 +20,6 @@ from src.marcus_mcp.heartbeat import rehydrate_on_tool_call, touch_on_tool_call
 
 from .audit import get_audit_logger
 from .tools import (  # Agent tools; Task tools; Project tools; System tools; NLP tools
-    add_feature,
     check_assignment_health,
     create_project,
     get_agent_status,
@@ -736,12 +735,9 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
         types.Tool(
             name="create_project",
             description=(
-                "Create a complete project from natural language "
-                "description. "
-                "Automatically generates tasks, assigns priorities, "
-                "and creates "
-                "kanban board structure based on project complexity "
-                "and deployment needs."
+                "Create a project out of a list of ready-made cards, "
+                "options.tasks. A description without cards is refused, with "
+                "the command of the planner that turns it into cards."
             ),
             inputSchema={
                 "type": "object",
@@ -749,13 +745,9 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                     "description": {
                         "type": "string",
                         "description": (
-                            "Natural language description of what "
-                            "you want to build. "
-                            "Be specific about features and "
-                            "functionality. "
-                            "Example: 'Create a todo app with user "
-                            "authentication, "
-                            "task categories, and email reminders'"
+                            "What the project is, for the people and "
+                            "agents who read it. Example: 'A todo app with "
+                            "user authentication and email reminders'"
                         ),
                     },
                     "project_name": {
@@ -772,83 +764,21 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                     "options": {
                         "type": "object",
                         "description": (
-                            "Optional configuration to control "
-                            "project scope and complexity. "
-                            "All fields are optional - sensible "
-                            "defaults will be used."
+                            "The project's settings; 'tasks' and "
+                            "'project_root' are required."
                         ),
                         "properties": {
-                            "complexity": {
+                            "project_root": {
                                 "type": "string",
                                 "description": (
-                                    "Project complexity level "
-                                    "(default: 'standard'). "
-                                    "- 'prototype': Quick MVP with "
-                                    "minimal features (3-8 tasks) "
-                                    "- 'standard': Full-featured "
-                                    "project (10-20 tasks) "
-                                    "- 'enterprise': Production-ready "
-                                    "with all features (25+ tasks)"
-                                ),
-                                "enum": ["prototype", "standard", "enterprise"],
-                                "default": "standard",
-                            },
-                            "deployment": {
-                                "type": "string",
-                                "description": (
-                                    "Deployment scope "
-                                    "(default: 'none'). "
-                                    "- 'none': Local development only, "
-                                    "no deployment tasks "
-                                    "- 'internal': Include staging/team "
-                                    "deployment tasks "
-                                    "- 'production': Full production "
-                                    "deployment with monitoring"
-                                ),
-                                "enum": ["none", "internal", "production"],
-                                "default": "none",
-                            },
-                            "team_size": {
-                                "type": "integer",
-                                "description": (
-                                    "Number of developers (1-20). "
-                                    "Defaults based on complexity: "
-                                    "prototype=1, standard=3, "
-                                    "enterprise=5. "
-                                    "Affects task parallelization "
-                                    "and estimates."
-                                ),
-                                "minimum": 1,
-                                "maximum": 20,
-                            },
-                            "tech_stack": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": (
-                                    "Technologies/frameworks to use. "
-                                    "Example: ['Python', 'React', "
-                                    "'PostgreSQL', 'Docker']. "
-                                    "Helps generate appropriate setup "
-                                    "and configuration tasks."
-                                ),
-                            },
-                            "deadline": {
-                                "type": "string",
-                                "format": "date",
-                                "description": (
-                                    "Project deadline in ISO format "
-                                    "(YYYY-MM-DD). "
-                                    "Example: '2024-12-31'. "
-                                    "Used to assess timeline risks and "
-                                    "adjust priorities."
+                                    "Absolute path of the folder agents work in"
                                 ),
                             },
                             "tasks": {
                                 "type": "array",
                                 "description": (
-                                    "A seeded board: put exactly these "
-                                    "tasks on the board, with no "
-                                    "decomposition and no model call. "
+                                    "The cards, put on the board exactly "
+                                    "as they are, with no model call. "
                                     "Each item is a seed spec "
                                     "(src/integrations/seeded_tasks.py). "
                                     "Only 'name' is required. 'depends_on' "
@@ -1147,33 +1077,6 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                     },
                 },
                 "required": ["project_id"],
-            },
-        ),
-        types.Tool(
-            name="add_feature",
-            description="Add a feature to existing project using natural language",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "feature_description": {
-                        "type": "string",
-                        "description": (
-                            "Natural language description of the feature to add"
-                        ),
-                    },
-                    "integration_point": {
-                        "type": "string",
-                        "description": "How to integrate the feature",
-                        "enum": [
-                            "auto_detect",
-                            "after_current",
-                            "parallel",
-                            "new_phase",
-                        ],
-                        "default": "auto_detect",
-                    },
-                },
-                "required": ["feature_description"],
             },
         ),
         # Operator remedy for a stranded or stuck assignment (issue #900).
@@ -1676,20 +1579,6 @@ async def handle_tool_call(
                     ),
                 },
             )
-
-        elif name == "add_feature":
-            feature_description = (
-                arguments.get("feature_description") if arguments else None
-            )
-
-            if not feature_description:
-                result = {"error": "feature_description is required"}
-            else:
-                result = await add_feature(
-                    feature_description=feature_description,
-                    integration_point=arguments.get("integration_point", "auto_detect"),
-                    state=state,
-                )
 
         # Context Tools
         elif name == "log_decision":

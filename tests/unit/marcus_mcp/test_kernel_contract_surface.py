@@ -93,9 +93,9 @@ class TestEveryServedToolHasATier:
         """``tier_of`` is the lookup a caller uses instead of the sets."""
         from src.marcus_mcp.kernel_contract import tier_of
 
-        assert (tier_of("request_next_task"), tier_of("add_feature")) == (
+        assert (tier_of("request_next_task"), tier_of("select_project")) == (
             "contract",
-            "leaving_with_track_c",
+            "operator",
         )
         with pytest.raises(KeyError):
             tier_of("no_such_tool")
@@ -228,17 +228,10 @@ class TestTheDocumentMatchesTheCode:
         assert headings == set(CONTRACT_TOOLS)
 
     def test_the_document_names_every_tool_outside_the_door(self) -> None:
-        """An operator or leaving tool missing from the document is unexplained."""
-        from src.marcus_mcp.kernel_contract import (
-            LEAVING_WITH_TRACK_C,
-            OPERATOR_TOOLS,
-        )
+        """An operator tool missing from the document is unexplained."""
+        from src.marcus_mcp.kernel_contract import OPERATOR_TOOLS
 
         text = _CONTRACT_DOC.read_text()
-        missing = sorted(
-            name
-            for name in OPERATOR_TOOLS | LEAVING_WITH_TRACK_C
-            if f"`{name}`" not in text
-        )
+        missing = sorted(name for name in OPERATOR_TOOLS if f"`{name}`" not in text)
 
         assert missing == []

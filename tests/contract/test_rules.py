@@ -15,6 +15,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict
 
+from src.marcus_mcp.kernel_contract import KERNEL_CONTRACT_VERSION
 from tests.contract.scenario import (
     CONTROLLER_COST,
     FIRST_COST,
@@ -27,6 +28,22 @@ from tests.contract.scenario import (
 def _no_task(reply: Dict[str, Any]) -> bool:
     """Whether a ``request_next_task`` reply offered nothing."""
     return reply.get("success") is False and not reply.get("task")
+
+
+class TestTheKernelPlansNothing:
+    """Section 3 (5.0.0, #992): cards come from whoever seeds the board."""
+
+    def test_the_server_says_which_contract_it_implements(self, record: Record) -> None:
+        """So a program can stop before it spends anything on an older one."""
+        assert record.facts["ping"]["contract_version"] == KERNEL_CONTRACT_VERSION
+
+    def test_a_description_without_cards_is_refused(self, record: Record) -> None:
+        """Both tools name the program that makes cards of it, for this server."""
+        replies = record.facts["described"]
+
+        assert [reply["error_code"] for reply in replies] == ["cards_required"] * 2
+        assert all("marcus_software.planner" in reply["command"] for reply in replies)
+        assert record.facts["described_changed"] is False
 
 
 class TestSeedSpec:

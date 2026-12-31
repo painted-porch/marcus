@@ -103,11 +103,3 @@ class TestMustContainAtLeast:
         from src.marcus_mcp.tools.task import ADVISORY_SEVERITIES
 
         assert ADVISORY_SEVERITIES <= _advertised_enum("report_blocker", "severity")
-
-
-# add_feature's integration_point is not covered here: the
-# implementation only special-cases "auto_detect" (everything else is
-# stored as a free-form phase string, with no closed list anywhere to
-# compare the schema against) -- there is no implementation-side
-# source of truth this file could assert equality or containment
-# against without inventing one that doesn't reflect real code.

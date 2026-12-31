@@ -16,157 +16,27 @@ Complete reference for all Marcus MCP project management tools.
 
 ## create_project
 
-Create a complete project from natural language description with intelligent project discovery.
-
-### Signature
+Create a project out of a list of ready-made tasks.
 
 ```python
 create_project(
-    description: str,
-    project_name: str,
-    options: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]
-```
-
-### Parameters
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `description` | `str` | Yes | Natural language description of what you want to build |
-| `project_name` | `str` | Yes | Name for the project (used for discovery) |
-| `options` | `Dict[str, Any]` | No | Configuration options (see below) |
-
-### Options
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `project_id` | `str` | `None` | Explicit project ID to use (skips discovery) |
-| `mode` | `str` | `"auto"` | Creation mode: `"auto"`, `"new_project"`, `"add_feature"` |
-| `provider` | `str` | `"planka"` | Kanban provider: `"planka"`, `"github"`, `"linear"` |
-| `complexity` | `str` | `"standard"` | Project complexity: `"prototype"`, `"standard"`, `"enterprise"` |
-| `deployment` | `str` | `"none"` | Deployment target: `"none"`, `"internal"`, `"production"` |
-| `team_size` | `int` | `1` | Team size (1-20) for task estimation |
-| `tech_stack` | `List[str]` | `[]` | Technologies to use (e.g., `["React", "Python"]`) |
-| `deadline` | `str` | `None` | Project deadline in `YYYY-MM-DD` format |
-| `tags` | `List[str]` | `[]` | Tags for project organization |
-| `planka_project_name` | `str` | `project_name` | Custom Planka project name |
-| `planka_board_name` | `str` | `"Main Board"` | Custom Planka board name |
-
-### Returns
-
-```python
-{
-    "success": bool,
-    "project_id": str,  # Marcus project ID
-    "tasks_created": int,
-    "board": {
-        "project_id": str,  # Provider project ID
-        "board_id": str,    # Provider board ID
-        "provider": str
-    },
-    "phases": List[str],  # Project phases identified
-    "estimated_duration": str,
-    "complexity_score": float
-}
-```
-
-### Modes
-
-#### `"auto"` (Default)
-Intelligent discovery:
-1. Checks for exact project name match → uses existing
-2. Checks for similar matches → asks for clarification
-3. No matches found → creates new project
-
-#### `"new_project"`
-Force creation of new project (skips discovery):
-- Always creates a fresh project
-- Useful for project versions (v2, v3, etc.)
-
-#### `"add_feature"`
-Add to existing project:
-- Requires `project_id` in options
-- Adds tasks to existing board
-- Preserves existing project structure
-
-### Examples
-
-#### Basic Project Creation
-
-```python
-result = create_project(
-    description="Build a REST API for user authentication with JWT tokens",
-    project_name="AuthAPI"
-)
-
-if result["success"]:
-    print(f"Created {result['tasks_created']} tasks")
-    print(f"Project ID: {result['project_id']}")
-```
-
-#### Use Existing Project
-
-```python
-result = create_project(
-    description="Add password reset functionality",
-    project_name="AuthAPI",  # Will find existing "AuthAPI"
-    options={"project_id": "proj-123"}  # Or specify exact ID
-)
-```
-
-#### Force New Project
-
-```python
-result = create_project(
-    description="Build OAuth 2.0 authentication",
-    project_name="AuthAPI-v2",
-    options={"mode": "new_project"}  # Creates new even if similar exists
-)
-```
-
-#### Advanced Configuration
-
-```python
-result = create_project(
-    description="E-commerce platform with inventory management",
-    project_name="ShopFlow",
+    description="A command that counts words",
+    project_name="wc",
     options={
-        "complexity": "enterprise",
-        "deployment": "production",
-        "team_size": 5,
-        "tech_stack": ["React", "Node.js", "PostgreSQL", "Redis"],
-        "deadline": "2025-06-30",
-        "tags": ["ecommerce", "high-priority", "client:acme"],
-        "planka_project_name": "ACME Corp - ShopFlow",
-        "planka_board_name": "Development Board"
-    }
+        "project_root": "/home/me/wc",
+        "tasks": [
+            {"name": "Count the words of a file"},
+            {"name": "Write the README", "depends_on": ["Count the words of a file"]},
+        ],
+    },
 )
 ```
 
-### Error Responses
+`options.tasks` and `options.project_root` are required.
+A description without tasks is refused with `error_code: "cards_required"` and the command of the planner, which turns a description into tasks: see [create a project from a description](../../source/software-building/creating-a-project.md).
 
-#### Similar Projects Found
-
-```python
-{
-    "success": False,
-    "action": "found_similar",
-    "message": "Found similar projects",
-    "matches": [
-        {"id": "proj-123", "name": "AuthAPI", "similarity": 0.9}
-    ],
-    "hint": "To proceed: specify project_id in options or set mode='new_project'"
-}
-```
-
-**Resolution:**
-```python
-# Option 1: Use suggested project
-create_project(..., options={"project_id": "proj-123"})
-
-# Option 2: Force new
-create_project(..., options={"mode": "new_project"})
-```
+Every option and the reply are in section 3 of [the kernel contract](../../architecture/kernel-contract.md).
+A project is always a new one; add tasks to one that exists with `create_tasks`.
 
 ---
 

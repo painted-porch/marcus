@@ -231,7 +231,8 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _no_baseline_handoff(driver, roots, record)
     _generated_ids(driver, roots, data_dir, record)
     _a_card_that_starts_done(driver, roots, data_dir, record)
-    _around_the_board(driver, data_dir)
+    _descriptions(driver, roots, data_dir, record)
+    _around_the_board(driver, data_dir, record)
     return record
 
 
@@ -1431,9 +1432,30 @@ def _a_card_that_starts_done(
     record.facts["starts_done_cards_after"] = _sources(data_dir, project)
 
 
-def _around_the_board(driver: _Driver, data_dir: Path) -> None:
+def _descriptions(driver: _Driver, roots: Path, data_dir: Path, record: Record) -> None:
+    """Somebody describes the work and lists no cards (5.0.0, #992)."""
+    seeded = driver.seed("described", roots, [{"name": "A card"}])
+    project = str(seeded["project_id"])
+    before = _board_rows(data_dir, project)
+    record.facts["described"] = [
+        driver.call(
+            "create_project",
+            {
+                "description": "A tool",
+                "project_name": "described too",
+                "options": {"project_root": str(roots / "described-too")},
+            },
+        ),
+        driver.call(
+            "create_tasks", {"task_description": "Search", "project_id": project}
+        ),
+    ]
+    record.facts["described_changed"] = _board_rows(data_dir, project) != before
+
+
+def _around_the_board(driver: _Driver, data_dir: Path, record: Record) -> None:
     """Connectivity, registering an existing board, and a refused status read."""
-    driver.call("ping", {"echo": "contract"}, "default")
+    record.facts["ping"] = driver.call("ping", {"echo": "contract"}, "default")
     driver.call(
         "add_project",
         {

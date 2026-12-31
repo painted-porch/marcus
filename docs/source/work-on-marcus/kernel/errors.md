@@ -39,7 +39,7 @@ These are the ones the code raises today.
 | `ValidationError` | One value breaks a rule | `src/integrations/providers/sqlite_kanban.py` |
 | `KanbanIntegrationError` | The board could not be read or written | `src/marcus_mcp/tools/task.py` |
 | `DatabaseError` | A read of the records failed | `src/core/project_history.py` |
-| `AIProviderError`, `BusinessLogicError` | Software building only | `src/ai/advanced/prd/advanced_parser.py`, `src/integrations/nlp_tools.py` |
+| `BusinessLogicError` | A project could not be created | `src/integrations/board_project.py` |
 
 For a mistake in the code itself, such as a wrong argument, raise `ValueError` or `TypeError`.
 Those are by far the most common in `src/`.
@@ -104,7 +104,6 @@ These helpers are in `src/core/resilience.py`.
 | Helper | Used in `src/`? | Where |
 | --- | --- | --- |
 | `with_fallback` | Yes, so that a failed write to the records does not stop the work | `src/core/events.py`, `src/core/context.py` |
-| `with_retry` | Only around calls to an AI model | `src/integrations/nlp_tools.py`, `src/intelligence/dependency_inferer_hybrid.py` |
 | `with_circuit_breaker` | No | |
 | `GracefulDegradation` | No | |
 | `resilient_persistence`, `resilient_external_call`, `resilient_ai_call` | No | |
@@ -123,7 +122,7 @@ More often the tool refuses and tells the agent to send the same call again, whi
 
 ## Error monitoring
 
-`record_error_for_monitoring` in `src/core/error_monitoring.py` is called when a card cannot be created and when the decomposer's model call fails.
+`record_error_for_monitoring` in `src/core/error_monitoring.py` is called when a card cannot be created.
 It counts the error in memory and sends the class name, never the message, to [telemetry](https://github.com/painted-porch/marcus/blob/develop/docs/telemetry.md) if that is on.
 
 Nothing reads the counts.

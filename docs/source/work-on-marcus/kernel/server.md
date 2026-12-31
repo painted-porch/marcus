@@ -90,7 +90,6 @@ The **tier** says who may depend on the tool.
 | --- | --- |
 | `CONTRACT_TOOLS` | Extensions may rely on it. It needs an argument table in the contract and a version bump; [change Marcus safely](../change-safely.md) lists the files. |
 | `OPERATOR_TOOLS` | For a person running a server. It can change in any release. |
-| `LEAVING_WITH_TRACK_C` | Software building, on its way out ([#924](https://github.com/painted-porch/marcus/issues/924)). Do not add to it. |
 
 Run `pytest tests/unit/marcus_mcp/test_kernel_contract_surface.py` when you are done.
 It fails if the tool has no tier, if a group names a tool nothing registers, or if stdio and HTTP disagree about its arguments.

@@ -114,7 +114,7 @@ class TestServingTheActiveBoard:
 
 
 async def _create(state: Any, root: Path, outcome: Any) -> Optional[Dict[str, Any]]:
-    """Call ``create_project`` with a planner that ends in ``outcome``."""
+    """Call ``create_project`` whose writing ends in ``outcome``."""
     new = Mock(name="new board", provider="sqlite", connect=AsyncMock())
     raised = outcome if isinstance(outcome, Exception) else None
     nlp._recent_create_project_calls.clear()
@@ -123,7 +123,11 @@ async def _create(state: Any, root: Path, outcome: Any) -> Optional[Dict[str, An
             patch(FACTORY, return_value=new),
             writing_a_project(side_effect=raised, return_value=outcome) as write,
         ):
-            options = {"provider": "sqlite", "project_root": str(root)}
+            options = {
+                "provider": "sqlite",
+                "project_root": str(root),
+                "tasks": [{"name": "A card"}],
+            }
             return await nlp.create_project("a tool", "New", options, state)
     finally:
         nlp._recent_create_project_calls.clear()
@@ -144,7 +148,7 @@ class TestAProjectThatComesToNothing:
     async def test_a_refusal_puts_the_active_board_back(
         self, server: Any, served: Mock, tmp_path: Path
     ) -> None:
-        """The planner says that it made nothing."""
+        """Nothing was written."""
         nothing = {"success": False, "error": "no cards"}
         reply = await _create(server, tmp_path, nothing)
 
@@ -152,7 +156,7 @@ class TestAProjectThatComesToNothing:
         assert server.kanban_client is served
 
     @pytest.mark.asyncio
-    async def test_a_planner_that_raises_does_too(
+    async def test_an_error_does_too(
         self, server: Any, served: Mock, tmp_path: Path
     ) -> None:
         """The error still reaches the caller."""

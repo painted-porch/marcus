@@ -44,7 +44,7 @@ It is a list of parts, and each part has its own condition.
 | Duty to commit regularly | Always, unless the project's record says it has no commit-based recovery | Software building |
 | Main text | Always | Software building |
 | Start command that must be reported | The card is labelled `type:integration` | Software building |
-| Contract to own, file to fill, design documents to read | The software decomposer created the card | Software building |
+| Contract to own, file to fill, design documents to read | The planner of marcus-software wrote the card | Software building |
 | Advice for APIs, databases, user interfaces, security or documentation | A label, or for documentation the name, contains certain words | Software building |
 | Acceptance criteria | The card has some | Kernel |
 | What the previous agent left | The card was recovered or sent back within the last 24 hours | Kernel |

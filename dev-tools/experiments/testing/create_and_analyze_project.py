@@ -2,8 +2,9 @@
 """
 Create project and analyze optimal agent count directly via Marcus HTTP API.
 
-This script bypasses Claude Code and directly uses the Inspector client to:
-1. Create a project from a specification
+This script bypasses Claude Code. It:
+1. Creates a project from the experiment's specification, with the planner of
+   marcus-software; a config that lists its cards needs no planner
 2. Get optimal agent count analysis
 3. Display recommendations
 
@@ -28,7 +29,17 @@ marcus_root = experiments_dir.parent.parent  # Go up to marcus root
 if str(marcus_root) not in sys.path:
     sys.path.insert(0, str(marcus_root))
 
+if str(experiments_dir) not in sys.path:
+    sys.path.insert(0, str(experiments_dir))
+
+from runners.planning import plan_project  # noqa: E402
+from runners.verification import parse_verification  # noqa: E402
+
 from src.worker.inspector import Inspector  # noqa: E402
+
+URL = "http://localhost:4298/mcp"
+#: Seconds the planner may take, as for a launched run.
+PLANNING_TIMEOUT = 1500.0
 
 
 def read_experiment_config(experiment_dir: Path) -> Dict[str, Any]:
@@ -43,15 +54,13 @@ def read_experiment_config(experiment_dir: Path) -> Dict[str, Any]:
         return config
 
 
-def read_project_spec(experiment_dir: Path, spec_filename: str) -> str:
-    """Read project specification."""
+def find_project_spec(experiment_dir: Path, spec_filename: str) -> Path:
+    """Return the file with the project's description."""
     spec_file = experiment_dir / spec_filename
     if not spec_file.exists():
         print(f"❌ No project spec found at {spec_file}")
         sys.exit(1)
-
-    with open(spec_file, "r") as f:
-        return f.read()
+    return spec_file
 
 
 def display_results(analysis: Dict[str, Any], current_config: Dict[str, Any]) -> None:
@@ -121,8 +130,9 @@ def display_results(analysis: Dict[str, Any], current_config: Dict[str, Any]) ->
 async def create_and_analyze_project(
     experiment_dir: Path,
     project_name: str,
-    description: str,
+    spec_file: Path,
     options: Dict[str, Any],
+    python: str,
 ) -> Dict[str, Any]:
     """
     Create project and get optimal agent analysis.
@@ -133,10 +143,12 @@ async def create_and_analyze_project(
         Path to experiment directory
     project_name : str
         Name of the project
-    description : str
-        Project specification/description
+    spec_file : Path
+        The file with the project's description
     options : Dict[str, Any]
         Project creation options
+    python : str
+        The interpreter that has marcus-software, for its planner
 
     Returns
     -------
@@ -144,7 +156,6 @@ async def create_and_analyze_project(
         Optimal agent analysis results
     """
     client = Inspector(connection_type="http")
-    url = "http://localhost:4298/mcp"
     agent_id = "test-optimal-agent"
 
     print("\n" + "=" * 70)
@@ -152,7 +163,7 @@ async def create_and_analyze_project(
     print("=" * 70)
 
     try:
-        async with client.connect(url=url) as session:
+        async with client.connect(url=URL) as session:
             # Step 1: Authenticate
             print("\n🔐 Authenticating...")
             await session.call_tool(
@@ -170,17 +181,29 @@ async def create_and_analyze_project(
             print(f"\n📂 Creating project: {project_name}")
             print(f"   Complexity: {options.get('complexity', 'standard')}")
 
-            create_result = await session.call_tool(
-                "create_project",
-                arguments={
-                    "project_name": project_name,
-                    "description": description,
-                    "options": options,
-                },
-            )
-
-            # Parse result
-            create_data = json.loads(create_result.content[0].text)
+            if options.get("tasks") is not None:
+                create_result = await session.call_tool(
+                    "create_project",
+                    arguments={
+                        "project_name": project_name,
+                        "description": spec_file.read_text(),
+                        "options": options,
+                    },
+                )
+                create_data = json.loads(create_result.content[0].text)
+            else:
+                print("   Planning it, which asks a model and takes a few minutes")
+                create_data = await asyncio.to_thread(
+                    plan_project,
+                    python=python,
+                    url=URL,
+                    name=project_name,
+                    root=Path(options["project_root"]),
+                    options=options,
+                    spec=spec_file,
+                    folder=experiment_dir,
+                    timeout=PLANNING_TIMEOUT,
+                )
             if not create_data.get("success"):
                 error_msg = f"Failed to create project: {create_data.get('error')}"
                 print(f"\n❌ {error_msg}")
@@ -226,17 +249,21 @@ async def main_async(experiment_dir: Path) -> None:
     config = read_experiment_config(experiment_dir)
     project_name = config["project_name"]
     spec_file = config["project_spec_file"]
-    options = config.get("project_options", {})
+    options = {
+        "project_root": str(experiment_dir / "implementation"),
+        **(config.get("project_options") or {}),
+    }
 
     print(f"\n📋 Project: {project_name}")
     print(f"📄 Spec: {spec_file}")
 
-    # Read project specification
-    description = read_project_spec(experiment_dir, spec_file)
-
     # Create project and analyze
     analysis = await create_and_analyze_project(
-        experiment_dir, project_name, description, options
+        experiment_dir,
+        project_name,
+        find_project_spec(experiment_dir, spec_file),
+        options,
+        python=parse_verification(config.get("verification"))["python"],
     )
 
     # Display results

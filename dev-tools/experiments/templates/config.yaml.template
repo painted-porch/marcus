@@ -51,7 +51,7 @@ project_options:
   #   this for multi-widget dashboards, state-machine projects,
   #   games, or any problem where features share infrastructure.
   #
-  # When unset, Marcus uses the MARCUS_DECOMPOSER env var, or
+  # When unset, the planner uses the MARCUS_DECOMPOSER env var, or
   # "feature_based" if that is also unset.
   decomposer: "feature_based"
 
