@@ -3,7 +3,7 @@ Unit tests: a typed seed spec lands on a real SQLite board as given.
 
 Issue #911 end to end, below the MCP layer: ``build_seeded_tasks`` turns a
 spec carrying ``task_type``, ``inputs`` and ``id`` into Tasks, and
-``create_tasks_on_board`` (``src/integrations/nlp_base.py``) puts them on a
+``write_cards`` (``src/integrations/card_writer.py``) puts them on a
 real ``SQLiteKanban`` with those three intact, then writes the
 ``task_metadata`` row Cato renders with the card's type on it. No MCP
 server is involved; the board is a temporary file.
@@ -14,11 +14,10 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any, List
 
 import pytest
 
-from src.core.models import Task
+from src.integrations.card_writer import write_cards
 from src.integrations.providers.sqlite_kanban import SQLiteKanban
 from src.integrations.seeded_tasks import build_seeded_tasks
 
@@ -45,20 +44,6 @@ SPECS = [
 ]
 
 
-def _creator(kanban: SQLiteKanban) -> Any:
-    from src.integrations.nlp_base import NaturalLanguageTaskCreator
-
-    class _Creator(NaturalLanguageTaskCreator):
-        async def process_natural_language(
-            self, description: str, **kwargs: Any
-        ) -> List[Task]:
-            return []
-
-    creator = _Creator(kanban_client=kanban)
-    creator.active_project_id = "reg-proj-1"
-    return creator
-
-
 class TestTypedSeedOnARealBoard:
     """The board row carries the spec's id, type and inputs; the metadata row its type."""
 
@@ -68,7 +53,7 @@ class TestTypedSeedOnARealBoard:
     ) -> None:
         """Both cards land under the caller's ids, typed, with inputs and the edge."""
         monkeypatch.setattr(
-            "src.integrations.nlp_base.marcus_db_path",
+            "src.integrations.card_writer.marcus_db_path",
             lambda *a, **k: tmp_path / "marcus.db",
         )
         kanban = SQLiteKanban(
@@ -76,8 +61,8 @@ class TestTypedSeedOnARealBoard:
         )
         await kanban.connect()
         try:
-            created = await _creator(kanban).create_tasks_on_board(
-                build_seeded_tasks(SPECS, "p")
+            created = await write_cards(
+                kanban, build_seeded_tasks(SPECS, "p"), "reg-proj-1"
             )
             board = {t.id: t for t in await kanban.get_all_tasks()}
         finally:
@@ -97,14 +82,14 @@ class TestTypedSeedOnARealBoard:
         """Cato's row for a seeded card carries ``task_type`` under the caller's id."""
         meta_db = tmp_path / "marcus.db"
         monkeypatch.setattr(
-            "src.integrations.nlp_base.marcus_db_path", lambda *a, **k: meta_db
+            "src.integrations.card_writer.marcus_db_path", lambda *a, **k: meta_db
         )
         kanban = SQLiteKanban(
             {"db_path": str(tmp_path / "kanban.db"), "project_name": "p"}
         )
         await kanban.connect()
         try:
-            await _creator(kanban).create_tasks_on_board(build_seeded_tasks(SPECS, "p"))
+            await write_cards(kanban, build_seeded_tasks(SPECS, "p"), "reg-proj-1")
         finally:
             await kanban.disconnect()
 

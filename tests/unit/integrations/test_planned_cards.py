@@ -8,7 +8,7 @@ from typing import Any, List
 import pytest
 
 from src.core.models import Priority, Task, TaskStatus
-from src.integrations.planned_cards import DESIGN_RECORD, seed_specs_of
+from src.integrations.planned_cards import DESIGN_RECORD, name_apart, seed_specs_of
 from src.integrations.seeded_tasks import build_seeded_tasks
 
 pytestmark = pytest.mark.unit
@@ -135,3 +135,14 @@ def test_what_json_cannot_carry_is_refused_here() -> None:
     """Not first when the planner runs outside the kernel."""
     with pytest.raises(TypeError):
         _specs(_card("t", source_context={"when": datetime.now(timezone.utc)}))
+
+
+def test_no_name_of_the_projects_cards_is_used_again() -> None:
+    """A design's document has its card's name, and would replace the old one."""
+    old, new = build_seeded_tasks([{"name": "Design it"}, {"name": "x"}], "p")
+    new.name = "Design It"
+
+    name_apart([new], {old.name})
+
+    # In one case or another: both would be the file ``it.md``.
+    assert (old.name, new.name) == ("Design it", "Design It (2)")

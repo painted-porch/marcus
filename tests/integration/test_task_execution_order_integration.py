@@ -5,18 +5,18 @@ Tests the complete workflow of task classification, phase dependency enforcement
 and integration with the natural language processing tools.
 """
 
-import asyncio
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any, List
-from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
 from src.core.models import Priority, Task, TaskStatus
 from src.core.phase_dependency_enforcer import PhaseDependencyEnforcer
+from src.integrations.card_writer import write_cards
 from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
 from src.integrations.nlp_base import NaturalLanguageTaskCreator
-from src.integrations.nlp_task_utils import SafetyChecker, TaskBuilder
+from src.integrations.nlp_task_utils import SafetyChecker
 
 
 class MockKanbanClient:
@@ -28,7 +28,9 @@ class MockKanbanClient:
     async def create_task(self, task_data: Any) -> Any:
         """Mock task creation."""
         self.created_tasks.append(task_data)
-        return {"id": f"kb-{len(self.created_tasks)}", "status": "success"}
+        return SimpleNamespace(
+            id=f"kb-{len(self.created_tasks)}", name=task_data["name"], dependencies=[]
+        )
 
 
 class MockNLPTaskCreator(NaturalLanguageTaskCreator):
@@ -80,9 +82,9 @@ class TestTaskExecutionOrderIntegration:
         return MockKanbanClient()
 
     @pytest.fixture
-    def task_creator(self, kanban_client: MockKanbanClient) -> MockNLPTaskCreator:
+    def task_creator(self) -> MockNLPTaskCreator:
         """Create test task creator."""
-        return MockNLPTaskCreator(kanban_client)
+        return MockNLPTaskCreator()
 
     @pytest.mark.asyncio
     async def test_complete_workflow_with_phase_dependencies(
@@ -120,7 +122,7 @@ class TestTaskExecutionOrderIntegration:
         assert set(["1", "2", "3"]).issubset(set(task_map["5"].dependencies))
 
         # Create tasks on kanban board
-        await task_creator.create_tasks_on_board(tasks)
+        await write_cards(kanban_client, tasks, "project-1")
 
         # Verify all tasks were created
         assert len(kanban_client.created_tasks) == 5
@@ -137,7 +139,8 @@ class TestTaskExecutionOrderIntegration:
         )
 
         # Classify tasks
-        classified = task_creator.classify_tasks_with_details(tasks)
+        classifier = EnhancedTaskClassifier()
+        classified = {t.id: classifier.classify_with_confidence(t) for t in tasks}
 
         expected_types = [
             "design",
@@ -148,14 +151,14 @@ class TestTaskExecutionOrderIntegration:
         ]
 
         for task_id, expected_type in zip(["1", "2", "3", "4", "5"], expected_types):
-            assert classified[task_id]["type"] == expected_type
-            assert classified[task_id]["confidence"] > 0.5
+            assert classified[task_id].task_type.value == expected_type
+            assert classified[task_id].confidence > 0.5
 
     @pytest.mark.asyncio
-    async def test_multi_feature_project(self, kanban_client: MockKanbanClient) -> None:
+    async def test_multi_feature_project(self) -> None:
         """Test handling of multiple features with isolated dependencies."""
         # Create a more complex task creator
-        creator = MockNLPTaskCreator(kanban_client)
+        creator = MockNLPTaskCreator()
 
         # Override process_natural_language for multi-feature
         async def multi_feature_process(description: str) -> List[Task]:

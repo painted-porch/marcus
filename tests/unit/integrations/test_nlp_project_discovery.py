@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from src.core.project_registry import ProjectConfig
+from tests.utils.project_writing import writing_a_project
 
 pytestmark = pytest.mark.unit
 
@@ -118,19 +119,12 @@ class TestCreateProjectWithDiscovery:
         }
 
         with (
-            patch(
-                "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-            ) as mock_creator_cls,
+            writing_a_project(return_value=creator_result),
             patch(
                 "src.integrations.kanban_factory.KanbanFactory.create"
             ) as mock_factory,
         ):
             mock_factory.return_value = mock_state.kanban_client
-            mock_creator = mock_creator_cls.return_value
-            mock_creator.record_design = AsyncMock(return_value=None)
-            mock_creator.create_project_from_description = AsyncMock(
-                return_value=creator_result
-            )
 
             result = await create_project(
                 description="Build a REST API",
@@ -171,19 +165,12 @@ class TestCreateProjectWithDiscovery:
         }
 
         with (
-            patch(
-                "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-            ) as mock_creator_cls,
+            writing_a_project(return_value=creator_result),
             patch(
                 "src.integrations.kanban_factory.KanbanFactory.create"
             ) as mock_factory,
         ):
             mock_factory.return_value = mock_state.kanban_client
-            mock_creator = mock_creator_cls.return_value
-            mock_creator.record_design = AsyncMock(return_value=None)
-            mock_creator.create_project_from_description = AsyncMock(
-                return_value=creator_result
-            )
 
             result = await create_project(
                 description="Build a REST API v2",
@@ -223,9 +210,7 @@ class TestCreateProjectWithDiscovery:
         }
 
         with (
-            patch(
-                "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-            ) as mock_creator_cls,
+            writing_a_project(return_value=creator_result),
             patch(
                 "src.integrations.kanban_factory.KanbanFactory.create"
             ) as mock_factory,
@@ -240,12 +225,6 @@ class TestCreateProjectWithDiscovery:
             mock_factory.return_value = fresh_client
             mock_state.project_manager.get_kanban_client = AsyncMock(
                 return_value=fresh_client
-            )
-
-            mock_creator = mock_creator_cls.return_value
-            mock_creator.record_design = AsyncMock(return_value=None)
-            mock_creator.create_project_from_description = AsyncMock(
-                return_value=creator_result
             )
 
             result = await create_project(
@@ -279,19 +258,12 @@ class TestCreateProjectWithDiscovery:
         }
 
         with (
-            patch(
-                "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-            ) as mock_creator_cls,
+            writing_a_project(return_value=creator_result),
             patch(
                 "src.integrations.kanban_factory.KanbanFactory.create"
             ) as mock_factory,
         ):
             mock_factory.return_value = mock_state.kanban_client
-            mock_creator = mock_creator_cls.return_value
-            mock_creator.record_design = AsyncMock(return_value=None)
-            mock_creator.create_project_from_description = AsyncMock(
-                return_value=creator_result
-            )
 
             result = await create_project(
                 description="Build a REST API for new API",

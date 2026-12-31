@@ -19,6 +19,7 @@ from src.marcus_mcp.project_board import (
     serve_active_board,
 )
 from src.marcus_mcp.tools import nlp
+from tests.utils.project_writing import writing_a_project
 
 FACTORY = "src.integrations.kanban_factory.KanbanFactory.create"
 
@@ -115,22 +116,18 @@ class TestServingTheActiveBoard:
 async def _create(state: Any, root: Path, outcome: Any) -> Optional[Dict[str, Any]]:
     """Call ``create_project`` with a planner that ends in ``outcome``."""
     new = Mock(name="new board", provider="sqlite", connect=AsyncMock())
-    planner = Mock()
-    planner.return_value.create_project_from_description = AsyncMock(
-        side_effect=outcome if isinstance(outcome, Exception) else None,
-        return_value=outcome,
-    )
+    raised = outcome if isinstance(outcome, Exception) else None
     nlp._recent_create_project_calls.clear()
     try:
         with (
             patch(FACTORY, return_value=new),
-            patch("src.integrations.nlp_tools.NaturalLanguageProjectCreator", planner),
+            writing_a_project(side_effect=raised, return_value=outcome) as write,
         ):
             options = {"provider": "sqlite", "project_root": str(root)}
             return await nlp.create_project("a tool", "New", options, state)
     finally:
         nlp._recent_create_project_calls.clear()
-        assert planner.call_args.kwargs["kanban_client"] is new
+        assert write.call_args.args == (new,)
 
 
 @pytest.mark.unit

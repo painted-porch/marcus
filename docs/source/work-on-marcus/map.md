@@ -32,6 +32,7 @@ flowchart LR
 | How long an agent may hold a card, and recovery when it goes silent | `src/core/assignment_lease.py` |
 | When the board is finished | `src/marcus_mcp/coordinator/drain.py` |
 | Checking cards a program puts on the board | `src/integrations/seeded_tasks.py` |
+| Writing cards, and making a new project of them | `src/integrations/card_writer.py`, `src/integrations/board_project.py` |
 | What a project declares about its card types | `src/core/project_registry.py` |
 | The board's database | `src/integrations/providers/sqlite_kanban.py` |
 | Decisions, opinions and the context an agent reads | `src/marcus_mcp/tools/context.py` |

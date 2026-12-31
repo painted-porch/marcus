@@ -16,6 +16,8 @@ Nothing is written until both have been checked.
 | The cards are checked: known keys, unique names, no dependency cycle | `validate_seed_specs` in `src/integrations/seeded_tasks.py` |
 | The declaration is checked | `validate_task_type_registrations` in `src/core/project_registry.py` |
 | The cards are built, exactly as written | `build_seeded_tasks` in `src/integrations/seeded_tasks.py` |
+| The project gets its place on the board and its "About" card | `write_project` in `src/integrations/board_project.py` |
+| The cards are written, all of them or none | `write_cards` in `src/integrations/card_writer.py` |
 
 ## 2. An agent registers
 

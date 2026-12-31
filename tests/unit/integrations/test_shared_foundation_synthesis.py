@@ -49,11 +49,9 @@ def _make_creator() -> Any:
     """
     from src.integrations.nlp_tools import NaturalLanguageProjectCreator
 
-    mock_kanban = MagicMock()
     mock_ai_engine = MagicMock()
 
     creator = NaturalLanguageProjectCreator(
-        kanban_client=mock_kanban,
         ai_engine=mock_ai_engine,
     )
 

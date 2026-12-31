@@ -11,8 +11,7 @@ writes its designs and the project's first files before its cards.
 from __future__ import annotations
 
 import json
-from collections import Counter
-from typing import Any, Dict, List, Sequence
+from typing import Any, Collection, Dict, List, Sequence
 
 from src.core.models import DEFAULT_TASK_TYPE, Task, TaskStatus
 from src.integrations.verification_cards import IMPLEMENT
@@ -23,27 +22,42 @@ from src.integrations.verification_cards import IMPLEMENT
 DESIGN_RECORD = "design-record"
 
 
-def _unique_names(cards: Sequence[Task]) -> List[str]:
-    """Return the cards' names, the second of one name with a number.
-
-    The planner may give two cards one name. A seeded card is named by its
-    dependents, so a name has to say which card is meant.
+def names_apart(names: Sequence[str], used: Collection[str] = ()) -> List[str]:
     """
-    wanted = Counter(card.name.strip() for card in cards)
-    taken: set[str] = set()
-    names: List[str] = []
-    for card in cards:
-        name = plain = card.name.strip()
+    Return the names, the second of one name with a number.
+
+    The planner may give two cards one name, or one that the project has
+    already. A seeded card is named by its dependents, so a name has to say
+    which card is meant; and a design's document is named after its card, in
+    small letters, so it would be written over the other's.
+
+    Parameters
+    ----------
+    names : Sequence[str]
+        The names wanted.
+    used : Collection[str]
+        Names that are taken.
+
+    Returns
+    -------
+    List[str]
+        As many names, no two of them alike, whatever their case.
+    """
+    wanted = {name.strip().casefold() for name in names}
+    taken = {name.strip().casefold() for name in used}
+    apart: List[str] = []
+    for asked in names:
+        name = plain = asked.strip()
         number = 1
-        while name in taken or (number > 1 and name in wanted):
+        while name.casefold() in taken or (number > 1 and name.casefold() in wanted):
             number += 1
             name = f"{plain} ({number})"
-        taken.add(name)
-        names.append(name)
-    return names
+        taken.add(name.casefold())
+        apart.append(name)
+    return apart
 
 
-def name_apart(cards: Sequence[Task]) -> None:
+def name_apart(cards: Sequence[Task], used: Collection[str] = ()) -> None:
     """
     Give every planned card a name of its own.
 
@@ -54,8 +68,10 @@ def name_apart(cards: Sequence[Task]) -> None:
     ----------
     cards : Sequence[Task]
         The planner's cards, edited in place.
+    used : Collection[str]
+        The names of the cards of the project they join.
     """
-    for card, name in zip(cards, _unique_names(cards)):
+    for card, name in zip(cards, names_apart([card.name for card in cards], used)):
         card.name = name
 
 
@@ -109,7 +125,7 @@ def seed_specs_of(cards: Sequence[Task], *, option_types: bool) -> List[Dict[str
         When a card holds something that JSON cannot carry.
     """
     by_id = {str(card.id): card for card in cards}
-    name_of = dict(zip(by_id, _unique_names(cards)))
+    name_of = dict(zip(by_id, names_apart([card.name for card in cards])))
     specs: List[Dict[str, Any]] = []
     for card in cards:
         done = card.status == TaskStatus.DONE

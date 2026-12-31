@@ -33,7 +33,6 @@ def _make_creator(state: Any = None) -> Any:
     """Build a ``NaturalLanguageProjectCreator`` with mocked I/O."""
     from src.integrations.nlp_tools import NaturalLanguageProjectCreator
 
-    mock_kanban = MagicMock()
     mock_ai_engine = MagicMock()
 
     with (
@@ -42,7 +41,6 @@ def _make_creator(state: Any = None) -> Any:
         patch("src.integrations.nlp_tools.ContextDetector"),
     ):
         creator = NaturalLanguageProjectCreator(
-            kanban_client=mock_kanban,
             ai_engine=mock_ai_engine,
             recorder=ServerPlanRecorder(state) if state is not None else None,
         )

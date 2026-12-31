@@ -55,8 +55,8 @@ If you pass no backend you get `FilePersistence`, which the project registry use
 | `events` | `Events` in `src/core/events.py` |
 | `decisions` | `Context` in `src/core/context.py`, then `ProjectHistoryPersistence` in `src/core/project_history.py` |
 | `artifacts` | `ProjectHistoryPersistence` in `src/core/project_history.py` |
-| `task_metadata` | Card creation in `src/integrations/nlp_base.py` and `src/integrations/nlp_tools.py` |
-| `task_outcomes`, `agent_profiles` | `Memory` in `src/core/memory.py`; project creation in `src/integrations/nlp_tools.py` also writes outcomes |
+| `task_metadata` | Card creation in `src/integrations/card_writer.py` and `src/integrations/board_project.py` |
+| `task_outcomes`, `agent_profiles` | `Memory` in `src/core/memory.py`; project creation in `src/integrations/board_project.py` also writes outcomes |
 | `project_config` | Project creation in `src/marcus_mcp/tools/nlp.py` |
 | Refusals to offer a card, one collection per card | `refusals_collection` in `src/marcus_mcp/coordinator/eligibility.py` |
 | `epoch_collisions`, `epoch_collision_counts` | Late completion reports, in `src/marcus_mcp/tools/task.py` |

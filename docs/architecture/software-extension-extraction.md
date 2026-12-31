@@ -735,6 +735,8 @@ Each of these has to be cut before the decomposer can leave, and each is the sam
 1. **The kernel's seed path runs through the decomposer's class.**
    `create_tasks` (a contract tool) builds `NaturalLanguageProjectCreator` and calls its `create_tasks_on_board` (`tools/nlp.py:2096-2135`), and a seeded `create_project` runs all of `create_project_from_description` (`tools/nlp.py:1323`, `1435`), which skips decomposition with early returns.
    So `nlp_tools.py` cannot leave as a file: its kernel half (board-scope setup, the planning record, the About card, the seed branch) has to be lifted into kernel code first.
+   Done on 2026-12-30 (step 60, #1058): `src/integrations/card_writer.py` and `src/integrations/board_project.py` are that half.
+   One borrowed piece is left for step 63: the reply's `task_breakdown` counts cards with `EnhancedTaskClassifier`, which is software.
 2. **Software dependency inference runs on every `request_next_task`.**
    `core/context.py` (about 600 of its 1,437 lines) infers dependencies and expected interfaces from API, schema and frontend keywords, called from `tools/task.py:4039`, and with hybrid inference on it makes Claude calls through `dependency_inferer_hybrid.py`.
 3. **The kernel's refresh loop plans dependencies with an LLM.**

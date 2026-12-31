@@ -22,6 +22,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from tests.utils.project_writing import writing_a_project
+
 pytestmark = pytest.mark.unit
 
 
@@ -159,13 +161,7 @@ class TestRunRecording:
         from src.marcus_mcp.tools.nlp import create_project
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value=_ok_creator_result()
-            )
+        with writing_a_project(return_value=_ok_creator_result()):
             result = await create_project(
                 description="Build a flight simulator",
                 project_name="Flight Simulator",
@@ -192,13 +188,9 @@ class TestRunRecording:
         from src.marcus_mcp.tools.nlp import create_project
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value={"success": False, "error": "decomposer blew up"}
-            )
+        with writing_a_project(
+            return_value={"success": False, "error": "decomposer blew up"}
+        ):
             result = await create_project(
                 description="x",
                 project_name="Will Fail",
@@ -234,13 +226,7 @@ class TestRunRecording:
             )
             return _ok_creator_result()
 
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                side_effect=_emits_cost
-            )
+        with writing_a_project(side_effect=_emits_cost):
             await create_project(
                 description="x",
                 project_name="Flight Sim",
@@ -277,13 +263,7 @@ class TestCodexP2DedupReplay:
         from src.marcus_mcp.tools.nlp import create_project
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value=_ok_creator_result()
-            )
+        with writing_a_project(return_value=_ok_creator_result()):
             first = await create_project(
                 description="Build a flight simulator",
                 project_name="Flight Simulator",
@@ -341,13 +321,7 @@ class TestCodexP2DedupReplay:
         )
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value=_ok_creator_result()
-            )
+        with writing_a_project(return_value=_ok_creator_result()):
             for _ in range(3):
                 await nlp_mod.create_project(
                     description="Build a flight simulator",
@@ -417,13 +391,7 @@ class TestPathDiscriminator:
         from src.marcus_mcp.tools.nlp import create_project
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value=_ok_creator_result()
-            )
+        with writing_a_project(return_value=_ok_creator_result()):
             await create_project(
                 description="x",
                 project_name="P",
@@ -442,13 +410,7 @@ class TestPathDiscriminator:
         from src.marcus_mcp.tools.nlp import create_project
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value=_ok_creator_result()
-            )
+        with writing_a_project(return_value=_ok_creator_result()):
             await create_project(
                 description="x",
                 project_name="P",
@@ -466,13 +428,7 @@ class TestPathDiscriminator:
         from src.marcus_mcp.tools.nlp import create_project
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value=_ok_creator_result()
-            )
+        with writing_a_project(return_value=_ok_creator_result()):
             await create_project(
                 description="x",
                 project_name="P",
@@ -500,13 +456,7 @@ class TestDecomposerDiscriminator:
         from src.marcus_mcp.tools.nlp import create_project
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value=_ok_creator_result()
-            )
+        with writing_a_project(return_value=_ok_creator_result()):
             await create_project(
                 description="x",
                 project_name="P",
@@ -526,13 +476,7 @@ class TestDecomposerDiscriminator:
         from src.marcus_mcp.tools.nlp import create_project
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value=_ok_creator_result()
-            )
+        with writing_a_project(return_value=_ok_creator_result()):
             await create_project(
                 description="x",
                 project_name="P",
@@ -556,13 +500,7 @@ class TestDecomposerDiscriminator:
         monkeypatch.delenv("MARCUS_DECOMPOSER", raising=False)
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value=_ok_creator_result()
-            )
+        with writing_a_project(return_value=_ok_creator_result()):
             await create_project(
                 description="x",
                 project_name="P",
@@ -594,16 +532,12 @@ class TestDecomposerDiscriminator:
         from src.marcus_mcp.tools.nlp import create_project
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value={
-                    **_ok_creator_result(),
-                    "actual_decomposer": "feature_based",
-                }
-            )
+        with writing_a_project(
+            return_value={
+                **_ok_creator_result(),
+                "actual_decomposer": "feature_based",
+            }
+        ):
             await create_project(
                 description="x",
                 project_name="P",
@@ -630,14 +564,8 @@ class TestDecomposerDiscriminator:
         from src.marcus_mcp.tools.nlp import create_project
 
         state = _build_state(cost_store)
-        with patch(
-            "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-        ) as MockCreator:
+        with writing_a_project(return_value=_ok_creator_result()):
             # Standard fixture lacks actual_decomposer key.
-            MockCreator.return_value.record_design = AsyncMock(return_value=None)
-            MockCreator.return_value.create_project_from_description = AsyncMock(
-                return_value=_ok_creator_result()
-            )
             await create_project(
                 description="x",
                 project_name="P",

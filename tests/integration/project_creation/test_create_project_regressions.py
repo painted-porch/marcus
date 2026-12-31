@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from src.core.project_registry import ProjectConfig
+from tests.utils.project_writing import writing_a_project
 
 
 @pytest.mark.integration
@@ -72,22 +73,17 @@ async def test_create_project_registers_in_project_registry(tmp_path: Path) -> N
     state.kanban_client.board_id = "9876543210987654321"
     mock_project_manager.get_kanban_client.return_value = state.kanban_client
 
-    # Mock the NaturalLanguageProjectCreator to avoid actual AI calls
-    with patch(
-        "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-    ) as MockCreator:
-        mock_instance = MockCreator.return_value
-        mock_instance.create_project_from_description = AsyncMock(
-            return_value={
-                "success": True,
+    with writing_a_project(
+        return_value={
+            "success": True,
+            "project_name": "Test Project",
+            "tasks_created": 5,
+            "board": {
                 "project_name": "Test Project",
-                "tasks_created": 5,
-                "board": {
-                    "project_name": "Test Project",
-                    "board_name": "Main Board",
-                },
-            }
-        )
+                "board_name": "Main Board",
+            },
+        }
+    ):
 
         # Call create_project
         result = await create_project(
@@ -118,10 +114,7 @@ async def test_create_project_registers_in_project_registry(tmp_path: Path) -> N
         # Verify project was switched to
         mock_project_manager.switch_project.assert_called_with(marcus_project_id)
 
-        # NOTE: This test mocks create_project_from_description completely,
-        # which bypasses the real _create_tasks_on_board logic that calls
-        # _decompose_and_add_subtasks. To properly test subtask creation,
-        # we would need an end-to-end test with a real Kanban instance.
+        # NOTE: This test stands in for the write to the board.
         # The ACTUAL fix is restoring the ID clearing logic from
         # pipeline_tracked_nlp.py which ensures proper task/subtask ordering.
 
@@ -134,7 +127,7 @@ async def test_create_project_passes_complexity_parameter() -> None:
 
     This test ensures that the complexity parameter from options is:
     1. Extracted from the options dict
-    2. Passed to NaturalLanguageProjectCreator
+    2. Passed to the planner
 
     Regression: commit e1bad09 removed the complexity parameter extraction.
     """
@@ -154,29 +147,18 @@ async def test_create_project_passes_complexity_parameter() -> None:
     state.kanban_client.project_id = "1234567890"
     state.kanban_client.board_id = "9876543210"
 
-    # Track what complexity was passed to the creator
+    # Track what complexity was passed to the planner
     captured_complexity = None
 
-    def capture_creator_init(
-        kanban_client: Any,
-        ai_engine: Any,
-        complexity: str = "standard",
-    ) -> Mock:
+    def planner(_: Any, __: Any, complexity: str) -> Mock:
         nonlocal captured_complexity
         captured_complexity = complexity
-        mock_creator = Mock()
-        mock_creator.create_project_from_description = AsyncMock(
-            return_value={
-                "success": True,
-                "project_name": "Test",
-                "tasks_created": 1,
-            }
-        )
-        return mock_creator
+        return Mock(record_design=AsyncMock(return_value=None))
 
-    with patch(
-        "src.integrations.nlp_tools.NaturalLanguageProjectCreator",
-        side_effect=capture_creator_init,
+    written = {"success": True, "project_name": "Test", "tasks_created": 1}
+    with (
+        writing_a_project(return_value=written),
+        patch("src.marcus_mcp.tools.nlp._planner", side_effect=planner),
     ):
         # Test 1: Prototype mode
         await create_project(
@@ -243,18 +225,14 @@ async def test_create_project_end_to_end_regression_check() -> None:
 
     state.kanban_client = mock_kanban
 
-    with patch(
-        "src.integrations.nlp_tools.NaturalLanguageProjectCreator"
-    ) as MockCreator:
-        mock_creator = MockCreator.return_value
-        mock_creator.create_project_from_description = AsyncMock(
-            return_value={
-                "success": True,
-                "project_name": "E2E Test",
-                "tasks_created": 3,
-                "board": {"project_name": "E2E Test", "board_name": "Main Board"},
-            }
-        )
+    with writing_a_project(
+        return_value={
+            "success": True,
+            "project_name": "E2E Test",
+            "tasks_created": 3,
+            "board": {"project_name": "E2E Test", "board_name": "Main Board"},
+        }
+    ):
 
         # Execute create_project
         result = await create_project(

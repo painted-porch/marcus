@@ -14,7 +14,16 @@ from pathlib import Path
 from typing import Any, Collection, Dict, List, Optional, Tuple
 
 from src.core.paths import marcus_db_path
-from src.integrations.nlp_tools import add_feature_natural_language
+from src.integrations.board_project import Plan, seeded_plan, write_project
+from src.integrations.card_writer import write_cards
+from src.integrations.seeded_tasks import build_seeded_tasks
+from src.integrations.verification_cards import (
+    OPTION,
+    add_checks_to_added,
+    no_checks_warning,
+    option_of_board,
+)
+from src.marcus_mcp.card_project import ProjectView
 from src.marcus_mcp.coordinator.caller_project import resolve_caller_project
 from src.marcus_mcp.plan_recorder import ServerPlanRecorder
 from src.marcus_mcp.project_board import (
@@ -945,6 +954,34 @@ async def _name_the_project_on_its_cards(
         logger.warning(f"Failed to backfill project_id: {e}")
 
 
+def _planner(recorder: ServerPlanRecorder, ai_engine: Any, complexity: str) -> Any:
+    """
+    Return the planner, which turns a description into a list of cards.
+
+    Loaded here and nowhere else in this module, so that the tools take a list
+    of cards on a server that has no planner (issue #1058).
+
+    Parameters
+    ----------
+    recorder : ServerPlanRecorder
+        All the planner may ask of this server.
+    ai_engine : Any
+        The model to plan with.
+    complexity : str
+        How large a project to plan: prototype, standard or enterprise.
+
+    Returns
+    -------
+    Any
+        A ``NaturalLanguageProjectCreator``.
+    """
+    from src.integrations.nlp_tools import NaturalLanguageProjectCreator
+
+    return NaturalLanguageProjectCreator(
+        ai_engine=ai_engine, complexity=complexity, recorder=recorder
+    )
+
+
 async def _create_project_inner(
     description: str, project_name: str, options: Optional[Dict[str, Any]], state: Any
 ) -> Dict[str, Any]:
@@ -1299,9 +1336,6 @@ async def _create_project_inner(
                 }
 
     try:
-        # Create project using natural language processing
-        from src.integrations.nlp_tools import NaturalLanguageProjectCreator
-
         # Issue #588: project_root is validated before anything is touched.
         _root_rejection = _validate_project_root_option(options, project_name)
         if _root_rejection is not None:
@@ -1387,20 +1421,30 @@ async def _create_project_inner(
 
         logger.info(f"Creating NEW project '{project_name}' (complexity={complexity})")
 
-        # Initialize project creator
-        creator = NaturalLanguageProjectCreator(
-            kanban_client=board,
-            ai_engine=state.ai_engine,
-            complexity=complexity,
-            recorder=ServerPlanRecorder(state),
+        # The caller listed the cards, or the planner thinks of them; the kernel
+        # writes the list either way (issue #1058).
+        given = options or {}
+        planner = (
+            None
+            if given.get("tasks") is not None
+            else _planner(ServerPlanRecorder(state), state.ai_engine, complexity)
         )
 
-        # Ensure we await the result properly
+        async def make_plan(board_project_id: Optional[str]) -> Plan:
+            if planner is None:
+                return seeded_plan(given)
+            plan: Plan = await planner.plan(
+                description, project_name, given, board_project_id
+            )
+            return plan
+
         try:
-            result: Dict[str, Any] = await creator.create_project_from_description(
+            result: Dict[str, Any] = await write_project(
+                board,
                 description=description,
                 project_name=project_name,
-                options=options or {},
+                options=given,
+                make_plan=make_plan,
             )
         except Exception as e:
             log.planning_failed(e)
@@ -1449,7 +1493,11 @@ async def _create_project_inner(
 
         # Before project_info.json below: a launcher starts agents when it is
         # there, and an agent finds the designs through its card (#991).
-        if result.get("success") and (warning := await creator.record_design()):
+        if (
+            planner is not None
+            and result.get("success")
+            and (warning := await planner.record_design())
+        ):
             result.setdefault("warnings", []).append(warning)
 
         # Write project_info.json when the runner passes project_info_path.
@@ -1545,7 +1593,8 @@ async def add_feature(
     Dict[str, Any]
         Dict with created feature tasks and integration details
     """
-    # Add feature using natural language processing
+    from src.integrations.nlp_tools import add_feature_natural_language
+
     return await add_feature_natural_language(
         feature_description=feature_description,
         integration_point=integration_point,
@@ -1773,128 +1822,86 @@ async def create_tasks(
             "error": "No board_id available",
         }
 
-    # Use AI to intelligently parse and break down the task description
     try:
-        # Use the same natural language project creator that create_project uses
-        from src.integrations.nlp_tools import NaturalLanguageProjectCreator
-        from src.integrations.verification_cards import (
-            OPTION,
-            add_checks_to_added,
-            no_checks_warning,
-            option_of_board,
-            remap_card_inputs,
-        )
-
-        # Create a temporary project name for AI processing
-        temp_project_name = current_project.name or "Task Breakdown"
-
-        # Initialize project creator
-        creator = NaturalLanguageProjectCreator(
-            kanban_client=kanban_client,
-            ai_engine=state.ai_engine,
-        )
-
-        # A seeded list goes straight onto the current board: no
-        # decomposition, no new project scope, no About card. The full
-        # creator path (create_project_from_description) mints a fresh
-        # sqlite project scope and an About card every time, so a task
-        # created through it landed where the agents registered to this
-        # project could never see it (live check, 2026-11-05).
-        seed_specs = options.get("tasks")
-        if isinstance(seed_specs, list):
-            from src.integrations.seeded_tasks import build_seeded_tasks
-
-            # Issue #841, ADR-0013 K10 accepted narrowly 2026-11-06: a
-            # depends_on the batch itself does not name may resolve
-            # against the project's own existing board tasks (fetched
-            # above, before validation, and scoped there to this
-            # project), add-only and never touching a leased one.
-            seeded = build_seeded_tasks(
-                seed_specs,
-                current_project.name or "project",
-                existing_tasks=existing_tasks,
-                declared_types=current_project.task_type_registrations,
+        # The caller listed the cards, or the planner thinks of them. Either
+        # way they join this project: its board, its checks and its id. (Work
+        # that was described used to make a project of its own and hide this
+        # one, issue #1164.)
+        # Whether they are checked is the project's to say, not this call's.
+        planner = None
+        recorder = ServerPlanRecorder(state)
+        given = {key: value for key, value in options.items() if key != OPTION}
+        given["task_type_registrations"] = current_project.task_type_registrations
+        if isinstance(options.get("tasks"), list):
+            plan = seeded_plan(given)
+        else:
+            planner = _planner(
+                recorder, state.ai_engine, options.get("complexity", "standard")
             )
-            # task_metadata is stamped with the registry id the agents are
-            # registered to, the same id create_project backfills.
-            creator.active_project_id = current_project.id
-            cards = add_checks_to_added(seeded, existing_tasks)
-            created = await creator.create_tasks_on_board(cards)
-            if cards is not seeded:
-                await remap_card_inputs(kanban_client, cards, created)
-            # The server's in-memory state belongs to the active project;
-            # a card on another project is read from that project's own
-            # board when it is asked about, so only the active one is
-            # refreshed here.
-            if target_is_active and hasattr(state, "refresh_project_state"):
-                try:
-                    await state.refresh_project_state()
-                # The tasks are on the board either way; a failed refresh is
-                # only a stale count until the next one.
-                except Exception as refresh_err:  # noqa: BLE001
-                    logger.warning(
-                        f"create_tasks: refresh after seeding failed: {refresh_err}"
-                    )
-            response: Dict[str, Any] = {
-                "success": True,
-                "tasks_created": len(created),
-                "board": {
-                    "project_id": provider_project_id,
-                    "board_id": board_id,
-                    "board_name": board_name or current_board_name,
-                },
-                "tasks": [
-                    {"id": str(getattr(t, "id", "")), "name": getattr(t, "name", "")}
-                    for t in created
-                ],
-                "seeded": True,
-            }
-            # Codex P2, round 3 on PR #855: a dependency dropped
-            # because its in-batch target failed creation means the
-            # caller's graph is not what it asked for. Named here
-            # rather than only in a log line, so a caller that cares
-            # (a planner retrying, a human reviewing the result) can
-            # see exactly which edge was lost and why.
-            dropped = getattr(creator, "dependencies_dropped", None)
-            if dropped:
-                response["dependencies_dropped"] = dropped
-            if cards is seeded and (
-                warning := no_checks_warning(
-                    seeded,
-                    {
-                        "tasks": seed_specs,
-                        "task_type_registrations": (
-                            current_project.task_type_registrations
-                        ),
-                    },
-                )
-            ):
-                logger.warning("create_tasks: %s", warning)
-                response["warnings"] = [warning]
-            return response
-
-        # Use the creator to parse tasks from description
-        checks = option_of_board(existing_tasks)
-        result = await creator.create_project_from_description(
-            description=task_description,
-            project_name=temp_project_name,
-            options={**options, OPTION: checks} if checks else options,
+            if checks := option_of_board(existing_tasks):
+                given[OPTION] = checks
+            if folder := current_project.provider_config.get("project_root"):
+                given.setdefault("project_root", folder)
+            plan = await planner.plan(
+                task_description,
+                # The name it was created by, not the registry's "x - Main Board".
+                current_project.provider_config.get("project_name")
+                or current_project.name,
+                given,
+                current_project.id,
+                board=existing_tasks,
+            )
+        # Issue #841: a dependency may name a card that is on the board.
+        listed = build_seeded_tasks(
+            plan.specs,
+            current_project.name or "project",
+            existing_tasks=existing_tasks,
+            declared_types=current_project.task_type_registrations,
         )
+        cards = add_checks_to_added(listed, existing_tasks)
+        created = await write_cards(
+            kanban_client, cards, current_project.id, has_checks=cards is not listed
+        )
+        recorder.adds_to(
+            ProjectView(
+                state,
+                current_project.id,
+                current_project.name,
+                kanban_client,
+                list(created),
+            )
+        )
+        # The server's in-memory state belongs to the active project; a card on
+        # another project is read from that project's own board when it is
+        # asked about, so only the active one is refreshed here.
+        if target_is_active and hasattr(state, "refresh_project_state"):
+            try:
+                await state.refresh_project_state()
+            # The cards are on the board either way; a failed refresh is only a
+            # stale count until the next one.
+            except Exception as refresh_err:  # noqa: BLE001
+                logger.warning(f"create_tasks: refresh failed: {refresh_err}")
 
-        if not result.get("success"):
-            return result
-
-        return {
+        response: Dict[str, Any] = {
             "success": True,
-            "tasks_created": result.get("tasks_created", 0),
+            "tasks_created": len(created),
             "board": {
                 "project_id": provider_project_id,
                 "board_id": board_id,
                 "board_name": board_name or current_board_name,
             },
-            "tasks": result.get("tasks", []),
-            **({"warnings": result["warnings"]} if result.get("warnings") else {}),
+            "tasks": [{"id": str(card.id), "name": card.name} for card in created],
+            "seeded": planner is None,
         }
+        if planner is not None:
+            warnings = [plan.warning, await planner.record_design()]
+        else:
+            # A project with checks has just had them added.
+            warnings = [no_checks_warning(listed, given) if cards is listed else None]
+        if told := [warning for warning in warnings if warning]:
+            logger.warning("create_tasks: %s", "; ".join(told))
+            response["warnings"] = told
+        return response
 
     except Exception as e:
         return {

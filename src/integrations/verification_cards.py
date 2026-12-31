@@ -739,8 +739,8 @@ async def remap_card_inputs(
     Point the card each check names at its board id.
 
     The decomposer names cards by its own ids; the board gives them new ones,
-    and ``create_tasks_on_board`` remaps dependencies, matching cards by name,
-    but not inputs. This does the same for the input that names a check's card.
+    and ``write_cards`` remaps dependencies, but not inputs. This does the same
+    for the input that names a check's card.
 
     Parameters
     ----------

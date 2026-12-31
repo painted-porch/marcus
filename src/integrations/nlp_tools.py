@@ -14,7 +14,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
@@ -24,52 +24,36 @@ from src.ai.advanced.prd.advanced_parser import (  # noqa: E402
     ProjectConstraints,
 )
 from src.config.decomposer_config import is_contract_first  # noqa: E402
+from src.core.error_framework import BusinessLogicError, ErrorContext  # noqa: E402
 from src.core.events import EventTypes  # noqa: E402
-from src.core.models import (  # noqa: E402
-    ABOUT_SOURCE_TYPE,
-    Priority,
-    Task,
-    TaskStatus,
-)
-from src.core.paths import marcus_db_path  # noqa: E402
+from src.core.kanban_project_scope import bound_project_id  # noqa: E402
+from src.core.models import Priority, Task, TaskStatus  # noqa: E402
 from src.core.resilience import RetryConfig, with_retry  # noqa: E402
 from src.detection.board_analyzer import BoardAnalyzer  # noqa: E402
 from src.detection.context_detector import ContextDetector, MarcusMode  # noqa: E402
+
+# Import refactored base classes and utilities
+from src.integrations.board_project import Plan  # noqa: E402
+from src.integrations.card_writer import write_cards  # noqa: E402
 from src.integrations.enhanced_task_classifier import (  # noqa: E402
     EnhancedTaskClassifier,
 )
-
-# Import refactored base classes and utilities
 from src.integrations.nlp_base import NaturalLanguageTaskCreator  # noqa: E402
 from src.integrations.nlp_task_utils import TaskType  # noqa: E402
 from src.integrations.plan_recorder import PlanRecorder  # noqa: E402
-from src.integrations.planned_cards import name_apart, seed_specs_of  # noqa: E402
+from src.integrations.planned_cards import (  # noqa: E402
+    name_apart,
+    names_apart,
+    seed_specs_of,
+)
 from src.integrations.seeded_tasks import build_seeded_tasks  # noqa: E402
 from src.integrations.verification_cards import (  # noqa: E402
-    KEPT_OPTION_KEY,
-)
-from src.integrations.verification_cards import (  # noqa: E402
-    OPTION as VERIFICATION_OPTION,
-)
-from src.integrations.verification_cards import (  # noqa: E402
     add_checks_to_added,
-)
-from src.integrations.verification_cards import (  # noqa: E402
-    apply_option as apply_verification_option,
-)
-from src.integrations.verification_cards import (  # noqa: E402
     no_checks_warning,
     option_of_board,
 )
 from src.integrations.verification_cards import (  # noqa: E402
     option_on as verification_option_on,
-)
-from src.integrations.verification_cards import (  # noqa: E402
-    remap_card_inputs,
-)
-from src.logging.agent_events import log_agent_event  # noqa: E402
-from src.marcus_mcp.coordinator.scheduler import (  # noqa: E402
-    calculate_optimal_agents,
 )
 from src.modes.adaptive.basic_adaptive import BasicAdaptiveMode  # noqa: E402
 
@@ -312,14 +296,13 @@ async def _bounded_llm_analyze(
 
 class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
     """
-    Handles creation of projects from natural language descriptions.
+    Plans a project from its description.
 
-    Refactored to use base class and eliminate code duplication.
+    It answers with a list of cards and touches no board (issue #1058).
     """
 
     def __init__(
         self,
-        kanban_client: Any,
         ai_engine: Any,
         complexity: str = "standard",
         recorder: Optional[PlanRecorder] = None,
@@ -328,8 +311,6 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
 
         Parameters
         ----------
-        kanban_client : Any
-            Kanban board client for task creation.
         ai_engine : Any
             AI engine for PRD parsing and task generation.
         complexity : str, default="standard"
@@ -339,14 +320,14 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             one, design documents are still written to disk but are not
             recorded, so ``get_task_context`` does not find them.
         """
-        super().__init__(kanban_client, ai_engine, complexity)
+        super().__init__(ai_engine, complexity)
         self.prd_parser = AdvancedPRDParser()
         self.board_analyzer = BoardAnalyzer()
         self.context_detector = ContextDetector(self.board_analyzer)
         self.recorder = recorder
-        self.seed_specs: List[Dict[str, Any]] = []
         self._designs: Dict[str, Dict[str, Any]] = {}
         self._designs_root: Optional[str] = None
+        self._names_in_use: Collection[str] = ()
 
     async def process_natural_language(
         self,
@@ -414,27 +395,6 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         self._project_intent_fidelity_score: Optional[float] = None
         self._project_coverage_before_fill: Optional[float] = None
         self._project_coverage_after_fill: Optional[float] = None
-
-        # Seeded board: the caller handed over the exact task list, so no
-        # decomposer runs and no LLM is called. The tasks go on the board
-        # as given (the creator skips the safety-check additions for a
-        # card marked as seeded), so a live
-        # check can run on a one-, two- or three-task board.
-        seed_specs = options.get("tasks") if isinstance(options, dict) else None
-        if seed_specs is not None:
-            from src.integrations.seeded_tasks import build_seeded_tasks
-
-            seeded = build_seeded_tasks(
-                seed_specs,
-                project_name,
-                declared_types=(options or {}).get("task_type_registrations"),
-            )
-            self._actual_decomposer = "explicit"
-            logger.info(
-                f"[decomposer] explicit task list: {len(seeded)} seeded task(s), "
-                "no decomposition"
-            )
-            return seeded
 
         # Detect context (Phase 1)
         await self.board_analyzer.analyze_board("default", [])
@@ -771,6 +731,16 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             )
             return None
 
+        # A domain's documents and its design card are named after it, so it
+        # must not share its name with a design the project has (#1164).
+        named = names_apart(
+            [f"Design {domain}" for domain in domain_groups], self._names_in_use
+        )
+        domain_groups = {
+            name.removeprefix("Design "): features
+            for name, features in zip(named, domain_groups.values())
+        }
+
         if not domain_groups:
             logger.warning(
                 "[decomposer] contract_first: no domains discovered; "
@@ -1100,7 +1070,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         # (called from ``apply_safety_checks``). It matches tasks by
         # the shared ``domain:`` label (priority 3 in
         # ``_find_related_tasks``). After kanban creation,
-        # ``_remap_dependencies`` converts the slug IDs to real UUIDs
+        # ``write_cards`` converts the slug IDs to real UUIDs
         # and persists them to the kanban.
 
         # Wire impl tasks to depend on pre-fork foundation tasks (GH-355).
@@ -1121,12 +1091,12 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                         task.dependencies.append(fid)
 
         # Stash the rekeyed design content on the creator instance.
-        # ``create_project_from_description`` hands it to
+        # ``plan`` hands it to
         # ``_finish_designs``, which then writes no design again.
         self._contract_first_design_content = stashed_design_content
 
         # Intent preservation (GH-320 task #64): stash the functional
-        # requirements so ``create_project_from_description`` can
+        # requirements so ``plan`` can
         # forward them to ``enhance_project_with_integration``, which
         # appends them as acceptance_criteria on the integration task.
         self._contract_first_requirements = functional_reqs
@@ -1478,18 +1448,16 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
     async def _augment_tasks(
         self, tasks: List[Task], description: str, project_name: str
     ) -> List[Task]:
-        """Apply the post-decomposition additions, or none for a seeded board.
+        """Apply the post-decomposition additions.
 
-        The normal path adds phase dependencies and the implementation,
-        testing and deployment constraints (``apply_safety_checks``), then
-        the integration verification task and the README task. A seeded
-        board (``_actual_decomposer == "explicit"``) is exactly the tasks
-        the caller gave, so it gets none of that.
+        They are the phase dependencies and the implementation, testing and
+        deployment constraints (``apply_safety_checks``), then the integration
+        verification task and the README task.
 
         Parameters
         ----------
         tasks : List[Task]
-            The decomposed or seeded tasks.
+            The decomposed tasks.
         description : str
             The project description, for the integration and README tasks.
         project_name : str
@@ -1500,13 +1468,6 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         List[Task]
             The tasks to put on the board.
         """
-        if getattr(self, "_actual_decomposer", None) == "explicit":
-            logger.info(
-                f"Seeded board: {len(tasks)} task(s) kept as given, "
-                "no safety-check additions"
-            )
-            return list(tasks)
-
         safe_tasks = await self.apply_safety_checks(tasks)
         logger.info(f"Safety checks passed, {len(safe_tasks)} tasks ready")
         # Spec coverage moved to the augmenter chain inside the decomposer
@@ -1553,38 +1514,6 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             logger.info(f"Safety checks added {added_tasks} dependency tasks")
         return safe_tasks
 
-    def _as_an_extension_sends_them(
-        self, planned: List[Task], options: Optional[Dict[str, Any]]
-    ) -> List[Task]:
-        """
-        Turn the planned cards into seed specs, and those into seeded cards.
-
-        The list in the middle, ``self.seed_specs``, is all that goes from the
-        planner to the kernel. It is what an extension sends as
-        ``options.tasks``, and the kernel's own check of such a list runs on it
-        here (issue #991).
-
-        Parameters
-        ----------
-        planned : List[Task]
-            The planner's cards, complete.
-        options : Optional[Dict[str, Any]]
-            ``create_project``'s options, already validated.
-
-        Returns
-        -------
-        List[Task]
-            The cards the kernel makes of the list.
-        """
-        self.seed_specs = seed_specs_of(
-            self.repair_graph(planned), option_types=verification_option_on(options)
-        )
-        return build_seeded_tasks(
-            self.seed_specs,
-            planned[0].project_name or "" if planned else "",
-            declared_types=(options or {}).get("task_type_registrations"),
-        )
-
     async def record_design(self) -> Optional[str]:
         """
         Record the designs on their cards, once the project is open.
@@ -1616,717 +1545,103 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             f"are not pointed to them. The documents are in {self._designs_root}/docs."
         )
 
-    async def _create_cards_with_checks(
-        self, tasks: List[Task], options: Optional[Dict[str, Any]]
-    ) -> Tuple[List[Task], List[Task]]:
-        """
-        Write the decomposer's cards, with verify cards when the option is on.
-
-        Issue #966: with ``options.verification_cards`` on, the cards are typed
-        and a verify card follows every builder's card
-        (``src/integrations/verification_cards.py``); after the board write,
-        each verify card's ``implement_card`` is pointed at its card's board
-        id. Off by default, and then the cards are written exactly as before.
-
-        Parameters
-        ----------
-        tasks : List[Task]
-            The decomposer's cards, augmented.
-        options : Optional[Dict[str, Any]]
-            ``create_project``'s options, already validated.
-
-        Returns
-        -------
-        Tuple[List[Task], List[Task]]
-            The cards as written (with any verify cards) and the cards the
-            board returned.
-        """
-        cards = apply_verification_option(tasks, options)
-        created = await self.create_tasks_on_board(cards)
-        if verification_option_on(options):
-            await remap_card_inputs(self.kanban_client, cards, created)
-        return cards, created
-
-    async def create_project_from_description(
+    async def plan(
         self,
         description: str,
         project_name: str,
         options: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        project_id: Optional[str] = None,
+        board: Sequence[Task] = (),
+    ) -> Plan:
         """
-        Create a complete project from natural language description.
+        Turn a description into the cards of a project, complete.
 
-        Uses the base class implementation for common functionality.
+        Nothing is written on a board. The answer is the list an extension
+        sends as ``options.tasks``, so the kernel writes both the same way
+        (issues #991 and #1058).
+
+        Parameters
+        ----------
+        description : str
+            What to build.
+        project_name : str
+            The project's name.
+        options : Optional[Dict[str, Any]]
+            ``create_project``'s options, already checked.
+        project_id : Optional[str]
+            The project's id; its files go to a folder of that name when
+            ``options`` names no ``project_root``.
+        board : Sequence[Task]
+            The cards of the project the new ones join; none for a new project.
+
+        Returns
+        -------
+        Plan
+            The cards, and what is known of the project.
+
+        Raises
+        ------
+        BusinessLogicError
+            When the description gives no cards.
         """
-        # Phase timing for performance monitoring (where does the
-        # 30-60s project-creation cost come from?). Mirrors the inline
-        # _mark pattern in ``src/marcus_mcp/tools/task.py`` so all
-        # Marcus timing log lines can be grepped together. Marks fire
-        # on the success path only — error returns skip the log.
-        from src.core.perf_instrumentation import PhaseTimer
-
-        _timer = PhaseTimer()
-        try:
-            _planning_started_at = datetime.now(timezone.utc)
-            # Initialise deferred-write state so the except block can write
-            # a failure outcome if project creation fails after planning ends.
-            _planning_id: str | None = None
-            _planning_persistence: object | None = None
-            _planning_outcome_key: str | None = None
-            _planning_outcome: dict[str, object] | None = None
-            _planning_hours_val: float = 0.0
-            log_agent_event(
-                "planning_start",
-                {
-                    "project_name": project_name,
-                    "description_length": len(description),
-                },
+        self._names_in_use = {card.name for card in board}
+        fallback = _build_decomposer_warning(options)
+        if fallback:
+            logger.warning(fallback)
+        tasks = await self.process_natural_language(
+            description, project_name=project_name, options=options
+        )
+        logger.info(
+            f"Planned {len(tasks)} card(s): "
+            f"{_task_type_breakdown(tasks, self.task_classifier)}"
+        )
+        if not tasks:
+            raise BusinessLogicError(
+                "Failed to generate any tasks from project description. "
+                "The description may be too vague, missing key details, "
+                "or not match expected patterns. "
+                f"Description: '{description[:200]}...'",
+                context=ErrorContext(
+                    operation="create_project",
+                    integration_name="nlp_tools",
+                    custom_context={
+                        "project_name": project_name,
+                        "description_length": len(description),
+                    },
+                ),
             )
-            logger.info(f"Creating project '{project_name}' from natural language")
-            logger.debug(f"Description: {description[:200]}...")
-            logger.debug(f"Options: {options}")
+        planned = await self._augment_tasks(tasks, description, project_name)
 
-            # When contract_first is active but project_root is absent, the
-            # decomposer falls back to feature_based. Project creation still
-            # proceeds — log the fallback so the degraded strategy is visible
-            # rather than aborting the whole run.
-            _missing_root_msg = _build_decomposer_warning(options)
-            if _missing_root_msg:
-                logger.warning(_missing_root_msg)
-
-            # Create a new project/board for each create_project call
-            # Clear any existing project/board IDs to force new project creation
-            if self.kanban_client:
-                logger.info(
-                    f"Creating new project '{project_name}' "
-                    f"(clearing any existing project/board IDs)"
-                )
-
-                # Default from config, experiment options can override
-                from src.config.marcus_config import get_config
-
-                default_provider = get_config().kanban.provider or "sqlite"
-                provider = (
-                    options.get("provider", default_provider)
-                    if options
-                    else default_provider
-                )
-
-                if provider == "sqlite":
-                    # SQLite: create a project scope (unique IDs)
-                    # so this experiment's tasks are isolated
-                    if hasattr(self.kanban_client, "auto_setup_project"):
-                        await self.kanban_client.auto_setup_project(
-                            project_name=project_name,
-                            board_name="Main Board",
-                            project_root=(
-                                options.get("project_root") if options else None
-                            ),
-                        )
-                    elif hasattr(self.kanban_client, "connect"):
-                        await self.kanban_client.connect()
-                    # Set active_project_id so task_metadata in marcus.db
-                    # gets the correct project_id for Cato filtering.
-                    # Only set if not already assigned (caller may have
-                    # set it to the Marcus registry ID).
-                    if not self.active_project_id:
-                        self.active_project_id = getattr(
-                            self.kanban_client, "project_id", None
-                        )
-                    logger.info(
-                        f"Using SQLite provider for project "
-                        f"'{project_name}' — "
-                        f"project_id={self.active_project_id}"
-                    )
-                else:
-                    # Clear IDs on non-SQLite providers (Planka, etc.)
-                    if hasattr(self.kanban_client, "client"):
-                        self.kanban_client.client.project_id = None
-                        self.kanban_client.client.board_id = None
-                    elif hasattr(self.kanban_client, "project_id"):
-                        self.kanban_client.project_id = None
-                        self.kanban_client.board_id = None
-
-                    # Create project/board via provider-specific setup
-                    from src.integrations.project_auto_setup import (
-                        ProjectAutoSetup,
-                    )
-
-                    auto_setup = ProjectAutoSetup()
-                    try:
-                        client_to_use = (
-                            self.kanban_client.client
-                            if hasattr(self.kanban_client, "client")
-                            else self.kanban_client
-                        )
-                        project_config = await auto_setup.setup_new_project(
-                            kanban_client=client_to_use,
-                            provider=provider,
-                            project_name=project_name,
-                            options=options,
-                        )
-                        proj_id = project_config.provider_config.get("project_id")
-                        bd_id = project_config.provider_config.get("board_id")
-                        logger.info(
-                            f"Created new {provider} project: "
-                            f"project_id={proj_id}, board_id={bd_id}"
-                        )
-                    except Exception as e:
-                        logger.error(f"Failed to create new project: {e}")
-                        raise
-
-            _timer.mark("kanban_setup")
-
-            # Parse tasks
-            from src.core.error_framework import ErrorContext, error_context
-
-            with error_context(
-                "task_parsing",
-                custom_context={
-                    "project_name": project_name,
-                    "description_length": len(description),
-                },
-            ):
-                tasks = await self.process_natural_language(
-                    description, project_name=project_name, options=options
-                )
-                logger.info(f"process_natural_language returned {len(tasks)} tasks")
-
-                # Log detailed task breakdown for debugging. Uses the
-                # EnhancedTaskClassifier (via self.task_classifier,
-                # inherited from NaturalLanguageTaskCreator) rather
-                # than reading a non-existent ``task_type`` attribute
-                # off the Task dataclass — the pre-existing bug that
-                # made every breakdown show ``{'unknown': N}``.
-                if tasks:
-                    task_types = _task_type_breakdown(tasks, self.task_classifier)
-                    logger.info(f"Task type breakdown: {task_types}")
-                else:
-                    desc_len = len(description)
-                    logger.warning(
-                        f"No tasks generated for project '{project_name}' "
-                        f"with description length {desc_len}"
-                    )
-
-            if not tasks:
-                from src.core.error_framework import (  # noqa: F811
-                    BusinessLogicError,
-                    ErrorContext,
-                )
-
-                logger.warning("No tasks generated from natural language processing!")
-
-                error_msg = (
-                    f"Failed to generate any tasks from project description. "
-                    f"The description may be too vague, missing key details, "
-                    f"or not match expected patterns. "
-                    f"Description: '{description[:200]}...'"
-                )
-                raise BusinessLogicError(
-                    error_msg,
-                    context=ErrorContext(
-                        operation="create_project",
-                        integration_name="nlp_tools",
-                        custom_context={
-                            "project_name": project_name,
-                            "description_length": len(description),
-                        },
-                    ),
-                )
-
-            _timer.mark("natural_language_processing")
-            with error_context(
-                "safety_checks",
-                custom_context={
-                    "project_name": project_name,
-                    "original_task_count": len(tasks),
-                },
-            ):
-                safe_tasks = await self._augment_tasks(tasks, description, project_name)
-            project_root = _resolve_project_root(options, self.active_project_id)
-            _timer.mark("augmentation")
-
-            planned = safe_tasks
-            if getattr(self, "_actual_decomposer", None) != "explicit":
-                # The planner's own work comes first, so that every card is
-                # complete when it is written and is never edited (#991).
-                name_apart(safe_tasks)
-                if project_root:
-                    self._designs = await _finish_designs(
-                        safe_tasks,
-                        description=description,
-                        project_name=project_name,
-                        project_root=project_root,
-                        pre_generated_content=getattr(
-                            self, "_contract_first_design_content", None
-                        ),
-                    )
-                    self._designs_root = project_root
-                _timer.mark("designs_and_first_files")
-                safe_tasks = self._as_an_extension_sends_them(planned, options)
-            # Nothing of this project is left for the next one.
-            for stash in (
-                "_contract_first_design_content",
-                "_contract_first_requirements",
-                "_contract_first_user_outcomes",
-            ):
-                if hasattr(self, stash):
-                    delattr(self, stash)
-
-            # Create tasks on board using base class
-            with error_context(
-                "kanban_task_creation",
-                custom_context={
-                    "project_name": project_name,
-                    "task_count": len(safe_tasks),
-                },
-            ):
-                safe_tasks, created_tasks = await self._create_cards_with_checks(
-                    safe_tasks, options
-                )
-                logger.info(f"Created {len(created_tasks)} tasks on board")
-                _timer.mark("kanban_persist")
-
-                # Planning phase ends: board is populated, agents can now
-                # self-select work.  Log JSONL event (debugging) and persist
-                # to marcus.db so Cato renders a "Marcus Planning" swim lane
-                # bar attributed to "Marcus", spanning setup duration.
-                _planning_ended_at = datetime.now(timezone.utc)
-                log_agent_event(
-                    "planning_end",
-                    {
-                        "project_name": project_name,
-                        "task_count": len(created_tasks),
-                    },
-                )
-                try:
-                    import uuid as _uuid_mod
-
-                    from src.core.persistence import SQLitePersistence
-
-                    # Issue #792: the checkout, regardless of the override.
-                    _db_path = marcus_db_path()
-                    _planning_persistence = SQLitePersistence(db_path=_db_path)
-
-                    _planning_id = f"planning_{_uuid_mod.uuid4().hex[:12]}"
-                    _planning_start_iso = _planning_started_at.isoformat()
-                    _planning_end_iso = _planning_ended_at.isoformat()
-                    _planning_hours = (
-                        _planning_ended_at - _planning_started_at
-                    ).total_seconds() / 3600
-                    _planning_hours_val = _planning_hours
-
-                    # Stage metadata write — executed after full success below.
-                    _planning_metadata = {
-                        "task_id": _planning_id,
-                        "name": f"Marcus Planning: {project_name}",
-                        "description": (
-                            "LLM synthesis, task decomposition, and board "
-                            "setup before agents begin parallel work."
-                        ),
-                        "priority": "high",
-                        "estimated_hours": 0.0,
-                        "labels": ["planning", "coordination"],
-                        "dependencies": [],
-                        "project_id": self.active_project_id,
-                        "created_at": _planning_start_iso,
-                    }
-                    _planning_outcome_key = f"{_planning_id}_Marcus_{_planning_end_iso}"
-                    _planning_outcome = {
-                        "task_id": _planning_id,
-                        "agent_id": "Marcus",
-                        "task_name": f"Marcus Planning: {project_name}",
-                        "estimated_hours": 0.0,
-                        "actual_hours": _planning_hours,
-                        # success/blockers filled in after full method completes
-                        "started_at": _planning_start_iso,
-                        "completed_at": _planning_end_iso,
-                    }
-                    # task_metadata is written now (it is independent of
-                    # success/failure); task_outcomes is written after the
-                    # full method completes so success reflects the real result.
-                    await _planning_persistence.store(
-                        "task_metadata",
-                        _planning_id,
-                        _planning_metadata,
-                    )
-                except Exception as _plan_err:
-                    logger.warning(
-                        f"Failed to stage planning phase metadata: {_plan_err}"
-                    )
-
-                # NOW create About task AFTER decomposition with real task IDs.
-                # Map created tasks to original tasks to preserve details.
-                # Task-name snapshotting for the cost dashboard happens in
-                # the shared ``create_tasks_on_board`` (nlp_base.py) so
-                # both this flow and the feature-adder flow get covered.
-                tasks_with_real_ids = []
-                for i, created in enumerate(created_tasks):
-                    if i < len(safe_tasks):
-                        original = safe_tasks[i]
-                        task_with_id = Task(
-                            id=created.id,  # Real Planka/Kanban ID
-                            name=original.name,
-                            description=original.description,
-                            status=original.status,
-                            priority=original.priority,
-                            assigned_to=original.assigned_to,
-                            created_at=original.created_at,
-                            updated_at=original.updated_at,
-                            due_date=original.due_date,
-                            estimated_hours=original.estimated_hours,
-                            dependencies=original.dependencies,
-                            labels=original.labels,
-                        )
-                        tasks_with_real_ids.append(task_with_id)
-
-                # Create About task
-                about_kanban_task = None
-                about_task = self._create_about_task(
-                    description, project_name, tasks_with_real_ids
-                )
-
-                if verification_option_on(options):
-                    # Where cards added later learn how to be checked (#1202).
-                    about_task.source_context = {
-                        **(about_task.source_context or {}),
-                        KEPT_OPTION_KEY: (options or {})[VERIFICATION_OPTION],
-                    }
-
-                # Add About task to board at the beginning
-                about_task_data = self.task_builder.build_task_data(about_task)
-                about_kanban_task = await self.kanban_client.create_task(
-                    about_task_data
-                )
-                logger.info(
-                    f"Created 'About' task card with ID: {about_kanban_task.id}"
-                )
-
-                # Persist About task metadata and outcome to marcus.db
-                # so Cato can see it (same pattern as nlp_base.py)
-                try:
-                    from src.core.persistence import SQLitePersistence
-
-                    # Issue #792: this used to be the code checkout, so
-                    # an instance running with its own MARCUS_DATA_DIR
-                    # wrote task metadata into the production history.
-                    db_path = marcus_db_path()
-                    persistence = SQLitePersistence(db_path=db_path)
-
-                    about_id = about_kanban_task.id
-                    if about_id:
-                        now_iso = datetime.now(timezone.utc).isoformat()
-                        await persistence.store(
-                            "task_metadata",
-                            str(about_id),
-                            {
-                                "task_id": str(about_id),
-                                "name": about_task.name,
-                                "description": about_task.description,
-                                "priority": "low",
-                                "estimated_hours": 0.0,
-                                "labels": about_task.labels,
-                                "dependencies": [],
-                                "project_id": self.active_project_id,
-                                "created_at": now_iso,
-                            },
-                        )
-                        # About task is created as done, so add outcome
-                        await persistence.store(
-                            "task_outcomes",
-                            f"{about_id}_system_{now_iso}",
-                            {
-                                "task_id": str(about_id),
-                                "agent_id": "system",
-                                "task_name": about_task.name,
-                                "estimated_hours": 0.0,
-                                "actual_hours": 0.0,
-                                "success": True,
-                                "blockers": [],
-                                "started_at": now_iso,
-                                "completed_at": now_iso,
-                            },
-                        )
-                except Exception as about_log_err:
-                    logger.warning(
-                        f"Failed to persist About task metadata: " f"{about_log_err}"
-                    )
-
-                # Persist design task metadata and outcomes to marcus.db
-                # so Cato can show them in Swim Lane (same pattern as About task)
-                try:
-                    for task_with_id in tasks_with_real_ids:
-                        if not _is_design_task(task_with_id):
-                            continue
-                        if task_with_id.status != TaskStatus.DONE:
-                            continue
-                        design_id = str(task_with_id.id)
-                        now_iso = datetime.now(timezone.utc).isoformat()
-                        await persistence.store(
-                            "task_metadata",
-                            design_id,
-                            {
-                                "task_id": design_id,
-                                "name": task_with_id.name,
-                                "description": task_with_id.description,
-                                "priority": getattr(task_with_id, "priority", "medium"),
-                                "estimated_hours": getattr(
-                                    task_with_id, "estimated_hours", 0.0
-                                ),
-                                "labels": getattr(task_with_id, "labels", []),
-                                "dependencies": getattr(
-                                    task_with_id, "dependencies", []
-                                ),
-                                "project_id": self.active_project_id,
-                                "created_at": now_iso,
-                            },
-                        )
-                        await persistence.store(
-                            "task_outcomes",
-                            f"{design_id}_Marcus_{now_iso}",
-                            {
-                                "task_id": design_id,
-                                "agent_id": "Marcus",
-                                "task_name": task_with_id.name,
-                                "estimated_hours": getattr(
-                                    task_with_id, "estimated_hours", 0.0
-                                ),
-                                "actual_hours": 0.0,
-                                "success": True,
-                                "blockers": [],
-                                "started_at": now_iso,
-                                "completed_at": now_iso,
-                            },
-                        )
-                        logger.info(
-                            f"Persisted design task outcome: "
-                            f"{task_with_id.name} (id={design_id})"
-                        )
-                except Exception as design_log_err:
-                    logger.warning(
-                        f"Failed to persist design task metadata: " f"{design_log_err}"
-                    )
-
-                # Include About task in created list
-                if about_kanban_task and hasattr(about_kanban_task, "id"):
-                    created_tasks.append(about_kanban_task)
-
-                # Log creation success rate
-                success_rate = (
-                    (len(created_tasks) / len(safe_tasks)) * 100 if safe_tasks else 0
-                )
-                logger.info(f"Task creation success rate: {success_rate:.1f}%")
-
-            # Skip classification for dictionaries - just count them
-            # created_tasks are dictionaries from kanban API, not Task objects
-            task_breakdown = {"total": len(created_tasks)}
-
-            # Add breakdown by original task types if available
-            if safe_tasks:
-                classified_original = self.classify_tasks(safe_tasks)
-                for task_type, tasks in classified_original.items():
-                    if tasks:
-                        task_breakdown[task_type.value] = len(tasks)
-
-            # Collect task IDs for backfill
-            task_ids = []
-            for ct in created_tasks:
-                if isinstance(ct, dict):
-                    tid = ct.get("id")
-                elif hasattr(ct, "id"):
-                    tid = ct.id
-                else:
-                    tid = None
-                if tid:
-                    task_ids.append(str(tid))
-
-            try:
-                schedule = calculate_optimal_agents(safe_tasks)
-                recommended_agents = schedule.optimal_agents
-            except Exception as _cpm_err:
-                logger.warning(
-                    f"[scheduling] CPM failed, omitting recommended_agents: "
-                    f"{_cpm_err}"
-                )
-                recommended_agents = 0
-
-            result = {
-                "success": True,
-                "project_name": project_name,
-                "tasks_created": len(created_tasks),
-                "task_ids": task_ids,
-                "task_breakdown": task_breakdown,
-                "phases": self._extract_phases(safe_tasks),
-                "estimated_days": self._estimate_duration(safe_tasks),
-                "dependencies_mapped": self._count_dependencies(safe_tasks),
-                "risk_level": self._assess_risk_by_count(len(created_tasks)),
-                "recommended_agents": recommended_agents,
-                "confidence": 0.85,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                # Which decomposer ACTUALLY ran (Marcus #519). Diverges
-                # from options["decomposer"] whenever contract_first
-                # silently falls back to feature_based (no project_root,
-                # weak contracts, empty domains, etc. — see fallback
-                # paths in process_natural_language and
-                # _try_contract_first_decomposition). The cost layer
-                # prefers this over the requested value so
-                # ``runs.decomposer`` reflects what produced the cost.
-                "actual_decomposer": getattr(self, "_actual_decomposer", None),
-                # Coarse project classification (#546 Phase 0).  Always
-                # taxonomy-bucketed; "unknown" if the planner omitted it.
-                "domain": getattr(self, "_project_domain", "unknown"),
-                "structural_category": getattr(
-                    self, "_project_structural_category", "unknown"
+        # The planner's own work comes first, so that every card is complete
+        # when it is written and is never edited (#991).
+        name_apart(planned, self._names_in_use)
+        project_root = _resolve_project_root(options, project_id)
+        if project_root:
+            self._designs = await _finish_designs(
+                planned,
+                description=description,
+                project_name=project_name,
+                project_root=project_root,
+                pre_generated_content=getattr(
+                    self, "_contract_first_design_content", None
                 ),
-                # Detected tech labels (#546 Phase 0) — local-only.
-                "detected_tech_stack": getattr(
-                    self, "_project_detected_tech_stack", []
-                ),
-                # Planner intent-fidelity signals (#546 Phase 0).  None
-                # when outcome coverage did not run.  Persisted to the
-                # cost DB by the create_project wrapper after record_run.
-                "intent_fidelity_score": getattr(
-                    self, "_project_intent_fidelity_score", None
-                ),
-                "coverage_before_fill": getattr(
-                    self, "_project_coverage_before_fill", None
-                ),
-                "coverage_after_fill": getattr(
-                    self, "_project_coverage_after_fill", None
-                ),
-            }
-
-            # The kernel reviews no code (#976): say so while the project can
-            # still be created another way.
-            warning = no_checks_warning(planned, options)
-            if warning:
-                logger.warning("Project '%s': %s", project_name, warning)
-                result["warnings"] = [warning]
-
-            logger.info(f"Successfully created project with {len(created_tasks)} tasks")
-
-            # Deferred planning-phase outcome write: project creation fully
-            # succeeded, so record success=True. Writing here (not mid-method)
-            # ensures the outcome reflects the real overall result (Codex P2).
-            if (
-                _planning_id is not None
-                and _planning_persistence is not None
-                and _planning_outcome_key is not None
-                and _planning_outcome is not None
-            ):
-                try:
-                    _planning_outcome["success"] = True
-                    _planning_outcome["blockers"] = []
-                    await _planning_persistence.store(  # type: ignore[attr-defined]
-                        "task_outcomes",
-                        _planning_outcome_key,
-                        _planning_outcome,
-                    )
-                    logger.info(
-                        f"[planning_observability] Persisted planning bar "
-                        f"({_planning_hours_val * 60:.1f} min) to marcus.db"
-                    )
-                except Exception as _plan_write_err:
-                    logger.warning(
-                        f"Failed to persist planning outcome: {_plan_write_err}"
-                    )
-
-            # Run cleanup synchronously with a short timeout
-            # This ensures resources are cleaned up without hanging
-            import asyncio
-
-            try:
-                await asyncio.wait_for(self._cleanup_background(), timeout=5.0)
-            except asyncio.TimeoutError:
-                logger.warning("Cleanup timed out after 5.0s, continuing anyway")
-
-            _timer.mark("finalize")
-            _timer.mark("total")
-            logger.info(
-                "create_project_from_description timing: "
-                f"project_name={project_name!r} "
-                f"task_count={len(safe_tasks) if 'safe_tasks' in locals() else 0} "
-                f"total_ms={_timer.total_ms()} "
-                f"phases={_timer.to_phase_durations()}"
+                first_files=not board,
             )
-            return result
-
-        except Exception as e:
-            # Planning phase completed but project creation failed downstream.
-            # Write task_outcomes with success=False so Cato shows the real
-            # outcome instead of a ghost "success" bar (Codex P2 fix).
-            if (
-                _planning_id is not None
-                and _planning_persistence is not None
-                and _planning_outcome_key is not None
-                and _planning_outcome is not None
-            ):
-                try:
-                    _planning_outcome["success"] = False
-                    _planning_outcome["blockers"] = [str(e)]
-                    await _planning_persistence.store(  # type: ignore[attr-defined]
-                        "task_outcomes",
-                        _planning_outcome_key,
-                        _planning_outcome,
-                    )
-                except Exception as _plan_fail_err:
-                    logger.warning(
-                        f"Failed to persist failed planning outcome: "
-                        f"{_plan_fail_err}"
-                    )
-
-            from src.core.error_framework import MarcusBaseError
-            from src.core.error_responses import handle_mcp_tool_error
-
-            # If it's already a Marcus error, let it propagate properly
-            if isinstance(e, MarcusBaseError):
-                logger.error(f"Marcus error during project creation: {e}")
-                # Return proper MCP error response
-                return handle_mcp_tool_error(
-                    e,
-                    "create_project",
-                    {
-                        "description": description,
-                        "project_name": project_name,
-                        "options": options,
-                    },
-                )
-            else:
-                # Convert other exceptions to proper Marcus errors
-                from src.core.error_framework import BusinessLogicError, ErrorContext
-
-                unexpected_error = BusinessLogicError(
-                    f"Unexpected error during project creation: {str(e)}",
-                    context=ErrorContext(
-                        operation="create_project",
-                        integration_name="nlp_tools",
-                        custom_context={"project_name": project_name},
-                    ),
-                )
-
-                logger.error(f"Unexpected error creating project: {unexpected_error}")
-                return handle_mcp_tool_error(
-                    unexpected_error,
-                    "create_project",
-                    {
-                        "description": description,
-                        "project_name": project_name,
-                        "options": options,
-                    },
-                )
-
-    async def _cleanup_background(self) -> None:
-        """Cleanup AI engine after response is sent."""
-        try:
-            # Only cleanup AI engine, skip task cancellation
-            # Task cancellation was causing issues
-            if hasattr(self.ai_engine, "cleanup"):
-                try:
-                    await self.ai_engine.cleanup()
-                except Exception as cleanup_error:
-                    logger.warning(f"AI engine cleanup failed: {cleanup_error}")
-        except Exception as e:
-            logger.warning(f"Background cleanup failed: {e}")
+            self._designs_root = project_root
+        return Plan(
+            specs=seed_specs_of(
+                self.repair_graph(planned),
+                option_types=verification_option_on(options),
+            ),
+            made_by=self._actual_decomposer,
+            warning=no_checks_warning(planned, options),
+            domain=self._project_domain,
+            structural_category=self._project_structural_category,
+            detected_tech_stack=self._project_detected_tech_stack,
+            intent_fidelity_score=self._project_intent_fidelity_score,
+            coverage_before_fill=self._project_coverage_before_fill,
+            coverage_after_fill=self._project_coverage_after_fill,
+        )
 
     def _build_constraints(
         self, options: Optional[Dict[str, Any]]
@@ -2391,116 +1706,6 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
 
         return constraints
 
-    def _extract_phases(self, tasks: List[Task]) -> List[str]:
-        """Extract project phases from tasks."""
-        phases = set()
-        for task in tasks:
-            for label in task.labels:
-                if label in [
-                    "infrastructure",
-                    "backend",
-                    "frontend",
-                    "testing",
-                    "deployment",
-                ]:
-                    phases.add(label)
-        return sorted(phases)
-
-    def _estimate_duration(self, tasks: List[Task]) -> int:
-        """Estimate project duration in days."""
-        total_hours = sum(
-            task.estimated_hours for task in tasks if task.estimated_hours
-        )
-        # Assume 8 hours per day, with some parallelization factor
-        return int(total_hours / (8 * 2))  # 2 developers working in parallel
-
-    def _count_dependencies(self, tasks: List[Task]) -> int:
-        """Count total dependencies."""
-        return sum(len(task.dependencies) for task in tasks)
-
-    def _assess_risk(self, classified_tasks: Dict[TaskType, List[Task]]) -> str:
-        """Assess project risk level."""
-        # Create a list to avoid modification during iteration
-        total_tasks = sum(len(tasks) for tasks in list(classified_tasks.values()))
-
-        if total_tasks > 50:
-            return "high"
-        elif total_tasks > 20:
-            return "medium"
-        else:
-            return "low"
-
-    def _assess_risk_by_count(self, task_count: int) -> str:
-        """Assess project risk level by task count."""
-        if task_count > 50:
-            return "high"
-        elif task_count > 20:
-            return "medium"
-        else:
-            return "low"
-
-    def _create_about_task(
-        self, description: str, project_name: str, tasks: List[Task]
-    ) -> Task:
-        """
-        Create an 'About' task card that documents the project.
-
-        Parameters
-        ----------
-        description : str
-            Original user description of the project
-        project_name : str
-            Name of the project
-        tasks : List[Task]
-            List of tasks generated for the project
-
-        Returns
-        -------
-        Task
-            About task card with project documentation
-        """
-        task_list_md = "## Generated Tasks\n\n"
-        for idx, task in enumerate(tasks, 1):
-            task_list_md += f"### {idx}. {task.name}\n"
-            task_list_md += f"**Description:** {task.description}\n"
-            task_list_md += f"**Estimated Hours:** {task.estimated_hours}\n"
-            task_list_md += f"**Labels:** {', '.join(task.labels)}\n"
-
-            task_list_md += "\n"
-
-        # Create the About card description
-        about_description = f"""# {project_name} - Project Overview
-
-## Original Description
-
-{description}
-
-{task_list_md}
-
----
-*This card provides an overview of the project and is not assignable to agents.*
-"""
-
-        # Create the About task
-        about_task = Task(
-            id="about_project",
-            name=f"About: {project_name}",
-            description=about_description,
-            status=TaskStatus.DONE,  # Mark as completed
-            priority=Priority.LOW,
-            assigned_to=None,  # Not assignable
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
-            due_date=None,
-            estimated_hours=0,  # No time estimate
-            dependencies=[],
-            labels=["documentation"],  # Documentation label
-            source_type=ABOUT_SOURCE_TYPE,
-            source_context={"project_name": project_name},
-        )
-
-        return about_task
-
 
 class NaturalLanguageFeatureAdder(NaturalLanguageTaskCreator):
     """
@@ -2510,7 +1715,8 @@ class NaturalLanguageFeatureAdder(NaturalLanguageTaskCreator):
     """
 
     def __init__(self, kanban_client: Any, ai_engine: Any, project_tasks: Any) -> None:
-        super().__init__(kanban_client, ai_engine)
+        super().__init__(ai_engine)
+        self.kanban_client = kanban_client
         self.project_tasks = project_tasks
         self.adaptive_mode = BasicAdaptiveMode()
         from src.modes.enricher.basic_enricher import BasicEnricher
@@ -2580,9 +1786,12 @@ class NaturalLanguageFeatureAdder(NaturalLanguageTaskCreator):
             )
             seeded = build_seeded_tasks(specs, "", existing_tasks=board)
             cards = add_checks_to_added(seeded, board)
-            created_tasks = await self.create_tasks_on_board(cards)
-            if cards is not seeded:
-                await remap_card_inputs(self.kanban_client, cards, created_tasks)
+            created_tasks = await write_cards(
+                self.kanban_client,
+                cards,
+                bound_project_id(self.kanban_client),
+                has_checks=cards is not seeded,
+            )
 
             # Skip classification for dictionaries - just count them
             # created_tasks are dictionaries from kanban API, not Task objects
@@ -2848,7 +2057,7 @@ class NaturalLanguageFeatureAdder(NaturalLanguageTaskCreator):
 #
 # Two-phase approach to prevent context contamination:
 #
-# Phase A (_generate_design_content): Runs BEFORE create_tasks_on_board.
+# Phase A (_generate_design_content): Runs BEFORE the cards are written.
 #   Calls LLM, writes artifact files to disk, sets task status=DONE.
 #   Design tasks hit the board already DONE — no agent can grab them.
 #
@@ -3838,7 +3047,7 @@ async def _generate_design_content(
 
     Makes separate LLM calls per artifact document, just like an agent
     would make separate ``log_artifact`` calls. Writes files to disk and
-    marks design tasks as DONE. Runs BEFORE ``create_tasks_on_board`` so
+    marks design tasks as DONE. Runs BEFORE the cards are written so
     design tasks are born DONE on the kanban board.
 
     Parallelism (GH-304)
@@ -4366,6 +3575,7 @@ async def _finish_designs(
     project_name: str,
     project_root: str,
     pre_generated_content: Optional[Dict[str, Dict[str, Any]]] = None,
+    first_files: bool = True,
 ) -> Dict[str, Dict[str, Any]]:
     """
     Do the planner's own work on a project before its cards are written.
@@ -4390,6 +3600,9 @@ async def _finish_designs(
         Where the documents and files are written.
     pre_generated_content : Optional[Dict[str, Dict[str, Any]]]
         The designs, when contract-first planning has made them already.
+    first_files : bool
+        Write the first files as well. Not for a project that has begun: they
+        would replace files of the same name, and be committed (issue #1164).
 
     Returns
     -------
@@ -4418,8 +3631,6 @@ async def _finish_designs(
         )
     missing = [task.name for task in designs if task.name not in content]
     if missing:
-        from src.core.error_framework import BusinessLogicError, ErrorContext
-
         raise BusinessLogicError(
             f"No design was written for {', '.join(missing)}, and the cards that "
             "wait for it could not start. Nothing is on the board; try again.",
@@ -4429,6 +3640,8 @@ async def _finish_designs(
         )
     for task in designs:
         task.status = TaskStatus.DONE
+    if not first_files:
+        return content
 
     try:
         written, path_of = await _generate_project_scaffold(

@@ -8,6 +8,8 @@ they promise.
 import logging
 from typing import Any, Dict, Optional
 
+from src.marcus_mcp.card_project import ProjectView
+
 logger = logging.getLogger(__name__)
 
 
@@ -24,6 +26,21 @@ class ServerPlanRecorder:
 
     def __init__(self, state: Any) -> None:
         self._state = state
+        self._added: Optional[ProjectView] = None
+
+    def adds_to(self, project: ProjectView) -> None:
+        """
+        Say that the cards were added to a project that has others.
+
+        It may not be the active one, whose cards the server has in memory, and
+        may have an older card of a design's name.
+
+        Parameters
+        ----------
+        project : ProjectView
+            The server's state with that project open and the new cards in it.
+        """
+        self._added = project
 
     async def publish(self, event_type: str, source: str, data: Dict[str, Any]) -> bool:
         """Publish an event, or return False when the server has no events."""
@@ -41,7 +58,7 @@ class ServerPlanRecorder:
         Without the refresh the new project's cards might not have been read
         yet, and nothing would be recorded (Codex on PR #326).
         """
-        if hasattr(self._state, "refresh_project_state"):
+        if self._added is None and hasattr(self._state, "refresh_project_state"):
             try:
                 await self._state.refresh_project_state()
             except Exception as e:  # noqa: BLE001 - it may still find them
@@ -50,7 +67,9 @@ class ServerPlanRecorder:
                     f"failed: {e}. Phase B may see stale project_tasks."
                 )
         return await register_design(
-            state=self._state, design_content=design_content, project_root=project_root
+            state=self._added or self._state,
+            design_content=design_content,
+            project_root=project_root,
         )
 
 
