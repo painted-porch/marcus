@@ -58,7 +58,7 @@ def _make_task(
         estimated_hours=1.0,
         labels=labels or [],
         dependencies=dependencies or [],
-        responsibility=responsibility,
+        source_context={"responsibility": responsibility} if responsibility else None,
         source_type=source_type,
     )
 

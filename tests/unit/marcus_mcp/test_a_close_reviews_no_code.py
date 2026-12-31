@@ -43,6 +43,7 @@ def _make_task() -> Task:
         due_date=None,
         estimated_hours=2.0,
         labels=["build"],
+        task_type="implement",
     )
 
 

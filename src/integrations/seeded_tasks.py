@@ -69,6 +69,7 @@ from datetime import datetime, timezone
 from typing import Any, Collection, Dict, List, Optional, Tuple
 
 from src.core.models import (
+    DEFAULT_TASK_TYPE,
     SEEDED_KEY,
     SEEDED_SOURCE_TYPE,
     Priority,
@@ -127,8 +128,6 @@ KERNEL_CONTEXT_KEYS = frozenset(
 )
 #: A card of this type closes only when a person says so.
 _APPROVE = "approve"
-#: The type of a card whose spec names none.
-_DEFAULT_TYPE = "implement"
 #: The characters a caller-supplied ``id`` may use; the same rule
 #: ``SQLiteKanban._resolve_task_id`` enforces, so a bad id is refused
 #: here with every other problem instead of failing mid-creation.
@@ -257,7 +256,14 @@ def _start_problems(
         return [f"{where}.status must be one of {', '.join(START_STATUSES)}"]
     if not _starts_done(spec):
         return []
-    task_type = str(spec.get("task_type") or _DEFAULT_TYPE).strip()
+    if declared_types and not spec.get("task_type"):
+        # Not a guess: ``verification_cards`` types such a card itself, and
+        # its close would then need evidence.
+        return [
+            f"{where} cannot start done without a task_type: this project "
+            "declares types, so say which one it is"
+        ]
+    task_type = str(spec.get("task_type") or DEFAULT_TASK_TYPE).strip()
     if task_type == _APPROVE:
         return [f"{where} cannot start done: only a person closes an approve card"]
     if task_type in declared_types:
@@ -507,7 +513,7 @@ def build_seeded_tasks(
         to that task's id; one naming an existing board task resolves
         to that task's real, already-assigned id -- no rewrite is
         needed because it was never synthetic. ``task_type`` and
-        ``inputs`` are carried as given (defaults ``"implement"`` and
+        ``inputs`` are carried as given (defaults ``"task"`` and
         ``{}``). ``source_type`` is the caller's, or ``"seeded"``. The mark
         ``source_context["seeded"]`` is how the rest of the pipeline
         knows to leave them exactly as given (``models.is_seeded``).
@@ -589,7 +595,7 @@ def build_seeded_tasks(
                 completion_criteria=list(spec.get("completion_criteria", []) or [])
                 or None,
                 acceptance_criteria=list(spec.get("acceptance_criteria", []) or []),
-                task_type=str(spec.get("task_type") or _DEFAULT_TYPE).strip(),
+                task_type=str(spec.get("task_type") or DEFAULT_TASK_TYPE).strip(),
                 inputs=dict(spec.get("inputs") or {}),
             )
         )

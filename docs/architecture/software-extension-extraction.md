@@ -747,6 +747,8 @@ Each of these has to be cut before the decomposer can leave, and each is the sam
    `log_artifact`'s filesystem mode writes to fixed `docs/` paths and refuses to overwrite git-tracked files (`tools/attachment.py:21`); §6 named `log_artifact` and left it unscoped.
 7. **The kernel's `Task` carries software-shaped fields.**
    `responsibility`, `output_paths`, `validation_spec`, `provides`/`requires`, and `task_type` defaulting to `"implement"` (`core/models.py`) exist for the decomposer and the gates.
+   Step 57 (#1057) took out `responsibility`, which already travelled in `source_context`, and `validation_spec`, which nothing wrote, and made the default type `task`.
+   `output_paths`, `provides` and `requires` are filled for subtasks alone and leave with them in step 58 (#990).
 8. **The kernel needs one class from `src/intelligence/`.**
    `DependencyGraph` (`intelligence/dependency_inferer.py:63`) is kernel and must move into kernel code before the package can leave.
 

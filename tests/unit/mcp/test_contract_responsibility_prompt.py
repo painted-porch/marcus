@@ -1,8 +1,8 @@
 """
-Unit tests for Task.responsibility surfacing in agent prompts (GH-320 PR 2).
+Unit tests for contract responsibility surfacing in agent prompts (GH-320 PR 2).
 
-Tests that when a task carries ``Task.responsibility`` (set by
-contract-first decomposition), ``build_tiered_instructions`` adds a
+Tests that when a task carries a ``responsibility`` in its
+``source_context`` (set by contract-first decomposition), ``build_tiered_instructions`` adds a
 high-signal contract ownership layer that names the contract file and
 instructs the agent to read it before writing code.
 
@@ -42,8 +42,8 @@ def _make_task(
         source_context={
             "contract_file": contract_file,
             "complexity_mode": "standard",
+            "responsibility": responsibility,
         },
-        responsibility=responsibility,
     )
 
 
@@ -52,7 +52,7 @@ class TestContractResponsibilityLayer:
 
     def test_contract_responsibility_layer_fires_when_set(self):
         """
-        Task.responsibility set → CONTRACT RESPONSIBILITY layer in output.
+        A responsibility set → CONTRACT RESPONSIBILITY layer in output.
 
         The layer must surface the contract interface the agent owns
         so the LLM generating instructions emphasizes read-the-contract
@@ -182,7 +182,8 @@ class TestContractResponsibilityLayer:
         layer falls back to a generic "check docs/" instruction.
         """
         task = _make_task()
-        task.source_context = {}  # strip contract_file
+        assert task.source_context is not None
+        del task.source_context["contract_file"]
 
         instructions = build_tiered_instructions(
             base_instructions="Do the task",
@@ -203,9 +204,8 @@ class TestContractMetadataPersistenceFallback:
     Tests for the persistence fallback added in response to Codex P1
     review on PR #327.
 
-    Kanban providers don't all round-trip Task.responsibility or
-    Task.source_context. SQLite persists source_context but not
-    responsibility as a top-level column. Planka persists neither.
+    Kanban providers don't all round-trip Task.source_context. SQLite
+    does and Planka does not.
     Without a fallback path, the CONTRACT RESPONSIBILITY layer would
     silently never fire for tasks reloaded from the board, even
     though they were born contract-first.
@@ -222,7 +222,7 @@ class TestContractMetadataPersistenceFallback:
         source_context=None,
     ) -> Task:
         """Simulate a task reloaded from a kanban provider that
-        stripped Task.responsibility."""
+        kept no source_context, or the one given."""
         task = Task(
             id="reloaded_task",
             name="Implement GameEngine",
@@ -343,11 +343,8 @@ class TestContractMetadataPersistenceFallback:
 
         assert "CONTRACT RESPONSIBILITY" not in instructions
 
-    def test_priority_order_direct_responsibility_wins(self):
-        """
-        Priority order: Task.responsibility > source_context >
-        description marker. Direct field wins when present.
-        """
+    def test_source_context_wins_over_the_description_marker(self):
+        """Priority order: source_context, then the description marker."""
         task = Task(
             id="priority_test",
             name="Test",
@@ -370,7 +367,6 @@ class TestContractMetadataPersistenceFallback:
                 "responsibility": "from_source_context",
                 "contract_file": "sc/path.ts",
             },
-            responsibility="from_direct_field",
         )
 
         instructions = build_tiered_instructions(
@@ -381,13 +377,8 @@ class TestContractMetadataPersistenceFallback:
             predictions=None,
         )
 
-        # Direct field wins
-        assert "from_direct_field" in instructions
-        # The contract_file associated with the winning layer is
-        # source_context's (because that's where contract_file lives
-        # when task.responsibility is set) — NOT the marker's.
+        assert "from_source_context" in instructions
         assert "sc/path.ts" in instructions
-        assert "from_source_context" not in instructions
         assert "from_marker" not in instructions
 
 
@@ -428,8 +419,8 @@ class TestPhase1ProductIntentFraming:
                 "contract_file": contract_file,
                 "product_intent": product_intent,
                 "complexity_mode": "standard",
+                "responsibility": responsibility,
             },
-            responsibility=responsibility,
         )
 
     def test_product_intent_surfaces_when_set(self) -> None:
@@ -516,9 +507,9 @@ class TestPhase1ProductIntentFraming:
             source_context={
                 "contract_file": "docs/api/legacy.md",
                 "complexity_mode": "standard",
+                "responsibility": "Legacy interface",
                 # No product_intent field at all
             },
-            responsibility="Legacy interface",
         )
 
         instructions = build_tiered_instructions(
@@ -809,7 +800,6 @@ class TestStayInScopeBoundary:
             due_date=None,
             estimated_hours=2.0,
             labels=["implementation"],
-            responsibility="",
         )
 
         instructions = build_tiered_instructions(

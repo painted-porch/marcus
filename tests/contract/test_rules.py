@@ -59,11 +59,16 @@ class TestSeedSpec:
             ["sd-work"],
         )
 
+    def test_a_card_that_names_no_type_is_a_plain_card(self, record: Record) -> None:
+        """The kernel puts no software word on it (4.0.0, #1057)."""
+        assert record.facts["type_of_an_untyped_card"] == "task"
+
     def test_starting_done_is_no_way_around_the_rules(self, record: Record) -> None:
         """Each is refused with the reason, and nothing is written (3.2.0)."""
         reasons = {
             "declared type": "closes with evidence",
             "approve": "only a person closes",
+            "no type": "say which one it is",
             "unfinished work": "which is not done",
             "another status": "must be one of todo, done",
             "the kernel's key": "may not carry evidence",

@@ -278,6 +278,12 @@ class RecoveryInfo:
         )
 
 
+#: ``Task.task_type`` of a card whose maker named no type: a plain card, for
+#: which no declared type's rules hold. It was ``"implement"``, the planner's
+#: word for a builder's card, until issue #1057.
+DEFAULT_TASK_TYPE = "task"
+
+
 @dataclass
 class Task:
     """
@@ -325,22 +331,11 @@ class Task:
         What interface/functionality this task provides for dependent tasks
     requires : Optional[str]
         What this task needs from its dependencies
-    responsibility : Optional[str]
-        Contract interface or module this task is responsible for implementing
-        when the project is decomposed by contract-first decomposition
-        (GH-320 PR 2). Names a specific interface from the shared contract
-        artifact — e.g. ``"implements GameEngine interface from src/types.ts"``.
-        When set, the agent prompt frames the task as ownership of this
-        contract interface rather than a generic implementation task, and
-        the agent is directed to read the contract artifact before writing
-        code. None for tasks produced by the legacy feature-based decomposer.
-    task_type : str, default="implement"
-        What the task is (issue #737): ``"find"`` (produce a claim with
-        sources), ``"verify"`` (check a claim the agent did not make),
-        ``"approve"`` (a person accepts or rejects), ``"synthesize"``
-        (assemble the deliverable), or ``"implement"`` (the software-shaped
-        type Marcus has today). Defaults to ``"implement"`` so every
-        existing board and caller keeps working unchanged.
+    task_type : str
+        What the task is, in the project's own words (issue #737): the
+        project declares its types and the evidence each closes with.
+        ``"approve"`` is the kernel's own: a person accepts or rejects.
+        :data:`DEFAULT_TASK_TYPE` for a card whose maker named none.
     inputs : Dict[str, Any], optional
         The typed payload the board hands the task — e.g. the claim a
         verify task checks. Written by the board (never by another agent
@@ -360,10 +355,6 @@ class Task:
     preserving organizational hierarchy.
     The provides/requires fields enable automatic cross-parent dependency wiring
     by matching semantic contracts between subtasks.
-    The responsibility field is orthogonal to provides/requires: provides/requires
-    describe the contract this task SATISFIES at the dependency-wiring layer;
-    responsibility names the contract interface this task OWNS from an
-    authoritative shared contract file the agent must read.
     """
 
     id: str
@@ -390,7 +381,6 @@ class Task:
         None  # Success conditions (#607 step 3+4: flat behavior strings)
     )
     acceptance_criteria: List[str] = field(default_factory=list)  # Checklist items
-    validation_spec: Optional[str] = None  # How to validate completion
 
     # Fields for unified dependency graph
     is_subtask: bool = False  # True if this is a subtask of a parent task
@@ -400,11 +390,6 @@ class Task:
     # Fields for cross-parent dependency wiring
     provides: Optional[str] = None  # What interface/functionality this task provides
     requires: Optional[str] = None  # What this task needs from dependencies
-
-    # Field for contract-first decomposition (GH-320 PR 2)
-    # Names the contract interface this task owns from a shared contract
-    # artifact. Set by decompose_by_contract, surfaced in agent prompts.
-    responsibility: Optional[str] = None
 
     # Exact file paths this task is expected to create or modify.
     # Set by the decomposer from the LLM response; used by agents and
@@ -420,7 +405,7 @@ class Task:
     # payload the board writes for the task (e.g. the claim a verify task
     # checks, never the upstream agent's raw output); output_schema is the
     # contract evidence must match before the task may close.
-    task_type: str = "implement"
+    task_type: str = DEFAULT_TASK_TYPE
     inputs: Dict[str, Any] = field(default_factory=dict)
     output_schema: Optional[Dict[str, Any]] = None
 

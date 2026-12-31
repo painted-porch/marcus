@@ -1197,10 +1197,10 @@ class AdvancedPRDParser:
             )
             # Embed a structured marker in the description so the
             # contract-first metadata survives round-tripping through
-            # kanban providers that don't persist Task.responsibility
-            # or Task.source_context as top-level fields (e.g. Planka).
+            # kanban providers that don't persist Task.source_context
+            # (e.g. Planka).
             # Agent prompt surfacing (build_tiered_instructions) parses
-            # these markers as a fallback when task.responsibility is
+            # these markers as a fallback when source_context is
             # absent after reload. Codex caught this on PR #327 review.
             # See ``_parse_contract_metadata`` in marcus_mcp/tools/task.py.
             #
@@ -1273,11 +1273,8 @@ class AdvancedPRDParser:
                         contract_artifacts=contract_artifacts,
                     ),
                     "complexity_mode": complexity_mode,
-                    # Also persist responsibility here so it round-trips
-                    # through kanban providers that don't yet serialize
-                    # ``Task.responsibility`` as a top-level field.
-                    # ``build_tiered_instructions`` reads both sources
-                    # when surfacing the CONTRACT RESPONSIBILITY layer.
+                    # ``build_tiered_instructions`` surfaces it as the
+                    # CONTRACT RESPONSIBILITY layer.
                     "responsibility": responsibility,
                     # Phase 1 product-intent field (GH-320 framing
                     # layer). When present, build_tiered_instructions
@@ -1291,7 +1288,6 @@ class AdvancedPRDParser:
                 },
                 provides=provides,
                 requires=requires,
-                responsibility=responsibility,
             )
             tasks.append(task)
 
