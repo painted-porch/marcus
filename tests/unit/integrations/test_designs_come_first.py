@@ -238,3 +238,24 @@ class TestTheCardsAreCompleteWhenTheyAppear:
 
         assert reply["success"] is True, reply
         assert look(await board.get_all_tasks()) == look(await other.get_all_tasks())
+
+    async def test_two_designs_of_one_name_both_reach_their_cards(
+        self, tmp_path: Path
+    ) -> None:
+        """A design is recorded on the card of its name, so names differ first."""
+        cards = [*_planned(), _card("d2", "Design the parser", labels=["design"])]
+        recorder = _Recorder()
+
+        async def write(tasks: List[Task], **_: Any) -> Dict[str, Any]:
+            return {
+                t.name: {"artifacts": [t.id]} for t in tasks if "design" in t.labels
+            }
+
+        with _models(), patch.object(nlp_tools, "_generate_design_content", write):
+            creator, board, _ = await _create(tmp_path, recorder, cards)
+            await creator.record_design()
+        on_board = {card.name for card in await board.get_all_tasks()}
+        recorded = recorder.designs[0][0]
+
+        assert sorted(d["artifacts"] for d in recorded.values()) == [["d"], ["d2"]]
+        assert set(recorded) <= on_board

@@ -43,6 +43,22 @@ def _unique_names(cards: Sequence[Task]) -> List[str]:
     return names
 
 
+def name_apart(cards: Sequence[Task]) -> None:
+    """
+    Give every planned card a name of its own.
+
+    To be done before the designs and first files are written: both are found
+    by the name of their card (Codex P2 on PR #1232).
+
+    Parameters
+    ----------
+    cards : Sequence[Task]
+        The planner's cards, edited in place.
+    """
+    for card, name in zip(cards, _unique_names(cards)):
+        card.name = name
+
+
 def _waits_for(card: Task, cards: Dict[str, Task]) -> List[str]:
     """Return what a card has to wait for, looking through finished cards.
 

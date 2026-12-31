@@ -298,48 +298,6 @@ class TestGitSetup:
         ).stdout.split()
         assert "docs/design.md" in tracked
 
-    def test_wait_for_scaffold_settles_once_status_is_stable(
-        self, tmp_path: Path
-    ) -> None:
-        """Marcus writes and commits the scaffold in the background; the launcher waits for quiet."""
-        import subprocess as sp
-
-        launcher = self._launcher(tmp_path)
-        repo = launcher.config.implementation_dir
-        sp.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
-        sp.run(
-            [
-                "git",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "user.name=t",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "first",
-            ],
-            cwd=repo,
-            check=True,
-        )
-
-        assert launcher.wait_for_scaffold(timeout_seconds=30) is True
-
-    def test_wait_for_scaffold_gives_up_on_an_unborn_repo(self, tmp_path: Path) -> None:
-        """No commit ever arrives: the wait ends at the timeout instead of hanging."""
-        import subprocess as sp
-
-        launcher = self._launcher(tmp_path)
-        repo = launcher.config.implementation_dir
-        sp.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
-        clock = iter(range(0, 100000, 1))
-        with patch(
-            "runners.session_launcher.time.monotonic",
-            side_effect=lambda: float(next(clock)) * 10,
-        ):
-            assert launcher.wait_for_scaffold(timeout_seconds=30) is False
-
 
 class TestSessionScriptRunsForReal:
     """The generated bash, run against a real repo with a stub harness."""

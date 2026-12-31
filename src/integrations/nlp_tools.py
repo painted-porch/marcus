@@ -43,7 +43,7 @@ from src.integrations.enhanced_task_classifier import (  # noqa: E402
 from src.integrations.nlp_base import NaturalLanguageTaskCreator  # noqa: E402
 from src.integrations.nlp_task_utils import TaskType  # noqa: E402
 from src.integrations.plan_recorder import PlanRecorder  # noqa: E402
-from src.integrations.planned_cards import seed_specs_of  # noqa: E402
+from src.integrations.planned_cards import name_apart, seed_specs_of  # noqa: E402
 from src.integrations.seeded_tasks import build_seeded_tasks  # noqa: E402
 from src.integrations.verification_cards import (  # noqa: E402
     KEPT_OPTION_KEY,
@@ -1850,6 +1850,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             if getattr(self, "_actual_decomposer", None) != "explicit":
                 # The planner's own work comes first, so that every card is
                 # complete when it is written and is never edited (#991).
+                name_apart(safe_tasks)
                 if project_root:
                     self._designs = await _finish_designs(
                         safe_tasks,
