@@ -2833,16 +2833,7 @@ Create design artifacts such as:
             completion_criteria=completion_criteria,
             # Store context for reference
             source_type="nlp_project",
-            source_context={
-                "prd_analysis": (
-                    analysis.__dict__ if hasattr(analysis, "__dict__") else {}
-                ),
-                "requirement": relevant_req,
-                "task_type": task_type,
-                "constraints": (
-                    constraints.__dict__ if hasattr(constraints, "__dict__") else {}
-                ),
-            },
+            source_context={"requirement": relevant_req, "task_type": task_type},
         )
 
         return task
