@@ -34,6 +34,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A described project's designs and first files are written before its cards** (#991, step 59 of the modularization program, kernel contract 4.2.0, MINOR).
+  They were written in the background after `create_project` had replied, and the planner then edited cards that were on the board.
+  Every card is now complete when it appears, and none is edited.
+  `create_project` therefore replies later, by the time a model takes for the designs and files, and a client with a short timeout needs a longer one.
+  A design that cannot be written refuses the call and writes no card; until now the project was made and its cards waited for ever.
+  If the board refuses one card, `create_project` fails, where it used to go on without that card.
+  Marcus's own finished design cards have the type `design-record` and no assignee.
+- The dependents an agent is told of in a described project are those the cards declare, as in a project of ready-made cards (#991).
+  More were guessed from the cards' names.
 - **A card that names no type is a plain card, `task`, and no longer an `implement` card** (#1057, step 57 of the modularization program, kernel contract 4.0.0, MAJOR).
   `implement` is a word of software building, and the kernel put it on every extension's cards.
   Only a project that declares `implement` itself and seeds cards without a type has to act: name the type on the card, or it closes without evidence.

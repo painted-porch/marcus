@@ -2127,7 +2127,7 @@ def build_tiered_instructions(
     # observed in ``snake-baton-1``). This is a STANDALONE layer, NOT
     # gated on ``responsibility`` — scaffolds are generated for both the
     # contract-first AND feature-based decomposition paths
-    # (``_run_design_phase`` runs whenever the project has design tasks
+    # (``_finish_designs`` runs whenever the project has design tasks
     # and a project_root), but the anchor previously lived inside the
     # contract-first ``if responsibility:`` block, so feature-based
     # agents got the path persisted on their task yet never saw it —

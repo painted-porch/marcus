@@ -13,10 +13,9 @@ chore at a time until the worker leaves the drained marker, never restarts
 a dead worker, waits for all of them to go home, and tears tmux down.
 """
 
-import subprocess  # nosec B404 - the test's own git fixture
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 from unittest.mock import Mock, patch
 
 import pytest
@@ -298,48 +297,6 @@ class TestGitSetup:
             ["git", "ls-files"], cwd=repo, capture_output=True, text=True
         ).stdout.split()
         assert "docs/design.md" in tracked
-
-    def test_wait_for_scaffold_settles_once_status_is_stable(
-        self, tmp_path: Path
-    ) -> None:
-        """Marcus writes and commits the scaffold in the background; the launcher waits for quiet."""
-        import subprocess as sp
-
-        launcher = self._launcher(tmp_path)
-        repo = launcher.config.implementation_dir
-        sp.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
-        sp.run(
-            [
-                "git",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "user.name=t",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "first",
-            ],
-            cwd=repo,
-            check=True,
-        )
-
-        assert launcher.wait_for_scaffold(timeout_seconds=30) is True
-
-    def test_wait_for_scaffold_gives_up_on_an_unborn_repo(self, tmp_path: Path) -> None:
-        """No commit ever arrives: the wait ends at the timeout instead of hanging."""
-        import subprocess as sp
-
-        launcher = self._launcher(tmp_path)
-        repo = launcher.config.implementation_dir
-        sp.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
-        clock = iter(range(0, 100000, 1))
-        with patch(
-            "runners.session_launcher.time.monotonic",
-            side_effect=lambda: float(next(clock)) * 10,
-        ):
-            assert launcher.wait_for_scaffold(timeout_seconds=30) is False
 
 
 class TestSessionScriptRunsForReal:
@@ -1055,48 +1012,3 @@ fi
         proc.communicate(timeout=20)
         assert time.monotonic() - started < 10
         assert not workspace.exists()
-
-
-class TestTheStartingFilesAreThere:
-    """#1194: Marcus writes them after its reply, and says when it has finished."""
-
-    def _waiting(self, tmp_path: Path, arrive_at: Optional[int]) -> SessionLauncher:
-        """A launcher whose project gets its files at the given look, or never."""
-        repo = tmp_path / "implementation"
-        repo.mkdir(exist_ok=True)
-        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@x"]
-        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
-        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "a"], check=True)
-        config = _config(tmp_path)
-        config.implementation_dir = repo
-        config.project_info_file = tmp_path / "project_info.json"
-        looks = {"n": 0}
-
-        def sleep(seconds: float) -> None:
-            looks["n"] += 1
-            if looks["n"] == arrive_at:
-                (repo / "package.json").write_text("{}")
-                subprocess.run([*git, "add", "-A"], check=True)
-                subprocess.run([*git, "commit", "-q", "-m", "scaffold"], check=True)
-                (tmp_path / "starting_files.json").write_text("{}")
-
-        launcher = SessionLauncher(
-            config, TEMPLATE.parent, sessions=1, host=_host(tmp_path), sleep=sleep
-        )
-        launcher.starting_files_pending = True
-        return launcher
-
-    def test_it_waits_for_files_that_arrive_late(self, tmp_path: Path) -> None:
-        """A quiet folder is not a finished one."""
-        launcher = self._waiting(tmp_path, arrive_at=9)
-
-        settled = launcher.wait_for_scaffold()
-
-        there = (tmp_path / "implementation" / "package.json").exists()
-        assert (settled, there) == (True, True)
-
-    def test_it_does_not_wait_for_ever(self, tmp_path: Path) -> None:
-        """Marcus died, or is an older one: the run says so and goes on."""
-        launcher = self._waiting(tmp_path, arrive_at=None)
-
-        assert launcher.wait_for_scaffold(timeout_seconds=0.2) is False

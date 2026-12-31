@@ -21,6 +21,7 @@ from src.core.models import Priority, Task, TaskStatus
 from src.core.project_registry import validate_task_type_registrations
 from src.integrations import verification_cards as vc
 from src.integrations.nlp_base import NaturalLanguageTaskCreator
+from src.integrations.planned_cards import DESIGN_RECORD
 from src.integrations.seeded_tasks import validate_seed_specs
 
 pytestmark = pytest.mark.unit
@@ -35,22 +36,24 @@ def _card(
     *,
     labels: Optional[List[str]] = None,
     deps: Optional[List[str]] = None,
-    assigned_to: Optional[str] = None,
+    finished: bool = False,
 ) -> Task:
-    """One card as the decomposer holds it before it reaches the board."""
+    """One card as it is before it reaches the board; a design may be finished."""
     return Task(
         id=card_id,
         name=name,
         description="Do the work.",
-        status=TaskStatus.TODO,
+        status=TaskStatus.DONE if finished else TaskStatus.TODO,
         priority=Priority.MEDIUM,
         labels=labels or [],
         dependencies=deps or [],
         estimated_hours=1.0,
-        assigned_to=assigned_to,
+        assigned_to=None,
         created_at=NOW,
         updated_at=NOW,
         due_date=None,
+        task_type=DESIGN_RECORD if finished else "task",
+        source_context={vc.SEEDED_TYPE_GIVEN_KEY: True} if finished else None,
     )
 
 
@@ -61,7 +64,7 @@ def _board() -> List[Task]:
             "design_parser",
             "Design the parser",
             labels=["design"],
-            assigned_to="Marcus",
+            finished=True,
         ),
         _card("a", "Build the lexer", deps=["design_parser"]),
         _card("b", "Build the parser", deps=["a"]),
@@ -255,7 +258,7 @@ class TestTheCards:
             cards["i"].task_type,
             cards["design_parser"].task_type,
             cards["r"].task_type,
-        ) == ("implement", "implement", "integration", "design", "documentation")
+        ) == ("implement", "implement", "integration", "design-record", "documentation")
 
     def test_a_verify_card_says_what_its_card_asks_for(self) -> None:
         """The verifier reviews against it, and sees nothing else of the card.
@@ -373,15 +376,6 @@ class TestTheCards:
             check.inputs["documentation_card"],
             check.inputs["verification_commands"],
         ) == ("verify-documentation", ["r"], "r", [])
-
-    def test_a_design_card_marcus_finishes_itself_gets_no_check(self) -> None:
-        """Marcus writes it at creation: no builder, no branch, nothing to land."""
-        board = _board()
-        assert board[0].assigned_to == "Marcus"
-
-        cards = vc.add_verification_cards(board, _config())
-
-        assert not [c for c in cards if c.task_type == "verify-design"]
 
     def test_a_design_card_a_builder_does_gets_a_check(self) -> None:
         """A seeded design card is an agent's work like any other."""
@@ -576,7 +570,6 @@ class TestCodexP1s:
             "a-verify",
             "b",
             "b-verify",
-            "design_parser",
             "i",
             "i-verify-product",
             "r",
@@ -587,9 +580,10 @@ class TestCodexP1s:
         self,
     ) -> None:
         """Their builders read the fields on the card, and no verifier is promised."""
-        cards = _by_id(vc.add_verification_cards(_board(), _config()))
+        design = _card("d", "Design the lexer", labels=["design"])
+        cards = _by_id(vc.add_verification_cards([*_board(), design], _config()))
 
-        texts = [cards["design_parser"].description, cards["r"].description]
+        texts = [cards["d"].description, cards["r"].description]
         assert all(
             "`files_changed`" in t and "`commit`" in t and "verifier" not in t
             for t in texts

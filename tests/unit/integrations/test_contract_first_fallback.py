@@ -450,7 +450,6 @@ class TestContractFirstFallback:
         # Provenance lives on source_type instead.
         assert "contract_first" not in ghost.labels
         assert ghost.status == TaskStatus.DONE
-        assert ghost.assigned_to == "Marcus"
         assert ghost.source_type == "contract_first_design"
         assert (
             ghost.source_context.get("contract_file")
@@ -465,12 +464,12 @@ class TestContractFirstFallback:
         assert impl is impl_task
 
         # The contract_artifacts dict was stashed on the creator instance
-        # so the background _run_design_phase can pick it up and route
-        # through the recorder's existing Phase B path.
+        # so _finish_designs does not write the designs again and the
+        # recorder records them.
         stashed = getattr(creator, "_contract_first_design_content", None)
         assert stashed is not None, (
             "Contract-first design content must be stashed on the "
-            "creator instance for the background design phase to use."
+            "creator instance for the step that finishes the designs."
         )
         assert "Design Main" in stashed, (
             f"Stashed design content must be rekeyed by 'Design {{domain}}' "

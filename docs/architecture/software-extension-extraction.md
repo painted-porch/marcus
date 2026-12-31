@@ -101,6 +101,7 @@ The table is in execution order rather than numeric order; concern 7 was added b
 - **4-6 days** — `nlp_base.py`'s `NaturalLanguageTaskCreator`.
   The graph-authoring mechanism itself (the seeded `create_tasks` path, `nlp.py:2106-2113`) already exists and needs no new kernel capability, and PR #919 has since widened its schema to carry `task_type`, `inputs` and a caller-supplied `id`.
   The schema carries the rest since steps 55 and 56 (`acceptance_criteria` in #988; `source_type`, `source_context` and a starting `status` in #989), and subtasks are to be removed rather than sent (#990).
+  Since step 59 (#991) the decomposer hands the kernel nothing but such a list, made by `src/integrations/planned_cards.py`, and it edits no card afterwards.
   What is left is routing an extracted decomposer's writes through that tool instead of calling `create_tasks_on_board` in-process the way today's in-kernel decomposer does.
   `_remap_dependencies`'s raw-SQL write (`nlp_base.py:399-580`) stays kernel-internal either way and is not part of this estimate — it is a `KanbanInterface`-conformance fix on its own schedule, not an extraction blocker.
 - **3-5 days** — `nlp.py`'s three MCP entry points, separating the decomposition-only logic from the kernel registration writes each one also performs in the same function body (see "Tangled kernel writes," below).

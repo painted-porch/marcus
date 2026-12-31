@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, List
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -140,8 +140,7 @@ class TestDesignAutocompleteParallelism:
         }
         for task in tasks:
             assert task.status == TaskStatus.DONE
-            assert task.assigned_to == "Marcus"
-            assert "auto_completed" in task.labels
+            assert "auto_completed" not in task.labels
 
     @pytest.mark.asyncio
     async def test_each_task_produces_four_artifacts_and_decisions(
@@ -499,10 +498,8 @@ class TestDesignAutocompleteParallelism:
         # BOTH tasks must be marked DONE — not just one
         assert tasks[0].status == TaskStatus.DONE
         assert tasks[1].status == TaskStatus.DONE
-        assert tasks[0].assigned_to == "Marcus"
-        assert tasks[1].assigned_to == "Marcus"
-        assert "auto_completed" in tasks[0].labels
-        assert "auto_completed" in tasks[1].labels
+        assert "auto_completed" not in tasks[0].labels
+        assert "auto_completed" not in tasks[1].labels
 
         # design_content is keyed by task.name; with two identical
         # names, there's only one entry (write-order semantics,
@@ -639,8 +636,7 @@ class TestGenerateContractsByDomain:
         ``_generate_contracts_by_domain``, but callers should see
         the same output shape: mapping of task name ->
         ``{"artifacts": [...], "decisions": [...]}`` and design
-        tasks mutated in-place to ``status=DONE``,
-        ``assigned_to="Marcus"``, and the ``auto_completed`` label.
+        tasks mutated in-place to ``status=DONE``.
 
         This test is a belt-and-suspenders regression guard. The
         broader ``TestDesignAutocompleteParallelism`` class already
@@ -675,8 +671,7 @@ class TestGenerateContractsByDomain:
         }
         for task in tasks:
             assert task.status == TaskStatus.DONE
-            assert task.assigned_to == "Marcus"
-            assert "auto_completed" in task.labels
+            assert "auto_completed" not in task.labels
 
         # Both tasks should have 4 artifacts + 1 decision, and the
         # filenames should use the domain slug (without the "design-"

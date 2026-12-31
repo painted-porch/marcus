@@ -94,14 +94,10 @@ DEFAULT_MAX_CHORES = 200
 REAP_GRACE_SECONDS = 1
 # Seconds between one chore ending and the next starting.
 CHORE_GAP_SECONDS = 2
-CREATE_PROJECT_TIMEOUT_SECONDS = 900.0
+# Planning, the design documents and the first files, all of them a model's work.
+CREATE_PROJECT_TIMEOUT_SECONDS = 1500.0
 #: Where the launcher keeps what the run came to, in the experiment's folder.
 RESULT_FILE_NAME = "result.json"
-#: What Marcus writes beside ``project_info.json`` when it has finished with the
-#: project's first files, whether it wrote any or failed (#1194).
-STARTING_FILES_NAME = "starting_files.json"
-#: How long to wait for that. A model writes the design documents and the files.
-STARTING_FILES_TIMEOUT_SECONDS = 600.0
 RUNNER_LOG_NAME = "runner.log"
 # The one worker contract. The session header (templates/session_prompt.md)
 # adds only what is specific to a chore and points workers at this file,
@@ -744,8 +740,6 @@ class SessionLauncher:
             lambda timeout: MarcusMCPClient(self.host.marcus_mcp_url, timeout=timeout)
         )
         self.project_info: Dict[str, Any] = {}
-        #: Marcus said that it is still writing the project's first files.
-        self.starting_files_pending = False
         self.verification: Dict[str, Any] = getattr(
             config, "verification", None
         ) or parse_verification(None)
@@ -856,71 +850,6 @@ class SessionLauncher:
             print("  Git repository initialized on main with an initial commit")
         else:
             print("[Setup] Git repository already initialized")
-
-    @property
-    def starting_files_marker(self) -> Path:
-        """Where Marcus says that it has finished writing the first files."""
-        return Path(self.config.project_info_file).with_name(STARTING_FILES_NAME)
-
-    def wait_for_scaffold(
-        self, timeout_seconds: float = STARTING_FILES_TIMEOUT_SECONDS
-    ) -> bool:
-        """Wait until Marcus's background scaffold generation has settled.
-
-        ``create_project`` returns before the design artifacts and the
-        scaffold are written; Marcus generates them in the background and
-        commits them to ``main`` itself. Cutting worktrees before that
-        lands gives sessions an empty tree (or fails on an unborn HEAD),
-        and the check commands would be tried on a project without its files.
-
-        Marcus says in its reply whether files are still to come, and writes
-        :data:`STARTING_FILES_NAME` when it has finished (#1194). A quiet
-        folder says nothing: while the model writes, nothing changes in it.
-        After that the repository counts as settled when it has a commit, no
-        ``index.lock``, and an unchanged ``git status`` across two polls.
-
-        Parameters
-        ----------
-        timeout_seconds : float
-            Give up waiting after this long; the run proceeds regardless.
-
-        Returns
-        -------
-        bool
-            True when the repository settled before the timeout.
-        """
-        repo = Path(self.config.implementation_dir)
-        deadline = time.monotonic() + timeout_seconds
-        previous: Optional[str] = None
-        print("[Project] waiting for Marcus to finish writing the scaffold...")
-        while time.monotonic() < deadline:
-            if self.starting_files_pending and not self.starting_files_marker.exists():
-                self.sleep(2)
-                continue
-            head_ok = (
-                subprocess.run(
-                    ["git", "rev-parse", "--verify", "HEAD"],
-                    cwd=repo,
-                    capture_output=True,
-                    check=False,
-                ).returncode
-                == 0
-            )
-            status = subprocess.run(
-                ["git", "status", "--porcelain"],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                check=False,
-            ).stdout
-            locked = (repo / ".git" / "index.lock").exists()
-            if head_ok and not locked and previous is not None and status == previous:
-                print("  Scaffold settled on main")
-                return True
-            previous = status
-            self.sleep(2)
-        print("  Scaffold wait timed out; continuing with what is on main")
-        return False
 
     def commit_scaffold(self) -> None:
         """Commit whatever ``create_project`` wrote (design docs, scaffold, contract).
@@ -1037,7 +966,6 @@ class SessionLauncher:
             "tasks_created": result.get("tasks_created", 0),
             "recommended_agents": result.get("recommended_agents", 0),
         }
-        self.starting_files_pending = result.get("starting_files_pending") is True
         info_file = Path(self.config.project_info_file)
         if not info_file.exists():
             info_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1391,10 +1319,8 @@ class SessionLauncher:
         self.write_instruction_files()
         if Path(self.config.project_info_file).exists():
             Path(self.config.project_info_file).unlink()
-        self.starting_files_marker.unlink(missing_ok=True)
         if not self.create_project():
             return False
-        self.wait_for_scaffold()
         self.commit_scaffold()
         if not self.check_the_checks():
             return False

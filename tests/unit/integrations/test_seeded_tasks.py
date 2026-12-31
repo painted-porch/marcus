@@ -612,3 +612,20 @@ class TestACardThatStartsDone:
 
         assert validate_seed_specs(spec, [_board_task("a", "A")])
         assert validate_seed_specs(spec, [_board_task("a", "A", TaskStatus.DONE)]) == []
+
+    @pytest.mark.parametrize(
+        ("status", "hours", "refused"),
+        [
+            ("done", 0, False),
+            ("todo", 0, True),
+            ("done", -1, True),
+            ("done", False, True),
+        ],
+    )
+    def test_only_a_card_that_starts_done_may_take_no_time(
+        self, status: str, hours: object, refused: bool
+    ) -> None:
+        """There is nothing left to do on it (issue #991)."""
+        errors = validate_seed_specs([_spec(status=status, estimated_hours=hours)])
+
+        assert bool(errors) is refused

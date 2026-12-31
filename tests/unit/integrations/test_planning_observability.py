@@ -9,10 +9,8 @@ the Marcus coordination / setup phase takes relative to agent work.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -432,64 +430,3 @@ class TestPlanningObservability:
         assert (
             outcomes_calls[0].args[2].get("blockers")
         ), "blockers must be non-empty on failure"
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-class TestTheStartingFilesAreAnnounced:
-    """The launcher tries the project's test command once they exist (#1194)."""
-
-    async def _create(self, options: dict[str, Any]) -> tuple[Any, Any]:
-        """Create a project with one design card; return the reply and the job."""
-        creator = _make_creator()
-        design = _make_task("task-1", "Design Widget")
-        design.labels = ["design"]
-        with _patch_heavy_deps(creator, [design]):
-            creator.kanban_client.create_task.return_value = _make_about_task()
-            reply = await creator.create_project_from_description(
-                "Build a widget", "TestProject", options
-            )
-            jobs = cast(MagicMock, asyncio.ensure_future).call_args_list
-        assert reply["success"] is True, reply
-        return reply, jobs[0].args[0]
-
-    @pytest.mark.parametrize("fails", [False, True])
-    async def test_the_marker_is_written_when_the_work_is_over(
-        self, tmp_path: Path, fails: bool
-    ) -> None:
-        """Also when it failed: the launcher must not wait for nothing."""
-        marker = tmp_path / "starting_files.json"
-        reply, job = await self._create(
-            {
-                "project_root": str(tmp_path / "implementation"),
-                "project_info_path": str(tmp_path / "project_info.json"),
-            }
-        )
-        before = marker.exists()
-
-        with patch(
-            "src.integrations.nlp_tools._run_design_phase",
-            new=AsyncMock(side_effect=RuntimeError("no model") if fails else None),
-        ):
-            pending = dict(reply).get("starting_files_pending")
-            await job
-
-        # The reply is what a repeated create_project gets for ten minutes; it
-        # must not send a restarted launcher waiting for work that is over.
-        assert (
-            (pending, before),
-            ("starting_files_pending" in reply, marker.exists()),
-        ) == ((True, False), (False, True))
-
-    async def test_nobody_is_told_who_did_not_ask(self, tmp_path: Path) -> None:
-        """Without a place for project_info.json no file is left lying about."""
-        reply, job = await self._create(
-            {"project_root": str(tmp_path / "implementation")}
-        )
-        with patch("src.integrations.nlp_tools._run_design_phase", new=AsyncMock()):
-            await job
-
-        assert ("starting_files_pending" in reply, list(tmp_path.iterdir())) == (
-            False,
-            [],
-        )
