@@ -109,7 +109,7 @@ def _resolve_project_root(
 
     Notes
     -----
-    GH-588: the design auto-completion phase (``_run_design_phase``)
+    GH-588: the design auto-completion phase (``_finish_designs``)
     is gated on this being truthy. Before #588, callers that omitted
     ``project_root`` got ``None`` here, which silently skipped design
     auto-completion and deadlocked any project whose feature tasks
@@ -982,11 +982,10 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         #
         # The ghosts are honest: they represent "the design phase that
         # produced this domain's contracts". They are born DONE because
-        # the work has already happened. The existing background
-        # ``_run_design_phase`` will pick them up via ``_is_design_task``
-        # and route the stashed contract content through Phase B
-        # (``PlanRecorder.record_design``), which calls ``log_artifact``
-        # and ``log_decision`` against each ghost's kanban UUID.
+        # the work has already happened. ``_finish_designs`` finds
+        # their content stashed, and once the project is open
+        # ``PlanRecorder.record_design`` logs its documents and decisions
+        # on each ghost's card.
         usable_contracts = {
             domain: payload
             for domain, payload in contract_artifacts.items()
@@ -994,9 +993,8 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         }
 
         ghost_tasks: List[Task] = []
-        # Rekeyed dict that ``_run_design_phase`` will receive in its
-        # ``pre_generated_content`` parameter — keyed by ghost task
-        # name so the existing Phase B name-join works unchanged.
+        # What ``_finish_designs`` gets as ``pre_generated_content``, by the
+        # ghost's name, under which the recorder finds its card.
         stashed_design_content: Dict[str, Dict[str, Any]] = {}
         now = datetime.now(timezone.utc)
         import uuid as _uuid
@@ -1123,11 +1121,8 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                         task.dependencies.append(fid)
 
         # Stash the rekeyed design content on the creator instance.
-        # The background design phase scheduler at the end of
-        # ``create_tasks_from_description`` reads this attribute via
-        # ``getattr`` and forwards it to ``_run_design_phase`` as
-        # ``pre_generated_content``, which causes Phase A to be
-        # skipped and Phase B to use the pre-generated content.
+        # ``create_project_from_description`` hands it to
+        # ``_finish_designs``, which then writes no design again.
         self._contract_first_design_content = stashed_design_content
 
         # Intent preservation (GH-320 task #64): stash the functional
@@ -1148,7 +1143,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
             f"{len(ghost_tasks)} design ghost(s) for "
             f"{len(usable_contracts)} domain(s); "
             f"{len(foundation_tasks)} foundation task(s) pre-fork; "
-            f"contract content stashed for background Phase B"
+            f"contract content stashed for its cards"
         )
 
         # Issue #463: synthesize a composition task when len(impl_tasks)
