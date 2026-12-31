@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `source_type` and `source_context` are the caller's own record and stay on the card as given.
   `status: done` is for a card that holds something to read and asks for no work.
   It is refused for a card type that closes on evidence or on a person's word, and for a card that depends on unfinished work, so starting done is no way around either.
+- **`log_artifact` can say who made an artifact, and how to use it** (#992, kernel contract 4.3.0, MINOR).
+  With `agent_id` the artifact is filed under that agent's project and name.
+  Until now it went to whichever project was open on the server, with the author `unknown`.
+  `guidance` reaches the agents of dependent cards with the artifact.
 
 ### Removed
 
@@ -100,6 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Since #991, unreleased, `create_project` answered "Object of type UserOutcome is not JSON serializable" and made nothing.
   Every card carried a copy of the whole analysis, about 11,000 characters that nothing reads; it no longer does.
 - In the history, a design card that starts done keeps its type and its real dependencies, and a card that `add_feature` adds names its project, as other cards do (#1058).
+- **A card keeps its own project after `switch_project`** (#992).
+  The switch opens another project and leaves the cards of the one before in memory.
+  An agent's report, its evidence or its artifact for such a card was then handled as if it belonged to the newly opened project.
 
 ## [0.5.1] - 2026-12-30
 

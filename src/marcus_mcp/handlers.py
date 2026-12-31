@@ -707,6 +707,22 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                         ),
                         "default": None,
                     },
+                    "agent_id": {
+                        "type": "string",
+                        "description": (
+                            "Your agent id. The artifact is then filed under "
+                            "your project and your name; send it always."
+                        ),
+                        "default": None,
+                    },
+                    "guidance": {
+                        "type": "string",
+                        "description": (
+                            "How the agents whose cards depend on this one "
+                            "are to use the artifact"
+                        ),
+                        "default": None,
+                    },
                 },
                 "required": [
                     "task_id",
@@ -1740,6 +1756,8 @@ async def handle_tool_call(
                     project_root=arguments.get("project_root"),
                     description=arguments.get("description", ""),
                     location=arguments.get("location"),  # Optional override
+                    agent_id=arguments.get("agent_id"),
+                    guidance=arguments.get("guidance"),
                     state=state,
                 )
 

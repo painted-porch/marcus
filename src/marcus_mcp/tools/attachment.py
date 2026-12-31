@@ -11,9 +11,11 @@ import logging
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from src.core.project_history import ArtifactMetadata, ProjectHistoryPersistence
+from src.marcus_mcp.card_project import state_for_card
+from src.marcus_mcp.coordinator.agent_project import project_for_agent
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,8 @@ async def log_artifact(
     description: Optional[str] = None,
     location: Optional[str] = None,  # Optional override
     artifact_role: Optional[str] = None,
+    agent_id: Optional[str] = None,
+    guidance: Optional[str] = None,
     state: Any = None,
     force: bool = False,
 ) -> Dict[str, Any]:
@@ -97,6 +101,14 @@ async def log_artifact(
         role-aware ``usage_guidance`` for dependent agents (Option C).
         When ``None``, guidance falls back to label-based detection
         (Option B).
+    agent_id : Optional[str], optional
+        Who made it. The artifact is then filed under the project that agent
+        is registered to, whichever project is open, and under the agent's
+        name (kernel contract 4.3.0). Without it, it is filed under the open
+        project, and nobody is named.
+    guidance : Optional[str], optional
+        How the agents of the cards that depend on this one are to use it;
+        they get it as the artifact's ``usage_guidance``.
     state : Any, optional
         MCP state object
     force : bool, default=False
@@ -111,6 +123,11 @@ async def log_artifact(
         Dict with artifact location and storage details
     """
     try:
+        if agent_id:
+            state, refusal = await _where_the_author_works(state, agent_id, task_id)
+            if refusal is not None:
+                return refusal
+
         # Issue #595 Fix 1: agents (and the generated MCP schema) may pass
         # structured JSON — e.g. a parsed tsconfig.json — as ``content``.
         # Serialize any dict/list to a JSON string up front, before the
@@ -305,6 +322,7 @@ async def log_artifact(
                     content=content,
                     description=description,
                     state=state,
+                    agent_id=agent_id,
                 )
             except Exception as persist_error:
                 from src.core.error_responses import handle_mcp_tool_error
@@ -336,6 +354,8 @@ async def log_artifact(
         }
         if artifact_role is not None:
             artifact_entry["artifact_role"] = artifact_role
+        if guidance:
+            artifact_entry["usage_guidance"] = guidance
 
         state.task_artifacts[task_id].append(artifact_entry)
 
@@ -401,6 +421,7 @@ async def log_artifact(
                 full_path=full_path,
                 description=description,
                 state=state,
+                agent_id=agent_id,
             )
 
         response_data: Dict[str, Any] = {
@@ -470,6 +491,49 @@ async def _discover_artifacts_in_standard_locations(
     return discovered
 
 
+async def _where_the_author_works(
+    state: Any, agent_id: str, task_id: str
+) -> Tuple[Any, Optional[Dict[str, Any]]]:
+    """
+    Find the project an artifact belongs to by who made it (ADR-0013 K6).
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    agent_id : str
+        The agent that made the artifact.
+    task_id : str
+        The card it is for.
+
+    Returns
+    -------
+    Tuple[Any, Optional[Dict[str, Any]]]
+        The server's state with the agent's project open, and None; or
+        ``state`` and the refusal, when the agent or its card is not known.
+    """
+    project_id = project_for_agent(agent_id, state)
+    if project_id is None:
+        return state, {
+            "success": False,
+            "error": f"log_artifact: agent {agent_id!r} is not registered",
+            "error_code": "agent_not_registered",
+        }
+    own = await state_for_card(state, agent_id, task_id)
+    cards = getattr(own, "project_tasks", None) or []
+    card = next((card for card in cards if card.id == task_id), None)
+    if card is None or card.project_id not in (None, project_id):
+        return state, {
+            "success": False,
+            "error": (
+                f"log_artifact: {task_id!r} is not a card of the project agent "
+                f"{agent_id!r} is registered to"
+            ),
+            "error_code": "task_not_found",
+        }
+    return own, None
+
+
 async def _persist_artifact_to_history(
     task_id: str,
     filename: str,
@@ -478,6 +542,7 @@ async def _persist_artifact_to_history(
     full_path: Path,
     description: Optional[str],
     state: Any,
+    agent_id: Optional[str] = None,
 ) -> None:
     """
     Persist artifact metadata to project history for post-project analysis.
@@ -506,6 +571,8 @@ async def _persist_artifact_to_history(
         Description of the artifact
     state : Any
         Marcus server state
+    agent_id : Optional[str]
+        Who made the artifact, when the caller said so.
 
     Notes
     -----
@@ -520,8 +587,7 @@ async def _persist_artifact_to_history(
         project_id = state.current_project_id
         project_name = getattr(state, "current_project_name", project_id)
 
-        # Get agent ID from state if available
-        agent_id = getattr(state, "current_agent_id", "unknown")
+        author = str(agent_id or getattr(state, "current_agent_id", "unknown"))
 
         # Initialize project history persistence if not already done
         if not hasattr(state, "project_history_persistence"):
@@ -552,7 +618,7 @@ async def _persist_artifact_to_history(
         artifact_metadata = ArtifactMetadata(
             artifact_id=artifact_id,
             task_id=task_id,
-            agent_id=agent_id,
+            agent_id=author,
             timestamp=now,
             filename=filename,
             artifact_type=artifact_type,
@@ -587,6 +653,7 @@ async def _persist_content_addressed_artifact(
     content: str,
     description: Optional[str],
     state: Any,
+    agent_id: Optional[str] = None,
 ) -> ArtifactMetadata:
     """
     Persist a content-addressed artifact, raising on any failure.
@@ -616,6 +683,8 @@ async def _persist_content_addressed_artifact(
         Description of the artifact
     state : Any
         Marcus server state
+    agent_id : Optional[str]
+        Who made the artifact, when the caller said so.
 
     Returns
     -------
@@ -643,7 +712,7 @@ async def _persist_content_addressed_artifact(
 
     project_id = state.current_project_id
     project_name = getattr(state, "current_project_name", project_id)
-    agent_id = getattr(state, "current_agent_id", "unknown")
+    author = str(agent_id or getattr(state, "current_agent_id", "unknown"))
 
     if not hasattr(state, "project_history_persistence"):
         state.project_history_persistence = ProjectHistoryPersistence()
@@ -658,7 +727,7 @@ async def _persist_content_addressed_artifact(
     artifact_metadata = ArtifactMetadata(
         artifact_id=artifact_id,
         task_id=task_id,
-        agent_id=agent_id,
+        agent_id=author,
         timestamp=now,
         filename=filename,
         artifact_type=artifact_type,

@@ -77,8 +77,8 @@ class ProjectView:
         setattr(self._state, name, value)
 
 
-def _in_memory(state: Any, task_id: str) -> bool:
-    """Say whether the server has the card in memory.
+def _in_memory(state: Any, task_id: str) -> Optional[Task]:
+    """Return the card, if the server has it in memory.
 
     Parameters
     ----------
@@ -89,11 +89,14 @@ def _in_memory(state: Any, task_id: str) -> bool:
 
     Returns
     -------
-    bool
-        True when a tool needs no other board to find it.
+    Optional[Task]
+        The card, which can be of a project that is no longer the open one:
+        ``switch_project`` opens another board and reads no card of it.
     """
     cards = getattr(state, "project_tasks", None)
-    return isinstance(cards, list) and any(card.id == task_id for card in cards)
+    if not isinstance(cards, list):
+        return None
+    return next((card for card in cards if card.id == task_id), None)
 
 
 def _project_of(state: Any, agent_id: str, task_id: str) -> Optional[str]:
@@ -112,7 +115,7 @@ def _project_of(state: Any, agent_id: str, task_id: str) -> Optional[str]:
     -------
     Optional[str]
         The project of the card's live lease, else the one the agent is
-        registered to, else None.
+        registered to, else the one the card in memory names, else None.
     """
     leases = getattr(getattr(state, "lease_manager", None), "active_leases", None)
     lease = leases.get(task_id) if isinstance(leases, dict) else None
@@ -120,6 +123,7 @@ def _project_of(state: Any, agent_id: str, task_id: str) -> Optional[str]:
     for project_id in (
         getattr(lease, "project_id", None),
         registered.get(agent_id) if isinstance(registered, dict) else None,
+        getattr(_in_memory(state, task_id), "project_id", None),
     ):
         if isinstance(project_id, str) and project_id:
             return project_id
@@ -144,14 +148,18 @@ async def load_open_project(state: Any, agent_id: str, task_id: str) -> bool:
     Returns
     -------
     bool
-        True when there is nothing more to look for: the card was in memory,
-        or the active project has just been read for it. False when the card's
-        project is another one, or not known.
+        True when there is nothing more to look for: the card was in memory
+        and is the active project's, or the active project has just been read
+        for it. False when the card's project is another one, or not known.
     """
-    if _in_memory(state, task_id):
-        return True
     open_project = bound_project_id(getattr(state, "kanban_client", None))
-    if not isinstance(open_project, str) or not open_project:
+    known = isinstance(open_project, str) and bool(open_project)
+    card = _in_memory(state, task_id)
+    if card is not None and not (
+        known and card.project_id and card.project_id != open_project
+    ):
+        return True
+    if not known:
         return False
     project_id = _project_of(state, agent_id, task_id)
     # With no claim to go by, a server that has read no card yet reads them.
@@ -180,9 +188,10 @@ async def state_for_card(state: Any, agent_id: str, task_id: str) -> Any:
     Returns
     -------
     Any
-        ``state`` itself when the card is in memory, when its project is the
-        active one, or when the card cannot be found anywhere, which the tool
-        then says; otherwise a :class:`ProjectView` of the card's project.
+        ``state`` itself when the card is in memory and no other project was
+        opened since, when its project is the active one, or when the card
+        cannot be found anywhere, which the tool then says; otherwise a
+        :class:`ProjectView` of the card's project.
     """
     if await load_open_project(state, agent_id, task_id):
         return state

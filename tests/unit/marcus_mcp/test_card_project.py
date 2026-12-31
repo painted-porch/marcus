@@ -111,6 +111,18 @@ async def test_another_projects_card_comes_with_its_own_board(
     ) == (["m-1"], "mine", ["o-1"], "open")
 
 
+@pytest.mark.parametrize("caller", ["worker", ""], ids=["its agent", "nobody"])
+async def test_a_card_left_in_memory_is_not_taken_for_the_open_projects(
+    state: Any, caller: str
+) -> None:
+    """Codex P2 on #1236: ``switch_project`` opens a board and reads no card."""
+    state.project_tasks = [_card("m-1", "mine")]
+
+    view = await state_for_card(state, caller, "m-1")
+
+    assert (view.current_project_id, view.kanban_client.project_id) == ("mine", "mine")
+
+
 async def test_a_view_shares_the_rest_of_the_server(state: Any) -> None:
     """What a tool releases or counts is the server's, not a copy's."""
     view = await state_for_card(state, "worker", "m-1")

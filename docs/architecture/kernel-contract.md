@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 4.2.0**
+**Contract version: 4.3.0**
 
 ## What this is, briefly
 
@@ -57,6 +57,7 @@ Version 3.2.0 (issue #989) lets a seeded card say where it comes from, and lets 
 Version 4.0.0 (issue #1057) makes a card that names no `task_type` a plain card of type `task`, where it was an `implement` card (section 4).
 Version 4.1.0 (issue #990) says that no card is split into subtasks any more, so nothing is offered before the most urgent card on that account (sections 3 and 6).
 Version 4.2.0 (issue #991) lets a card that starts done take no time (section 4), and says that `create_project` answers when the designs of a described project are written (section 3).
+Version 4.3.0 (issue #992) lets `log_artifact` say who made an artifact, so that it is filed under that agent's project, and how others are to use it (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
 
 ## Who should read this
@@ -117,6 +118,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 4.3.0 | #992 | MINOR. `log_artifact` takes two optional arguments. `agent_id` names who made the artifact: it is filed under the project that agent is registered to and under its name, and a card of another project is refused. Without it, as before, it is filed under the server's active project, with the author `unknown`; section 6 said otherwise and is corrected. `guidance` says how the agents of dependent cards are to use the artifact, and comes to them as its `usage_guidance`. |
 | 4.2.0 | #991 | MINOR. The seed spec takes `estimated_hours: 0` for a card that starts done. The software-building decomposer finishes the designs and first files of a described project before it writes the cards: `create_project` replies when they are there, no card is changed afterwards, and a design that cannot be written refuses the call, where the project was made and its cards waited for ever. Its finished design cards have the type `design-record`, no assignee and, with `verification_cards`, no text about evidence. |
 | 4.1.0 | #990 | MINOR. The software-building decomposer splits no card into subtasks, so section 6 has one exception to the order of offers left. `is_subtask` in the reply of `get_task_context` stays and is always false. A comment on a card whose `id` contains `_sub_` goes to that card; it went to the card named by what stands before it, because subtasks had such ids. |
 | 4.0.0 | #1057 | MAJOR. A card that names no `task_type` has the type `task`; it had `implement`, the software builder's word, which this document did not say. It matters only to a project that declares `implement` itself and seeds cards without a type: those cards needed its evidence to close and do not now, so name the type on the card. `verification_cards` types such a card as before, and so does the software-building decomposer its own. A card stored before this version keeps the type it was stored with. |
@@ -456,6 +458,8 @@ Opinions from different agents on the same subject are counted together by `quer
 | `project_root` | string | no | `null` |
 | `description` | string | no | `""` |
 | `location` | string | no | `null` |
+| `agent_id` | string | no | `null` |
+| `guidance` | string | no | `null` |
 
 **Reply:** `success` and `data` with `task_id`, `filename`, `artifact_type`, `location`, `full_path`, `is_default_location` and `description`.
 
@@ -463,6 +467,10 @@ Opinions from different agents on the same subject are counted together by `quer
 `artifact_type` is one of `api`, `architecture`, `design`, `documentation`, `reference`, `specification` or `temporary`.
 With `project_root` (an absolute path that exists on the server) the artifact is written under it, at `docs/<filename>` for documentation; without one, the content is stored on the record, for a runtime with no filesystem the server can reach (ADR-0013 K8, issue #870).
 `content` may be a string or JSON.
+Send your `agent_id` always (4.3.0): the artifact is then filed under the project you are registered to and under your name.
+An agent that is not registered is refused with `error_code: "agent_not_registered"`, and a card that is not of its project with `error_code: "task_not_found"`.
+Without `agent_id` the artifact is filed under the server's active project, which need not be yours, and its author is `unknown`.
+`guidance` tells the agents of the cards that depend on this one how to use the artifact (4.3.0); in the reply that hands them their card, and in `get_task_context`, the artifact carries it as `usage_guidance`.
 
 #### Seeding
 
@@ -835,6 +843,7 @@ A report carrying no epoch cannot be fenced this way and falls back to the rule 
 
 **Every write is stamped from the registration.**
 The project of every decision, opinion, artifact, cost row and conversation line comes from the writing agent's `register_agent`, never from the server's active project (ADR-0013 K6).
+There is one exception: an artifact logged without an `agent_id` (section 3) has no writing agent, and goes to the active project.
 
 ## 7. Cost on task completion
 

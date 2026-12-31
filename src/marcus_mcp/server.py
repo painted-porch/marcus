@@ -2707,6 +2707,8 @@ class MarcusServer:
                 project_root: Optional[str] = None,
                 description: str = "",
                 location: Optional[str] = None,
+                agent_id: Optional[str] = None,
+                guidance: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """
                 Store an artifact with smart location management.
@@ -2754,6 +2756,12 @@ class MarcusServer:
                     Description of the artifact
                 location : str, optional
                     Override the default location with a custom relative path
+                agent_id : str, optional
+                    Your agent id. The artifact is then filed under your
+                    project and your name; send it always.
+                guidance : str, optional
+                    How the agents whose cards depend on this one are to use
+                    the artifact
 
                 Returns
                 -------
@@ -2772,6 +2780,8 @@ class MarcusServer:
                     project_root=project_root,
                     description=description,
                     location=location,
+                    agent_id=agent_id,
+                    guidance=guidance,
                     state=server,
                 )
 
@@ -2786,6 +2796,8 @@ class MarcusServer:
                         "project_root": project_root,
                         "description": description,
                         "location": location,
+                        "agent_id": agent_id,
+                        "guidance": guidance,
                     },
                     response=result,
                 )

@@ -231,7 +231,7 @@ WORKER_SYSTEM_PROMPT: |
   - ALWAYS use when creating specifications, documentation, or reference materials
   - Marcus automatically stores artifacts in standard directories based on type
   - Other agents will find your artifacts via get_task_context
-  - Format: log_artifact(task_id, filename, content, artifact_type, description)
+  - Format: log_artifact(task_id, filename, content, artifact_type, description, agent_id=<your agent id>)
 
   Artifact Types and Default Locations:
   - "api": API specifications → docs/api/
