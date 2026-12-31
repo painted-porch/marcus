@@ -16,6 +16,7 @@ import pytest
 
 from src.integrations import nlp_tools
 from src.integrations.plan_recorder import PlanRecorder
+from src.marcus_mcp.card_project import ProjectView
 from src.marcus_mcp.plan_recorder import ServerPlanRecorder
 
 pytestmark = pytest.mark.unit
@@ -115,22 +116,35 @@ async def test_the_board_is_read_before_the_design_is_recorded(
 
 
 @pytest.mark.asyncio
-async def test_designs_of_added_cards_go_on_those_cards_alone() -> None:
-    """Not on an older card of the same name, nor on the active project's.
+async def test_designs_of_added_cards_are_filed_under_their_own_project(
+    tmp_path: Path,
+) -> None:
+    """Not under the active one, nor on a card there of the same name.
 
     ``create_tasks`` adds to any project the caller names (issue #1164).
     """
-    older, added = (SimpleNamespace(id=i, name="Design it") for i in ("old", "new"))
-    state = SimpleNamespace(project_tasks=[older], refresh_project_state=AsyncMock())
+    there, added = (SimpleNamespace(id=i, name="Design it") for i in ("old", "new"))
+    state = SimpleNamespace(
+        project_tasks=[there],
+        current_project_id="active",
+        current_project_name="Active",
+        kanban_client=AsyncMock(),
+        task_artifacts={},
+        refresh_project_state=AsyncMock(),
+        project_history_persistence=AsyncMock(),
+    )
+    board = AsyncMock()
     recorder = ServerPlanRecorder(state)
-    recorder.cards = [added]  # type: ignore[list-item]
-    decision = {"what": "one file", "why": "it is small", "impact": "all"}
+    recorder.adds_to(ProjectView(state, "named", "Named", board, [added]))  # type: ignore[list-item]
+    document = {"filename": "it.md", "content": "How", "artifact_type": "design"}
+    document["description"] = "How it works"
 
-    with patch(
-        "src.marcus_mcp.tools.context.log_decision",
-        AsyncMock(return_value={"success": True}),
-    ) as log:
-        await recorder.record_design({"Design it": {"decisions": [decision]}}, None)
+    counts = await recorder.record_design(
+        {"Design it": {"artifacts": [document]}}, str(tmp_path)
+    )
 
-    assert [call.kwargs["task_id"] for call in log.await_args_list] == ["new"]
+    filed = state.project_history_persistence.append_artifact.await_args.args
+    assert counts["artifacts_registered"] == 1
+    assert (filed[0], filed[2].task_id) == ("named", "new")
+    assert (board.add_comment.await_count, state.kanban_client.mock_calls) == (1, [])
     state.refresh_project_state.assert_not_awaited()

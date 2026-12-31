@@ -14,7 +14,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
@@ -41,7 +41,11 @@ from src.integrations.enhanced_task_classifier import (  # noqa: E402
 from src.integrations.nlp_base import NaturalLanguageTaskCreator  # noqa: E402
 from src.integrations.nlp_task_utils import TaskType  # noqa: E402
 from src.integrations.plan_recorder import PlanRecorder  # noqa: E402
-from src.integrations.planned_cards import name_apart, seed_specs_of  # noqa: E402
+from src.integrations.planned_cards import (  # noqa: E402
+    name_apart,
+    names_apart,
+    seed_specs_of,
+)
 from src.integrations.seeded_tasks import build_seeded_tasks  # noqa: E402
 from src.integrations.verification_cards import (  # noqa: E402
     add_checks_to_added,
@@ -323,6 +327,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         self.recorder = recorder
         self._designs: Dict[str, Dict[str, Any]] = {}
         self._designs_root: Optional[str] = None
+        self._names_in_use: Collection[str] = ()
 
     async def process_natural_language(
         self,
@@ -725,6 +730,16 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
                 f"falling back to feature_based"
             )
             return None
+
+        # A domain's documents and its design card are named after it, so it
+        # must not share its name with a design the project has (#1164).
+        named = names_apart(
+            [f"Design {domain}" for domain in domain_groups], self._names_in_use
+        )
+        domain_groups = {
+            name.removeprefix("Design "): features
+            for name, features in zip(named, domain_groups.values())
+        }
 
         if not domain_groups:
             logger.warning(
@@ -1569,6 +1584,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
         BusinessLogicError
             When the description gives no cards.
         """
+        self._names_in_use = {card.name for card in board}
         fallback = _build_decomposer_warning(options)
         if fallback:
             logger.warning(fallback)
@@ -1598,7 +1614,7 @@ class NaturalLanguageProjectCreator(NaturalLanguageTaskCreator):
 
         # The planner's own work comes first, so that every card is complete
         # when it is written and is never edited (#991).
-        name_apart(planned, board)
+        name_apart(planned, self._names_in_use)
         project_root = _resolve_project_root(options, project_id)
         if project_root:
             self._designs = await _finish_designs(

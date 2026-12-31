@@ -23,6 +23,7 @@ from src.integrations.verification_cards import (
     no_checks_warning,
     option_of_board,
 )
+from src.marcus_mcp.card_project import ProjectView
 from src.marcus_mcp.coordinator.caller_project import resolve_caller_project
 from src.marcus_mcp.plan_recorder import ServerPlanRecorder
 from src.marcus_mcp.project_board import (
@@ -1861,7 +1862,15 @@ async def create_tasks(
         created = await write_cards(
             kanban_client, cards, current_project.id, has_checks=cards is not listed
         )
-        recorder.cards = created
+        recorder.adds_to(
+            ProjectView(
+                state,
+                current_project.id,
+                current_project.name,
+                kanban_client,
+                list(created),
+            )
+        )
         # The server's in-memory state belongs to the active project; a card on
         # another project is read from that project's own board when it is
         # asked about, so only the active one is refreshed here.

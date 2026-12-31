@@ -6,9 +6,9 @@ they promise.
 """
 
 import logging
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional
 
-from src.core.models import Task
+from src.marcus_mcp.card_project import ProjectView
 
 logger = logging.getLogger(__name__)
 
@@ -22,18 +22,25 @@ class ServerPlanRecorder:
     state : Any
         Marcus server state. It is the kernel's, and the planner has no
         business with it: a unit test fails if the planner reaches for it.
-
-    Attributes
-    ----------
-    cards : Optional[Sequence[Task]]
-        The cards that were just written, when they joined a project that has
-        others: it may not be the active one, and may have an older card of
-        the same name. None stands for the active project's cards.
     """
 
     def __init__(self, state: Any) -> None:
         self._state = state
-        self.cards: Optional[Sequence[Task]] = None
+        self._added: Optional[ProjectView] = None
+
+    def adds_to(self, project: ProjectView) -> None:
+        """
+        Say that the cards were added to a project that has others.
+
+        It may not be the active one, whose cards the server has in memory, and
+        may have an older card of a design's name.
+
+        Parameters
+        ----------
+        project : ProjectView
+            The server's state with that project open and the new cards in it.
+        """
+        self._added = project
 
     async def publish(self, event_type: str, source: str, data: Dict[str, Any]) -> bool:
         """Publish an event, or return False when the server has no events."""
@@ -51,7 +58,7 @@ class ServerPlanRecorder:
         Without the refresh the new project's cards might not have been read
         yet, and nothing would be recorded (Codex on PR #326).
         """
-        if self.cards is None and hasattr(self._state, "refresh_project_state"):
+        if self._added is None and hasattr(self._state, "refresh_project_state"):
             try:
                 await self._state.refresh_project_state()
             except Exception as e:  # noqa: BLE001 - it may still find them
@@ -60,10 +67,9 @@ class ServerPlanRecorder:
                     f"failed: {e}. Phase B may see stale project_tasks."
                 )
         return await register_design(
-            state=self._state,
+            state=self._added or self._state,
             design_content=design_content,
             project_root=project_root,
-            cards=self.cards,
         )
 
 
@@ -71,7 +77,6 @@ async def register_design(
     state: Any,
     design_content: Dict[str, Dict[str, Any]],
     project_root: Optional[str] = None,
-    cards: Optional[Sequence[Task]] = None,
 ) -> Dict[str, Any]:
     """
     Register a project's design documents and decisions on their cards.
@@ -89,9 +94,6 @@ async def register_design(
         From Phase A: task name → {artifacts, decisions}.
     project_root : Optional[str]
         Project root for log_artifact.
-    cards : Optional[Sequence[Task]]
-        The cards to look for the designs' own among; the active project's
-        when None.
 
     Returns
     -------
@@ -107,12 +109,11 @@ async def register_design(
         "decisions_logged": 0,
     }
 
-    cards = state.project_tasks if cards is None else cards
-    if not design_content or not cards:
+    if not design_content or not state.project_tasks:
         return result
 
-    # Match the cards to Phase A content by name
-    for task in cards:
+    # Match state tasks to Phase A content by name
+    for task in state.project_tasks:
         name = getattr(task, "name", "")
         if name not in design_content:
             continue

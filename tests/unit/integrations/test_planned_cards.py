@@ -140,8 +140,9 @@ def test_what_json_cannot_carry_is_refused_here() -> None:
 def test_no_name_of_the_projects_cards_is_used_again() -> None:
     """A design's document has its card's name, and would replace the old one."""
     old, new = build_seeded_tasks([{"name": "Design it"}, {"name": "x"}], "p")
-    new.name = "Design it"
+    new.name = "Design It"
 
-    name_apart([new], [old])
+    name_apart([new], {old.name})
 
-    assert (old.name, new.name) == ("Design it", "Design it (2)")
+    # In one case or another: both would be the file ``it.md``.
+    assert (old.name, new.name) == ("Design it", "Design It (2)")

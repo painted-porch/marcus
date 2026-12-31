@@ -331,6 +331,35 @@ class TestContractFirstFallback:
         assert result is None
 
     @pytest.mark.asyncio
+    async def test_a_domain_the_project_has_gets_another_name_first(self):
+        """Its documents are named after it, and would replace the old ones.
+
+        So it is renamed before they are written (Codex on PR #1233).
+        """
+        creator = _make_creator()
+        creator._names_in_use = {"Design main", "Build it"}
+        contracts = AsyncMock(return_value={})
+        domains = AsyncMock(return_value={"Main": ["f1"], "Other": ["f1"]})
+        analysis = AsyncMock(return_value=_make_prd_analysis())
+
+        with (
+            patch.object(creator.prd_parser, "_analyze_prd_deeply", analysis),
+            patch.object(creator.prd_parser, "_discover_domains", domains),
+            patch(
+                "src.integrations.nlp_tools._generate_contracts_by_domain", contracts
+            ),
+        ):
+            await creator._try_contract_first_decomposition(
+                description="Build a thing",
+                project_name="Thing",
+                project_root="/tmp/test",  # nosec B108
+                constraints=MagicMock(),
+                options={"decomposer": "contract_first"},
+            )
+
+        assert list(contracts.await_args.kwargs["domains"]) == ["Main (2)", "Other"]
+
+    @pytest.mark.asyncio
     async def test_happy_path_returns_design_ghosts_plus_impl_tasks(self):
         """
         All stages succeed → returns design ghost(s) + impl task(s).
