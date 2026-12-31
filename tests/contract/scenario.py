@@ -964,6 +964,23 @@ def _another_project_opens(
     record.facts["other_unproven"] = driver.report(
         holders["ot-find"], "ot-find", "completed"
     )
+    paper = {
+        "filename": "found.md",
+        "content": "where it was",
+        "artifact_type": "reference",
+        "project_root": str(roots / "held"),
+        "guidance": "Cite it; do not copy it.",
+    }
+    record.facts["other_paper"] = call("log_artifact", "ot-find", **paper)
+    record.facts["other_papers_filed"] = driver.call(
+        "query_project_history", {"project_id": project, "query_type": "artifacts"}
+    )
+    record.facts["other_papers_refused"] = [
+        driver.call("log_artifact", {**paper, "agent_id": agent, "task_id": card}).get(
+            "error_code"
+        )
+        for agent, card in (("nobody", "ot-find"), (holders["ot-find"], "op-1"))
+    ]
     record.facts["other_park"] = call(
         "request_task_park", "ot-park", reason="no database", operator_action="start it"
     )
@@ -978,6 +995,10 @@ def _another_project_opens(
         card: statuses[card] for card in ("ot-find", "ot-park", "ot-end")
     }
     record.facts["other_handed_on"] = _inputs(data_dir, "ot-use")
+    driver.call("select_project", {"project_id": project})
+    record.facts["other_paper_read"] = driver.call(
+        "get_task_context", {"task_id": "ot-use"}
+    )
     record.facts["other_comments"] = _comments(data_dir, "ot-park")
 
 

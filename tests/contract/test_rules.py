@@ -351,6 +351,30 @@ class TestAnotherProjectOpens:
         """The cards that wait are the held card's neighbors, not the open board's."""
         assert record.facts["other_handed_on"].get("answer") == "found"
 
+    def test_an_artifact_is_filed_under_its_authors_project(
+        self, record: Record
+    ) -> None:
+        """It went to the open project, by nobody (4.3.0, #992)."""
+        (filed,) = record.facts["other_papers_filed"]["data"]
+
+        assert (filed["filename"], filed["task_id"]) == ("found.md", "ot-find")
+        assert filed["agent_id"] in ("ot-a", "ot-b", "ot-c")
+
+    def test_its_guidance_reaches_the_card_behind(self, record: Record) -> None:
+        """In the author's words."""
+        (paper,) = record.facts["other_paper_read"]["context"]["artifacts"]
+
+        assert paper["usage_guidance"] == "Cite it; do not copy it."
+
+    def test_an_artifact_for_no_card_of_the_agent_is_refused(
+        self, record: Record
+    ) -> None:
+        """An unknown agent, and a card of another project."""
+        assert record.facts["other_papers_refused"] == [
+            "agent_not_registered",
+            "task_not_found",
+        ]
+
 
 class TestTheKernelRunsNothing:
     """Section 3 (3.0.0, #981): a builder's command is a verifier's to run."""

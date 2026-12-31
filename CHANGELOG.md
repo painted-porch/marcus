@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `source_type` and `source_context` are the caller's own record and stay on the card as given.
   `status: done` is for a card that holds something to read and asks for no work.
   It is refused for a card type that closes on evidence or on a person's word, and for a card that depends on unfinished work, so starting done is no way around either.
+- **`log_artifact` can say who made an artifact, and how to use it** (#992, kernel contract 4.3.0, MINOR).
+  With `agent_id` the artifact is filed under that agent's project and name.
+  Until now it went to whichever project was open on the server, with the author `unknown`.
+  `guidance` reaches the agents of dependent cards with the artifact.
 
 ### Removed
 
