@@ -261,26 +261,6 @@ Configure separate MCP endpoints for different clients:
 }
 ```
 
-### Hybrid Inference Settings
-
-Configure AI-powered dependency detection:
-
-```json
-{
-  "hybrid_inference": {
-    "pattern_confidence_threshold": 0.8,
-    "ai_confidence_threshold": 0.7,
-    "combined_confidence_boost": 0.15,
-    "max_ai_pairs_per_batch": 20,
-    "min_shared_keywords": 2,
-    "enable_ai_inference": true,
-    "cache_ttl_hours": 24,
-    "require_component_match": true,
-    "max_dependency_chain_length": 10
-  }
-}
-```
-
 ### MCP Settings
 
 Configure Model Context Protocol client settings:

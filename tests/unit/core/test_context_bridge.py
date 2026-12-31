@@ -3,11 +3,10 @@ Unit tests for Context Bridge enhancements
 """
 
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src.core.context import Context, DependentTask, TaskContext
+from src.core.context import Context, DependentTask
 from src.core.models import Priority, Task, TaskStatus
 
 pytestmark = pytest.mark.unit
@@ -69,23 +68,6 @@ class TestContextBridge:
             ),
         ]
 
-    @pytest.mark.asyncio
-    async def test_analyze_dependencies(self, context, sample_tasks):
-        """Test dependency analysis creates proper dependency map"""
-        dep_map = await context.analyze_dependencies(sample_tasks)
-
-        # api-task should have frontend-task and test-task as dependents
-        assert "api-task" in dep_map
-        assert "frontend-task" in dep_map["api-task"]
-        assert "test-task" in dep_map["api-task"]
-
-        # frontend-task should have test-task as dependent
-        assert "frontend-task" in dep_map
-        assert "test-task" in dep_map["frontend-task"]
-
-        # test-task should have no dependents
-        assert "test-task" not in dep_map or len(dep_map.get("test-task", [])) == 0
-
     def test_infer_needed_interface(self, context, sample_tasks):
         """Test interface inference between dependent tasks"""
         api_task = sample_tasks[0]
@@ -106,12 +88,8 @@ class TestContextBridge:
     @pytest.mark.asyncio
     async def test_context_with_dependent_tasks(self, context, sample_tasks):
         """Test getting context includes dependent task information"""
-        # Set up dependencies
-        dep_map = await context.analyze_dependencies(sample_tasks)
-
         # Add dependent tasks for api-task
-        for dep_task_id in dep_map.get("api-task", []):
-            dep_task = next(t for t in sample_tasks if t.id == dep_task_id)
+        for dep_task in [t for t in sample_tasks if "api-task" in t.dependencies]:
             expected_interface = context.infer_needed_interface(dep_task, "api-task")
 
             context.add_dependency(

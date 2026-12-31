@@ -124,7 +124,7 @@ class TestTheProject:
         cards = {card.id for card in await board.get_all_tasks()}
 
         assert set(reply.pop("task_ids")) == cards
-        del reply["created_at"], reply["task_breakdown"]
+        del reply["created_at"]
         assert reply == {
             "success": True,
             "project_name": "Fort",

@@ -1,5 +1,1 @@
-"""Marcus AI Integration Package: the language-model provider layer."""
-
-from .providers.llm_abstraction import LLMAbstraction
-
-__all__ = ["LLMAbstraction"]
+"""The planner and the language models it asks. Leaves in step 63 (#992)."""

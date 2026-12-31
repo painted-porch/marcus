@@ -53,9 +53,6 @@ COUNTERS = (
     "other_processes",
     "full_board_reads",
     "cards_rebuilt",
-    "inference_requests",
-    "pairwise_inference_runs",
-    "inference_pair_checks",
     "conversation_log_scans",
     "conversation_log_files_opened",
     "thread_handoffs",
@@ -153,17 +150,6 @@ def _count_results(owner: Any, name: str, counter: str) -> None:
     setattr(owner, name, wrapper)
 
 
-def _count_sync(owner: Any, name: str, counter: str) -> None:
-    original = _resolve(owner, name)
-
-    def wrapper(*args: Any, **kwargs: Any) -> Any:
-        _bump(counter)
-        return original(*args, **kwargs)
-
-    wrapper.__wrapped__ = original  # type: ignore[attr-defined]
-    setattr(owner, name, wrapper)
-
-
 def _install_process_counter() -> None:
     original = subprocess.Popen.__init__
 
@@ -247,17 +233,10 @@ def install(records_path: pathlib.Path) -> None:
         The JSON-lines file each finished call is appended to.
     """
     from src.integrations.providers.sqlite_kanban import SQLiteKanban
-    from src.intelligence.dependency_inferer import DependencyInferer
-    from src.intelligence.dependency_inferer_hybrid import HybridDependencyInferer
 
     _install_process_counter()
     _count_async(SQLiteKanban, "get_all_tasks", "full_board_reads")
     _count_results(SQLiteKanban, "_read_tasks", "cards_rebuilt")
-    _count_async(HybridDependencyInferer, "infer_dependencies", "inference_requests")
-    _count_sync(
-        HybridDependencyInferer, "_pattern_dependencies_sync", "pairwise_inference_runs"
-    )
-    _count_sync(DependencyInferer, "_check_pattern", "inference_pair_checks")
     _install_log_counters()
     _install_handoff_counter()
     _install_call_recorder(records_path)

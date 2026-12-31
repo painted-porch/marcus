@@ -12,12 +12,10 @@ Tests:
 """
 
 import asyncio
-import json
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import Mock, patch
 
 import pytest
 
@@ -26,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from src.core.context import Context
 from src.core.events import Events, EventTypes
 from src.core.memory import Memory
-from src.core.models import Priority, Task, TaskStatus, WorkerStatus
+from src.core.models import Priority, Task, TaskStatus
 from src.core.persistence import MemoryPersistence, Persistence
 from src.core.resilience import RetryConfig, with_fallback, with_retry
 
@@ -123,85 +121,6 @@ class TestEnhancedFeaturesComplete:
         assert result == "fallback_value"
 
     @pytest.mark.asyncio
-    async def test_dependency_inference(self, setup_environment):
-        """Test context system infers dependencies correctly"""
-        context = setup_environment["context"]
-
-        # Create tasks with implicit dependencies
-        tasks = [
-            Task(
-                id="1",
-                name="Create User Database Schema",
-                description="Design user tables",
-                status=TaskStatus.TODO,
-                priority=Priority.HIGH,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-                due_date=None,
-                estimated_hours=4.0,
-                labels=["database", "schema"],
-                dependencies=[],
-            ),
-            Task(
-                id="2",
-                name="Build User API",
-                description="REST API for users",
-                status=TaskStatus.TODO,
-                priority=Priority.HIGH,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-                due_date=None,
-                estimated_hours=8.0,
-                labels=["api", "backend"],
-                dependencies=[],  # No explicit dependency
-            ),
-            Task(
-                id="3",
-                name="Test User API",
-                description="API tests",
-                status=TaskStatus.TODO,
-                priority=Priority.MEDIUM,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-                due_date=None,
-                estimated_hours=4.0,
-                labels=["test", "api"],
-                dependencies=[],
-            ),
-        ]
-
-        # Analyze with inference
-        dep_map = await context.analyze_dependencies(tasks, infer_implicit=True)
-
-        # Debug output
-        print(f"Dependency map: {dep_map}")
-        print(f"Tasks: {[(t.id, t.name) for t in tasks]}")
-
-        # Should infer that API depends on schema
-        assert "1" in dep_map  # Schema has dependents
-        assert "2" in dep_map["1"]  # API depends on schema
-
-        # Should infer that tests depend on API
-        assert "2" in dep_map  # API has dependents
-        assert "3" in dep_map["2"]  # Tests depend on API
-
-        # Test circular dependency detection
-        circular_tasks = [
-            Task(id="A", name="Task A", dependencies=["B"], **self._task_defaults()),
-            Task(id="B", name="Task B", dependencies=["C"], **self._task_defaults()),
-            Task(id="C", name="Task C", dependencies=["A"], **self._task_defaults()),
-        ]
-
-        dep_map = await context.analyze_dependencies(circular_tasks)
-        cycles = context._detect_circular_dependencies(dep_map, circular_tasks)
-
-        assert len(cycles) > 0
-        assert any("Task A" in cycle for cycle in cycles)
-
-    @pytest.mark.asyncio
     async def test_granular_configuration(self):
         """Test granular configuration support with new config system"""
         from unittest.mock import Mock
@@ -261,9 +180,6 @@ class TestEnhancedFeaturesComplete:
                 dependencies=["db_task"],
             ),
         ]
-
-        # Analyze dependencies
-        dep_map = context.analyze_dependencies(tasks)
 
         # Simulate agent working on first task
         agent_id = "alice"

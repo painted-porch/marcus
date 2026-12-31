@@ -2,15 +2,13 @@
 Unit tests for the Context system
 """
 
-import asyncio
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
 from src.core.context import Context, Decision, DependentTask, TaskContext
 from src.core.events import Events, EventTypes
-from src.core.models import Priority, Task, TaskStatus
 
 pytestmark = pytest.mark.unit
 
@@ -236,128 +234,6 @@ class TestContext:
         assert len(task_context.dependent_tasks) == 1
         assert task_context.dependent_tasks[0]["task_name"] == "Frontend"
         assert len(task_context.architectural_decisions) > 0
-
-    def test_analyze_dependencies(self, context):
-        """Test analyzing task dependencies"""
-        from datetime import datetime
-
-        from src.core.models import Priority, TaskStatus
-
-        tasks = [
-            Task(
-                id="task_1",
-                name="Backend API",
-                description="Build API",
-                status=TaskStatus.TODO,
-                priority=Priority.MEDIUM,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-                due_date=None,
-                estimated_hours=8.0,
-                labels=["backend", "api"],
-                dependencies=[],
-            ),
-            Task(
-                id="task_2",
-                name="Frontend UI",
-                description="Build UI",
-                status=TaskStatus.TODO,
-                priority=Priority.MEDIUM,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-                due_date=None,
-                estimated_hours=6.0,
-                labels=["frontend", "ui"],
-                dependencies=["task_1"],
-            ),
-            Task(
-                id="task_3",
-                name="API Tests",
-                description="Test API",
-                status=TaskStatus.TODO,
-                priority=Priority.MEDIUM,
-                assigned_to=None,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-                due_date=None,
-                estimated_hours=4.0,
-                labels=["test", "api"],
-                dependencies=[],
-            ),
-        ]
-
-        async def run_test():
-            dep_map = await context.analyze_dependencies(tasks)
-
-            # task_1 should have task_2 as dependent (direct dependency)
-            assert "task_1" in dep_map
-            assert "task_2" in dep_map["task_1"]
-
-            # task_1 might have task_3 as dependent (inferred)
-            # This depends on inference rules
-
-        import asyncio
-
-        asyncio.run(run_test())
-
-    def test_infer_dependency(self, context):
-        """Test dependency inference logic"""
-        from datetime import datetime
-
-        from src.core.models import Priority, TaskStatus
-
-        backend_task = Task(
-            id="task_1",
-            name="User API",
-            description="User API implementation",
-            status=TaskStatus.TODO,
-            priority=Priority.MEDIUM,
-            assigned_to=None,
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
-            due_date=None,
-            estimated_hours=8.0,
-            labels=["backend", "api"],
-        )
-
-        frontend_task = Task(
-            id="task_2",
-            name="User Dashboard",
-            description="User dashboard interface",
-            status=TaskStatus.TODO,
-            priority=Priority.MEDIUM,
-            assigned_to=None,
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
-            due_date=None,
-            estimated_hours=6.0,
-            labels=["frontend", "ui"],
-        )
-
-        test_task = Task(
-            id="task_3",
-            name="API Tests",
-            description="API testing suite",
-            status=TaskStatus.TODO,
-            priority=Priority.MEDIUM,
-            assigned_to=None,
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
-            due_date=None,
-            estimated_hours=4.0,
-            labels=["test"],
-        )
-
-        # Frontend should depend on backend
-        assert context._infer_dependency(frontend_task, backend_task) is True
-
-        # Tests should depend on implementation
-        assert context._infer_dependency(test_task, backend_task) is True
-
-        # Backend should not depend on frontend
-        assert context._infer_dependency(backend_task, frontend_task) is False
 
     @pytest.mark.asyncio
     async def test_get_decisions_for_task(self, context):

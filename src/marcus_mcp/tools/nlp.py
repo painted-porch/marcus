@@ -425,9 +425,7 @@ async def create_project(
     # 'feature_based' (see resolve_decomposer docstring) — but that
     # default never lands as a label, because the inner function
     # always reports its actual_decomposer on success.
-    from src.config.decomposer_config import resolve_decomposer
-
-    _requested_decomposer = resolve_decomposer(options)
+    _requested_decomposer = _strategy_asked_for(options)
     logger.debug(
         "cost_recorder: PUSHING placeholder context for create_project "
         "name=%s placeholder=%s run_id=%s path=%s",
@@ -952,6 +950,28 @@ async def _name_the_project_on_its_cards(
             logger.info(f"Backfilled project_id on {len(task_ids)} tasks")
     except Exception as e:  # noqa: BLE001 - best effort
         logger.warning(f"Failed to backfill project_id: {e}")
+
+
+def _strategy_asked_for(options: Optional[Dict[str, Any]]) -> Optional[str]:
+    """
+    Return the planning strategy a caller asked for, for the cost record.
+
+    Parameters
+    ----------
+    options : Optional[Dict[str, Any]]
+        ``create_project``'s options.
+
+    Returns
+    -------
+    Optional[str]
+        None when the caller listed the cards: nothing is planned, and the
+        planner, which knows the strategies, is not loaded.
+    """
+    if (options or {}).get("tasks") is not None:
+        return None
+    from src.config.decomposer_config import resolve_decomposer
+
+    return resolve_decomposer(options)
 
 
 def _planner(recorder: ServerPlanRecorder, ai_engine: Any, complexity: str) -> Any:

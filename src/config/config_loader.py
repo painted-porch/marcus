@@ -234,23 +234,6 @@ class ConfigLoader:
         result = self.get("communication", {})
         return result if isinstance(result, dict) else {}
 
-    def get_hybrid_inference_config(self) -> Any:
-        """Get the hybrid inference configuration."""
-        from src.config.hybrid_inference_config import HybridInferenceConfig
-
-        config_dict = self.get("hybrid_inference", {})
-        if not config_dict:
-            # Return default config
-            return HybridInferenceConfig()
-
-        try:
-            config = HybridInferenceConfig.from_dict(config_dict)
-            config.validate()
-            return config
-        except Exception as e:
-            logger.warning(f"Invalid hybrid inference config, using defaults: {e}")
-            return HybridInferenceConfig()
-
     def _migrate_legacy_config(self) -> None:
         """Migrate legacy single-project config to multi-project format."""
         # Check if this is a legacy config (has project_id but no projects section)

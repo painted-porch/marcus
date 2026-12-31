@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
 
+from src.core.context import DependentTask
 from src.core.error_framework import ErrorContext, KanbanIntegrationError
 from src.core.event_loop_utils import finish_even_if_cancelled
 from src.core.kanban_project_scope import bound_project_id
@@ -3120,44 +3121,19 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
                             optimal_task.id, previous_implementations
                         )
 
-                    # Analyze dependencies for THIS project only. Dependencies
-                    # never cross projects, and on a shared board the whole
-                    # file was 834 tasks where the project had 10 (Simon
-                    # 25f0bcc3); the cache key is the task list, so scoping
-                    # also keeps the cache stable per project.
-                    if state.project_tasks:
-                        dep_map = await state.context.analyze_dependencies(
-                            _tasks_for_dependency_analysis(state, agent_id)
+                    for waiting in _who_waits_for(state, agent_id, optimal_task):
+                        state.context.add_dependency(
+                            optimal_task.id,
+                            DependentTask(
+                                task_id=waiting.id,
+                                task_name=waiting.name,
+                                expected_interface=(
+                                    state.context.infer_needed_interface(
+                                        waiting, optimal_task.id
+                                    )
+                                ),
+                            ),
                         )
-                        if optimal_task.id in dep_map:
-                            # Add dependent tasks to context
-                            for dep_task_id in dep_map[optimal_task.id]:
-                                dep_task = next(
-                                    (
-                                        t
-                                        for t in state.project_tasks
-                                        if t.id == dep_task_id
-                                    ),
-                                    None,
-                                )
-                                if dep_task:
-                                    from src.core.context import DependentTask
-
-                                    # Infer what the dependent task needs
-                                    expected_interface = (
-                                        state.context.infer_needed_interface(
-                                            dep_task, optimal_task.id
-                                        )
-                                    )
-
-                                    state.context.add_dependency(
-                                        optimal_task.id,
-                                        DependentTask(
-                                            task_id=dep_task.id,
-                                            task_name=dep_task.name,
-                                            expected_interface=expected_interface,
-                                        ),
-                                    )
 
                     # Now get full context including the dependent tasks we just added
                     task_context = await state.context.get_context(
@@ -8260,32 +8236,36 @@ async def _report_blocker_body(
 # Helper functions for task assignment
 
 
-def _tasks_for_dependency_analysis(state: Any, agent_id: str) -> List[Task]:
-    """Return the tasks dependency analysis should see for ``agent_id``.
+def _who_waits_for(state: Any, agent_id: str, card: Task) -> List[Task]:
+    """Return the cards that say they depend on ``card``.
 
-    The agent's registered project plus legacy tasks with no project
-    (the same scoping the assignment filter applies). An unregistered
-    agent, which has no project to scope by, gets the whole list, as
-    before.
+    Only what the cards declare counts. Until #992 the kernel also guessed
+    from their names and labels, and told an agent of cards that had nothing
+    to do with its own.
 
     Parameters
     ----------
     state : Any
         Marcus server state (``project_tasks``, ``agent_project_map``).
     agent_id : str
-        The requesting agent.
+        The requesting agent. Only its project's cards are looked at, and those
+        that name no project; an unregistered agent sees every card.
+    card : Task
+        The card the agent gets.
 
     Returns
     -------
     List[Task]
-        The scoped task list.
+        The cards that wait for it, in the board's order.
     """
-    tasks: List[Task] = list(getattr(state, "project_tasks", None) or [])
-    project_map = getattr(state, "agent_project_map", None) or {}
-    project_id = project_map.get(agent_id, "") if isinstance(project_map, dict) else ""
-    if not project_id:
-        return tasks
-    return [t for t in tasks if t.project_id is None or t.project_id == project_id]
+    projects = getattr(state, "agent_project_map", None)
+    project_id = projects.get(agent_id) if isinstance(projects, dict) else None
+    return [
+        other
+        for other in getattr(state, "project_tasks", None) or []
+        if card.id in (other.dependencies or [])
+        and (not project_id or other.project_id in (None, project_id))
+    ]
 
 
 async def _record_task_completion(state: Any, agent_id: str) -> None:
