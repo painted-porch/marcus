@@ -7,10 +7,7 @@ Verifies that:
 * :func:`compute_intent_fidelity_score` reports the right ratio
 * :func:`fill_gaps` issues a single LLM call to generate replacement tasks
 
-These tests do not exercise the decomposer end-to-end; integration of the
-coverage layer with :mod:`src.marcus_mcp.coordinator.decomposer` is covered
-by tests in ``tests/unit/coordinator/test_decomposer_outcome_integration.py``
-(future).
+These tests do not exercise the decomposer end-to-end.
 """
 
 from datetime import datetime, timezone
