@@ -9,9 +9,8 @@ and all server functionality with proper mocking of external dependencies.
 import json
 import os
 import sys
-from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock, Mock, mock_open, patch
 
 import pytest
@@ -21,20 +20,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 
 import mcp.types as types
 
-from src.core.error_framework import (
-    ConfigurationError,
-    ErrorContext,
-    KanbanIntegrationError,
-)
-from src.core.models import (
-    Priority,
-    ProjectState,
-    RiskLevel,
-    Task,
-    TaskAssignment,
-    TaskStatus,
-    WorkerStatus,
-)
+from src.core.error_framework import KanbanIntegrationError
+from src.core.models import RiskLevel, TaskStatus, WorkerStatus
 from src.marcus_mcp.server import MarcusServer
 
 pytestmark = pytest.mark.unit
@@ -158,10 +145,6 @@ class MockConfigLoader:
     def get_communication_config(self) -> Dict[str, Any]:
         """Get communication configuration"""
         return dict(self.get("communication", {}))
-
-    def get_hybrid_inference_config(self) -> Dict[str, Any]:
-        """Get hybrid inference configuration"""
-        return dict(self.get("hybrid_inference", {}))
 
     def get_projects_config(self) -> Dict[str, Any]:
         """Get projects configuration"""

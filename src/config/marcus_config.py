@@ -377,52 +377,6 @@ class MultiEndpointSettings:
 
 
 @dataclass
-class HybridInferenceSettings:
-    """Hybrid inference configuration for dependency detection.
-
-    Parameters
-    ----------
-    pattern_confidence_threshold : float
-        Confidence threshold for pattern-based inference
-    ai_confidence_threshold : float
-        Confidence threshold for AI-based inference
-    combined_confidence_boost : float
-        Boost when both methods agree
-    max_ai_pairs_per_batch : int
-        Maximum task pairs to send to AI per batch
-    min_shared_keywords : int
-        Minimum shared keywords for pattern match
-    enable_ai_inference : bool
-        Whether to infer dependencies between cards that name none, by
-        patterns. The kernel no longer asks a model about them (#1198).
-    cache_ttl_hours : int
-        Cache TTL in hours
-    require_component_match : bool
-        Require component match for dependencies
-    max_dependency_chain_length : int
-        Maximum allowed dependency chain length
-    max_tasks_for_inference : int
-        Largest task list implicit inference runs on; above it only
-        explicit dependencies are used (default 200)
-    inference_time_budget_seconds : float
-        Wall-clock budget for the CPU phases of inference, after which
-        explicit dependencies only are used (default 20)
-    """
-
-    pattern_confidence_threshold: float = 0.8
-    ai_confidence_threshold: float = 0.7
-    combined_confidence_boost: float = 0.15
-    max_ai_pairs_per_batch: int = 20
-    min_shared_keywords: int = 2
-    enable_ai_inference: bool = True
-    cache_ttl_hours: int = 24
-    require_component_match: bool = True
-    max_dependency_chain_length: int = 10
-    max_tasks_for_inference: int = 200
-    inference_time_budget_seconds: float = 20.0
-
-
-@dataclass
 class LoggingSettings:
     """Logging configuration.
 
@@ -473,8 +427,6 @@ class MarcusConfig:
         Board health monitoring settings
     multi_endpoint : MultiEndpointSettings
         Multi-endpoint configuration
-    hybrid_inference : HybridInferenceSettings
-        Hybrid inference settings
     logging : LoggingSettings
         Logging configuration
     auto_find_board : bool
@@ -505,9 +457,6 @@ class MarcusConfig:
     registration: RegistrationSettings = field(default_factory=RegistrationSettings)
     board_health: BoardHealthSettings = field(default_factory=BoardHealthSettings)
     multi_endpoint: MultiEndpointSettings = field(default_factory=MultiEndpointSettings)
-    hybrid_inference: HybridInferenceSettings = field(
-        default_factory=HybridInferenceSettings
-    )
     logging: LoggingSettings = field(default_factory=LoggingSettings)
 
     # Global settings
@@ -740,11 +689,6 @@ class MarcusConfig:
                     if "analytics" in multi_ep_data
                     else EndpointSettings(port=4300)
                 ),
-            )
-
-        if "hybrid_inference" in data:
-            nested_configs["hybrid_inference"] = HybridInferenceSettings(
-                **data["hybrid_inference"]
             )
 
         if "logging" in data:

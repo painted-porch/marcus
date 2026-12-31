@@ -8,7 +8,7 @@ including tasks, workers, assignments, and project state tracking.
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone  # noqa: F401
 from enum import Enum
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional
 
 
 class TaskStatus(Enum):
@@ -674,33 +674,3 @@ def is_seeded(task: Any) -> bool:
     return getattr(task, "source_type", None) == SEEDED_SOURCE_TYPE or (
         isinstance(context, dict) and context.get(SEEDED_KEY) is True
     )
-
-
-def board_is_seeded(tasks: Sequence["Task"]) -> bool:
-    """Report whether every card on a board came from a seed spec.
-
-    A seed spec states each card's dependencies (``depends_on``), so on a
-    seeded board the declared dependencies are all there are and nothing
-    should be guessed from the cards' names (issue #1027).
-
-    Parameters
-    ----------
-    tasks : Sequence[Task]
-        The cards of one board.
-
-    Returns
-    -------
-    bool
-        True when there is at least one seeded card and every card is seeded.
-        A board with one card from anywhere else is not a seeded board, and
-        neither is an empty one. The kernel's own About card is not counted
-        either way: every created project carries one, so counting it would
-        make every real seeded board look unseeded.
-    """
-    work = [
-        task
-        for task in tasks
-        # A caller's card may use the About card's word (Codex P2 on #1229).
-        if is_seeded(task) or getattr(task, "source_type", None) != ABOUT_SOURCE_TYPE
-    ]
-    return bool(work) and all(is_seeded(task) for task in work)

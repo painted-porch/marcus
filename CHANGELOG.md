@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Name any registered agent there, since no agent holds the card.
   `data/marcus_state/subtasks.json` is neither read nor written any more, so Cato still draws old projects from it.
 - `MARCUS_ENABLE_SUBTASKS` and the setting `features.enable_subtasks`, which did nothing else (#990).
+- The settings `hybrid_inference`, which tuned the guessing of dependencies (#992).
+  A configuration file that still has them is read as before, and they do nothing.
 - The optional extra `embeddings`, with `sentence-transformers` and `torch`, which only linked subtasks (#990).
   The server no longer loads that model at its first request.
 
@@ -68,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create_project` with `options.tasks` and `create_tasks` with `options.tasks` reply as before, and work on a server from which the planner is missing.
 - The reply of `create_tasks` no longer has `dependencies_dropped` (#1058).
   It named what was lost when a card could not be written; since 0.4 such a call is refused as a whole, so the field was never there.
+- Nothing in the kernel needs the planner any more, except to plan from a description (#992, step 63 of the modularization program).
+  The reply of `create_project` no longer has `task_breakdown`, a count of cards by the kind of software work their names suggest.
 
 ### Fixed
 
@@ -89,6 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create_tasks` with a description made a new project, put the cards there, and pointed the server at it, so the first project's cards disappeared and its agents were told there was no work.
   The cards now go on the named project's board, with its checks, and the reply lists them in `tasks`.
   Their designs go in that project's folder, and no starting files are written there.
+- **An agent is told only of the cards that really depend on its own** (#992).
+  The kernel guessed more from names and labels, and Marcus's own check cards kept the guessing on, so on a project with `verification_cards` an agent heard of cards that had nothing to do with its work.
+  In a trial of three cards that did not depend on each other, it was told of five where one was right.
 - In the history, a design card that starts done keeps its type and its real dependencies, and a card that `add_feature` adds names its project, as other cards do (#1058).
 
 ## [0.5.1] - 2026-12-30

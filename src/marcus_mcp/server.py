@@ -267,23 +267,7 @@ class MarcusServer:
 
         # Context system for rich task assignments
         if config_loader.features.context:
-            # Use hybrid inference settings from config
-            use_hybrid = True
-
-            from src.config.hybrid_inference_config import HybridInferenceConfig
-
-            self.context = Context(
-                events=self.events,
-                persistence=self.persistence,
-                use_hybrid_inference=use_hybrid
-                and config_loader.hybrid_inference.enable_ai_inference,
-                ai_engine=self.ai_engine if use_hybrid else None,
-                # The documented hybrid_inference knobs (thresholds, task
-                # cap, time budget) reach the inferer only through here.
-                hybrid_inference_config=HybridInferenceConfig.from_settings(
-                    config_loader.hybrid_inference
-                ),
-            )
+            self.context = Context(events=self.events, persistence=self.persistence)
             # Link global context to project manager for project_id syncing
             self.project_manager.set_global_context(self.context)
         else:
@@ -1429,19 +1413,6 @@ class MarcusServer:
                     invalidate_foundation_contract_cache(str(_pid) if _pid else None)
                 except Exception:  # noqa: BLE001 - never break refresh
                     pass
-
-                # Issue #626: the dependency-inference cache is NOT
-                # invalidated here. ``refresh_project_state`` runs
-                # immediately before ``analyze_dependencies`` on every
-                # ``request_next_task`` poll (see
-                # ``src/marcus_mcp/tools/task.py`` lines 1538 and 1621);
-                # explicit invalidation here would defeat the cache on
-                # every call. Instead, the signature-based cache key
-                # in ``src/core/context.py::_deps_cache_key`` invalidates
-                # naturally whenever any task's id, name, description,
-                # labels, or dependencies change between refreshes —
-                # which is exactly when the inference result could be
-                # stale. (Codex P1 on PR #631.)
 
                 # Re-apply recovery_info to refreshed tasks
                 if recovery_info_map:

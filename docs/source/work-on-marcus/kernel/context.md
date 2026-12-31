@@ -93,7 +93,7 @@ It differs from what came with the card in ways that are easy to miss:
 - It has no `inputs`, except for a verify card.
 - It has no decisions or artifacts from further up the chain than the cards directly before this one.
 - Its `artifacts` include the card's own, and those of types the card's first reply leaves out, such as `temporary`.
-- Its `dependent_tasks` is filled when a card is handed out, so it is empty for a card nobody has taken.
+- Its `dependent_tasks` is filled when a card is handed out, so it is empty for a card nobody has taken. It holds the cards that declare a dependency on this one, and no others.
 
 `architectural_decisions` holds at most five entries.
 They come from the cards directly before this one, plus any decision whose impact text contains this card's id.
@@ -135,7 +135,6 @@ Without it, the content is kept on the record only, and the location shows where
 Read the content with `query_project_history` and the query type `artifacts`.
 The fixed folders under `docs/` that `log_artifact` chooses by type are leaving the kernel ([#1062](https://github.com/painted-porch/marcus/issues/1062)).
 
-## Two other parts that are leaving
+## Another part that is leaving
 
-- **Code found on GitHub.** `add_implementation` in `src/core/context.py` runs only with the GitHub board, and leaves with [#994](https://github.com/painted-porch/marcus/issues/994). On every other board `previous_implementations` and `related_patterns` are empty.
-- **Guessed dependencies.** On a board whose cards a program supplied, the cards that depend on this one are exactly those declared. On other boards `analyze_dependencies` in `src/core/context.py` may add guesses, from a language model if one is on. The model's part leaves with [#1059](https://github.com/painted-porch/marcus/issues/1059).
+**Code found on GitHub.** `add_implementation` in `src/core/context.py` runs only with the GitHub board, and leaves with [#994](https://github.com/painted-porch/marcus/issues/994). On every other board `previous_implementations` and `related_patterns` are empty.

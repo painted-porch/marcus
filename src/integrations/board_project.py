@@ -429,7 +429,6 @@ def _reply(
         "project_name": project_name,
         "tasks_created": len(made),
         "task_ids": [str(card.id) for card in made],
-        "task_breakdown": {"total": len(made), **_kinds(cards)},
         "phases": sorted({x for card in cards for x in card.labels} & PHASE_LABELS),
         # Two at work, eight hours a day.
         "estimated_days": int(hours / (8 * 2)),
@@ -446,24 +445,6 @@ def _reply(
         "coverage_before_fill": plan.coverage_before_fill,
         "coverage_after_fill": plan.coverage_after_fill,
     }
-
-
-def _kinds(cards: Sequence[Task]) -> Dict[str, int]:
-    """
-    Count the cards by the kind of software work they look like.
-
-    The classifier belongs to software building and leaves with the planner in
-    step 63 (issue #992); this count, which the contract does not promise,
-    leaves with it.
-    """
-    from src.integrations.enhanced_task_classifier import EnhancedTaskClassifier
-
-    classifier = EnhancedTaskClassifier()
-    kinds: Dict[str, int] = {}
-    for card in cards:
-        kind = classifier.classify(card).value
-        kinds[kind] = kinds.get(kind, 0) + 1
-    return kinds
 
 
 def _refusal(

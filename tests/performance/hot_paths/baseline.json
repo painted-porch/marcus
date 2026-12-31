@@ -11,9 +11,6 @@
         "other_processes": 0,
         "full_board_reads": 3,
         "cards_rebuilt": 162,
-        "inference_requests": 0,
-        "pairwise_inference_runs": 0,
-        "inference_pair_checks": 0,
         "conversation_log_scans": 0,
         "thread_handoffs": 51
       },
@@ -26,9 +23,6 @@
         "other_processes": 0,
         "full_board_reads": 0,
         "cards_rebuilt": 15,
-        "inference_requests": 0,
-        "pairwise_inference_runs": 0,
-        "inference_pair_checks": 0,
         "conversation_log_scans": 0,
         "thread_handoffs": 39
       },
@@ -41,9 +35,6 @@
         "other_processes": 0,
         "full_board_reads": 0,
         "cards_rebuilt": 0,
-        "inference_requests": 0,
-        "pairwise_inference_runs": 0,
-        "inference_pair_checks": 0,
         "conversation_log_scans": 0,
         "thread_handoffs": 3
       },
@@ -56,9 +47,6 @@
         "other_processes": 0,
         "full_board_reads": 5,
         "cards_rebuilt": 1225,
-        "inference_requests": 0,
-        "pairwise_inference_runs": 0,
-        "inference_pair_checks": 0,
         "conversation_log_scans": 0,
         "thread_handoffs": 85
       },
@@ -71,9 +59,6 @@
         "other_processes": 0,
         "full_board_reads": 0,
         "cards_rebuilt": 25,
-        "inference_requests": 0,
-        "pairwise_inference_runs": 0,
-        "inference_pair_checks": 0,
         "conversation_log_scans": 0,
         "thread_handoffs": 65
       },
@@ -86,9 +71,6 @@
         "other_processes": 0,
         "full_board_reads": 0,
         "cards_rebuilt": 0,
-        "inference_requests": 0,
-        "pairwise_inference_runs": 0,
-        "inference_pair_checks": 0,
         "conversation_log_scans": 0,
         "thread_handoffs": 5
       },
