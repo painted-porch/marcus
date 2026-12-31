@@ -6,6 +6,7 @@ Test creating a project through the MCP server tools
 import asyncio
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 # Add parent directory to path
@@ -37,7 +38,13 @@ async def test_create_project():
     arguments = {
         "description": project_description,
         "project_name": "Simple Todo API Test",
-        "options": {"team_size": 3},
+        "options": {
+            "project_root": tempfile.mkdtemp(),
+            "tasks": [
+                {"name": "Build the API"},
+                {"name": "Test it", "depends_on": ["Build the API"]},
+            ],
+        },
     }
 
     print("Creating project through MCP...")

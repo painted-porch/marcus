@@ -89,7 +89,7 @@ async def test_create_project_registers_in_project_registry(tmp_path: Path) -> N
         result = await create_project(
             description="Create a test project",
             project_name="Test Project",
-            options={"provider": "planka"},
+            options={"tasks": [{"name": "A card"}], "provider": "planka"},
             state=state,
         )
 
@@ -117,76 +117,6 @@ async def test_create_project_registers_in_project_registry(tmp_path: Path) -> N
         # NOTE: This test stands in for the write to the board.
         # The ACTUAL fix is restoring the ID clearing logic from
         # pipeline_tracked_nlp.py which ensures proper task/subtask ordering.
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-async def test_create_project_passes_complexity_parameter() -> None:
-    """
-    Integration test: Verify complexity parameter is passed to creator.
-
-    This test ensures that the complexity parameter from options is:
-    1. Extracted from the options dict
-    2. Passed to the planner
-
-    Regression: commit e1bad09 removed the complexity parameter extraction.
-    """
-    from src.marcus_mcp.tools.nlp import create_project
-
-    # Mock state
-    state = Mock()
-    state.log_event = Mock()
-    state.ai_engine = Mock()
-
-    # Mock ProjectRegistry with get_active_project
-    mock_project_registry = Mock()
-    mock_project_registry.get_active_project = AsyncMock(return_value=None)
-    state.project_registry = mock_project_registry
-    state.project_manager = None
-    state.kanban_client = Mock()
-    state.kanban_client.project_id = "1234567890"
-    state.kanban_client.board_id = "9876543210"
-
-    # Track what complexity was passed to the planner
-    captured_complexity = None
-
-    def planner(_: Any, __: Any, complexity: str) -> Mock:
-        nonlocal captured_complexity
-        captured_complexity = complexity
-        return Mock(record_design=AsyncMock(return_value=None))
-
-    written = {"success": True, "project_name": "Test", "tasks_created": 1}
-    with (
-        writing_a_project(return_value=written),
-        patch("src.marcus_mcp.tools.nlp._planner", side_effect=planner),
-    ):
-        # Test 1: Prototype mode
-        await create_project(
-            description="Quick prototype",
-            project_name="Proto",
-            options={"complexity": "prototype"},
-            state=state,
-        )
-        assert captured_complexity == "prototype"
-
-        # Test 2: Enterprise mode
-        await create_project(
-            description="Enterprise app",
-            project_name="Enterprise",
-            options={"complexity": "enterprise"},
-            state=state,
-        )
-        assert captured_complexity == "enterprise"
-
-        # Test 3: Default (no options)
-        captured_complexity = None
-        await create_project(
-            description="Standard app",
-            project_name="Standard",
-            options=None,
-            state=state,
-        )
-        assert captured_complexity == "standard"
 
 
 @pytest.mark.integration
@@ -238,7 +168,7 @@ async def test_create_project_end_to_end_regression_check() -> None:
         result = await create_project(
             description="End-to-end test project",
             project_name="E2E Test",
-            options={"complexity": "standard", "provider": "planka"},
+            options={"tasks": [{"name": "A card"}], "provider": "planka"},
             state=state,
         )
 
@@ -253,12 +183,3 @@ async def test_create_project_end_to_end_regression_check() -> None:
         assert isinstance(config_arg, ProjectConfig)
         assert config_arg.provider == "planka"
         assert config_arg.provider_config["project_id"] == "planka-123"
-
-        # REGRESSION CHECK 2: Complexity Parameter
-        creator_init_call = MockCreator.call_args
-        assert creator_init_call[1]["complexity"] == "standard"
-
-
-if __name__ == "__main__":
-    # Run tests with pytest
-    pytest.main([__file__, "-v", "-s"])

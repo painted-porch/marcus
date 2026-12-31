@@ -588,8 +588,8 @@ experiments/
   ```
 - **What It Does**:
   - Bypasses Claude Code CLI
-  - Directly uses Marcus HTTP API (Inspector client)
-  - Creates project and gets optimal agent count
+  - Runs the planner of marcus-software, which makes the project, or sends the config's own cards
+  - Asks Marcus for the optimal agent count
   - Faster for testing/debugging
   - Same output as `test_optimal_agents.py`
 - **Use Cases**:

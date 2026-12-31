@@ -5,6 +5,7 @@ Test creating a project through the MCP server
 
 import asyncio
 import json
+import tempfile
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -46,7 +47,13 @@ async def test_create_project_via_mcp():
                 arguments={
                     "description": project_description,
                     "project_name": "Simple Todo API Test",
-                    "options": {"team_size": 3},
+                    "options": {
+                        "project_root": tempfile.mkdtemp(),
+                        "tasks": [
+                            {"name": "Build the API"},
+                            {"name": "Test it", "depends_on": ["Build the API"]},
+                        ],
+                    },
                 },
             )
 

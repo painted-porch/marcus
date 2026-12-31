@@ -44,6 +44,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from runners.harness import HARNESSES
 from runners.marcus_client import MarcusMCPClient
+from runners.planning import log_file, plan_project
 from runners.run_report import (
     SUCCESS,
     RunResult,
@@ -67,7 +68,7 @@ from runners.verification import (
     untested_work,
     verification_cards_option,
 )
-from runners.worker_host import WorkerHost, check_mcp_health, marcus_config_file
+from runners.worker_host import WorkerHost, check_mcp_health
 
 SESSION_DONE_MARKER = ".marcus_session_done"
 # Written by the worker when it no longer holds a task (completion accepted
@@ -100,9 +101,6 @@ CREATE_PROJECT_TIMEOUT_SECONDS = 1500.0
 #: Where the launcher keeps what the run came to, in the experiment's folder.
 RESULT_FILE_NAME = "result.json"
 RUNNER_LOG_NAME = "runner.log"
-PLANNER_LOG_NAME = "planner.log"
-#: What the planner was asked for, beside the description.
-PLANNER_OPTIONS_NAME = "planner-options.json"
 # The one worker contract. The session header (templates/session_prompt.md)
 # adds only what is specific to a chore and points workers at this file,
 # which the launcher writes into every workspace as CLAUDE.md / AGENTS.md /
@@ -933,73 +931,6 @@ class SessionLauncher:
         """Say whether the config lists the cards, so that nothing is planned."""
         return (self.config.project_options or {}).get("tasks") is not None
 
-    def plan_project(
-        self, options: Dict[str, Any], timeout: float
-    ) -> Optional[Dict[str, Any]]:
-        """Have marcus-software's planner make the project from the description.
-
-        Marcus itself takes a list of cards only (issue #992). The planner asks
-        the language model that Marcus's configuration file names.
-
-        Parameters
-        ----------
-        options : Dict[str, Any]
-            The ``create_project`` options.
-        timeout : float
-            Seconds it may take.
-
-        Returns
-        -------
-        Optional[Dict[str, Any]]
-            Marcus's reply to the planner, or what went wrong.
-        """
-        folder = Path(self.config.experiment_dir)
-        options_file = folder / PLANNER_OPTIONS_NAME
-        options_file.write_text(json.dumps(options, indent=2))
-        log_file = folder / "logs" / PLANNER_LOG_NAME
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        command = [
-            str(self.verification["python"]),
-            "-m",
-            PLANNER_MODULE,
-            "--url",
-            self.host.marcus_mcp_url,
-            "--name",
-            self.config.project_name,
-            "--project-root",
-            str(self.config.implementation_dir),
-            "--options",
-            f"@{options_file}",
-        ]
-        settings = marcus_config_file()
-        if settings.exists():
-            command += ["--config", str(settings.resolve())]
-        command.append(f"@{Path(self.config.project_spec_file).resolve()}")
-        self.say(
-            f"[Project] planning '{self.config.project_name}' (this takes a few "
-            f"minutes); follow it with: tail -f {log_file}"
-        )
-        try:
-            with open(log_file, "w", encoding="utf-8") as log:
-                planned = subprocess.run(
-                    command,
-                    cwd=folder,
-                    stdout=subprocess.PIPE,
-                    stderr=log,
-                    text=True,
-                    check=False,
-                    timeout=timeout,
-                )
-            reply = json.loads(planned.stdout)
-        except subprocess.TimeoutExpired:
-            return {
-                "error": f"the planner was stopped after {timeout:.0f} seconds; "
-                "raise timeouts.project_creation in config.yaml for a large project"
-            }
-        except (OSError, ValueError) as error:
-            return {"error": f"the planner gave no answer ({error}); see {log_file}"}
-        return dict(reply) if isinstance(reply, dict) else {"error": str(reply)}
-
     def create_project(self) -> bool:
         """Create the project and make sure ``project_info.json`` exists.
 
@@ -1033,7 +964,21 @@ class SessionLauncher:
                 },
             )
         else:
-            result = self.plan_project(options, timeout)
+            self.say(
+                f"[Project] planning '{self.config.project_name}' (this takes a few "
+                "minutes); follow it with: "
+                f"tail -f {log_file(self.config.experiment_dir)}"
+            )
+            result = plan_project(
+                python=str(self.verification["python"]),
+                url=self.host.marcus_mcp_url,
+                name=self.config.project_name,
+                root=self.config.implementation_dir,
+                options=options,
+                spec=self.config.project_spec_file,
+                folder=self.config.experiment_dir,
+                timeout=timeout,
+            )
         if not result or not result.get("success"):
             why = (result or {}).get("error") or result
             self.say(f"Error: the project was not created: {why}")
