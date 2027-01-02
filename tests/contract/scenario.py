@@ -1066,6 +1066,11 @@ def _two_projects_at_once(
     record.facts["side_end"] = {
         name: driver.pull(f"{name}-finder").get("status") for name in projects
     }
+    # The left checker's work is over; the right one's holds a card.
+    record.facts["side_foreign_redo"] = driver.call(
+        "request_task_redo",
+        {"agent_id": "right-checker", "task_id": "left-find", "reason": "not mine"},
+    )
     # Nobody holds this card, and its project is not the open one.
     record.facts["side_context"] = driver.call(
         "get_task_context", {"task_id": "left-find"}

@@ -103,9 +103,16 @@ class AssignmentMonitor:
                 by_project.setdefault(project_id, {})[worker_id] = assignment
             bound = _bound_project_id(self.kanban_client)
             for project_id, theirs in by_project.items():
-                board = await self._board_of(project_id, bound)
-                if board is not None and theirs:
-                    await self._check_on(board, theirs)
+                if not theirs:
+                    continue
+                try:
+                    board = await self._board_of(project_id, bound)
+                    if board is not None:
+                        await self._check_on(board, theirs)
+                except Exception as e:  # noqa: BLE001 - the others are checked
+                    logger.error(
+                        f"Could not check the assignments of project {project_id}: {e}"
+                    )
         except Exception as e:
             logger.error(f"Error checking for reversions: {e}")
 

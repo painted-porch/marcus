@@ -44,7 +44,7 @@ The view lasts as long as the call, and opening another project in the meantime 
 | You have | Take the state from |
 | --- | --- |
 | An agent | `state_for_agent` in `src/marcus_mcp/project_desk.py` |
-| A card that an agent names | `state_for_card` in `src/marcus_mcp/project_desk.py`. It also reads the board when the card is not in memory, as after a restart. |
+| A card that an agent names | `state_for_card` in `src/marcus_mcp/project_desk.py`. It also reads the board when the card is not in memory, as after a restart. An agent finds no card of another project this way. |
 
 **A tool that uses the server's own state for an agent's call is wrong as soon as there are two projects.**
 
@@ -101,7 +101,8 @@ A closed one opens again at its agents' next call.
 Two things surprise people who change this code:
 
 - **A project that is already open keeps its old settings.** If you change a project's `provider_config`, call `ProjectContextManager.invalidate_context`, or the change waits until the project is closed.
-- **Every long-lived object must hear about the new board.** Assign to `server.kanban_client` and its setter tells the assignment and lease monitors. If your new object stores the client, add it to that setter. For a card of another project, both ask the server for that project's board.
+- **Every long-lived object must hear about the new board.** Assign to `server.kanban_client` and its setter tells the assignment and lease monitors. If your new object stores the client, add it to that setter.
+  For a card of another project, both ask the server for that project's board.
 
 ### At startup
 

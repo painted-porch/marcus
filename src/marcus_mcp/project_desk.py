@@ -405,15 +405,17 @@ async def state_for_card(state: Any, agent_id: str, task_id: str) -> Any:
     Return the server's state with the desk of a card's project on it.
 
     The card's claim says which project that is, and then its agent's
-    registration. Only a call that has neither, as ``get_task_context`` for a
-    card that nobody holds, looks through the projects the server knows.
+    registration; an agent reaches no card of another project. Only a call that
+    has neither, as ``get_task_context`` for a card that nobody holds, looks
+    through the projects the server knows.
 
     Parameters
     ----------
     state : Any
         Marcus server state.
     agent_id : str
-        The agent that called, or an empty string.
+        The agent that called, or an empty string for a tool that an operator
+        calls or that names no agent.
     task_id : str
         The card it named.
 
@@ -432,6 +434,10 @@ async def state_for_card(state: Any, agent_id: str, task_id: str) -> Any:
             own = own or desk
             if await _has(state, desk, task_id):
                 return ProjectView(state, desk)
+    if own is not None:
+        # Not looked for elsewhere: an agent has no business with a card of
+        # another project, and the tool says that there is no such card.
+        return ProjectView(state, own)
 
     others: List[ProjectDesk] = []
     for project_id in dict.fromkeys(_other_projects(state)):
@@ -450,8 +456,6 @@ async def state_for_card(state: Any, agent_id: str, task_id: str) -> Any:
     cards = getattr(state, "project_tasks", None)
     if isinstance(cards, list) and any(card.id == task_id for card in cards):
         return state
-    if own is not None:
-        return ProjectView(state, own)
     try:
         await state.refresh_project_state()
     except Exception as error:  # noqa: BLE001 - the tool says it has no card

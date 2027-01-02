@@ -845,6 +845,7 @@ The kernel asks the board for the card again at the moment it hands it out, so t
 **Projects side by side.**
 One server serves the agents of all its projects at once.
 An agent is offered the cards of the project it is registered to, and every call about a card works on that card's own project.
+It reaches no card of another project: for its calls there is no such card.
 The server's active project is only what a call that names no project is about; making or opening another one changes nothing for an agent.
 When a project is over, only its own agents are told `BOARD_DRAINED`.
 

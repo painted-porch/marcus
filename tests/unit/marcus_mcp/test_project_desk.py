@@ -212,6 +212,18 @@ async def test_the_project_of_the_claim_comes_before_the_registration(
     assert isinstance(await state_for_card(state, "worker", "m-1"), ProjectView)
 
 
+async def test_an_agent_reaches_no_card_of_another_project(
+    state: Any, mine: Mock
+) -> None:
+    """It could send finished work of a project back that it does not work in."""
+    await (await state_for_agent(state, "worker")).refresh_project_state()
+
+    view = await state_for_card(state, "worker", "o-1")
+
+    assert view.current_project_id == "mine"
+    assert all(card.id != "o-1" for card in view.project_tasks)
+
+
 async def test_opening_a_project_changes_nothing_for_a_call_that_runs(
     state: Any,
 ) -> None:
@@ -355,6 +367,33 @@ async def test_an_assignment_is_checked_on_its_own_projects_board(mine: Mock) ->
     opened.get_all_tasks.return_value[0].assigned_to = "other"
     monitor = AssignmentMonitor(
         store, opened, project_client_resolver=AsyncMock(side_effect={"mine": mine}.get)
+    )
+
+    await monitor._check_for_reversions()
+
+    store.remove_assignment.assert_awaited_once_with("worker")
+
+
+async def test_a_board_that_cannot_be_read_stops_no_other_check(mine: Mock) -> None:
+    """The first project's fault hid what was wrong in all that came after."""
+    mine.get_all_tasks.return_value[0].status = TaskStatus.TODO
+    broken = _board("broken", [])
+    broken.get_all_tasks.side_effect = OSError("disk")
+    store = Mock(
+        load_assignments=AsyncMock(
+            return_value={
+                "first": {"task_id": "b-1", "task_data": {"project_id": "broken"}},
+                "worker": {"task_id": "m-1", "task_data": {"project_id": "mine"}},
+            }
+        ),
+        remove_assignment=AsyncMock(),
+    )
+    monitor = AssignmentMonitor(
+        store,
+        _board("open", []),
+        project_client_resolver=AsyncMock(
+            side_effect={"mine": mine, "broken": broken}.get
+        ),
     )
 
     await monitor._check_for_reversions()

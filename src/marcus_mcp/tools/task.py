@@ -8818,7 +8818,9 @@ async def unassign_task(
     Dict[str, Any]
         The reply of :func:`_unassign_task_body`.
     """
-    state = await state_for_card(state, agent_id or "", task_id)
+    # An operator's tool. The name on a stranded card can be of an agent that
+    # works in another project by now, so it does not say where the card is.
+    state = await state_for_card(state, "", task_id)
     async with _verifier_write_lock(state, task_id):
         return await _unassign_task_body(task_id, agent_id, state)
 

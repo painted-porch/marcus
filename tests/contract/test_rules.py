@@ -438,6 +438,13 @@ class TestTwoProjectsAtOnce:
         assert len(record.facts["side_board"]) == 4
         assert record.facts["side_open"] == record.facts["side_projects"]["right"]
 
+    def test_an_agent_cannot_send_back_another_projects_work(
+        self, record: Record
+    ) -> None:
+        """It holds a card, which was all that was asked of it."""
+        assert record.facts["side_foreign_redo"]["success"] is False
+        assert record.facts["side_board"]["left-find"] == "done"
+
     def test_a_card_nobody_holds_is_found_in_its_project(self, record: Record) -> None:
         """``get_task_context`` names no agent, and a done card has no claim."""
         assert record.facts["side_context"] is True
