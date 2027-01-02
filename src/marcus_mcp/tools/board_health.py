@@ -6,16 +6,19 @@ detecting deadlocks, bottlenecks, and other issues that might prevent progress.
 """
 
 import logging
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.board_health_analyzer import BoardHealthAnalyzer
 from src.logging.conversation_logger import log_thinking
+from src.marcus_mcp.project_desk import state_for_card, state_to_describe
 from src.marcus_mcp.utils import serialize_for_mcp
 
 logger = logging.getLogger(__name__)
 
 
-async def check_board_health(state: Any) -> Dict[str, Any]:
+async def check_board_health(
+    state: Any, project_id: Optional[str] = None
+) -> Dict[str, Any]:
     """
     Analyze overall board health and detect deadlocks.
 
@@ -30,6 +33,9 @@ async def check_board_health(state: Any) -> Dict[str, Any]:
     ----------
     state : Any
         Marcus server state instance
+    project_id : Optional[str]
+        The project to describe; the open one when none is named. No project is
+        opened for it.
 
     Returns
     -------
@@ -37,29 +43,23 @@ async def check_board_health(state: Any) -> Dict[str, Any]:
         Dict with board health analysis results
     """
     try:
+        state, about, refusal = await state_to_describe(
+            state, "check_board_health", project_id
+        )
+        if refusal is not None:
+            return refusal
         # Initialize kanban if needed
         await state.initialize_kanban()
 
         log_thinking("marcus", "Analyzing board health and checking for deadlocks")
 
-        # Get board health configuration
-        health_config = {}
-
-        # Check for project-specific config
-        if hasattr(state, "project_registry") and state.project_registry:
-            active_project = await state.project_registry.get_active_project()
-            if active_project and hasattr(active_project, "board_health"):
-                health_config = active_project.board_health
-
-        # Fall back to global config
-        if not health_config:
-            health_config = state.config.get("board_health", {})
+        settings = getattr(state.config, "board_health", None)
 
         # Create health analyzer
         analyzer = BoardHealthAnalyzer(
             state.kanban_client,
-            stale_task_days=health_config.get("stale_task_days", 7),
-            max_tasks_per_agent=health_config.get("max_tasks_per_agent", 3),
+            stale_task_days=getattr(settings, "stale_task_days", 7),
+            max_tasks_per_agent=getattr(settings, "max_tasks_per_agent", 3),
         )
 
         # Get current assignments
@@ -89,6 +89,7 @@ async def check_board_health(state: Any) -> Dict[str, Any]:
         # Format response
         response = {
             "success": True,
+            "project": about,
             "health_score": health.health_score,
             "status": _get_health_status(health.health_score),
             "metrics": health.metrics,
@@ -143,7 +144,8 @@ async def check_task_dependencies(task_id: str, state: Any) -> Dict[str, Any]:
         Dict with dependency analysis
     """
     try:
-        # Initialize kanban if needed
+        # The card says which project this is about.
+        state = await state_for_card(state, "", task_id)
         await state.initialize_kanban()
 
         # Get all tasks
@@ -191,6 +193,10 @@ async def check_task_dependencies(task_id: str, state: Any) -> Dict[str, Any]:
 
         response = {
             "success": True,
+            "project": {
+                "id": state.current_project_id,
+                "name": state.current_project_name,
+            },
             "task": {
                 "id": target_task.id,
                 "name": target_task.name,

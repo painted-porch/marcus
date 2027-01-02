@@ -15,6 +15,7 @@ from src.core.models import WorkerStatus
 from src.core.registration_persistence import record_from_worker
 from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
+from src.marcus_mcp.coordinator.agent_project import project_for_agent
 
 VALID_PRINCIPALS = ("agent", "human")
 
@@ -348,6 +349,7 @@ async def get_agent_status(agent_id: str, state: Any) -> Dict[str, Any]:
                 "success": True,
                 "agent": {
                     "id": agent.worker_id,
+                    "project_id": project_for_agent(agent.worker_id, state),
                     "name": agent.name,
                     "role": agent.role,
                     "skills": agent.skills,
@@ -398,6 +400,7 @@ async def list_registered_agents(state: Any) -> Dict[str, Any]:
             agents.append(
                 {
                     "id": agent.worker_id,
+                    "project_id": project_for_agent(agent.worker_id, state),
                     "name": agent.name,
                     "role": agent.role,
                     "status": (

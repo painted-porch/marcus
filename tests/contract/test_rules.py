@@ -438,6 +438,30 @@ class TestTwoProjectsAtOnce:
         assert len(record.facts["side_board"]) == 4
         assert record.facts["side_open"] == record.facts["side_projects"]["right"]
 
+    def test_a_document_without_an_author_goes_to_its_cards_project(
+        self, record: Record
+    ) -> None:
+        """It went to the open project, by nobody (5.2.0, #1169)."""
+        assert record.facts["side_papers"] == {
+            "left": [("left.md", "left-finder")],
+            "right": [],
+        }
+
+    def test_an_agent_nobody_knows_decides_nothing(self, record: Record) -> None:
+        """The reply said that it was kept (5.2.0, #1169)."""
+        reply = record.facts["side_stranger"]
+
+        assert (reply["success"], reply["error_code"]) == (
+            False,
+            "agent_not_registered",
+        )
+
+    def test_a_count_says_which_project_it_is_of(self, record: Record) -> None:
+        """The named one, and without a name the open one (5.2.0, #1227)."""
+        projects = record.facts["side_projects"]
+
+        assert record.facts["side_counts"] == {**projects, "open": projects["right"]}
+
     def test_an_agent_cannot_send_back_another_projects_work(
         self, record: Record
     ) -> None:

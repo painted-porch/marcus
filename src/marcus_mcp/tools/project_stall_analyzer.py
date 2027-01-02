@@ -17,6 +17,7 @@ from src.core.task_diagnostics import (
     DependencyChainAnalyzer,
     TaskDiagnosticCollector,
 )
+from src.marcus_mcp.project_desk import state_to_describe
 
 logger = logging.getLogger(__name__)
 
@@ -485,7 +486,9 @@ class DependencyLockVisualizer:
 
 
 async def capture_project_stall_snapshot(
-    state: Any, include_conversation_hours: int = 24
+    state: Any,
+    include_conversation_hours: int = 24,
+    project_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Capture complete snapshot of project state during a stall.
@@ -498,6 +501,9 @@ async def capture_project_stall_snapshot(
         Marcus server state
     include_conversation_hours : int
         How many hours of conversation history to include
+    project_id : Optional[str]
+        The project to describe; the open one when none is named. No project is
+        opened for it.
 
     Returns
     -------
@@ -511,6 +517,11 @@ async def capture_project_stall_snapshot(
     )
 
     try:
+        state, about, refusal = await state_to_describe(
+            state, "capture_stall_snapshot", project_id
+        )
+        if refusal is not None:
+            return refusal
         # Get project tasks
         if not state.kanban_client:
             await state.initialize_kanban()
@@ -521,7 +532,7 @@ async def capture_project_stall_snapshot(
         completed_task_ids = {
             t.id for t in project_tasks if t.status == TaskStatus.DONE
         }
-        assigned_task_ids = set(state.agent_tasks.keys())
+        assigned_task_ids = {a.task_id for a in state.agent_tasks.values()}
 
         # Run diagnostics
         collector = TaskDiagnosticCollector(project_tasks)
@@ -580,11 +591,6 @@ async def capture_project_stall_snapshot(
         for pattern in stall_patterns[:3]:
             recommendations.append(f"Pattern detected: {pattern['description']}")
 
-        # Get project info
-        active_project = await state.project_registry.get_active_project()
-        project_id = active_project.id if active_project else None
-        project_name = active_project.name if active_project else None
-
         # Collect detailed diagnostics by category
         zombies = dependency_analyzer.find_zombie_tasks(assigned_task_ids)
         redundant = dependency_analyzer.find_transitive_dependencies()
@@ -597,8 +603,8 @@ async def capture_project_stall_snapshot(
         # Create snapshot
         snapshot = ProjectStallSnapshot(
             timestamp=datetime.now(timezone.utc).isoformat(),
-            project_id=project_id,
-            project_name=project_name,
+            project_id=about["id"],
+            project_name=about["name"],
             diagnostic_report={
                 "timestamp": diagnostic_report.timestamp,
                 "total_tasks": diagnostic_report.total_tasks,
@@ -660,6 +666,7 @@ async def capture_project_stall_snapshot(
 
         return {
             "success": True,
+            "project": about,
             "snapshot_file": str(snapshot_file),
             "snapshot": asdict(snapshot),
             "summary": {

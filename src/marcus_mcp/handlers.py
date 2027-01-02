@@ -88,6 +88,13 @@ from .tools.scheduling import (  # Scheduling tools
 logger = logging.getLogger(__name__)
 
 
+#: How a tool that describes a project takes its name.
+_WHICH_PROJECT: Dict[str, Any] = {
+    "type": "string",
+    "description": "The project to describe; the open one when none is named",
+}
+
+
 def get_all_tool_definitions() -> Dict[str, types.Tool]:
     """
     Get all tool definitions as a mapping.
@@ -891,6 +898,7 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                         ),
                         "default": False,
                     },
+                    "project_id": _WHICH_PROJECT,
                 },
                 "required": [],
             },
@@ -912,7 +920,11 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
         types.Tool(
             name="check_assignment_health",
             description="Check the health of the assignment tracking system",
-            inputSchema={"type": "object", "properties": {}, "required": []},
+            inputSchema={
+                "type": "object",
+                "properties": {"project_id": _WHICH_PROJECT},
+                "required": [],
+            },
         ),
         types.Tool(
             name="check_board_health",
@@ -932,7 +944,11 @@ def get_tool_definitions(role: str = "agent") -> List[types.Tool]:
                 "analysis and recommendations.\n\n"
                 "Usage: check_board_health()"
             ),
-            inputSchema={"type": "object", "properties": {}, "required": []},
+            inputSchema={
+                "type": "object",
+                "properties": {"project_id": _WHICH_PROJECT},
+                "required": [],
+            },
         ),
         types.Tool(
             name="check_task_dependencies",
@@ -1495,7 +1511,9 @@ async def handle_tool_call(
             result = await ping(echo=arguments.get("echo", ""), state=state)
 
         elif name == "check_assignment_health":
-            result = await check_assignment_health(state=state)
+            result = await check_assignment_health(
+                state=state, project_id=(arguments or {}).get("project_id")
+            )
 
         elif name == "get_usage_report":
             days = arguments.get("days", 7) if arguments else 7
@@ -1527,7 +1545,9 @@ async def handle_tool_call(
             )
 
         elif name == "check_board_health":
-            result = await check_board_health(state=state)
+            result = await check_board_health(
+                state=state, project_id=(arguments or {}).get("project_id")
+            )
 
         elif name == "check_task_dependencies":
             task_id = arguments.get("task_id") if arguments else None
@@ -1678,6 +1698,7 @@ async def handle_tool_call(
         elif name == "get_optimal_agent_count":
             result = await get_optimal_agent_count(
                 include_details=arguments.get("include_details", False),
+                project_id=arguments.get("project_id"),
                 state=state,
             )
 

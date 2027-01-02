@@ -1052,6 +1052,37 @@ def _two_projects_at_once(
             "completed",
             evidence={"answer": f"found by {name}"},
         )
+    # No author is named, and the other project is the open one.
+    driver.call(
+        "log_artifact",
+        {
+            "task_id": "left-find",
+            "filename": "left.md",
+            "content": "where it was",
+            "artifact_type": "reference",
+            "project_root": str(roots / "side-left"),
+        },
+    )
+    record.facts["side_papers"] = {
+        name: [
+            (paper["filename"], paper["agent_id"])
+            for paper in driver.call(
+                "query_project_history",
+                {"project_id": project, "query_type": "artifacts"},
+            )["data"]
+        ]
+        for name, project in projects.items()
+    }
+    record.facts["side_stranger"] = driver.call(
+        "log_decision",
+        {"agent_id": "stranger", "task_id": "left-find", "decision": "I was here"},
+    )
+    record.facts["side_counts"] = {
+        name: driver.call("get_desired_agent_count", {"project_id": project})[
+            "project"
+        ]["id"]
+        for name, project in {**projects, "open": ""}.items()
+    }
     checks = {name: driver.pull(f"{name}-checker") for name in projects}
     record.facts["side_checks"] = {
         name: (reply["task"]["id"], reply["task"]["inputs"].get("answer"))

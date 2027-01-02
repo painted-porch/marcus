@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 5.1.0**
+**Contract version: 5.2.0**
 
 ## What this is, briefly
 
@@ -57,6 +57,7 @@ Version 3.2.0 (issue #989) lets a seeded card say where it comes from, and lets 
 Version 4.0.0 (issue #1057) makes a card that names no `task_type` a plain card of type `task`, where it was an `implement` card (section 4).
 Version 4.1.0 (issue #990) says that no card is split into subtasks any more, so nothing is offered before the most urgent card on that account (sections 3 and 6).
 Version 4.2.0 (issue #991) lets a card that starts done take no time (section 4), and says that `create_project` answers when the designs of a described project are written (section 3).
+Version 5.2.0 (issues #1169 and #1227) files what is logged under the project it is about, refuses a decision of an agent nobody knows, and lets `get_desired_agent_count` name a project (sections 3 and 6).
 Version 5.1.0 (issue #1227) lets one server serve the agents of all its projects at once, whichever project is active (section 6).
 Version 5.0.1 (issue #1174) says that a silent agent's card comes back on its own project's board, whichever project is open (section 6).
 Version 5.0.0 (issue #992) makes `options.tasks` required on `create_project` and `create_tasks`: Marcus takes cards and thinks of none itself. `ping` states the contract version (section 3).
@@ -121,6 +122,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 5.2.0 | #1169, #1227 | MINOR. `log_artifact` without an `agent_id` files the artifact under the project of its card, and under the name of the agent that has the card or had it last; before, it went to the server's active project, with the author `unknown`. Only an artifact for a card that is nowhere still does. `log_decision` refuses an agent that is not registered, with `error_code: "agent_not_registered"`; before, it replied with `success` and kept the decision in the active project's records, against section 6. `get_desired_agent_count` takes an optional `project_id` and replies with `project`, the one it describes. |
 | 5.1.0 | #1227 | MINOR. `request_next_task` offers an agent the cards of the project it is registered to, whether or not that project is the server's active one; before, the agents of every other project were told that there is no work. Each project has its own board, cards and summary on the server, also after a restart, and a call goes on with its own when another project is opened in the middle of it. `log_decision` comments on the card's own board. Known gap 1 of 5.0.1 is closed and removed; gaps 2 and 3 are renumbered 1 and 2, and gap 3 is new: two boards with the same card ids (#1240). |
 | 5.0.1 | #1174 | PATCH. When an agent fell silent while another project was active, and its project kept its board in a file of its own, the kernel wrote "to do" on the active project's board. The card stayed in progress under the silent agent and was never offered again, which broke the rule on leases in section 6. The card is now given back on its own board. If that board cannot be written, the claim is kept and tried again a minute later; before, it was dropped. |
 | 5.0.0 | #992 | MAJOR. `create_project` and `create_tasks` refuse a call without `options.tasks` with `error_code: "cards_required"`, and name the command of marcus-software's planner, which turns a description into cards and seeds the board like any extension. An extension that seeds its board is not affected. The tool `add_feature`, which was outside the door, is gone, and with it the tier of tools leaving with Track C. The options `complexity`, `deployment`, `team_size`, `tech_stack` and `deadline` steer nothing and are not checked. MINOR as well: the reply of `ping` carries `contract_version`. |
@@ -210,10 +212,10 @@ Each lists its arguments, exactly as the server advertises them, then its reply 
 | --- | --- | --- | --- |
 | `echo` | string | no | `""` |
 
-**Reply:** `success`, `status` (`"online"`), `contract_version` (5.1.0), `provider` (the board provider), `echo`, `timestamp`, `server_info.instance_id`.
+**Reply:** `success`, `status` (`"online"`), `contract_version` (5.2.0), `provider` (the board provider), `echo`, `timestamp`, `server_info.instance_id`.
 
 **Rules.**
-`contract_version` is the version of this document the server implements, for example `"5.1.0"`.
+`contract_version` is the version of this document the server implements, for example `"5.2.0"`.
 A program that needs a newer one can say so before it does anything else.
 A server older than 5.0.0 does not send the field.
 
@@ -439,6 +441,7 @@ With `why`, `why` is stored as the reason and `decision` as what was decided, le
 Without it, the sentence is split at its first whole word "because", never at a period; a closing sentence beginning "This affects", "This impacts", "This requires" or "This will affect" is the impact, and a decision with no "because" is stored whole with no reason.
 `subject` names the board subject the decision answers and is normalised exactly as an opinion's subject is.
 A decision never counts as an opinion or as support for proposed work.
+An agent that is not registered is refused with `error_code: "agent_not_registered"` (5.2.0).
 
 ##### `give_opinion`
 
@@ -479,7 +482,8 @@ With `project_root` (an absolute path that exists on the server) the artifact is
 `content` may be a string or JSON.
 Send your `agent_id` always (4.3.0): the artifact is then filed under the project you are registered to and under your name.
 An agent that is not registered is refused with `error_code: "agent_not_registered"`, and a card that is not of its project with `error_code: "task_not_found"`.
-Without `agent_id` the artifact is filed under the server's active project, which need not be yours, and its author is `unknown`.
+Without `agent_id` the artifact is filed under the project of its card, and its author is the agent that has the card, or had it last (5.2.0).
+A card that is nowhere leaves the server's active project, and the author `unknown`.
 `guidance` tells the agents of the cards that depend on this one how to use the artifact (4.3.0); in the reply that hands them their card, and in `get_task_context`, the artifact carries it as `usage_guidance`.
 
 #### Seeding
@@ -680,10 +684,13 @@ What the kernel stamps, what it refuses and how duplicates are counted are in se
 | Argument | Type | Required | Default |
 | --- | --- | --- | --- |
 | `max_agents` | integer | no | `null` |
+| `project_id` | string | no | `null` |
 
-**Reply:** `success`, `desired_agent_count`, `unclaimed_tasks`, `in_flight_tasks`, `max_layer_width`, `total_tasks` and `max_agents`.
+**Reply:** `success`, `project` (`id` and `name`), `desired_agent_count`, `unclaimed_tasks`, `in_flight_tasks`, `max_layer_width`, `total_tasks` and `max_agents`.
 
 **Rules.**
+It describes the project that `project_id` names, or the server's active one; `project` says which (5.2.0).
+An unknown project is refused with `error_code: "project_not_found"`.
 It is the kernel's live signal for how many workers the current board could use, so a launcher can add workers as the frontier widens.
 
 ### 3.2 Operator tools, outside the door
@@ -858,7 +865,7 @@ A report carrying no epoch cannot be fenced this way and falls back to the rule 
 
 **Every write is stamped from the registration.**
 The project of every decision, opinion, artifact, cost row and conversation line comes from the writing agent's `register_agent`, never from the server's active project (ADR-0013 K6).
-There is one exception: an artifact logged without an `agent_id` (section 3) has no writing agent, and goes to the active project.
+An artifact logged without an `agent_id` (section 3) has no writing agent, and goes to the project of its card.
 
 ## 7. Cost on task completion
 

@@ -3,7 +3,7 @@ Unit tests for scheduling tools (optimal agent calculation).
 """
 
 from datetime import datetime, timezone
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -21,6 +21,7 @@ class TestGetOptimalAgentCount:
         """Create mock state with tasks."""
         state = Mock()
         state.project_tasks = []
+        state.refresh_project_state = AsyncMock()
         return state
 
     @pytest.mark.asyncio

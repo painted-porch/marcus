@@ -55,6 +55,7 @@ class MockContext:
         why: str,
         impact: str,
         subject: Optional[str] = None,
+        project_id: Optional[str] = None,
     ) -> Any:
         """Mock log_decision method (mirrors ``Context.log_decision``, #880)."""
         decision = Mock()
@@ -113,6 +114,7 @@ class MockState:
         self.context = MockContext()
         self.kanban_client = MockKanbanClient()
         self.events = None
+        self.agent_project_map = {"test-agent": "p1", "agent-1": "p1"}
 
 
 @pytest.fixture

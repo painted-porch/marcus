@@ -260,8 +260,6 @@ class MarcusServer:
         # Context system for rich task assignments
         if config_loader.features.context:
             self.context = Context(events=self.events, persistence=self.persistence)
-            # Link global context to project manager for project_id syncing
-            self.project_manager.set_global_context(self.context)
         else:
             self.context = None
 
@@ -1965,9 +1963,13 @@ class MarcusServer:
         if "diagnose_project" in allowed_tools:
 
             @app.tool()  # type: ignore[misc]
-            async def diagnose_project() -> Dict[str, Any]:
+            async def diagnose_project(
+                project_id: Optional[str] = None,
+            ) -> Dict[str, Any]:
                 """
-                Run comprehensive diagnostics on the current project.
+                Run comprehensive diagnostics on a project.
+
+                ``project_id`` names it; without one it is the open project.
 
                 Analyzes why tasks aren't being assigned or completed, including:
                 - Circular dependencies
@@ -1982,13 +1984,14 @@ class MarcusServer:
                 """
                 from .tools.diagnostics import diagnose_project as impl
 
-                return await impl(state=server)
+                return await impl(state=server, project_id=project_id)
 
         if "capture_stall_snapshot" in allowed_tools:
 
             @app.tool()  # type: ignore[misc]
             async def capture_stall_snapshot(
                 include_conversation_hours: int = 24,
+                project_id: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """
                 Capture comprehensive snapshot when project development stalls.
@@ -2012,6 +2015,8 @@ class MarcusServer:
                 ----------
                 include_conversation_hours : int
                     Hours of conversation history to include (default: 24)
+                project_id : Optional[str]
+                    The project; the open one when none is named
 
                 Returns
                 -------
@@ -2023,6 +2028,7 @@ class MarcusServer:
                 return await impl(
                     state=server,
                     include_conversation_hours=include_conversation_hours,
+                    project_id=project_id,
                 )
 
         if "replay_snapshot_conversations" in allowed_tools:
@@ -2758,20 +2764,24 @@ class MarcusServer:
         if "check_assignment_health" in allowed_tools:
 
             @app.tool()  # type: ignore[misc]
-            async def check_assignment_health() -> Dict[str, Any]:
+            async def check_assignment_health(
+                project_id: Optional[str] = None,
+            ) -> Dict[str, Any]:
                 """Check the health of the assignment tracking system."""
                 from .tools.system import check_assignment_health as impl
 
-                return await impl(state=server)
+                return await impl(state=server, project_id=project_id)
 
         if "check_board_health" in allowed_tools:
 
             @app.tool()  # type: ignore[misc]
-            async def check_board_health() -> Dict[str, Any]:
+            async def check_board_health(
+                project_id: Optional[str] = None,
+            ) -> Dict[str, Any]:
                 """Analyze overall board health and detect systemic issues."""
                 from .tools.board_health import check_board_health as impl
 
-                return await impl(state=server)
+                return await impl(state=server, project_id=project_id)
 
         # Scheduling tools
         if "get_optimal_agent_count" in allowed_tools:
@@ -2779,6 +2789,7 @@ class MarcusServer:
             @app.tool()  # type: ignore[misc]
             async def get_optimal_agent_count(
                 include_details: bool = False,
+                project_id: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """Calculate optimal number of agents using CPM analysis."""
                 from .tools.scheduling import get_optimal_agent_count as impl
@@ -2786,6 +2797,7 @@ class MarcusServer:
                 return await impl(
                     include_details=include_details,
                     state=server,
+                    project_id=project_id,
                 )
 
         if "get_desired_agent_count" in allowed_tools:
@@ -2793,6 +2805,7 @@ class MarcusServer:
             @app.tool()  # type: ignore[misc]
             async def get_desired_agent_count(
                 max_agents: Optional[int] = None,
+                project_id: Optional[str] = None,
             ) -> Dict[str, Any]:
                 """Return the layered-spawning signal for the runner (#595 Fix 3).
 
@@ -2801,12 +2814,14 @@ class MarcusServer:
                 tasks in that layer). Both 0 when all work is DONE.
                 max_agents is an optional cap; omit it (None) to size the
                 pool to each layer's full width — the default.
+                project_id names the project; without one it is the open one.
                 """
                 from .tools.scheduling import get_desired_agent_count as impl
 
                 return await impl(
                     max_agents=max_agents,
                     state=server,
+                    project_id=project_id,
                 )
 
     async def run(self) -> None:

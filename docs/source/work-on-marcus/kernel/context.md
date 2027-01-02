@@ -129,6 +129,10 @@ Code that reads that list must filter on `kind` if it wants only one of them.
 Several agents may agree on a subject, and nothing happens until some agent or program asks for the count.
 Spelling does not split the count, because `normalize_subject` in `src/marcus_mcp/tools/context.py` turns `Farm Flooded` and `farm_flooded` into `farm.flooded`.
 
+**Each is filed under the project it is about.**
+That is the agent's project, and for an artifact that names no agent the card's.
+An agent that is not registered can log no decision.
+
 **An artifact may have a location but no file.**
 With `project_root`, the content is written to a file under that folder.
 Without it, the content is kept on the record only, and the location shows where the file would have been.

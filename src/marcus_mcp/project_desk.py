@@ -18,11 +18,12 @@ projects.
 import inspect
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from src.core.gridlock_detector import GridlockDetector
 from src.core.kanban_project_scope import bound_project_id
 from src.core.models import ProjectState, RiskLevel, Task, TaskStatus
+from src.marcus_mcp.coordinator.caller_project import resolve_caller_project
 from src.marcus_mcp.kanban_task_sync import TaskSyncingKanbanClient, sync_on_write
 
 logger = logging.getLogger(__name__)
@@ -461,3 +462,50 @@ async def state_for_card(state: Any, agent_id: str, task_id: str) -> Any:
     except Exception as error:  # noqa: BLE001 - the tool says it has no card
         logger.warning("Could not read the cards to find %s: %s", task_id, error)
     return state
+
+
+async def state_to_describe(
+    state: Any, tool: str, project_id: Optional[str] = None
+) -> Tuple[Any, Dict[str, Optional[str]], Optional[Dict[str, Any]]]:
+    """
+    Return the state of the project that a tool describes, and its name.
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    tool : str
+        The tool, for a refusal.
+    project_id : Optional[str]
+        The project the caller named. Without one it is the open project.
+
+    Returns
+    -------
+    Tuple[Any, Dict[str, Optional[str]], Optional[Dict[str, Any]]]
+        The state with the project's desk on it; the project's ``id`` and
+        ``name`` for the reply, both None on a server with one plain board; and
+        the reply to send instead when the project is not known or its board
+        cannot be opened, else None. No project is opened.
+    """
+    wanted = project_id or getattr(state, "current_project_id", None)
+    if project_id:
+        found = await resolve_caller_project(
+            state, tool=tool, require=False, project_id=project_id
+        )
+        if found.error is not None:
+            return state, {}, found.error
+    desk = await desk_of(state, wanted if isinstance(wanted, str) else None)
+    if desk is None:
+        if not project_id:
+            return state, {"id": None, "name": None}, None
+        return (
+            state,
+            {},
+            {
+                "success": False,
+                "error": f"{tool}: the board of project {project_id!r} "
+                "could not be opened",
+                "error_code": "board_unavailable",
+            },
+        )
+    return ProjectView(state, desk), {"id": desk.project_id, "name": desk.name}, None

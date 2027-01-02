@@ -74,7 +74,11 @@ from src.marcus_mcp.coordinator.task_type_registration import (
     task_type_registration,
     verified_task_type,
 )
-from src.marcus_mcp.project_desk import state_for_agent, state_for_card
+from src.marcus_mcp.project_desk import (
+    state_for_agent,
+    state_for_card,
+    state_to_describe,
+)
 from src.marcus_mcp.tools.context import give_opinion
 from src.marcus_mcp.utils import safe_serialize_task, serialize_for_mcp
 
@@ -8714,8 +8718,8 @@ async def get_all_board_tasks(
     construct a ``PlankaKanban`` directly with an empty config,
     hardwiring the tool to Planka regardless of the server's real
     provider -- a kernel/extension boundary violation, ADR-0013 K1).
-    Optionally scoped to ``project_id`` when one is given, since every
-    provider stamps ``project_id`` on each task.
+    With ``project_id`` it is that project's own board, which can be in a file
+    of its own (issue #1227).
 
     Parameters
     ----------
@@ -8723,8 +8727,7 @@ async def get_all_board_tasks(
         Passed through to the reply as-is; not every provider has a
         notion of a board id distinct from the project.
     project_id : str
-        When truthy, the reply is filtered to tasks carrying this
-        project id. Empty/``None`` returns every task on the board.
+        The project; the open one when it is empty.
     state : Any
         Marcus server state instance.
 
@@ -8735,8 +8738,14 @@ async def get_all_board_tasks(
         - success: bool
         - tasks: List of task dictionaries
         - count: Number of tasks retrieved
+        - project: the project's id and name
     """
     try:
+        state, about, refusal = await state_to_describe(
+            state, "get_all_board_tasks", project_id
+        )
+        if refusal is not None:
+            return {**refusal, "tasks": [], "count": 0}
         await state.initialize_kanban()
 
         tasks = await state.kanban_client.get_all_tasks()
@@ -8747,6 +8756,7 @@ async def get_all_board_tasks(
             "success": True,
             "tasks": [safe_serialize_task(t) for t in tasks],
             "count": len(tasks),
+            "project": about,
             "board_id": board_id,
             "project_id": project_id,
         }

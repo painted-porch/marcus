@@ -59,8 +59,7 @@ The others are for the person running the server, and may change in any release.
 | How many agents can work right now? | `get_desired_agent_count` | `compute_active_layer_signal` in `src/marcus_mcp/coordinator/scheduler.py` |
 | How many agents could the whole plan use? | `get_optimal_agent_count` | `calculate_optimal_agents` in `src/marcus_mcp/coordinator/scheduler.py` |
 
-A further tool, `check_board_health`, is meant to score the board from 0 to 100.
-**Today every call to it fails** with `'MarcusConfig' object has no attribute 'get'`.
+A further tool, `check_board_health`, scores the board from 0 to 100.
 Its checks are in `BoardHealthAnalyzer` in `src/core/board_health_analyzer.py`, and they guess the skills a card needs from words in its description, not from the skills its type declares.
 
 ## Reading the answers
@@ -73,9 +72,10 @@ Check the cards themselves with `check_task_dependencies` before believing the s
 A card that waits for a missing card is never offered, yet this tool can show it as not blocked.
 `diagnose_project` reports it as `missing_dependency`.
 
-**All of them describe the server's active project,** not the project of whoever calls.
-Only `get_project_status` takes a project.
-With several projects on the server, open the one you mean with `switch_project` first; its agents and the others' work on.
+**Name the project you mean.**
+Each of them takes a `project_id`, except `check_task_dependencies`, where the card says which project it is.
+Without one they describe the project that was opened last, and `project` in the reply says which that is.
+Asking about a project does not open it.
 
 **A snapshot is a file in the folder the server was started from,** under `logs/stall_snapshots/`.
 It is not in the data directory with everything else.

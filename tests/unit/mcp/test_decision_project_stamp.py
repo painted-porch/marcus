@@ -321,6 +321,7 @@ def _make_log_decision() -> Any:
         why: str,
         impact: str,
         subject: Optional[str] = None,
+        project_id: Optional[str] = None,
     ) -> Any:
         # The real ``Context.log_decision`` takes ``subject`` (#880); the
         # stub mirrors its signature so the tool can pass it through.
