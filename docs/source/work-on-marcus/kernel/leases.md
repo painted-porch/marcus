@@ -74,13 +74,16 @@ Software building adds one case.
 ## When a lease ends
 
 `LeaseMonitor` finds the lease and asks `should_recover_expired_lease`, which leaves it alone if the board already shows the card done, blocked or declined.
+The card is looked up, and given back, on the board of its own project, which `_board_of` finds: the server keeps the leases of every project, and the open project's board is often another one.
 Then `recover_expired_lease` does the following:
 
 1. It writes a note for the next agent: who held the card, how far they said they were, and their last message. It does not say where their work is, because the kernel does not know: each kind of worker is told in its own instructions how to find another agent's work. If the card had been sent back to be redone, the note keeps the reason and the count. The next agent sees it if it takes the card within 24 hours.
-2. It adds the same note to the card as a comment.
-3. It drops the lease and the saved assignment.
-4. It sets the card back to do with no assignee.
-5. It clears what the server remembers, including the card's file locks, through `_handle_lease_recovery` in `src/marcus_mcp/server.py`.
+2. It drops the lease, so that a late report is refused, and sets the card back to do with no assignee and with the note. Both are in `_give_back`.
+3. It removes the saved assignment and clears what the server remembers, including the card's file locks, through `_handle_lease_recovery` in `src/marcus_mcp/server.py`.
+4. It adds the note to the card as a comment.
+
+**If the board cannot be written, the lease comes back** and the next look, a minute later, tries again.
+Without a lease nothing would ever look at the card again.
 
 The agent that lost the card is not told until it reports: an `in_progress` report is refused with `lease_recovered`, as long as nobody else holds the card.
 
