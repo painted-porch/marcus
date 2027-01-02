@@ -8,14 +8,18 @@ This module contains tools for managing AI agents in the Marcus system:
 
 import inspect
 import logging
-from datetime import datetime, timezone
-from typing import Any, Dict, List
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
 
+from src.core.event_loop_utils import EventLoopLockManager
+from src.core.lease_invariants import DEFAULT_SILENCE_TIMEOUT_MINUTES
 from src.core.models import WorkerStatus
 from src.core.registration_persistence import record_from_worker
 from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
+from src.marcus_mcp.coordinator.drain import compute_board_drain
+from src.marcus_mcp.project_desk import ProjectView, desk_of
 
 VALID_PRINCIPALS = ("agent", "human")
 
@@ -124,6 +128,71 @@ def _record_identity_change(
     )
 
 
+async def _project_that_uses(
+    state: Any, agent_id: str, project_id: str
+) -> Optional[str]:
+    """
+    Name the other project an agent's id is used in, if there is one.
+
+    An id is one agent's on the whole server: a claim, a heartbeat and a record
+    name nothing else. Registering it for a second project used to take it away
+    from the first without a word, and the agent there got the second project's
+    cards from then on (issue #1227).
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    agent_id : str
+        The id that is to be registered.
+    project_id : str
+        The project it is to be registered for.
+
+    Returns
+    -------
+    Optional[str]
+        The name of the project that uses the id. None when the id is free: it
+        is new or this project's own, its project is over or was removed, or
+        its agent holds no card and has been silent for as long as would have
+        cost it one.
+    """
+    current = project_for_agent(agent_id, state)
+    if current is None or current == project_id:
+        return None
+    registry = getattr(state, "project_registry", None)
+    project = await registry.get_project(current) if registry is not None else None
+    if project is None:
+        return None
+    leases = getattr(state, "lease_manager", None)
+    active = getattr(leases, "active_leases", None) or {}
+    if any(lease.agent_id == agent_id for lease in active.values()):
+        return str(project.name)
+    store = getattr(state, "registration_persistence", None)
+    seen = store.last_seen(agent_id) if store is not None else None
+    silence = getattr(leases, "silence_window", None) or timedelta(
+        minutes=DEFAULT_SILENCE_TIMEOUT_MINUTES
+    )
+    if seen is None or datetime.now(timezone.utc) - seen > silence:
+        return None
+    desk = await desk_of(state, current)
+    if desk is not None:
+        try:
+            await desk.read(state)
+            view = ProjectView(state, desk)
+            if (await compute_board_drain(view, current)).drained:
+                return None
+        except Exception as error:  # noqa: BLE001 - not known to be over
+            logger.warning(
+                f"Could not read project {current} to see whether it is over: {error}"
+            )
+    return str(project.name)
+
+
+#: One registration at a time: whether an id is free and who has it from now on
+#: is one step, and the check reads a board.
+_REGISTRATIONS = EventLoopLockManager()
+
+
 async def register_agent(
     agent_id: str,
     name: str,
@@ -168,6 +237,23 @@ async def register_agent(
     Dict[str, Any]
         Dict with success status, registration details, and project_id.
     """
+    async with _REGISTRATIONS.get_lock():
+        return await _register(
+            agent_id, name, role, skills, state, project_id, vendor, principal
+        )
+
+
+async def _register(
+    agent_id: str,
+    name: str,
+    role: str,
+    skills: List[str],
+    state: Any,
+    project_id: str,
+    vendor: str,
+    principal: str,
+) -> Dict[str, Any]:
+    """Register an agent; see :func:`register_agent`, which holds the lock."""
     # Log incoming registration request
     conversation_logger.log_worker_message(
         agent_id,
@@ -195,6 +281,18 @@ async def register_agent(
                     "project_id is required. Agents are ephemeral and must "
                     "register with the project they are working on."
                 ),
+            }
+
+        owner = await _project_that_uses(state, agent_id, project_id)
+        if owner is not None:
+            return {
+                "success": False,
+                "error": (
+                    f"register_agent: {agent_id!r} is at work in project "
+                    f"{owner!r}. An agent_id is one agent's on the whole server; "
+                    "register with another agent_id."
+                ),
+                "error_code": "agent_id_in_use",
             }
 
         # Validate principal before any state mutation, same atomicity

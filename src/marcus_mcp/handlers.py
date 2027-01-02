@@ -16,7 +16,11 @@ import mcp.types as types
 
 from src.cost_tracking.cost_recorder import PlannerContext, get_recorder
 from src.logging.mcp_tool_logger import log_mcp_tool_response
-from src.marcus_mcp.heartbeat import rehydrate_on_tool_call, touch_on_tool_call
+from src.marcus_mcp.heartbeat import (
+    from_the_agent_itself,
+    rehydrate_on_tool_call,
+    touch_on_tool_call,
+)
 
 from .audit import get_audit_logger
 from .tools import (  # Agent tools; Task tools; Project tools; System tools; NLP tools
@@ -1311,7 +1315,7 @@ async def handle_tool_call(
 
     # ADR-0012 O1: the roster is rebuilt from disk on the first tool call
     # after a restart, before the tool looks the agent up.
-    await rehydrate_on_tool_call(state, arguments)
+    await rehydrate_on_tool_call(state, from_the_agent_itself(state, name, arguments))
 
     # Push a PlannerContext for the duration of this tool call so any
     # planner-side LLM calls Marcus makes while servicing it get tagged
@@ -1737,7 +1741,7 @@ async def handle_tool_call(
 
         # Touch lease on any agent tool activity (proves agent is alive).
         # Shared with the HTTP transport (issue #765).
-        await touch_on_tool_call(arguments, state)
+        await touch_on_tool_call(from_the_agent_itself(state, name, arguments), state)
 
         response: List[
             types.TextContent | types.ImageContent | types.EmbeddedResource

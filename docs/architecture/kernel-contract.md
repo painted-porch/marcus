@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 5.2.0**
+**Contract version: 5.3.0**
 
 ## What this is, briefly
 
@@ -57,6 +57,7 @@ Version 3.2.0 (issue #989) lets a seeded card say where it comes from, and lets 
 Version 4.0.0 (issue #1057) makes a card that names no `task_type` a plain card of type `task`, where it was an `implement` card (section 4).
 Version 4.1.0 (issue #990) says that no card is split into subtasks any more, so nothing is offered before the most urgent card on that account (sections 3 and 6).
 Version 4.2.0 (issue #991) lets a card that starts done take no time (section 4), and says that `create_project` answers when the designs of a described project are written (section 3).
+Version 5.3.0 (issue #1227) refuses an agent's id that another project still uses (section 3).
 Version 5.2.0 (issues #1169 and #1227) files what is logged under the project it is about, refuses a decision of an agent nobody knows, and lets `get_desired_agent_count` name a project (sections 3 and 6).
 Version 5.1.0 (issue #1227) lets one server serve the agents of all its projects at once, whichever project is active (section 6).
 Version 5.0.1 (issue #1174) says that a silent agent's card comes back on its own project's board, whichever project is open (section 6).
@@ -122,6 +123,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 5.3.0 | #1227 | MINOR. `register_agent` refuses an `agent_id` that is at work in another project, with `error_code: "agent_id_in_use"`. Before, the second registration took the id away from the first without a word, and the first agent was given the second project's cards from then on. One run after another with the same names works as before: the id is free once its project is over. |
 | 5.2.0 | #1169, #1227 | MINOR. `log_artifact` without an `agent_id` files the artifact under the project of its card, and under the name of the agent that has the card or had it last; before, it went to the server's active project, with the author `unknown`. Only an artifact for a card that is nowhere still does. `log_decision` refuses an agent that is not registered, with `error_code: "agent_not_registered"`; before, it replied with `success` and kept the decision in the active project's records, against section 6. `get_desired_agent_count` takes an optional `project_id` and replies with `project`, the one it describes. |
 | 5.1.0 | #1227 | MINOR. `request_next_task` offers an agent the cards of the project it is registered to, whether or not that project is the server's active one; before, the agents of every other project were told that there is no work. Each project has its own board, cards and summary on the server, also after a restart, and a call goes on with its own when another project is opened in the middle of it. `log_decision` comments on the card's own board. Known gap 1 of 5.0.1 is closed and removed; gaps 2 and 3 are renumbered 1 and 2, and gap 3 is new: two boards with the same card ids (#1240). |
 | 5.0.1 | #1174 | PATCH. When an agent fell silent while another project was active, and its project kept its board in a file of its own, the kernel wrote "to do" on the active project's board. The card stayed in progress under the silent agent and was never offered again, which broke the rule on leases in section 6. The card is now given back on its own board. If that board cannot be written, the claim is kept and tried again a minute later; before, it was dropped. |
@@ -212,10 +214,10 @@ Each lists its arguments, exactly as the server advertises them, then its reply 
 | --- | --- | --- | --- |
 | `echo` | string | no | `""` |
 
-**Reply:** `success`, `status` (`"online"`), `contract_version` (5.2.0), `provider` (the board provider), `echo`, `timestamp`, `server_info.instance_id`.
+**Reply:** `success`, `status` (`"online"`), `contract_version` (5.3.0), `provider` (the board provider), `echo`, `timestamp`, `server_info.instance_id`.
 
 **Rules.**
-`contract_version` is the version of this document the server implements, for example `"5.2.0"`.
+`contract_version` is the version of this document the server implements, for example `"5.3.0"`.
 A program that needs a newer one can say so before it does anything else.
 A server older than 5.0.0 does not send the field.
 
@@ -238,6 +240,10 @@ A server older than 5.0.0 does not send the field.
 **Rules.**
 `project_id` is the registry id of an existing project; a registration without one is refused, and an agent that never registered is offered nothing by `request_next_task`.
 The registration is the only source of the project for every later write by this agent (ADR-0013 K6): decisions, opinions, artifacts, cost and the conversation log are all filed under it.
+An `agent_id` is one agent's on the whole server, not only in its project, so put something of the project in it when several run side by side.
+An id that is at work in another project is refused with `error_code: "agent_id_in_use"` (5.3.0).
+It is free again when that project is over or was removed, or when its agent holds no card and has made no call for as long as would have cost it one (45 minutes unless the server is set otherwise).
+Registering again in the same project is always allowed, and keeps the card.
 `vendor` names who runs the agent's model; offer-time eligibility (section 6) compares it.
 `principal` is `"agent"` or `"human"`; an approval card is offered only to a human, and every other card only to an agent.
 `role` and `skills` are recorded, and enforced only where a project's task-type declaration asks for it (sections 5 and 6).

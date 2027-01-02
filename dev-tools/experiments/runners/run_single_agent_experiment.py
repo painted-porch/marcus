@@ -488,7 +488,7 @@ class SingleAgentExperiment:
         """
         # Kill existing session if it exists
         subprocess.run(
-            ["tmux", "kill-session", "-t", self.tmux_session],
+            ["tmux", "kill-session", "-t", f"={self.tmux_session}"],
             capture_output=True,
         )
 

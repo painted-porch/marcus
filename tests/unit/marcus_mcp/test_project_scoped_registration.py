@@ -14,7 +14,7 @@ the agent's registered project, preventing cross-project task theft.
 """
 
 from datetime import datetime, timezone
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -128,6 +128,8 @@ class TestRegisterAgentProjectScope:
         """Re-registering an agent with a new project_id updates the mapping."""
         state = _make_state()
         state.agent_project_map = {"agent_unicorn_1": "old-project"}
+        # The old project is gone, so its agent's id is free (#1227).
+        state.project_registry.get_project = AsyncMock(return_value=None)
 
         with (
             patch("src.marcus_mcp.tools.agent.conversation_logger"),

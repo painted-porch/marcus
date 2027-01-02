@@ -1,6 +1,17 @@
 # ADR 0003: Project Switching with Isolated State Management
 
-**Status:** Accepted
+**Status:** Superseded in part by [ADR-0013](./0013-kernel-and-extensions.md), K6, and by the decision of 2026-12-30 on [#1227](https://github.com/painted-porch/marcus/issues/1227)
+
+> **What is no longer so.**
+> This record says that Marcus works on one project at a time.
+> Since 2027-01 one server serves the agents of all its projects at once (kernel contract 5.1.0 to 5.3.0).
+> An agent works in the project it is registered to, and the active project is only what a call is about that names no project.
+>
+> **What still holds.**
+> The registry, the switch between projects, and the cache of open boards.
+>
+> How it works today is on the page [Projects and boards](../../source/work-on-marcus/kernel/projects-and-boards.md).
+> The rest of this record is kept as it was written in 2024.
 
 **Date:** 2024-11 (Post-MVP Enhancement)
 

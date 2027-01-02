@@ -48,6 +48,11 @@ The view lasts as long as the call, and opening another project in the meantime 
 
 **A tool that uses the server's own state for an agent's call is wrong as soon as there are two projects.**
 
+**An agent's id is one agent's on the whole server.**
+Claims, heartbeats and records name the agent and not its project.
+`register_agent` therefore refuses an id that is at work in another project, which `_project_that_uses` in `src/marcus_mcp/tools/agent.py` decides.
+The launcher puts the beginning of the project's id into each agent's: `agent_unicorn_1-3f2a9c1b`.
+
 ## The active project
 
 The **active** project, also called the open one, is what a call is about that names no project.

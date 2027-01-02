@@ -456,6 +456,15 @@ class TestTwoProjectsAtOnce:
             "agent_not_registered",
         )
 
+    def test_an_agents_id_stays_with_its_project_while_it_is_used(
+        self, record: Record
+    ) -> None:
+        """The second took it away without a word (5.3.0, #1227)."""
+        assert (record.facts["side_taken"], record.facts["side_freed"]) == (
+            "agent_id_in_use",
+            True,
+        )
+
     def test_a_count_says_which_project_it_is_of(self, record: Record) -> None:
         """The named one, and without a name the open one (5.2.0, #1227)."""
         projects = record.facts["side_projects"]

@@ -1036,11 +1036,16 @@ def _two_projects_at_once(
         )
         for name in ("left", "right")
     }
+
     # The one that was made last is open; the other's agents ask first.
+    def takes_lefts_finder() -> Any:
+        return driver.register("left-finder", projects["right"], "vendor-a")
+
     for name, project in projects.items():
         driver.register(f"{name}-finder", project, "vendor-a")
         driver.register(f"{name}-checker", project, "vendor-b")
     finds = {name: driver.pull(f"{name}-finder") for name in projects}
+    record.facts["side_taken"] = takes_lefts_finder().get("error_code")
     record.facts["side_finds"] = {n: r["task"]["id"] for n, r in finds.items()}
     record.facts["side_waits"] = {
         name: driver.pull(f"{name}-checker").get("status") for name in projects
@@ -1102,6 +1107,8 @@ def _two_projects_at_once(
         "request_task_redo",
         {"agent_id": "right-checker", "task_id": "left-find", "reason": "not mine"},
     )
+    # Left is over, so its agents' ids are free.
+    record.facts["side_freed"] = takes_lefts_finder().get("success")
     # Nobody holds this card, and its project is not the open one.
     record.facts["side_context"] = driver.call(
         "get_task_context", {"task_id": "left-find"}

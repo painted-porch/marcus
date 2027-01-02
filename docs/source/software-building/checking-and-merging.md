@@ -25,6 +25,7 @@ Closing a builder's card moves no branch, so a project with no verifier ends wit
 
 `create_worktree` in `dev-tools/experiments/runners/worker_host.py` gives each agent a git worktree, a second working folder that shares the same repository.
 It sits at `worktrees/<agent id>` beside the project folder, on the branch `marcus/<agent id>`.
+An agent's id ends in the beginning of its project's, as in `agent_unicorn_1-3f2a9c1b`, so several runs can share one server.
 One agent keeps the same folder and branch for all its cards.
 Between cards the session script makes the folder's files exactly what `main` holds; the agent's earlier commits stay in the branch's history.
 
