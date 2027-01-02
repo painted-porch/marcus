@@ -18,7 +18,39 @@ from typing import Any, Dict, Optional, Sequence, Union
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ContentBlock
 
+from src.marcus_mcp.coordinator.agent_project import project_for_agent
+
 logger = logging.getLogger(__name__)
+
+
+def from_the_agent_itself(
+    state: Any, tool: str, arguments: Optional[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    """Return a call's arguments if it is a sign of life of the agent it names.
+
+    Every call is, but for one: somebody who registers an id for another
+    project than its own is not the agent that has it. Counted as that agent's,
+    the call would keep it alive, and make its id look used at the very moment
+    somebody asks for it (issue #1227).
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state; ``agent_project_map`` is read.
+    tool : str
+        The tool that is called.
+    arguments : Optional[Dict[str, Any]]
+        Its arguments.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        ``arguments``, or None for such a registration.
+    """
+    if tool != "register_agent" or not arguments:
+        return arguments
+    project_id = project_for_agent(str(arguments.get("agent_id")), state)
+    return arguments if project_id == arguments.get("project_id") else None
 
 
 async def touch_on_tool_call(arguments: Optional[Dict[str, Any]], state: Any) -> None:
@@ -131,9 +163,15 @@ class HeartbeatFastMCP(FastMCP):  # type: ignore[misc,unused-ignore]
             The tool's own result, unchanged. A failing tool propagates
             its error and records no heartbeat.
         """
-        await rehydrate_on_tool_call(self.marcus_state, arguments)
+        await rehydrate_on_tool_call(
+            self.marcus_state,
+            from_the_agent_itself(self.marcus_state, name, arguments),
+        )
         result: Union[Sequence[ContentBlock], Dict[str, Any]] = await super().call_tool(
             name, arguments
         )
-        await touch_on_tool_call(arguments, self.marcus_state)
+        await touch_on_tool_call(
+            from_the_agent_itself(self.marcus_state, name, arguments),
+            self.marcus_state,
+        )
         return result

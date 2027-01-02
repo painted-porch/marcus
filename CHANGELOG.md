@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The agents of every other project were told that there is no work, and no log said why: with two projects of five cards, one finished five and the other none.
   Each project now has its own board, cards and summary on the server, a restart included.
   Making, opening or finishing one project changes nothing for the agents of the others.
+- **Two runs on one server no longer share their agents** (#1227, kernel contract 5.3.0, MINOR).
+  Every config calls its first agent `agent_unicorn_1`, and the second run's took the place of the first's without a word.
+  The launcher now puts the project into its agents' ids, such as `agent_unicorn_1-3f2a9c1b`, and with them into the names of their folders and branches.
+  `register_agent` refuses an id that is at work in another project, with `agent_id_in_use`; it is free again when that project is over.
 - **`ping` states the version of the kernel contract** the server implements, as `contract_version` (#992, kernel contract 5.0.0).
   A program can stop before it does anything on a server that is too old for it.
 
@@ -131,6 +135,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   They described the project that was opened last and did not say so.
   `check_assignment_health` no longer reports the claims of other projects as faults, and `get_optimal_agent_count` no longer answers "no tasks" after a restart.
 - `check_board_health` failed on every call, and a stall snapshot advised to take a card from the agent that was working on it (half of #1178).
+- Starting or ending a run no longer ends another run whose name begins the same (#1227).
+  tmux takes the beginning of a name for the name, so a run called `todo` ended the windows of `todo-2` when there was no older `todo`.
 - **A silent agent's card comes back when another project is open** (#1174, kernel contract 5.0.1, PATCH).
   When the card's project had a board file of its own, Marcus wrote "to do" on the open project's board instead.
   The card stayed with the silent agent for good, and the log said that it had been recovered.

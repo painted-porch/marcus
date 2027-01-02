@@ -155,6 +155,34 @@ def plan_sessions(
     return planned
 
 
+def names_in_project(
+    planned: List[Dict[str, Any]], project_id: str
+) -> List[Dict[str, Any]]:
+    """Return the sessions with their project in their ids.
+
+    An agent's id is one agent's on the whole Marcus server. Every config calls
+    its first agent ``agent_unicorn_1``, so two runs on one server would share
+    their agents (#1227).
+
+    Parameters
+    ----------
+    planned : List[Dict[str, Any]]
+        The sessions, from :func:`plan_sessions`.
+    project_id : str
+        The project that was just created for them.
+
+    Returns
+    -------
+    List[Dict[str, Any]]
+        The same sessions, such as ``agent_unicorn_1-3f2a9c1b``: the first
+        eight characters tell projects apart and keep folders and branches
+        readable. Their names for people stay as they are.
+    """
+    if not project_id:
+        return planned
+    return [{**agent, "id": f"{agent['id']}-{project_id[:8]}"} for agent in planned]
+
+
 def build_create_project_options(
     project_options: Dict[str, Any],
     implementation_dir: Path,
@@ -1357,6 +1385,7 @@ class SessionLauncher:
             Path(self.config.project_info_file).unlink()
         if not self.create_project():
             return False
+        self.planned = names_in_project(self.planned, self.project_info["project_id"])
         self.commit_scaffold()
         if not self.check_the_checks():
             return False

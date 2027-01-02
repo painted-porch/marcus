@@ -43,7 +43,7 @@ Rich domain models and business logic:
 - **Context System:** Rich context for assignments, previous implementations, dependencies
 - **Memory System:** Multi-tier learning from past executions
 - **Events:** Publish/subscribe with optional persistence
-- **Project Management:** Project switching with isolated state (single active project)
+- **Project Management:** One server serves the agents of several projects at once
 - **Assignment:** Lease-based task assignment with timeout management
 - **Error Handling:** Comprehensive error hierarchy with recovery strategies
 - **Persistence:** File and SQLite backends
@@ -173,9 +173,10 @@ Real-time system health and learning:
 - Security errors bypass retry
 - Context injection for automatic metadata
 
-## Project Management (Single Active Project)
+## Project Management
 
-**IMPORTANT:** Only ONE project active at a time. Switching replaces the active project.
+One server serves the agents of all its projects at once; each has its own board, cards and summary in memory (`ProjectDesk`).
+The active project is only what a call is about that names no project.
 
 **ProjectContextManager:**
 - LRU cache (max 10 projects) for fast switching

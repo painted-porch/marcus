@@ -27,6 +27,7 @@ from runners.session_launcher import (
     SessionLauncher,
     build_create_project_options,
     build_session_script,
+    names_in_project,
     plan_sessions,
     render_session_prompt,
 )
@@ -78,6 +79,19 @@ class TestPlanSessions:
     def test_empty_config_still_plans(self) -> None:
         """No agents in config at all is fine."""
         assert [p["id"] for p in plan_sessions([], 2)] == ["session_1", "session_2"]
+
+    def test_two_runs_on_one_server_share_no_agent(self) -> None:
+        """Every config calls its first agent the same (#1227)."""
+        runs = [
+            names_in_project(plan_sessions(_agents(2), 2), project)
+            for project in ("3f2a9c1b77aa", "81d0e4aa12bb")
+        ]
+
+        assert [[agent["id"] for agent in run] for run in runs] == [
+            ["agent_unicorn_1-3f2a9c1b", "agent_unicorn_2-3f2a9c1b"],
+            ["agent_unicorn_1-81d0e4aa", "agent_unicorn_2-81d0e4aa"],
+        ]
+        assert runs[0][0]["name"] == runs[1][0]["name"]
 
     def test_zero_sessions_is_an_error(self) -> None:
         """A run needs at least one worker."""
@@ -584,17 +598,18 @@ class TestLauncherRun:
 
         worktrees = [c.args[2] for c in host.create_worktree.call_args_list]
         assert [w.name for w in worktrees] == [
-            "agent_unicorn_1",
-            "agent_unicorn_2",
-            "session_3",
+            "agent_unicorn_1-p1",
+            "agent_unicorn_2-p1",
+            "session_3-p1",
         ]
         assert all(
             w.parent == launcher.config.experiment_dir / "worktrees" for w in worktrees
         )
         assert host.start_window.call_count == 4  # the sessions and the verifier
-        assert (launcher.config.prompts_dir / "session_3.sh").exists()
+        assert (launcher.config.prompts_dir / "session_3-p1.sh").exists()
         assert (
-            "ONE CHORE" in (launcher.config.prompts_dir / "session_3.txt").read_text()
+            "ONE CHORE"
+            in (launcher.config.prompts_dir / "session_3-p1.txt").read_text()
         )
         # chore command is the single-shot form
         assert host.build_agent_command.call_args.kwargs["print_mode"] is True

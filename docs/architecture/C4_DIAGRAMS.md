@@ -352,9 +352,10 @@ Agent         Marcus           Kanban         History        Memory         Moni
  │              │                    │              │           │            │
 ```
 
-### Project Switching Sequence (Single Active Project)
+### Project Switching Sequence
 
-**Note:** Marcus switches FROM one active project TO another. Only ONE project is active at any time.
+**Note:** One project is active at any time: the one a call is about that names no project.
+Agents work in the project they are registered to, active or not, so a switch changes nothing for them.
 
 ```
 User          Marcus           Registry       Kanban1         Kanban2

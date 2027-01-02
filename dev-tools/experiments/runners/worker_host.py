@@ -517,7 +517,9 @@ class WorkerHost:
     def create_tmux_session(self) -> None:
         """Create the run's tmux session, replacing a stale one of the same name."""
         subprocess.run(
-            ["tmux", "kill-session", "-t", self.tmux_session],
+            # "=" for this very name: without it ``todo`` also ends ``todo-2``,
+            # another run's session, when there is no ``todo``.
+            ["tmux", "kill-session", "-t", f"={self.tmux_session}"],
             capture_output=True,
         )
         subprocess.run(
@@ -668,7 +670,7 @@ class WorkerHost:
     def kill_session(self) -> None:
         """Kill the run's tmux session."""
         subprocess.run(
-            ["tmux", "kill-session", "-t", self.tmux_session],
+            ["tmux", "kill-session", "-t", f"={self.tmux_session}"],
             check=False,
         )
 

@@ -26,7 +26,7 @@ Marcus follows a **Layered Architecture with Domain-Driven Design (DDD)** princi
    - Optional persistence for long-term event storage
 
 3. **Project Management:**
-   - Project switching with isolated state (one active project at a time)
+   - Several projects at once, each with its own board, cards and summary
    - Project Context Manager for managing multiple project configurations
    - LRU caching for fast project switching
 
@@ -785,96 +785,23 @@ MarcusBaseError (All Marcus user-facing errors)
 
 ---
 
-## 9. PROJECT MANAGEMENT (Single Active Project)
+## 9. PROJECT MANAGEMENT
 
-**IMPORTANT:** Marcus operates on **ONE active project at a time**. While multiple project configurations can be stored and managed, only a single project is actively being worked on at any moment. Agents cannot work on different projects simultaneously.
+One server serves the agents of all its projects at once (kernel contract 5.1.0, [#1227](https://github.com/painted-porch/marcus/issues/1227)).
+An agent works in the project it is registered to.
+The **active** project, the one that was opened last, is only what a call is about that names no project.
 
-### 9.1 **Project Registry**
+| Part | What it does | Where |
+| --- | --- | --- |
+| Registry | The list of projects, and which one is active | `ProjectRegistry` in `src/core/project_registry.py` |
+| Context manager | Opens each project's board, keeps up to ten open, and closes those that were not used for 30 minutes | `ProjectContextManager` in `src/core/project_context_manager.py` |
+| Desk | A project's board, cards and summary in memory | `ProjectDesk` in `src/marcus_mcp/project_desk.py` |
+| View | The server's state with one project's desk on it, for one call | `ProjectView` in `src/marcus_mcp/project_desk.py` |
 
-Stores and manages multiple project configurations, but enforces single active project:
+Agents, leases, file locks and records are kept once for the whole server.
+An agent's id is therefore one agent's on the whole server.
 
-```
-ProjectRegistry
-├── discover_projects() - Find all Kanban boards
-├── create_project() - Register new project configuration
-├── get_active_project() - Get THE active project (only one)
-├── set_active_project() - Set which project is active (replaces previous)
-└── list_projects() - List all stored project configs
-```
-
-**Key:** `_active_project_id` is a **single value**, not a collection.
-
-### 9.2 **Project Context Manager**
-
-Manages switching between projects with LRU caching:
-
-```
-ProjectContextManager
-├── contexts: OrderedDict[project_id -> ProjectContext]  # LRU cache
-├── active_project_id: str  # SINGLE active project
-├── active_project_name: str
-└── Methods:
-    ├── initialize() - Load project registry
-    ├── switch_project(id) - REPLACE active project with new one
-    ├── get_kanban_client() - Get client for ACTIVE project
-    ├── get_context() - Get context of ACTIVE project
-    └── cleanup() - Evict inactive projects from cache (LRU)
-```
-
-**Key:** `switch_project()` **replaces** the active project, not adds to it.
-
-### 9.3 **Project Context (Cached State)**
-
-Each project has isolated state, loaded into context when made active:
-
-```
-ProjectContext
-├── project_id
-├── kanban_client (loaded when project is active)
-├── context (task context for this project)
-├── events (project-specific events)
-├── project_state (snapshot of project state)
-├── assignment_persistence (task assignments for this project)
-└── last_accessed (for LRU eviction)
-```
-
-**Key:** Contexts are cached for **fast switching**, not for **concurrent execution**.
-
-### 9.4 **Project Switching Flow**
-
-```
-User calls: switch_project("project-2")
-  ↓
-1. Save current project state (if any)
-   - Persist project-1 state
-   - Close project-1 kanban connection
-  ↓
-2. Load new project context
-   - Get ProjectContext for project-2 (from cache or create)
-   - Initialize kanban client for project-2
-   - Restore project-2 state
-  ↓
-3. Update active project
-   - self.active_project_id = "project-2"  # REPLACES project-1
-   - All subsequent operations use project-2
-  ↓
-4. LRU cache management
-   - Mark project-2 as recently used
-   - Evict least recently used projects if cache full
-```
-
-### 9.5 **Limitations**
-
-❌ **Cannot do:**
-- Run multiple projects simultaneously
-- Have Agent A on Project 1 while Agent B works on Project 2
-- Execute tasks from different projects concurrently
-
-✅ **Can do:**
-- Store multiple project configurations
-- Switch between projects without restart (~5-10ms)
-- Keep recent projects cached for fast switching
-- Isolate project state to prevent cross-contamination
+The page [Projects and boards](../source/work-on-marcus/kernel/projects-and-boards.md) explains all of this.
 
 ---
 
@@ -1030,7 +957,7 @@ Store multiple project configurations, with one active at a time:
       "provider": "planka"
     }
   ],
-  "active_project": "project-1",  // SINGLE active project at a time
+  "active_project": "project-1",  // what a call is about that names no project
   "providers": {
     "planka": {
       "url": "http://localhost:3000",
@@ -1108,7 +1035,7 @@ Marcus is a sophisticated multi-agent coordination platform with:
 - **Pluggable providers** for flexibility (Kanban, AI)
 - **Rich domain models** for complex workflows
 - **Comprehensive error handling** with retry strategies
-- **Project management** with switching and isolated state (single active project)
+- **Project management**: one server serves the agents of several projects at once
 - **Learning & optimization** from past executions
 - **Real-time monitoring** and visualization
 - **Type-safe Python** with strict mypy checking

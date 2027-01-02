@@ -61,18 +61,10 @@ Implements publish/subscribe pattern for loose coupling and audit trail.
 ---
 
 #### [ADR-0003: Project Switching with Isolated State Management](./0003-multi-project-support.md)
-**Status:** Accepted | **Date:** 2024-11
+**Status:** Superseded in part (2027-01) | **Date:** 2024-11
 
-Enables managing multiple project configurations with fast switching between them. **Only ONE project is active at a time.**
-
-**Key Points:**
-- ProjectContextManager with LRU cache (stores up to 10 project contexts)
-- Each project has isolated state (loaded when made active)
-- Project discovery from Kanban boards and local history
-- Fast context switching (~5-10ms)
-- Single `active_project_id` variable (not concurrent projects)
-
-**Impact:** ✅ Project management, fast switching, state isolation | ⚠️ Cannot run multiple projects concurrently
+The registry of projects, the switch between them, and the cache of open boards.
+Its rule that only one project is worked on at a time no longer holds: one server serves the agents of all its projects at once ([#1227](https://github.com/painted-porch/marcus/issues/1227)).
 
 ---
 

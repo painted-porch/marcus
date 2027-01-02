@@ -548,7 +548,10 @@ class TestTmuxAndGit:
             run.return_value = MagicMock(returncode=0, stdout="")
             host.create_tmux_session()
         commands = [c[0][0] for c in run.call_args_list]
-        assert commands[0][:2] == ["tmux", "kill-session"]
+        assert commands[0][:3] == ["tmux", "kill-session", "-t"]
+        # This very session: tmux takes a beginning for a match, and would end
+        # another run whose name begins like this one.
+        assert commands[0][3].startswith("=")
         assert commands[1][:3] == ["tmux", "new-session", "-d"]
 
     def test_start_window_runs_script_with_exec_and_returns_pane_id(
@@ -590,7 +593,7 @@ class TestTmuxAndGit:
         host = self._bare()
         with patch("subprocess.run") as run:
             host.kill_session()
-        assert run.call_args[0][0] == ["tmux", "kill-session", "-t", "marcus_test"]
+        assert run.call_args[0][0] == ["tmux", "kill-session", "-t", "=marcus_test"]
 
     def test_create_worktree_adds_branch_from_main(self, tmp_path: Path) -> None:
         """A fresh worktree on a new branch, with stale state pruned first."""
