@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 5.0.0**
+**Contract version: 5.0.1**
 
 ## What this is, briefly
 
@@ -57,6 +57,7 @@ Version 3.2.0 (issue #989) lets a seeded card say where it comes from, and lets 
 Version 4.0.0 (issue #1057) makes a card that names no `task_type` a plain card of type `task`, where it was an `implement` card (section 4).
 Version 4.1.0 (issue #990) says that no card is split into subtasks any more, so nothing is offered before the most urgent card on that account (sections 3 and 6).
 Version 4.2.0 (issue #991) lets a card that starts done take no time (section 4), and says that `create_project` answers when the designs of a described project are written (section 3).
+Version 5.0.1 (issue #1174) says that a silent agent's card comes back on its own project's board, whichever project is open (section 6).
 Version 5.0.0 (issue #992) makes `options.tasks` required on `create_project` and `create_tasks`: Marcus takes cards and thinks of none itself. `ping` states the contract version (section 3).
 Version 4.3.0 (issue #992) lets `log_artifact` say who made an artifact, so that it is filed under that agent's project, and how others are to use it (section 3).
 `docs/architecture/extension-contract.md` explains why the door has this shape and what the first extension cut taught; this document says what the door is.
@@ -119,6 +120,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 5.0.1 | #1174 | PATCH. When an agent fell silent while another project was active, and its project kept its board in a file of its own, the kernel wrote "to do" on the active project's board. The card stayed in progress under the silent agent and was never offered again, which broke the rule on leases in section 6. The card is now given back on its own board. If that board cannot be written, the claim is kept and tried again a minute later; before, it was dropped. |
 | 5.0.0 | #992 | MAJOR. `create_project` and `create_tasks` refuse a call without `options.tasks` with `error_code: "cards_required"`, and name the command of marcus-software's planner, which turns a description into cards and seeds the board like any extension. An extension that seeds its board is not affected. The tool `add_feature`, which was outside the door, is gone, and with it the tier of tools leaving with Track C. The options `complexity`, `deployment`, `team_size`, `tech_stack` and `deadline` steer nothing and are not checked. MINOR as well: the reply of `ping` carries `contract_version`. |
 | 4.3.0 | #992 | MINOR. `log_artifact` takes two optional arguments. `agent_id` names who made the artifact: it is filed under the project that agent is registered to and under its name, and a card of another project is refused. Without it, as before, it is filed under the server's active project, with the author `unknown`; section 6 said otherwise and is corrected. `guidance` says how the agents of dependent cards are to use the artifact, and comes to them as its `usage_guidance`. |
 | 4.2.0 | #991 | MINOR. The seed spec takes `estimated_hours: 0` for a card that starts done. The software-building decomposer finishes the designs and first files of a described project before it writes the cards: `create_project` replies when they are there, no card is changed afterwards, and a design that cannot be written refuses the call, where the project was made and its cards waited for ever. Its finished design cards have the type `design-record`, no assignee and, with `verification_cards`, no text about evidence. |
@@ -206,10 +208,10 @@ Each lists its arguments, exactly as the server advertises them, then its reply 
 | --- | --- | --- | --- |
 | `echo` | string | no | `""` |
 
-**Reply:** `success`, `status` (`"online"`), `contract_version` (5.0.0), `provider` (the board provider), `echo`, `timestamp`, `server_info.instance_id`.
+**Reply:** `success`, `status` (`"online"`), `contract_version` (5.0.1), `provider` (the board provider), `echo`, `timestamp`, `server_info.instance_id`.
 
 **Rules.**
-`contract_version` is the version of this document the server implements, for example `"5.0.0"`.
+`contract_version` is the version of this document the server implements, for example `"5.0.1"`.
 A program that needs a newer one can say so before it does anything else.
 A server older than 5.0.0 does not send the field.
 
@@ -840,6 +842,7 @@ The kernel asks the board for the card again at the moment it hands it out, so t
 
 **Leases and fencing.**
 A claim is a lease that expires when the holder goes silent; the card is then offered again with a higher `lease_epoch`.
+This holds for the cards of every project, whichever one is active.
 An agent that waits for a person holds it with `request_task_park` (section 3).
 A completion carrying an epoch older than the card's current one is refused as stale (ADR-0012 D11).
 A report carrying no epoch cannot be fenced this way and falls back to the rule on who may finish a card, so always send the epoch you were given.

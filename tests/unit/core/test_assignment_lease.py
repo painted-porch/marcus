@@ -354,7 +354,7 @@ class TestK13ClosesTheLeaseExpiryStatusGap:
         task_list = [task]
 
         inner = Mock()
-        inner.update_task = AsyncMock(return_value=None)
+        inner.update_task = AsyncMock(return_value=task)
         inner.add_comment = AsyncMock(return_value=None)
         wrapped = TaskSyncingKanbanClient(inner, lambda: task_list)
 
@@ -1179,6 +1179,7 @@ class TestRecoveryHandoffDualWrite:
         """Create mock kanban client with comment support."""
         client = Mock()
         client.update_task_status = AsyncMock()
+        client.update_task = AsyncMock()
         client.add_comment = AsyncMock()
         return client
 

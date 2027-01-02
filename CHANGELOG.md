@@ -117,6 +117,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A described project no longer fails when the model names what its users can do** (#992).
   Since #991, unreleased, `create_project` answered "Object of type UserOutcome is not JSON serializable" and made nothing.
   Every card carried a copy of the whole analysis, about 11,000 characters that nothing reads; it no longer does.
+- **A silent agent's card comes back when another project is open** (#1174, kernel contract 5.0.1, PATCH).
+  When the card's project had a board file of its own, Marcus wrote "to do" on the open project's board instead.
+  The card stayed with the silent agent for good, and the log said that it had been recovered.
+  If the board cannot be written, Marcus now keeps the claim and tries again a minute later.
 - In the history, a design card that starts done keeps its type and its real dependencies, and a card that `add_feature` adds names its project, as other cards do (#1058).
 - **A card keeps its own project after `switch_project`** (#992).
   The switch opens another project and leaves the cards of the one before in memory.

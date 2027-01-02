@@ -1246,8 +1246,142 @@ class AssignmentLeaseManager:
                 return task
         return None
 
+    async def _board_of(self, lease: AssignmentLease) -> Optional[KanbanInterface]:
+        """
+        Return the board a lease's card is on.
+
+        The manager holds the board of the project that is open, and the
+        claims of every project. A card of another project is not on that
+        board: read there it seems gone, and written there it stays as it is
+        (issues #859 and #1174). A claim that names no project, as those from
+        before #859, is the open project's.
+
+        Parameters
+        ----------
+        lease : AssignmentLease
+            The claim.
+
+        Returns
+        -------
+        Optional[KanbanInterface]
+            The board, or None when the claim's project cannot be found now.
+        """
+        bound = bound_project_id(self.kanban_client)
+        if lease.project_id is None or bound is None or lease.project_id == bound:
+            return self.kanban_client
+        if self.project_client_resolver is None:
+            return None
+        try:
+            return await self.project_client_resolver(lease.project_id)
+        except Exception as e:  # noqa: BLE001 - the next pass tries again
+            logger.debug(
+                f"Task {lease.task_id}: resolving project "
+                f"{lease.project_id!r}'s own kanban client failed: {e}"
+            )
+            return None
+
+    async def _give_back(
+        self, lease: AssignmentLease, board: Any, updates: Dict[str, Any]
+    ) -> bool:
+        """
+        Take a silent agent's card from it, on the board and in the records.
+
+        The claim goes first, so that no late report of the agent is taken
+        while the board is written. It comes back when the board could not be
+        written: without it nothing would ever look at the card again.
+
+        Parameters
+        ----------
+        lease : AssignmentLease
+            The claim that is over.
+        board : Any
+            The board its card is on.
+        updates : Dict[str, Any]
+            What the card becomes.
+
+        Returns
+        -------
+        bool
+            False when the board still has the card as it was, or when
+            somebody has claimed it since.
+        """
+        async with self.lease_lock:
+            current = self.active_leases.get(lease.task_id)
+            if current is not None and current is not lease:
+                logger.info(
+                    f"Task {lease.task_id} was claimed again by "
+                    f"{current.agent_id}; there is nothing to take back"
+                )
+                return False
+            self.active_leases.pop(lease.task_id, None)
+        try:
+            written = await self._write_card(board, lease.task_id, updates)
+        except Exception as e:  # noqa: BLE001 - said, and tried again
+            logger.error(f"Failed to write task {lease.task_id} on its board: {e}")
+            written = False
+        if not written:
+            if current is not None:
+                async with self.lease_lock:
+                    self.active_leases.setdefault(lease.task_id, lease)
+            logger.error(
+                f"Task {lease.task_id} is still {lease.agent_id}'s on its board; "
+                "the claim is kept and the next pass tries again"
+            )
+            return False
+
+        await self.assignment_persistence.remove_assignment(lease.agent_id)
+        # So the server can clean what it has in memory.
+        if self.on_recovery_callback is not None:
+            try:
+                self.on_recovery_callback(lease.agent_id, lease.task_id)
+            except Exception as e:
+                logger.warning(
+                    f"Recovery callback failed for task {lease.task_id}: {e}"
+                )
+        return True
+
+    async def _write_card(
+        self, board: Any, task_id: str, updates: Dict[str, Any]
+    ) -> bool:
+        """
+        Write a card, and say whether the board took it.
+
+        Parameters
+        ----------
+        board : Any
+            The board the card is on.
+        task_id : str
+            The card.
+        updates : Dict[str, Any]
+            What changes.
+
+        Returns
+        -------
+        bool
+            False when the card is there and was not changed. A card that is
+            gone counts as written: there is nothing left to give back.
+        """
+        if not hasattr(board, "update_task"):
+            await board.update_task_status(task_id, updates["status"])
+            # Issue #900: this leaves the card with its assignee on it. No
+            # board Marcus comes with takes this branch. If one ever does, the
+            # next request_next_task takes the card from that assignee.
+            logger.warning(
+                f"Kanban client lacks update_task: assigned_to not cleared on "
+                f"board for {task_id}"
+            )
+            return True
+        if await board.update_task(task_id, updates) is not None:
+            return True
+        if not hasattr(board, "get_task_by_id"):
+            return True
+        if await board.get_task_by_id(task_id) is not None:
+            return False
+        logger.warning(f"Task {task_id} is no longer on its board")
+        return True
+
     async def _note_on(
-        self, task_id: str, task: Optional[Task]
+        self, task_id: str, task: Optional[Task], board: Any
     ) -> Optional[RecoveryInfo]:
         """
         Return the note a card carries for its next agent.
@@ -1259,6 +1393,8 @@ class AssignmentLeaseManager:
         task : Optional[Task]
             The card in memory. Without it the board is asked: after a
             restart, or when the card is another project's.
+        board : Any
+            The board the card is on.
 
         Returns
         -------
@@ -1267,7 +1403,7 @@ class AssignmentLeaseManager:
         """
         if task is None:
             try:
-                task = await self.kanban_client.get_task_by_id(task_id)
+                task = await board.get_task_by_id(task_id)
             except Exception as e:  # noqa: BLE001 - recovery goes on without it
                 logger.warning(f"Could not read the note on {task_id}: {e}")
         note = getattr(task, "recovery_info", None)
@@ -1288,9 +1424,17 @@ class AssignmentLeaseManager:
 
         Returns
         -------
-            True if recovery successful
+            True if recovery successful. False when the card is not free on
+            its board; the claim is then kept, and the next pass tries again.
         """
         try:
+            board = await self._board_of(lease)
+            if board is None:
+                logger.warning(
+                    f"Task {lease.task_id}: the board of project "
+                    f"{lease.project_id!r} cannot be found; the claim is kept"
+                )
+                return False
             logger.info(
                 f"Recovering task {lease.task_id} from agent {lease.agent_id} "
                 f"(expired: {lease.lease_expires.isoformat()})"
@@ -1306,16 +1450,16 @@ class AssignmentLeaseManager:
             # never offered by request_next_task, so the loop cannot
             # continue — regardless of who is supplying agents
             # (Invariant #1: the guard must live in Marcus, not a spawner).
+            # An agent that reported progress but still expired is a
+            # slow-but-alive pattern (see #703), not the silent-failure
+            # pattern: it starts the streak over.
+            streak = 0
             if lease.renewal_count == 0:
                 streak = self._silent_recovery_streaks.get(lease.task_id, 0) + 1
-                self._silent_recovery_streaks[lease.task_id] = streak
                 if streak >= self.max_silent_recoveries:
-                    return await self._block_task_after_silent_recoveries(lease, streak)
-            else:
-                # An agent that reported progress but still expired is a
-                # slow-but-alive pattern (see #703), not the silent-failure
-                # pattern — reset the streak.
-                self._silent_recovery_streaks.pop(lease.task_id, None)
+                    return await self._block_task_after_silent_recoveries(
+                        lease, streak, board
+                    )
 
             # Calculate time spent
             now = datetime.now(timezone.utc)
@@ -1406,86 +1550,37 @@ class AssignmentLeaseManager:
                 recovery_expires_at=now + timedelta(hours=24),
             )
 
-            # 1. Update task model (source of truth) if task is available
             task = self._find_task(lease.task_id)
-            recovery_info.keep_the_redo_of(await self._note_on(lease.task_id, task))
+            recovery_info.keep_the_redo_of(
+                await self._note_on(lease.task_id, task, board)
+            )
+
+            # 1. The board, which every agent's next card comes from
+            if not await self._give_back(
+                lease,
+                board,
+                {
+                    "status": TaskStatus.TODO,
+                    "assigned_to": None,
+                    "recovery_info": recovery_info,
+                },
+            ):
+                return False
+            # A pass that gave nothing back is not one more silent agent.
+            self._silent_recovery_streaks[lease.task_id] = streak
+            if not streak:
+                del self._silent_recovery_streaks[lease.task_id]
+
+            # 2. The card in memory: boards other than SQLite keep no note
             if task:
                 task.recovery_info = recovery_info
-                # Clear ownership so task re-enters the assignment pool
                 task.assigned_to = None
-                logger.info(
-                    f"Updated task {lease.task_id} model with recovery "
-                    f"info, cleared assigned_to"
-                )
-            else:
-                logger.warning(
-                    f"Task {lease.task_id} not found in task list for "
-                    f"recovery info update"
-                )
 
-            # 2. Dual-write to Kanban for audit trail
-            # Don't fail entire recovery if Kanban write fails
+            # 3. A comment, for people
             try:
-                await self._create_recovery_handoff_comment(lease, recovery_info)
+                await self._create_recovery_handoff_comment(lease, recovery_info, board)
             except Exception as e:
                 logger.warning(f"Failed to write recovery comment to Kanban: {e}")
-                # Continue - task model update is what matters
-
-            # Remove from active leases
-            async with self.lease_lock:
-                if lease.task_id in self.active_leases:
-                    del self.active_leases[lease.task_id]
-
-            # Remove assignment from persistence
-            await self.assignment_persistence.remove_assignment(lease.agent_id)
-
-            # Invoke recovery callback so server can clean in-memory state
-            if self.on_recovery_callback is not None:
-                try:
-                    self.on_recovery_callback(lease.agent_id, lease.task_id)
-                except Exception as e:
-                    logger.warning(
-                        f"Recovery callback failed for task " f"{lease.task_id}: {e}"
-                    )
-
-            # Reset task on board: status → TODO, clear assigned_to
-            try:
-                if hasattr(self.kanban_client, "update_task"):
-                    await self.kanban_client.update_task(
-                        lease.task_id,
-                        {
-                            "status": TaskStatus.TODO,
-                            "assigned_to": None,
-                            "recovery_info": recovery_info,
-                        },
-                    )
-                elif hasattr(self.kanban_client, "update_task_status"):
-                    # Fallback: at least reset status
-                    await self.kanban_client.update_task_status(
-                        lease.task_id, TaskStatus.TODO
-                    )
-                    # Issue #900: this leaves the card TODO with its
-                    # assignee still on it, which is the stranded state the
-                    # eligibility filter now reclaims. No shipped provider
-                    # takes this branch (all implement update_task); if one
-                    # ever does, the reclaim's stamp names this agent as the
-                    # card's previous_assignee, and this line names the cause.
-                    logger.warning(
-                        f"Kanban client lacks update_task — "
-                        f"assigned_to not cleared on board for "
-                        f"{lease.task_id}; the card is left stranded "
-                        f"(TODO, named to {lease.agent_id}, held by nothing) "
-                        "and will be reclaimed by the next request_next_task"
-                    )
-                else:
-                    logger.warning(
-                        f"Kanban client does not support task updates, "
-                        f"task {lease.task_id} not updated on board"
-                    )
-            except Exception as e:
-                logger.error(f"Failed to reset task {lease.task_id} on board: {e}")
-                # Don't fail entire recovery if board update fails
-                # In-memory state is already updated
 
             # Track in history
             self.lease_history.append(
@@ -1506,7 +1601,7 @@ class AssignmentLeaseManager:
             return False
 
     async def _block_task_after_silent_recoveries(
-        self, lease: AssignmentLease, streak: int
+        self, lease: AssignmentLease, streak: int, board: Any
     ) -> bool:
         """Mark a task BLOCKED after N consecutive silent recoveries.
 
@@ -1527,12 +1622,15 @@ class AssignmentLeaseManager:
             The expired lease whose recovery tripped the breaker.
         streak : int
             The consecutive-silent-recovery count that tripped it.
+        board : Any
+            The board the card is on.
 
         Returns
         -------
         bool
             True if the BLOCKED transition was applied (cleanup errors on
-            non-authoritative writes are logged, not raised).
+            non-authoritative writes are logged, not raised). False when the
+            board could not be written; the claim is then kept.
         """
         logger.warning(
             f"Circuit breaker: task {lease.task_id} has been recovered "
@@ -1542,44 +1640,19 @@ class AssignmentLeaseManager:
             f"environment). Human investigation required."
         )
 
-        # 1. Update task model (source of truth)
+        # 1. Board: status to BLOCKED, clear ownership
+        if not await self._give_back(
+            lease, board, {"status": TaskStatus.BLOCKED, "assigned_to": None}
+        ):
+            return False
+
+        # 2. The card in memory
         task = self._find_task(lease.task_id)
         if task:
             task.status = TaskStatus.BLOCKED
             task.assigned_to = None
 
-        # 2. Remove from active leases
-        async with self.lease_lock:
-            if lease.task_id in self.active_leases:
-                del self.active_leases[lease.task_id]
-
-        # 3. Remove assignment from persistence
-        await self.assignment_persistence.remove_assignment(lease.agent_id)
-
-        # 4. Invoke recovery callback so server cleans in-memory state
-        if self.on_recovery_callback is not None:
-            try:
-                self.on_recovery_callback(lease.agent_id, lease.task_id)
-            except Exception as e:
-                logger.warning(
-                    f"Recovery callback failed for task {lease.task_id}: {e}"
-                )
-
-        # 5. Board: status → BLOCKED, clear ownership
-        try:
-            if hasattr(self.kanban_client, "update_task"):
-                await self.kanban_client.update_task(
-                    lease.task_id,
-                    {"status": TaskStatus.BLOCKED, "assigned_to": None},
-                )
-            elif hasattr(self.kanban_client, "update_task_status"):
-                await self.kanban_client.update_task_status(
-                    lease.task_id, TaskStatus.BLOCKED
-                )
-        except Exception as e:
-            logger.error(f"Failed to mark task {lease.task_id} BLOCKED on board: {e}")
-
-        # 5b. Provider-portable BLOCKED transition (Codex P2 on PR #707).
+        # 3. Provider-portable BLOCKED transition (Codex P2 on PR #707).
         # GitHub- and Linear-backed boards do NOT persist status through
         # update_task (GitHubKanban.update_task only opens/closes the
         # issue; LinearKanban.update_task ignores status) — their
@@ -1589,16 +1662,16 @@ class AssignmentLeaseManager:
         # would re-read the task as open/TODO on those providers and the
         # runaway loop this breaker exists to stop would resume.
         try:
-            if hasattr(self.kanban_client, "move_task_to_column"):
-                await self.kanban_client.move_task_to_column(lease.task_id, "blocked")
+            if hasattr(board, "move_task_to_column"):
+                await board.move_task_to_column(lease.task_id, "blocked")
         except Exception as e:
             logger.warning(
                 f"move_task_to_column('blocked') failed for {lease.task_id}: {e}"
             )
 
-        # 6. Diagnostic comment (observability dual-write)
+        # 4. Diagnostic comment (observability dual-write)
         try:
-            await self.kanban_client.add_comment(
+            await board.add_comment(
                 lease.task_id,
                 (
                     f"🛑 **CIRCUIT BREAKER — task BLOCKED by Marcus**\n\n"
@@ -1621,7 +1694,7 @@ class AssignmentLeaseManager:
                 f"Failed to write circuit-breaker comment for " f"{lease.task_id}: {e}"
             )
 
-        # 7. Auditable history event
+        # 5. Auditable history event
         self.lease_history.append(
             {
                 "event": "task_blocked_circuit_breaker",
@@ -1633,7 +1706,7 @@ class AssignmentLeaseManager:
             }
         )
 
-        # 8. Clear the streak — a human reset to TODO starts fresh
+        # 6. Clear the streak — a human reset to TODO starts fresh
         self._silent_recovery_streaks.pop(lease.task_id, None)
 
         return True
@@ -1885,75 +1958,20 @@ class AssignmentLeaseManager:
         bool
             True to recover, False when the task is already terminal.
         """
-        # Issue #859/#863: the kanban client is bound to exactly one
-        # project's board at a time, but a single server can be
-        # juggling several registered projects (the sibling bug
-        # #856's round 4 fixed in AssignmentMonitor). If this lease's
-        # task belongs to a DIFFERENT project than the one the client
-        # is currently bound to, a lookup against the bound client
-        # would query the wrong board -- "not found" would then mean
-        # "wrong board", not "not terminal". But some providers
-        # (SQLite's shared-database-file deployment shape) answer
-        # get_task_by_id with no project scoping at all, so the bound
-        # client can in fact see a different project's task just
-        # fine; a mismatch alone does not prove the lookup is unsafe.
-        #
-        # Recovery is the destructive branch (it resets a task to
-        # TODO), so on any mismatch we resolve the LEASE's OWN
-        # project's client and run the exact same terminal check
-        # against that client instead of guessing from the bound
-        # one. Only when that resolution itself is unavailable (no
-        # resolver configured, or the resolver cannot find the
-        # project) do we default to the safe outcome: do not
-        # recover, and leave the lease for the next pass.
-        _lease_project_id = lease.project_id
-        _bound = bound_project_id(self.kanban_client)
-        _project_mismatch = (
-            _lease_project_id is not None
-            and _bound is not None
-            and _lease_project_id != _bound
-        )
+        # Recovery is the destructive branch (it resets a card to TODO), so
+        # the card is looked up on its own project's board (#859, #863). When
+        # that board cannot be found the claim is left for the next pass.
+        board = await self._board_of(lease)
+        if board is None:
+            logger.info(
+                f"Task {lease.task_id}: the board of its project "
+                f"{lease.project_id!r} could not be resolved; not recovering it now"
+            )
+            return False
 
-        _client_for_check: Optional[KanbanInterface] = self.kanban_client
-        if _project_mismatch:
-            _client_for_check = None
-            if self.project_client_resolver is not None:
-                try:
-                    _client_for_check = await self.project_client_resolver(
-                        _lease_project_id  # type: ignore[arg-type]
-                    )
-                except Exception as e:
-                    logger.debug(
-                        f"Task {lease.task_id}: resolving project "
-                        f"{_lease_project_id!r}'s own kanban client "
-                        f"failed: {e}"
-                    )
-                    _client_for_check = None
-            if _client_for_check is not None:
-                logger.info(
-                    f"Task {lease.task_id}: lease belongs to project "
-                    f"{_lease_project_id!r} but the kanban client is "
-                    f"bound to {_bound!r}; resolved project "
-                    f"{_lease_project_id!r}'s own client to run the "
-                    "terminal-status lookup against the right board."
-                )
-            else:
-                logger.info(
-                    f"Task {lease.task_id}: lease belongs to project "
-                    f"{_lease_project_id!r} but the kanban client is "
-                    f"bound to {_bound!r}, and the lease's own project "
-                    "client could not be resolved. Recovery is "
-                    "destructive, so the safe default on this "
-                    "uncertainty is to NOT recover; leaving the lease "
-                    "for the next pass."
-                )
-                return False
-
-        if _client_for_check is not None and hasattr(
-            _client_for_check, "get_task_by_id"
-        ):
+        if hasattr(board, "get_task_by_id"):
             try:
-                task_obj = await _client_for_check.get_task_by_id(lease.task_id)
+                task_obj = await board.get_task_by_id(lease.task_id)
                 if task_obj is not None:
                     status_value = getattr(task_obj, "status", None)
                     status_str = (
@@ -1983,7 +2001,7 @@ class AssignmentLeaseManager:
         return True
 
     async def _create_recovery_handoff_comment(
-        self, lease: AssignmentLease, recovery_info: RecoveryInfo
+        self, lease: AssignmentLease, recovery_info: RecoveryInfo, board: Any
     ) -> None:
         """
         Post recovery information to Kanban as a comment (audit trail).
@@ -1997,6 +2015,8 @@ class AssignmentLeaseManager:
             The lease being recovered
         recovery_info : RecoveryInfo
             The structured recovery information
+        board : Any
+            The board the card is on
         """
         # Build handoff message from recovery info
         handoff_message = (
@@ -2012,7 +2032,7 @@ class AssignmentLeaseManager:
         )
 
         # Add comment to Kanban board
-        await self.kanban_client.add_comment(lease.task_id, handoff_message)
+        await board.add_comment(lease.task_id, handoff_message)
 
         logger.info(
             f"Added recovery handoff comment to Kanban for task {lease.task_id}"
