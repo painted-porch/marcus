@@ -6,6 +6,7 @@ first agent ``agent_unicorn_1`` had the second take the first one's place
 without a word, and the first got the second project's cards from then on.
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -75,6 +76,11 @@ def state() -> SimpleNamespace:
         project_manager=SimpleNamespace(
             get_project_board=AsyncMock(side_effect=boards.get)
         ),
+        project_registry=SimpleNamespace(
+            get_project=AsyncMock(
+                side_effect={"one": SimpleNamespace(name="Project One")}.get
+            )
+        ),
     )
 
 
@@ -111,9 +117,61 @@ async def test_the_id_of_a_project_that_is_over_is_free(state: Any) -> None:
 
 async def test_the_id_of_a_project_that_was_removed_is_free(state: Any) -> None:
     """Nobody can work in it any more."""
-    state.project_manager.get_project_board = AsyncMock(return_value=None)
+    state.project_registry.get_project = AsyncMock(return_value=None)
 
     assert (await _register(state))["success"] is True
+
+
+async def test_a_board_that_cannot_be_opened_frees_no_id(state: Any) -> None:
+    """The project is there, and its agent goes on when the board is back."""
+    state.project_manager.get_project_board = AsyncMock(side_effect=OSError("disk"))
+
+    reply = await _register(state)
+
+    assert (reply["success"], reply["error_code"]) == (False, "agent_id_in_use")
+    assert "Project One" in reply["error"]
+
+
+async def test_of_two_that_ask_at_once_one_gets_the_id(state: Any) -> None:
+    """Both saw that the project before them was over."""
+    state.board.get_all_tasks.return_value = [_card(TaskStatus.DONE)]
+    seen = {"agent_1": NOW}
+    store = state.registration_persistence
+
+    async def save(record: Any) -> None:
+        await asyncio.sleep(0)
+        seen[record["agent_id"]] = datetime.now(timezone.utc)
+
+    async def read() -> Any:
+        await asyncio.sleep(0.01)
+        return [_card(TaskStatus.DONE)]
+
+    store.save = save
+    store.last_seen = Mock(side_effect=lambda agent: seen[agent])
+    state.board.get_all_tasks = read
+    others = {
+        name: SimpleNamespace(name=f"Project {name}")
+        for name in ("one", "two", "three")
+    }
+    state.project_registry.get_project = AsyncMock(side_effect=others.get)
+    boards = {
+        name: (
+            Mock(
+                project_id=name,
+                registry_project_id=None,
+                get_all_tasks=AsyncMock(return_value=[_card(TaskStatus.TODO)]),
+            ),
+            f"Project {name}",
+        )
+        for name in ("two", "three")
+    }
+    state.project_manager.get_project_board = AsyncMock(
+        side_effect=lambda p: boards.get(p, (state.board, "Project One"))
+    )
+
+    replies = await asyncio.gather(_register(state, "two"), _register(state, "three"))
+
+    assert sorted(reply["success"] for reply in replies) == [False, True]
 
 
 @pytest.mark.parametrize("last", [NOW - timedelta(hours=2), None])
