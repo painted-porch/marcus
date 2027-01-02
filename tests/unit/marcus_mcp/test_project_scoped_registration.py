@@ -14,7 +14,7 @@ the agent's registered project, preventing cross-project task theft.
 """
 
 from datetime import datetime, timezone
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
