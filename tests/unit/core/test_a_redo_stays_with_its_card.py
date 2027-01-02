@@ -19,7 +19,7 @@ import pytest
 from src.core.assignment_lease import AssignmentLease, AssignmentLeaseManager
 from src.core.models import Priority, RecoveryInfo, Task, TaskStatus
 from src.integrations.providers.sqlite_kanban import SQLiteKanban
-from src.marcus_mcp.server import MarcusServer
+from src.marcus_mcp.project_desk import ProjectDesk
 
 pytestmark = pytest.mark.unit
 
@@ -179,13 +179,11 @@ async def test_a_refresh_keeps_the_newer_note(
     on_board: Optional[RecoveryInfo], kept: int
 ) -> None:
     """The board has it from another project's call, or memory is ahead of it."""
-    server = Mock(
-        project_tasks=[_card(_note(redo_count=1))],
-        lease_manager=None,
-        project_state=None,
-    )
-    server.kanban_client = Mock(get_all_tasks=AsyncMock(return_value=[_card(on_board)]))
+    desk = ProjectDesk("project")
+    desk.cards = [_card(_note(redo_count=1))]
+    desk.serve(Mock(get_all_tasks=AsyncMock(return_value=[_card(on_board)])))
 
-    await MarcusServer.refresh_project_state(server)
+    await desk.read(Mock(lease_manager=None, memory=None))
 
-    assert server.project_tasks[0].recovery_info.redo_count == kept
+    note = desk.cards[0].recovery_info
+    assert note is not None and note.redo_count == kept

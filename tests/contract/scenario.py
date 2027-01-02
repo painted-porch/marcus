@@ -7,9 +7,8 @@ sections 4 to 8 of ``docs/architecture/kernel-contract.md`` read. It runs once
 per test session; the tests only read the record, so their order never
 matters and the server is started once.
 
-The projects run one after another, because a server offers work only from
-its active project (known gap 1 in section 9), and ``create_project`` makes
-the new project active.
+Most projects run one after another, which makes the record easy to read.
+``_two_projects_at_once`` runs two side by side.
 
 Every text here is invented. Nothing is a real case or a real source.
 """
@@ -219,6 +218,7 @@ def run_scenario(caller: McpCaller, workdir: Path, data_dir: Path) -> Record:
     _park(driver, roots, data_dir, record)
     _a_hundred_percent(driver, roots, data_dir, record)
     _another_project_opens(driver, roots, data_dir, record)
+    _two_projects_at_once(driver, roots, data_dir, record)
     _commands_a_builder_names(driver, roots, record)
     _blocker(driver, roots)
     _fence(driver, roots, record)
@@ -1012,6 +1012,83 @@ def _another_project_opens(
         "get_task_context", {"task_id": "ot-use"}
     )
     record.facts["other_comments"] = _comments(data_dir, "ot-park")
+
+
+def _two_projects_at_once(
+    driver: _Driver, roots: Path, data_dir: Path, record: Record
+) -> None:
+    """Agents of two projects take turns on one server (5.1.0, #1227)."""
+    projects = {
+        name: str(
+            driver.seed(
+                f"side-{name}",
+                roots,
+                [
+                    {"id": f"{name}-find", "name": "Find", "task_type": "find"},
+                    {
+                        "id": f"{name}-verify",
+                        "name": "Check",
+                        "task_type": "verify",
+                        "depends_on": [f"{name}-find"],
+                    },
+                ],
+            )["project_id"]
+        )
+        for name in ("left", "right")
+    }
+    # The one that was made last is open; the other's agents ask first.
+    for name, project in projects.items():
+        driver.register(f"{name}-finder", project, "vendor-a")
+        driver.register(f"{name}-checker", project, "vendor-b")
+    finds = {name: driver.pull(f"{name}-finder") for name in projects}
+    record.facts["side_finds"] = {n: r["task"]["id"] for n, r in finds.items()}
+    record.facts["side_waits"] = {
+        name: driver.pull(f"{name}-checker").get("status") for name in projects
+    }
+    for name in projects:
+        driver.report(
+            f"{name}-finder",
+            f"{name}-find",
+            "completed",
+            evidence={"answer": f"found by {name}"},
+        )
+    checks = {name: driver.pull(f"{name}-checker") for name in projects}
+    record.facts["side_checks"] = {
+        name: (reply["task"]["id"], reply["task"]["inputs"].get("answer"))
+        for name, reply in checks.items()
+    }
+    driver.report(
+        "left-checker",
+        "left-verify",
+        "completed",
+        evidence={"verdict": "passed", "checks": []},
+    )
+    record.facts["side_end"] = {
+        name: driver.pull(f"{name}-finder").get("status") for name in projects
+    }
+    # The left checker's work is over; the right one's holds a card.
+    record.facts["side_foreign_redo"] = driver.call(
+        "request_task_redo",
+        {"agent_id": "right-checker", "task_id": "left-find", "reason": "not mine"},
+    )
+    # Nobody holds this card, and its project is not the open one.
+    record.facts["side_context"] = driver.call(
+        "get_task_context", {"task_id": "left-find"}
+    ).get("success")
+    record.facts["side_open"] = driver.call("get_current_project", {})["project"]["id"]
+    record.facts["side_projects"] = projects
+    driver.report(
+        "right-checker",
+        "right-verify",
+        "completed",
+        evidence={"verdict": "passed", "checks": []},
+    )
+    record.facts["side_board"] = {
+        row["id"]: row["status"]
+        for project in projects.values()
+        for row in _board_rows(data_dir, project)
+        if row["id"].endswith(("-find", "-verify"))
+    }
 
 
 def _commands_a_builder_names(driver: _Driver, roots: Path, record: Record) -> None:

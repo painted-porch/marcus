@@ -50,19 +50,11 @@ def _task(task_id: str, status: TaskStatus = TaskStatus.TODO) -> Task:
     )
 
 
-class _FakeServerState:
-    """Just enough state for the real setter to run against.
-
-    The setter reads ``self.project_tasks`` and rebinds
-    ``self.assignment_monitor``/``self.lease_manager`` if present --
-    everything the real ``MarcusServer.kanban_client`` property touches.
-    """
-
-    def __init__(self, project_tasks: list[Task]) -> None:
-        self.project_tasks = project_tasks
-        self._kanban_client: Any = None
-        self.assignment_monitor = None
-        self.lease_manager = None
+def _server(project_tasks: list[Task]) -> MarcusServer:
+    """A server with nothing but its cards, which is all the setter needs."""
+    server = MarcusServer.__new__(MarcusServer)
+    server.project_tasks = project_tasks
+    return server
 
 
 def test_assigning_a_raw_client_through_the_setter_still_syncs_task_writes() -> None:
@@ -79,14 +71,14 @@ def test_assigning_a_raw_client_through_the_setter_still_syncs_task_writes() -> 
     break every real write Marcus makes).
     """
     task = _task("t1")
-    fake = _FakeServerState(project_tasks=[task])
+    fake = _server(project_tasks=[task])
 
     raw_client = Mock(name="raw-provider-client")
     raw_client.update_task = AsyncMock(return_value=None)
 
-    MarcusServer.kanban_client.fset(fake, raw_client)  # type: ignore[attr-defined]
+    fake.kanban_client = raw_client
 
-    client = MarcusServer.kanban_client.fget(fake)  # type: ignore[attr-defined]
+    client = fake.kanban_client
 
     import asyncio
 
@@ -103,22 +95,24 @@ def test_assigning_an_already_wrapped_client_is_not_double_wrapped() -> None:
     second wrapper around one the caller already wrapped (this module's
     own startup code does exactly that before assigning)."""
     task = _task("t2")
-    fake = _FakeServerState(project_tasks=[task])
+    fake = _server(project_tasks=[task])
 
     raw_client = Mock(name="raw-provider-client")
     raw_client.update_task = AsyncMock(return_value=None)
     already_wrapped = TaskSyncingKanbanClient(raw_client, lambda: fake.project_tasks)
 
-    MarcusServer.kanban_client.fset(fake, already_wrapped)  # type: ignore[attr-defined]
+    fake.kanban_client = already_wrapped
 
-    assert MarcusServer.kanban_client.fget(fake) is already_wrapped  # type: ignore[attr-defined]
+    client = fake.kanban_client
+    assert isinstance(client, TaskSyncingKanbanClient)
+    assert client._inner is raw_client
 
 
 def test_assigning_none_passes_through_unchanged() -> None:
     """Clearing the client (e.g. delete_project) must not crash or
     wrap ``None``."""
-    fake = _FakeServerState(project_tasks=[])
+    fake = _server(project_tasks=[])
 
-    MarcusServer.kanban_client.fset(fake, None)  # type: ignore[attr-defined]
+    fake.kanban_client = None
 
-    assert MarcusServer.kanban_client.fget(fake) is None  # type: ignore[attr-defined]
+    assert fake.kanban_client is None

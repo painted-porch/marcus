@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 
 from src.core.project_registry import ProjectConfig
 from src.logging.conversation_logger import conversation_logger
+from src.marcus_mcp.project_desk import desks_of
 
 logger = logging.getLogger(__name__)
 
@@ -441,6 +442,7 @@ async def remove_project(server: Any, arguments: Dict[str, Any]) -> Dict[str, An
     success = await server.project_registry.delete_project(project_id)
 
     if success:
+        desks_of(server).pop(project_id, None)
         # Log deletion
         conversation_logger.log_pm_decision(
             decision=f"Deleted project '{project.name}'",

@@ -17,7 +17,7 @@ Two forms of `ping` do change what the server remembers, and are described below
 | `claimable` | A card is ready, but not for the agent that asked | See the next section |
 | `blocked` | Nothing can move without a person | Find the blocked or declined card with step 3 |
 | `complete` | Every card is done | Nothing. The board is finished, not stuck. |
-| `empty` | The agent's project has no cards on the board being served | Check the agent's project, and that it is the server's active one |
+| `empty` | The agent's project has no cards | Check which project the agent registered to |
 
 If the reply has no `drain` part at all, the usual causes are that the agent never registered with a project, or that it already holds a card, in which case the `error` says so.
 The verdict is made by `compute_board_drain` in `src/marcus_mcp/coordinator/drain.py`.
@@ -75,6 +75,7 @@ A card that waits for a missing card is never offered, yet this tool can show it
 
 **All of them describe the server's active project,** not the project of whoever calls.
 Only `get_project_status` takes a project.
+With several projects on the server, open the one you mean with `switch_project` first; its agents and the others' work on.
 
 **A snapshot is a file in the folder the server was started from,** under `logs/stall_snapshots/`.
 It is not in the data directory with everything else.

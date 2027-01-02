@@ -39,7 +39,7 @@ def _fake_server(kanban_client: Optional[object], lease_manager: Any = None) -> 
     if lease_manager is not None:
         fake.lease_monitor = Mock(_running=True, start=AsyncMock())
 
-    async def _build() -> None:
+    async def _build(board: Any = None) -> None:
         fake.lease_manager = Mock()
         fake.lease_monitor = Mock(_running=False, start=AsyncMock())
 
@@ -115,13 +115,14 @@ class TestConcurrentFirstCalls:
         fake.assignment_monitor = Mock()
         fake.lease_manager = None
         fake.lease_monitor = None
+        fake.desks = {}
         fake.project_registry.get_active_project = AsyncMock(
             side_effect=_yielding_lookup
         )
         # The real settings lookup and build, bound to the stand-in.
         fake._lease_settings = lambda: MarcusServer._lease_settings(fake)
-        fake._build_lease_system = lambda config: MarcusServer._build_lease_system(
-            fake, config
+        fake._build_lease_system = lambda config, board: (
+            MarcusServer._build_lease_system(fake, config, board)
         )
         built = Mock(side_effect=lambda *a, **k: Mock())
 

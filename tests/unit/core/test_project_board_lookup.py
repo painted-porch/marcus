@@ -7,6 +7,7 @@ context exactly as ``switch_project`` does, but never changes which
 project is active.
 """
 
+from collections import OrderedDict
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -31,7 +32,7 @@ def _manager(project: Any) -> ProjectContextManager:
     manager: Any = ProjectContextManager.__new__(ProjectContextManager)
     manager.registry = Mock()
     manager.registry.get_project = AsyncMock(return_value=project)
-    manager.contexts = {}
+    manager.contexts = OrderedDict()
     manager.active_project_id = "p-active"
     manager.active_project_name = "Active"
     manager._lock_manager = EventLoopLockManager()

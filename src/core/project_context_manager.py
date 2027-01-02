@@ -356,20 +356,14 @@ class ProjectContextManager:
             if context.kanban_client is None:
                 return None
             context.last_accessed = datetime.now(timezone.utc)
+            await self._cleanup_old_contexts()
             return context.kanban_client, project.name
 
     async def _get_or_create_context(self, project: ProjectConfig) -> ProjectContext:
         """Get existing context or create new one."""
         if project.id in self.contexts:
-            conversation_logger.log_kanban_interaction(
-                action="context_reused",
-                direction="internal",
-                data={
-                    "project_id": project.id,
-                    "project_name": project.name,
-                    "provider": project.provider,
-                },
-            )
+            # In use, so the last to be closed when there are too many.
+            self.contexts.move_to_end(project.id)
             return self.contexts[project.id]
 
         # Log context creation

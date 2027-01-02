@@ -49,7 +49,7 @@ If your change alters anything written there, update four things together:
 | A test importing a file you deleted still passes | Marcus is installed in editable mode from another folder, which supplies the missing file. |
 | A unit test fails with "started a real process" | Unit tests may not run `git` or a shell. Mock the call, or move the test to `tests/integration/local_processes/`. |
 | `MARCUS_PORT` has no effect | Most of the documented environment settings are ignored ([#1046](https://github.com/painted-porch/marcus/issues/1046)). Set the port in the config file instead. |
-| An agent is told there is no work, but cards are waiting | It registered without a project, or its project is not the server's active one. Run one project per server. |
+| An agent is told there is no work, but cards are waiting | It is registered to another project, or the cards wait for something. See [when a board is stuck](kernel/health.md). |
 
 ## Sending it
 

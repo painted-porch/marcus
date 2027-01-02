@@ -404,6 +404,52 @@ class TestAnotherProjectOpens:
         ]
 
 
+class TestTwoProjectsAtOnce:
+    """Section 6 (5.1.0, #1227): an agent works in its own project, open or not."""
+
+    def test_each_agent_is_offered_its_own_projects_cards(self, record: Record) -> None:
+        """Only the open project's agents were offered any."""
+        assert record.facts["side_finds"] == {
+            "left": "left-find",
+            "right": "right-find",
+        }
+
+    def test_each_check_gets_the_evidence_of_its_own_project(
+        self, record: Record
+    ) -> None:
+        """Two projects with the same plan do not mix."""
+        assert record.facts["side_checks"] == {
+            "left": ("left-verify", "found by left"),
+            "right": ("right-verify", "found by right"),
+        }
+
+    def test_a_project_that_is_over_sends_only_its_own_agents_home(
+        self, record: Record
+    ) -> None:
+        """Left is done; right still has a check in progress."""
+        assert (record.facts["side_waits"], record.facts["side_end"]) == (
+            {"left": None, "right": None},
+            {"left": "BOARD_DRAINED", "right": None},
+        )
+
+    def test_every_card_of_both_projects_is_done(self, record: Record) -> None:
+        """And the calls of the agents opened no project."""
+        assert set(record.facts["side_board"].values()) == {"done"}
+        assert len(record.facts["side_board"]) == 4
+        assert record.facts["side_open"] == record.facts["side_projects"]["right"]
+
+    def test_an_agent_cannot_send_back_another_projects_work(
+        self, record: Record
+    ) -> None:
+        """It holds a card, which was all that was asked of it."""
+        assert record.facts["side_foreign_redo"]["success"] is False
+        assert record.facts["side_board"]["left-find"] == "done"
+
+    def test_a_card_nobody_holds_is_found_in_its_project(self, record: Record) -> None:
+        """``get_task_context`` names no agent, and a done card has no claim."""
+        assert record.facts["side_context"] is True
+
+
 class TestTheKernelRunsNothing:
     """Section 3 (3.0.0, #981): a builder's command is a verifier's to run."""
 

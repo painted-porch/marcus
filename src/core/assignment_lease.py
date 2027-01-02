@@ -254,7 +254,10 @@ class AssignmentLeaseManager:
         self.kanban_client = kanban_client
         self.assignment_persistence = assignment_persistence
         self.project_client_resolver = project_client_resolver
-        self.task_list = task_list if task_list is not None else []
+        # The cards in memory, by project.
+        self._cards: Dict[Optional[str], List[Task]] = {
+            None: task_list if task_list is not None else []
+        }
         self.default_lease_hours = default_lease_hours
         self.warning_threshold_hours = warning_threshold_hours
         validate_silence_checkpoint_invariant(
@@ -454,18 +457,20 @@ class AssignmentLeaseManager:
         """Get lease lock for the current event loop."""
         return self._lock_manager.get_lock()
 
-    def update_task_list(self, task_list: List[Task]) -> None:
+    def update_task_list(
+        self, task_list: List[Task], project_id: Optional[str] = None
+    ) -> None:
         """
-        Update the task list reference.
-
-        Called by MarcusServer when project_tasks is refreshed.
+        Take the cards of a project as they were just read.
 
         Parameters
         ----------
         task_list : List[Task]
-            Updated list of project tasks
+            The project's cards in memory.
+        project_id : Optional[str]
+            The project; None for a board of no project.
         """
-        self.task_list = task_list
+        self._cards[project_id] = task_list
 
     async def create_lease(
         self,
@@ -1228,22 +1233,30 @@ class AssignmentLeaseManager:
 
         return expired_leases
 
-    def _find_task(self, task_id: str) -> Optional[Task]:
+    def _find_task(
+        self, task_id: str, project_id: Optional[str] = None
+    ) -> Optional[Task]:
         """
-        Find a task by ID in the task list.
+        Find a card in memory.
 
         Parameters
         ----------
-            task_id
-                Task ID to find.
+        task_id : str
+            The card.
+        project_id : Optional[str]
+            Its project, when the claim names one. Without it every project
+            is looked through.
 
         Returns
         -------
-            Task object if found, None otherwise
+        Optional[Task]
+            The card, or None.
         """
-        for task in self.task_list:
-            if task.id == task_id:
-                return task
+        wanted = list(self._cards) if project_id is None else [project_id, None]
+        for key in wanted:
+            for task in self._cards.get(key) or []:
+                if task.id == task_id:
+                    return task
         return None
 
     async def _board_of(self, lease: AssignmentLease) -> Optional[KanbanInterface]:
@@ -1267,7 +1280,11 @@ class AssignmentLeaseManager:
             The board, or None when the claim's project cannot be found now.
         """
         bound = bound_project_id(self.kanban_client)
-        if lease.project_id is None or bound is None or lease.project_id == bound:
+        if (
+            lease.project_id is None
+            or lease.project_id == bound
+            or (bound is None and self.kanban_client is not None)
+        ):
             return self.kanban_client
         if self.project_client_resolver is None:
             return None
@@ -1550,7 +1567,7 @@ class AssignmentLeaseManager:
                 recovery_expires_at=now + timedelta(hours=24),
             )
 
-            task = self._find_task(lease.task_id)
+            task = self._find_task(lease.task_id, lease.project_id)
             recovery_info.keep_the_redo_of(
                 await self._note_on(lease.task_id, task, board)
             )
@@ -1647,7 +1664,7 @@ class AssignmentLeaseManager:
             return False
 
         # 2. The card in memory
-        task = self._find_task(lease.task_id)
+        task = self._find_task(lease.task_id, lease.project_id)
         if task:
             task.status = TaskStatus.BLOCKED
             task.assigned_to = None

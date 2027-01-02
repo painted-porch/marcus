@@ -62,7 +62,6 @@ from src.core.task_classification import get_task_type
 from src.cost_tracking.report_cost import record_report_cost, resolve_report_run
 from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
-from src.marcus_mcp.card_project import state_for_card
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
 from src.marcus_mcp.coordinator.drain import compute_board_drain
 from src.marcus_mcp.coordinator.eligibility import (
@@ -75,6 +74,7 @@ from src.marcus_mcp.coordinator.task_type_registration import (
     task_type_registration,
     verified_task_type,
 )
+from src.marcus_mcp.project_desk import state_for_agent, state_for_card
 from src.marcus_mcp.tools.context import give_opinion
 from src.marcus_mcp.utils import safe_serialize_task, serialize_for_mcp
 
@@ -2953,6 +2953,9 @@ async def request_next_task(agent_id: str, state: Any) -> Any:
     # (In HTTP mode, setup runs on a temporary loop that's abandoned)
     if hasattr(state, "ensure_lease_monitor_running"):
         await state.ensure_lease_monitor_running()
+
+    # From here on the agent's own project, whichever one is open (#1227).
+    state = await state_for_agent(state, agent_id)
 
     # Get project/board context, stamped from the agent's own
     # registration, not the server's active project (ADR-0013 K6).
@@ -8815,6 +8818,9 @@ async def unassign_task(
     Dict[str, Any]
         The reply of :func:`_unassign_task_body`.
     """
+    # An operator's tool. The name on a stranded card can be of an agent that
+    # works in another project by now, so it does not say where the card is.
+    state = await state_for_card(state, "", task_id)
     async with _verifier_write_lock(state, task_id):
         return await _unassign_task_body(task_id, agent_id, state)
 

@@ -1,6 +1,6 @@
 # Projects and boards
 
-This page explains how Marcus keeps track of projects, what it means for one of them to be active, and how the kernel talks to the database or service that holds the cards.
+This page explains how Marcus keeps track of projects, how it serves several at once, what it means for one of them to be active, and how the kernel talks to the database or service that holds the cards.
 
 Three words matter here:
 
@@ -31,34 +31,38 @@ For a SQLite project, the `id` in the registry and the `project_id` on its cards
 For Planka and Linear they differ, because those services give their own ids.
 `bound_project_id` in `src/core/kanban_project_scope.py` handles both cases, so use it instead of comparing ids yourself.
 
+## Each project has a desk
+
+One server serves the agents of all its projects at once.
+For each project it keeps a **desk**, `ProjectDesk` in `src/marcus_mcp/project_desk.py`: the project's board, its cards as they were last read, a summary, and the alarm for a project in which nothing can go on.
+Agents, leases, file locks and records are kept once, for all projects.
+
+An agent's call works with the desk of its own project.
+It gets a `ProjectView`, which is the server's state with that desk on it, so a tool still writes `state.project_tasks` and `state.kanban_client` and means its project's.
+The view lasts as long as the call, and opening another project in the meantime changes nothing for it.
+
+| You have | Take the state from |
+| --- | --- |
+| An agent | `state_for_agent` in `src/marcus_mcp/project_desk.py` |
+| A card that an agent names | `state_for_card` in `src/marcus_mcp/project_desk.py`. It also reads the board when the card is not in memory, as after a restart. An agent finds no card of another project this way. |
+
+**A tool that uses the server's own state for an agent's call is wrong as soon as there are two projects.**
+
 ## The active project
 
-A server can know many projects, but it hands out cards from only one: the **active** project.
-`MarcusServer.kanban_client` is always that project's board.
-
-An agent registered to another project is told there is no work, even when cards are waiting for it.
-Run one project per server and this cannot happen.
-It is a known limit, described in section 9 of the [kernel contract](../../build-with-marcus/kernel-contract.md).
-
-Not everything uses the active project:
+The **active** project, also called the open one, is what a call is about that names no project.
+`MarcusServer.kanban_client`, `project_tasks` and `project_state` show its desk.
 
 | What | Which project |
 | --- | --- |
-| Offering cards | The active one |
-| Reporting on, parking, declining and reading a card an agent holds, and sending back the work it checks | The card's own |
+| Offering cards, and everything an agent does with a card | The agent's or the card's own |
 | Decisions, opinions and costs an agent records | The one the agent registered to |
-| Artifacts | The active one, although the contract says otherwise |
+| Artifacts | The author's with `agent_id`; without it the active one |
 | `create_tasks` | The one the call names. A call that names none is refused. |
 | `get_project_status` | The one the call names, or the active one |
+| The tools on [finding out why a board is stuck](health.md) | The active one |
 
-When you write a tool that an agent calls, find the project with `project_for_agent` in `src/marcus_mcp/coordinator/agent_project.py`.
-Using the active project instead files the agent's work under the wrong project as soon as somebody switches.
-
-When the tool works on a card the agent holds, take the state from `state_for_card` in `src/marcus_mcp/card_project.py`.
-It returns the server's own state when the card is there.
-Otherwise it returns a `ProjectView`: the same state, with the board and the cards of the card's project in it.
-It also reads the active project's cards when the server has just restarted and has none in memory.
-A tool that looks in `state.project_tasks` without it finds no card in those two cases (#1216).
+To file something under an agent's project, find it with `project_for_agent` in `src/marcus_mcp/coordinator/agent_project.py`.
 
 ### Replacing the server's board
 
@@ -92,11 +96,13 @@ Code that puts cards straight into a SQLite file should register the board with 
 `ProjectContextManager` in `src/core/project_context_manager.py` does the work.
 It opens the project's board, keeps it open for next time, and saves the choice so the server returns to it after a restart.
 It keeps up to ten projects open, and closes the ones used longest ago to stay at that number.
+A closed one opens again at its agents' next call.
 
 Two things surprise people who change this code:
 
 - **A project that is already open keeps its old settings.** If you change a project's `provider_config`, call `ProjectContextManager.invalidate_context`, or the change waits until the project is closed.
 - **Every long-lived object must hear about the new board.** Assign to `server.kanban_client` and its setter tells the assignment and lease monitors. If your new object stores the client, add it to that setter.
+  For a card of another project, both ask the server for that project's board.
 
 ### At startup
 
