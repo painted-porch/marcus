@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from src.core.project_history import ArtifactMetadata, ProjectHistoryPersistence
-from src.marcus_mcp.card_project import state_for_card
 from src.marcus_mcp.coordinator.agent_project import project_for_agent
+from src.marcus_mcp.project_desk import state_for_card
 
 logger = logging.getLogger(__name__)
 

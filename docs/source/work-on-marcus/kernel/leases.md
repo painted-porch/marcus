@@ -119,7 +119,7 @@ The highest epoch is stored apart from the leases, which are deleted when they e
 
 ## After a server restart
 
-With a board active, the first tool call after a restart reads everything back, in `ensure_registrations_loaded` in `src/marcus_mcp/server.py`.
+The first tool call after a restart, when a project was open before it, reads everything back, in `ensure_registrations_loaded` in `src/marcus_mcp/server.py`.
 The files are in the `assignments` folder of the data directory.
 
 | What | Survives? | Where |

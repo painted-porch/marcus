@@ -47,11 +47,11 @@ from src.core.code_analyzer import CodeAnalyzer  # noqa: E402
 from src.core.context import Context  # noqa: E402
 from src.core.event_loop_utils import EventLoopLockManager  # noqa: E402
 from src.core.events import Events  # noqa: E402
+from src.core.gridlock_detector import GridlockDetector  # noqa: E402
+from src.core.kanban_project_scope import bound_project_id  # noqa: E402
 from src.core.models import (  # noqa: E402
     ProjectState,
-    RiskLevel,
     TaskAssignment,
-    TaskStatus,
     WorkerStatus,
 )
 from src.core.paths import cost_store_path, marcus_db_path  # noqa: E402
@@ -82,6 +82,12 @@ from src.marcus_mcp.heartbeat import HeartbeatFastMCP  # noqa: E402
 from src.marcus_mcp.kanban_task_sync import (  # noqa: E402
     TaskSyncingKanbanClient,
     sync_on_write,
+)
+from src.marcus_mcp.project_desk import (  # noqa: E402
+    ProjectDesk,
+    card_in_memory,
+    desk_of,
+    desks_of,
 )
 from src.marcus_mcp.tool_groups import (  # noqa: E402
     ALL_TOOLS_ENDPOINT,
@@ -125,13 +131,6 @@ class MarcusServer:
         atexit.register(unregister_marcus_service)
 
         # Core components
-        # K13: production assignments wrap in TaskSyncingKanbanClient,
-        # which delegates every KanbanInterface method but is not
-        # itself a KanbanInterface subclass.
-        # Will be set via the kanban_client property below (set by project manager)
-        self._kanban_client: Optional[
-            Union[KanbanInterface, TaskSyncingKanbanClient]
-        ] = None
         self.ai_engine = AIAnalysisEngine()
         # ProjectMonitor uses KanbanClient (Planka-only). Skip for other providers
         # so non-Planka startups are not blocked by kanban-mcp path detection.
@@ -164,8 +163,10 @@ class MarcusServer:
         self.agent_tasks: Dict[str, TaskAssignment] = {}
         self.agent_status: Dict[str, WorkerStatus] = {}
         self.agent_project_map: Dict[str, str] = {}  # agent_id → project_id (GH-388)
-        self.project_state: Optional[ProjectState] = None
-        self.project_tasks: List[Any] = []
+        # Each project's board, cards and summary (issue #1227). The open
+        # project's are read as ``kanban_client``, ``project_tasks`` and
+        # ``project_state`` below.
+        self.desks: Dict[str, ProjectDesk] = {}
         # Artifacts logged per task (log_artifact). Created here rather
         # than lazily by the first log_artifact call, so that no reader
         # meets a process that has not logged one yet (#795).
@@ -212,15 +213,6 @@ class MarcusServer:
         # Lease management
         self.lease_manager: Optional[AssignmentLeaseManager] = None
         self.lease_monitor: Optional[LeaseMonitor] = None
-
-        # Gridlock detection
-        from src.core.gridlock_detector import GridlockDetector
-
-        self.gridlock_detector = GridlockDetector(
-            request_threshold=3,
-            time_window_minutes=5,
-            alert_cooldown_minutes=10,
-        )
 
         # Track active connections and cleanup state
         self._cleanup_done = False
@@ -319,77 +311,86 @@ class MarcusServer:
         return self._lock_manager.get_lock()
 
     @property
+    def _open_desk(self) -> ProjectDesk:
+        """The desk of the open project, or of a board that is no project's."""
+        desk = self.__dict__.get("_desk")
+        if desk is None:
+            desk = self.__dict__["_desk"] = ProjectDesk()
+        return cast(ProjectDesk, desk)
+
+    @property
+    def project_tasks(self) -> List[Any]:
+        """The open project's cards, as they were last read."""
+        return self._open_desk.cards
+
+    @project_tasks.setter
+    def project_tasks(self, cards: List[Any]) -> None:
+        self._open_desk.cards = cards
+
+    @property
+    def project_state(self) -> Optional[ProjectState]:
+        """The open project's summary."""
+        return self._open_desk.summary
+
+    @project_state.setter
+    def project_state(self, summary: Optional[ProjectState]) -> None:
+        self._open_desk.summary = summary
+
+    @property
+    def gridlock_detector(self) -> GridlockDetector:
+        """The open project's gridlock alarm."""
+        return self._open_desk.gridlock
+
+    @property
     def kanban_client(
         self,
     ) -> Optional[Union[KanbanInterface, TaskSyncingKanbanClient]]:
-        """Get the currently active kanban client."""
-        return self._kanban_client
+        """The open project's board."""
+        return cast(
+            Optional[Union[KanbanInterface, TaskSyncingKanbanClient]],
+            self._open_desk.client,
+        )
 
     @kanban_client.setter
     def kanban_client(
         self, client: Optional[Union[KanbanInterface, TaskSyncingKanbanClient]]
     ) -> None:
-        """Replace the kanban client and rebind every long-lived holder.
+        """Open a board: its project's desk becomes the open one.
 
-        This is the only place that replaces the kanban client, so
-        every long-lived service holding a reference to it sees a
-        replacement immediately.
+        This is the only place that does so. Two things follow from it.
 
-        Issue #856 round 3: ``AssignmentMonitor`` (and its nested
-        ``AssignmentReconciler``) and ``AssignmentLeaseManager`` each
-        capture the client passed to them at construction into their
-        own ``self.kanban_client`` attribute and never see this
-        attribute change again. Round 1's always-fresh-client fix for
-        ``create_project`` made that latent bug reachable: a second
-        project on the same provider now gets a genuinely new client
-        object, but those three services -- built once, guarded by
-        ``if self.assignment_monitor is None`` -- kept talking to the
-        OLD one. ``AssignmentMonitor._check_for_reversions`` then
-        queried the old board and deleted the new project's
-        assignments as missing tasks, and lease recovery checked
-        terminal status against the old board too.
+        A long-lived service that was built with a board holds on to it. Each
+        gets the new one here, so that none goes on with the old one (issue
+        #856 round 3). A new service that keeps a client must be added.
 
-        Routing every write through this setter (instead of adding
-        another ad hoc rebind call at each of the several places that
-        used to write ``self.kanban_client = ...`` directly) means a
-        replacement propagates to every holder with nothing to
-        remember. If a future service captures the client the same
-        way, it must be rebound here too.
-
-        Issue #896 review: every tool that reassigns this attribute
-        after startup (``select_project``, ``add_project``,
-        ``update_project``, and others in
-        ``src/marcus_mcp/tools/project_management.py``) does so with
-        the raw client ``project_manager.get_kanban_client()``
-        returns, which has no idea the K13 sync wrapper
-        (``TaskSyncingKanbanClient``) exists. Only this module's own
-        startup code remembered to wrap it with ``sync_on_write``
-        before assigning; every tool-level reassignment silently
-        stripped it back off, so a task write after any project
-        switch stopped syncing ``self.project_tasks`` -- a task could
-        be marked blocked on the board while the cache still read
-        in progress. Wrapping here, once, instead of trusting every
-        current and future caller to remember, is what actually keeps
-        the invariant this setter already exists for: ``sync_on_write``
-        is idempotent (an already-wrapped client, or ``None``, passes
-        through unchanged), so this is safe even for the startup call
-        sites that already wrap before assigning.
+        The board is wrapped so that a write to it also lands on the cards in
+        memory (ADR-0013 K13), whatever the caller hands over (issue #896).
         """
-        wrapped = sync_on_write(client, lambda: self.project_tasks)
-        self._kanban_client = wrapped
-        # Every rebound holder gets the SAME wrapped object the server
-        # itself now reads back, not the raw pre-wrap argument -- a
-        # holder that ever calls update_task on its captured reference
-        # must get the same sync guarantee server.kanban_client does.
+        project_id = bound_project_id(client)
+        if isinstance(project_id, str) and project_id:
+            self.__dict__["_desk"] = desks_of(self).setdefault(
+                project_id, ProjectDesk(project_id)
+            )
+        elif self._open_desk.project_id is not None:
+            # A board of no project, such as one that is about to get one. It
+            # must not take over the cards of the project that was open.
+            self.__dict__["_desk"] = ProjectDesk()
+        self._open_desk.serve(client)
+        board = self._open_desk.client
         monitor = getattr(self, "assignment_monitor", None)
         if monitor is not None:
-            monitor.kanban_client = wrapped
+            monitor.kanban_client = board
             reconciler = getattr(monitor, "reconciler", None)
             if reconciler is not None:
-                reconciler.kanban_client = wrapped
+                reconciler.kanban_client = board
         lease_manager = getattr(self, "lease_manager", None)
         if lease_manager is not None:
-            lease_manager.kanban_client = wrapped
+            lease_manager.kanban_client = board
+
+    async def _board_of_project(self, project_id: str) -> Any:
+        """Return a project's board, for the services that run beside the calls."""
+        desk = await desk_of(self, project_id)
+        return None if desk is None else desk.client
 
     @property
     def current_project_id(self) -> Optional[str]:
@@ -800,24 +801,33 @@ class MarcusServer:
             )
             return
 
-    async def _initialize_monitoring_systems(self) -> None:
-        """Initialize assignment monitor and lease manager for current kanban client."""
+    async def _initialize_monitoring_systems(self, board: Any = None) -> None:
+        """Initialize assignment monitor and lease manager, each at most once.
+
+        Parameters
+        ----------
+        board : Any
+            The board to begin with; the open project's when none is given. A
+            server with no open project can have agents all the same.
+        """
         # K13's wrapper duck-types KanbanInterface in full (delegates every
         # method via __getattr__); the cast reflects that, not a bypass.
-        kanban_client = cast(KanbanInterface, self.kanban_client)
+        kanban_client = cast(KanbanInterface, board or self.kanban_client)
         if not kanban_client:
             return
 
         # Initialize assignment monitor
         if self.assignment_monitor is None:
             self.assignment_monitor = AssignmentMonitor(
-                self.assignment_persistence, kanban_client
+                self.assignment_persistence,
+                kanban_client,
+                project_client_resolver=self._board_of_project,
             )
             await self.assignment_monitor.start()
 
         # Initialize lease management
         if self.lease_manager is None:
-            self._build_lease_system(await self._lease_settings())
+            self._build_lease_system(await self._lease_settings(), kanban_client)
 
     async def _lease_settings(
         self,
@@ -844,7 +854,9 @@ class MarcusServer:
         return lease_config
 
     def _build_lease_system(
-        self, lease_config: Union[TaskLeaseSettings, Dict[str, Any]]
+        self,
+        lease_config: Union[TaskLeaseSettings, Dict[str, Any]],
+        board: Any = None,
     ) -> None:
         """Build the lease manager and its (stopped) monitor, at most once.
 
@@ -860,11 +872,13 @@ class MarcusServer:
         ----------
         lease_config : Union[TaskLeaseSettings, Dict[str, Any]]
             The settings from :meth:`_lease_settings`.
+        board : Any
+            The board to begin with; the open project's when none is given.
         """
         if self.lease_manager is not None:
             return
         # K13's wrapper duck-types KanbanInterface in full; see above.
-        kanban_client = cast(KanbanInterface, self.kanban_client)
+        kanban_client = cast(KanbanInterface, board or self.kanban_client)
         if not kanban_client:
             return
 
@@ -876,11 +890,10 @@ class MarcusServer:
             kanban_client,
             self.assignment_persistence,
             lease_config,
-            task_list=self.project_tasks,
-            project_client_resolver=(
-                self.project_manager.get_kanban_client_for_project
-            ),
+            project_client_resolver=self._board_of_project,
         )
+        for desk in (self._open_desk, *self.desks.values()):
+            self.lease_manager.update_task_list(desk.cards, desk.project_id)
 
         self.lease_monitor = LeaseMonitor(self.lease_manager)
 
@@ -1074,9 +1087,6 @@ class MarcusServer:
             return
         active = getattr(lease_manager, "active_leases", None) or {}
         in_flight = getattr(self, "tasks_being_assigned", None) or set()
-        tasks_by_id = {
-            task.id: task for task in (getattr(self, "project_tasks", None) or [])
-        }
         held_by: Dict[str, List[str]] = {}
         for task_id, lease in list(active.items()):
             held_by.setdefault(getattr(lease, "agent_id", ""), []).append(task_id)
@@ -1099,7 +1109,9 @@ class MarcusServer:
                         "current_tasks, no live lease held"
                     )
             if not worker.current_tasks and holds:
-                task = tasks_by_id.get(holds[0])
+                task = card_in_memory(
+                    self, holds[0], getattr(active[holds[0]], "project_id", None)
+                )
                 if task is not None:
                     worker.current_tasks = [task]
 
@@ -1196,7 +1208,7 @@ class MarcusServer:
             )
         return evicted
 
-    async def ensure_lease_monitor_running(self) -> None:
+    async def ensure_lease_monitor_running(self, board: Any = None) -> None:
         """Build the lease system if a board has none, then start its monitor.
 
         In HTTP mode, the monitor must start on uvicorn's event loop,
@@ -1217,9 +1229,14 @@ class MarcusServer:
         way a board can arrive, including ones added later.
         ``_initialize_monitoring_systems`` is idempotent and builds
         nothing without a board.
+
+        Parameters
+        ----------
+        board : Any
+            A project's board, for a server that has no project open.
         """
-        if self.lease_manager is None and self.kanban_client is not None:
-            await self._initialize_monitoring_systems()
+        if self.lease_manager is None and (board or self.kanban_client) is not None:
+            await self._initialize_monitoring_systems(board)
         if self.lease_monitor and not self.lease_monitor._running:
             logger.info("Starting lease monitor on active event loop")
             await self.lease_monitor.start()
@@ -1378,130 +1395,10 @@ class MarcusServer:
             print(f"Error publishing event: {e}", file=sys.stderr)
 
     async def refresh_project_state(self) -> None:
-        """Refresh project state from kanban board."""
+        """Read the open project's cards from its board again."""
         if not self.kanban_client:
             await self.initialize_kanban()
-
-        try:
-            # Get all tasks from the board
-            if self.kanban_client is not None:
-                tasks = await self.kanban_client.get_all_tasks()
-
-                # Capture recovery_info from existing tasks before refresh
-                # (only the SQLite board keeps it, #1216)
-                recovery_info_map: dict[str, Any] = {}
-                if self.project_tasks:
-                    for task in self.project_tasks:
-                        if getattr(task, "recovery_info", None):
-                            recovery_info_map[task.id] = task.recovery_info
-
-                self.project_tasks = list(tasks)
-                logger.info(f"Refreshed {len(tasks)} cards from the board")
-
-                # v0.3.8.post1: invalidate the foundation-contract cache
-                # whenever project_tasks is reassigned from kanban —
-                # the foundation task set might have changed and the
-                # cache would otherwise serve stale content for up to
-                # the TTL. Best-effort: never block project refresh on
-                # cache miss.
-                try:
-                    from src.marcus_mcp.tools.context import (
-                        invalidate_foundation_contract_cache,
-                    )
-
-                    _pid = getattr(self, "current_project_id", None)
-                    invalidate_foundation_contract_cache(str(_pid) if _pid else None)
-                except Exception:  # noqa: BLE001 - never break refresh
-                    pass
-
-                # Re-apply recovery_info to refreshed tasks
-                if recovery_info_map:
-                    restored = 0
-                    for task in self.project_tasks:
-                        kept = recovery_info_map.get(task.id)
-                        on_board = task.recovery_info
-                        # Boards other than SQLite keep no note, and a write
-                        # can fail; otherwise the board's is the newer one.
-                        if kept and (
-                            on_board is None
-                            or kept.recovered_at > on_board.recovered_at
-                        ):
-                            task.recovery_info = kept
-                            restored += 1
-                    if restored:
-                        logger.info(
-                            f"Preserved recovery_info for "
-                            f"{restored} task(s) across refresh"
-                        )
-
-            # Update memory system with project tasks for cascade analysis
-            if self.memory and self.project_tasks:
-                self.memory.update_project_tasks(self.project_tasks)
-
-            # Update project state
-            if self.project_tasks:
-                total_tasks = len(self.project_tasks)
-                completed_tasks = len(
-                    [t for t in self.project_tasks if t.status == TaskStatus.DONE]
-                )
-                in_progress_tasks = len(
-                    [
-                        t
-                        for t in self.project_tasks
-                        if t.status == TaskStatus.IN_PROGRESS
-                    ]
-                )
-
-                board_id = getattr(self.kanban_client, "board_id", "unknown")
-                self.project_state = ProjectState(
-                    board_id=board_id,
-                    project_name="Current Project",  # Would need to get from board
-                    total_tasks=total_tasks,
-                    completed_tasks=completed_tasks,
-                    in_progress_tasks=in_progress_tasks,
-                    blocked_tasks=0,  # Would need to track this separately
-                    progress_percent=(
-                        (completed_tasks / total_tasks * 100)
-                        if total_tasks > 0
-                        else 0.0
-                    ),
-                    overdue_tasks=[],  # Would need to check due dates
-                    team_velocity=0.0,  # Would need to calculate
-                    risk_level=RiskLevel.LOW,  # Simplified
-                    last_updated=datetime.now(timezone.utc),
-                )
-
-            # Create a JSON-serializable version of project_state
-            project_state_data = None
-            if self.project_state:
-                project_state_data = {
-                    "board_id": self.project_state.board_id,
-                    "project_name": self.project_state.project_name,
-                    "total_tasks": self.project_state.total_tasks,
-                    "completed_tasks": self.project_state.completed_tasks,
-                    "in_progress_tasks": self.project_state.in_progress_tasks,
-                    "blocked_tasks": self.project_state.blocked_tasks,
-                    "progress_percent": self.project_state.progress_percent,
-                    "team_velocity": self.project_state.team_velocity,
-                    "risk_level": self.project_state.risk_level.value,  # Enum to str
-                    "last_updated": self.project_state.last_updated.isoformat(),
-                }
-
-            # Update lease manager's task list reference after refresh
-            if hasattr(self, "lease_manager") and self.lease_manager:
-                self.lease_manager.update_task_list(self.project_tasks)
-
-            self.log_event(
-                "project_state_refreshed",
-                {
-                    "task_count": len(self.project_tasks),
-                    "project_state": project_state_data,
-                },
-            )
-
-        except Exception as e:
-            self.log_event("project_state_refresh_error", {"error": str(e)})
-            raise
+        await self._open_desk.read(self)
 
     def _create_fastmcp(self) -> FastMCP:
         """Create and configure FastMCP instance with agent tools by default."""

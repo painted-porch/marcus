@@ -8,7 +8,7 @@ to prevent workers from being stuck with reverted tasks.
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from src.core.assignment_persistence import AssignmentPersistence
 from src.core.assignment_reconciliation import AssignmentReconciler
@@ -27,6 +27,9 @@ class AssignmentMonitor:
         persistence: AssignmentPersistence,
         kanban_client: KanbanInterface,
         check_interval: int = 30,  # seconds
+        project_client_resolver: Optional[
+            Callable[[str], Awaitable[Optional[KanbanInterface]]]
+        ] = None,
     ):
         """
         Initialize the assignment monitor.
@@ -39,7 +42,11 @@ class AssignmentMonitor:
             Kanban board interface
         check_interval : int
             How often to check for reversions (seconds)
+        project_client_resolver : Optional[Callable]
+            Returns a project's own board. Without it only the assignments of
+            the project whose board is at hand are checked.
         """
+        self.project_client_resolver = project_client_resolver
         self.persistence = persistence
         self.kanban_client = kanban_client
         self.reconciler = AssignmentReconciler(persistence, kanban_client)
@@ -85,88 +92,80 @@ class AssignmentMonitor:
                 await asyncio.sleep(self.check_interval)
 
     async def _check_for_reversions(self) -> None:
-        """Check for task state reversions."""
+        """Check every assignment against the board of its own project."""
         try:
-            # Get current assignments from persistence
             assignments = await self.persistence.load_assignments()
-
-            # Get current task states from kanban
-            try:
-                all_tasks = await self.kanban_client.get_all_tasks()
-            except AttributeError as e:
-                # Fallback: if get_all_tasks is not available, use available tasks only
-                logger.warning(
-                    f"get_all_tasks not available on {type(self.kanban_client)}: {e}"
-                )
-                logger.warning(
-                    "Using get_available_tasks as fallback - "
-                    "health check will be limited"
-                )
-                all_tasks = await self.kanban_client.get_available_tasks()
-
-            task_map = {task.id: task for task in all_tasks}
-
-            # Issue #856 round 4: ``self.persistence`` is the server-wide
-            # assignment store, not scoped to one project, but
-            # ``self.kanban_client`` is bound to exactly one project's
-            # board at a time. Switching the active project (a fresh
-            # client for project B, round 1's fix) made every OTHER
-            # project's still-valid assignments look "missing" here,
-            # because they simply don't appear on B's board. An
-            # assignment can only be "missing" relative to its OWN
-            # project's board -- never a board that isn't its own.
-            bound_project_id = _bound_project_id(self.kanban_client)
-
-            reversions_detected = []
-
-            for worker_id, assignment in list(assignments.items()):
-                task_id = assignment["task_id"]
-                assignment_project_id = (assignment.get("task_data") or {}).get(
-                    "project_id"
-                )
-                if (
-                    bound_project_id is not None
-                    and assignment_project_id is not None
-                    and assignment_project_id != bound_project_id
-                ):
-                    # Belongs to a different project than the one this
-                    # monitor is currently bound to -- leave it alone
-                    # this cycle. (An assignment made before this field
-                    # existed has no project_id recorded and falls
-                    # through to the pre-existing, unscoped check below,
-                    # unchanged.)
-                    continue
-
-                # Check if task still exists
-                if task_id not in task_map:
-                    logger.warning(f"Task {task_id} no longer exists in kanban")
-                    await self._handle_missing_task(worker_id, task_id)
-                    continue
-
-                task = task_map[task_id]
-
-                # Check for state reversion
-                if await self._detect_reversion(task, worker_id):
-                    reversions_detected.append(
-                        {
-                            "task_id": task_id,
-                            "worker_id": worker_id,
-                            "current_status": task.status,
-                            "assigned_to": task.assigned_to,
-                        }
-                    )
-
-                # Update last known state
-                self._last_known_states[task_id] = task.status
-
-            # Handle detected reversions
-            if reversions_detected:
-                logger.warning(f"Detected {len(reversions_detected)} task reversions")
-                for reversion in reversions_detected:
-                    await self._handle_reversion(reversion)
-
+            # The store is the server's, for all projects, and an assignment
+            # can only be missing from its OWN project's board (issue #856).
+            by_project: Dict[Optional[str], Dict[str, Any]] = {None: {}}
+            for worker_id, assignment in assignments.items():
+                project_id = (assignment.get("task_data") or {}).get("project_id")
+                by_project.setdefault(project_id, {})[worker_id] = assignment
+            bound = _bound_project_id(self.kanban_client)
+            for project_id, theirs in by_project.items():
+                board = await self._board_of(project_id, bound)
+                if board is not None and theirs:
+                    await self._check_on(board, theirs)
         except Exception as e:
             logger.error(f"Error checking for reversions: {e}")
+
+    async def _board_of(
+        self, project_id: Optional[str], bound: Optional[str]
+    ) -> Optional[KanbanInterface]:
+        """Return the board to check a project's assignments on, or None.
+
+        One that names no project, as those from before #856, is checked on the
+        board at hand, and so is every one when that board belongs to none.
+        """
+        if project_id is None or bound is None or project_id == bound:
+            return self.kanban_client
+        if self.project_client_resolver is None:
+            return None
+        return await self.project_client_resolver(project_id)
+
+    async def _check_on(self, board: Any, assignments: Dict[str, Any]) -> None:
+        """Look for assignments that a board no longer agrees with.
+
+        Parameters
+        ----------
+        board : Any
+            The project's board.
+        assignments : Dict[str, Any]
+            The project's assignments, by worker.
+        """
+        try:
+            all_tasks = await board.get_all_tasks()
+        except AttributeError as e:
+            logger.warning(
+                f"get_all_tasks not available on {type(board)}: {e}; using "
+                "get_available_tasks, so the check is limited"
+            )
+            all_tasks = await board.get_available_tasks()
+        task_map = {task.id: task for task in all_tasks}
+
+        reversions_detected = []
+        for worker_id, assignment in list(assignments.items()):
+            task_id = assignment["task_id"]
+            if task_id not in task_map:
+                logger.warning(f"Task {task_id} no longer exists in kanban")
+                await self._handle_missing_task(worker_id, task_id)
+                continue
+            task = task_map[task_id]
+            if await self._detect_reversion(task, worker_id):
+                reversions_detected.append(
+                    {
+                        "task_id": task_id,
+                        "worker_id": worker_id,
+                        "current_status": task.status,
+                        "assigned_to": task.assigned_to,
+                    }
+                )
+            self._last_known_states[task_id] = task.status
+
+        if reversions_detected:
+            logger.warning(f"Detected {len(reversions_detected)} task reversions")
+            for reversion in reversions_detected:
+                await self._handle_reversion(reversion)
 
     async def _detect_reversion(self, task: Task, worker_id: str) -> bool:
         """

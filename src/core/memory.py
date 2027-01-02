@@ -996,9 +996,25 @@ class Memory:
             ],
         }
 
-    def update_project_tasks(self, tasks: List[Task]) -> None:
-        """Update working memory with current project tasks for cascade analysis."""
-        self.working["all_tasks"] = tasks
+    def update_project_tasks(
+        self, tasks: List[Task], project_id: Optional[str] = None
+    ) -> None:
+        """
+        Take in a project's cards, for what depends on what.
+
+        Parameters
+        ----------
+        tasks : List[Task]
+            All cards of the project.
+        project_id : Optional[str]
+            The project; None for a board of no project. The cards of other
+            projects stay: several are worked on at once (issue #1227).
+        """
+        by_project = self.working.setdefault("tasks_by_project", {})
+        by_project[project_id] = tasks
+        self.working["all_tasks"] = [
+            task for cards in by_project.values() for task in cards
+        ]
         logger.info(f"Updated working memory with {len(tasks)} project tasks")
 
     def get_memory_stats(self) -> Dict[str, Any]:

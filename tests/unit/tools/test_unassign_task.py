@@ -120,6 +120,7 @@ class TestUnassignTask:
     @pytest.mark.asyncio
     async def test_unassign_task_with_agent_id_provided(self, mock_state):
         """Test successful unassignment when agent_id is explicitly provided."""
+        mock_state.project_tasks = [create_mock_task("task-1", "Task 1")]
         result = await unassign_task(
             task_id="task-1", agent_id="agent-1", state=mock_state
         )

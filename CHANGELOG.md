@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   With `agent_id` the artifact is filed under that agent's project and name.
   Until now it went to whichever project was open on the server, with the author `unknown`.
   `guidance` reaches the agents of dependent cards with the artifact.
+- **One server serves the agents of all its projects at once** (#1227, step 64.4 of the modularization program, kernel contract 5.1.0, MINOR).
+  Until now it offered work only from the project that was opened last.
+  The agents of every other project were told that there is no work, and no log said why: with two projects of five cards, one finished five and the other none.
+  Each project now has its own board, cards and summary on the server, a restart included.
+  Making, opening or finishing one project changes nothing for the agents of the others.
 - **`ping` states the version of the kernel contract** the server implements, as `contract_version` (#992, kernel contract 5.0.0).
   A program can stop before it does anything on a server that is too old for it.
 

@@ -19,7 +19,7 @@ The rules run in this order.
 
 | Left out | Decided by |
 | --- | --- |
-| Cards of another project. The board read is the server's active project's, so an agent of any other project finds nothing. | `_scope_tasks_to_project` |
+| Cards of another project. The board read is that of the agent's own project ([projects and boards](projects-and-boards.md)). | `_scope_tasks_to_project` |
 | Cards that are not to do | `find_optimal_task_for_agent` |
 | Cards held by an agent: leased, saved as assigned, or being handed out right now | `find_optimal_task_for_agent` |
 | Cards assigned to `Marcus` itself | `COORDINATOR_ASSIGNEE` in `src/core/task_claimability.py` |

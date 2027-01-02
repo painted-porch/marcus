@@ -1,6 +1,6 @@
 # The kernel contract
 
-**Contract version: 5.0.1**
+**Contract version: 5.1.0**
 
 ## What this is, briefly
 
@@ -57,6 +57,7 @@ Version 3.2.0 (issue #989) lets a seeded card say where it comes from, and lets 
 Version 4.0.0 (issue #1057) makes a card that names no `task_type` a plain card of type `task`, where it was an `implement` card (section 4).
 Version 4.1.0 (issue #990) says that no card is split into subtasks any more, so nothing is offered before the most urgent card on that account (sections 3 and 6).
 Version 4.2.0 (issue #991) lets a card that starts done take no time (section 4), and says that `create_project` answers when the designs of a described project are written (section 3).
+Version 5.1.0 (issue #1227) lets one server serve the agents of all its projects at once, whichever project is active (section 6).
 Version 5.0.1 (issue #1174) says that a silent agent's card comes back on its own project's board, whichever project is open (section 6).
 Version 5.0.0 (issue #992) makes `options.tasks` required on `create_project` and `create_tasks`: Marcus takes cards and thinks of none itself. `ping` states the contract version (section 3).
 Version 4.3.0 (issue #992) lets `log_artifact` say who made an artifact, so that it is filed under that agent's project, and how others are to use it (section 3).
@@ -120,6 +121,7 @@ Three rules sit on top of the table.
 | Version | Issue | What changed |
 | --- | --- | --- |
 | 1.0.0 | #939 | The door written down. |
+| 5.1.0 | #1227 | MINOR. `request_next_task` offers an agent the cards of the project it is registered to, whether or not that project is the server's active one; before, the agents of every other project were told that there is no work. Each project has its own board, cards and summary on the server, also after a restart, and a call goes on with its own when another project is opened in the middle of it. `log_decision` comments on the card's own board. Known gap 1 of 5.0.1 is closed and removed; gaps 2 and 3 are renumbered 1 and 2, and gap 3 is new: two boards with the same card ids (#1240). |
 | 5.0.1 | #1174 | PATCH. When an agent fell silent while another project was active, and its project kept its board in a file of its own, the kernel wrote "to do" on the active project's board. The card stayed in progress under the silent agent and was never offered again, which broke the rule on leases in section 6. The card is now given back on its own board. If that board cannot be written, the claim is kept and tried again a minute later; before, it was dropped. |
 | 5.0.0 | #992 | MAJOR. `create_project` and `create_tasks` refuse a call without `options.tasks` with `error_code: "cards_required"`, and name the command of marcus-software's planner, which turns a description into cards and seeds the board like any extension. An extension that seeds its board is not affected. The tool `add_feature`, which was outside the door, is gone, and with it the tier of tools leaving with Track C. The options `complexity`, `deployment`, `team_size`, `tech_stack` and `deadline` steer nothing and are not checked. MINOR as well: the reply of `ping` carries `contract_version`. |
 | 4.3.0 | #992 | MINOR. `log_artifact` takes two optional arguments. `agent_id` names who made the artifact: it is filed under the project that agent is registered to and under its name, and a card of another project is refused. Without it, as before, it is filed under the server's active project, with the author `unknown`; section 6 said otherwise and is corrected. `guidance` says how the agents of dependent cards are to use the artifact, and comes to them as its `usage_guidance`. |
@@ -208,10 +210,10 @@ Each lists its arguments, exactly as the server advertises them, then its reply 
 | --- | --- | --- | --- |
 | `echo` | string | no | `""` |
 
-**Reply:** `success`, `status` (`"online"`), `contract_version` (5.0.1), `provider` (the board provider), `echo`, `timestamp`, `server_info.instance_id`.
+**Reply:** `success`, `status` (`"online"`), `contract_version` (5.1.0), `provider` (the board provider), `echo`, `timestamp`, `server_info.instance_id`.
 
 **Rules.**
-`contract_version` is the version of this document the server implements, for example `"5.0.1"`.
+`contract_version` is the version of this document the server implements, for example `"5.1.0"`.
 A program that needs a newer one can say so before it does anything else.
 A server older than 5.0.0 does not send the field.
 
@@ -840,6 +842,12 @@ A card is offered only while the board says it is to do.
 A card an agent holds is not offered to another agent, and a card that is done is not offered again unless it is sent back with `request_task_redo`.
 The kernel asks the board for the card again at the moment it hands it out, so this holds however many agents ask at once.
 
+**Projects side by side.**
+One server serves the agents of all its projects at once.
+An agent is offered the cards of the project it is registered to, and every call about a card works on that card's own project.
+The server's active project is only what a call that names no project is about; making or opening another one changes nothing for an agent.
+When a project is over, only its own agents are told `BOARD_DRAINED`.
+
 **Leases and fencing.**
 A claim is a lease that expires when the holder goes silent; the card is then offered again with a higher `lease_epoch`.
 This holds for the cards of every project, whichever one is active.
@@ -961,17 +969,16 @@ Version 2.0.1 listed one more, closed by 2.0.2 (#1022): a server seeded after it
 Version 2.0.2 listed one more, closed by 2.0.3 (#1023): `add_project` registered a SQLite board as `<config.project_id> - Main Board`, with the Tow experiment's tags, whatever the call sent.
 Version 2.0.3 listed one more, closed by 2.0.4 (#1024): on a seeded project, `summary` counted one task, `tasks` with a `status` found none of the done cards, and `agent_history` refused an agent registered to the project.
 Version 2.1.0 listed one more, closed by 2.2.0 (#941): a project with no declaration fell back to three built-in type names, `find`, `verify` and `synthesize`.
+Every version up to 5.0.1 listed one more, closed by 5.1.0 (#1227): a server offered work only from its active project.
 
-1. **A server offers work only from its active project.**
-   `request_next_task` offers an agent the cards of its own project, but only while that project is the server's active one; an agent registered to any other project is told there is no work, even with cards waiting on its board.
-   Found by the live check for #1014 on 2026-11-29. Serving several projects' agents from one server at once is issues #65, #79 and #442.
-   Until then, run one project per server, which is what every extension does today: each runs its own server with its own port and data directory.
-   A card `create_tasks` adds to another project waits on that project's board and is offered once it is active.
-   An agent that took its card before another project became active can finish it, park it, decline it or send back the work it checks (3.0.2, #1216); a card that was sent back is offered once its project is active again.
-2. **`create_project` requires `options.project_root` even for a board with no code.**
+1. **`create_project` requires `options.project_root` even for a board with no code.**
    It is a software-building requirement and leaves with Track C (step 8a); until then, pass any absolute directory.
-3. **`request_next_task`'s `instructions` carry software-building text** (a test-driven workflow, a commit duty).
+2. **`request_next_task`'s `instructions` carry software-building text** (a test-driven workflow, a commit duty).
    It leaves with Track C (steps 8b.2 and 8b.3).
+3. **Two boards with the same card ids share their claims and documents on one server** (#1240).
+   `create_project` refuses an id that is on the board already, so this needs boards in files of their own, registered with `add_project`.
+   A card is not offered while the other project's card of that id is held, and a document logged for one can be given to an agent of the other.
+   Until then, give the cards of such boards different ids.
 
 ## 10. How to verify this document
 
