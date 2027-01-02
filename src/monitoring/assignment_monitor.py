@@ -310,7 +310,17 @@ class AssignmentHealthChecker:
 
         try:
             # Check persistence health
-            persisted = await self.persistence.load_assignments()
+            # The store holds every project's; the others are on other boards.
+            bound = _bound_project_id(self.kanban_client)
+            persisted = {
+                worker: assignment
+                for worker, assignment in (
+                    await self.persistence.load_assignments()
+                ).items()
+                if bound is None
+                or (assignment.get("task_data") or {}).get("project_id")
+                in (None, bound)
+            }
             health["metrics"]["persisted_assignments"] = len(persisted)
 
             # Check kanban state

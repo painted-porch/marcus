@@ -174,7 +174,16 @@ async def log_decision(
         else:
             what, why, impact = parse_decision(decision)
 
-        # The agent's own project, whichever one is open (#1227).
+        # A decision belongs to its agent's project (ADR-0013 K6). One of an
+        # agent nobody knows used to be kept in the open project's records,
+        # and the reply said that all was well (#1169).
+        project_id = project_for_agent(agent_id, state)
+        if project_id is None:
+            return {
+                "success": False,
+                "error": f"log_decision: agent {agent_id!r} is not registered",
+                "error_code": "agent_not_registered",
+            }
         state = await state_for_agent(state, agent_id)
 
         # Log the decision
@@ -185,6 +194,7 @@ async def log_decision(
             why=why,
             impact=impact,
             subject=slug,
+            project_id=project_id,
         )
 
         # v0.3.8.post1 (Codex P2 on PR #625): invalidate the
@@ -231,26 +241,10 @@ async def log_decision(
                 "decision_logged", agent_id, logged_decision.to_dict()
             )
 
-        # Persist to project history for post-project analysis, under
-        # the project the AGENT is registered to (#805, ADR-0013 K6).
-        # The server's active project is the wrong source for the
-        # reasons ``project_for_agent`` records: it is None before any
-        # project is selected, and on a multi-project server it need
-        # not be the agent's, so a decision was filed under whichever
-        # project a human last switched to, or dropped entirely.
-        decision_project = project_for_agent(agent_id, state)
-        if decision_project is None:
-            logger.warning(
-                "[#805] Decision %s by unregistered agent %s has no project "
-                "to be filed under; it is logged and cross-referenced but "
-                "not persisted to any project's history.",
-                logged_decision.decision_id,
-                agent_id,
-            )
-        else:
-            await _persist_decision_to_history(
-                logged_decision, state, project_id=decision_project
-            )
+        # Persist to project history for post-project analysis.
+        await _persist_decision_to_history(
+            logged_decision, state, project_id=project_id
+        )
 
         return {
             "success": True,

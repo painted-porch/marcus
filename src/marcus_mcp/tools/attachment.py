@@ -96,8 +96,9 @@ async def log_artifact(
     agent_id : Optional[str], optional
         Who made it. The artifact is then filed under the project that agent
         is registered to, whichever project is open, and under the agent's
-        name (kernel contract 4.3.0). Without it, it is filed under the open
-        project, and nobody is named.
+        name (kernel contract 4.3.0). Without it, it is filed under the card's
+        project and the name of whoever has the card, or had it last. A card
+        that is nowhere leaves the open project and no name.
     guidance : Optional[str], optional
         How the agents of the cards that depend on this one are to use it;
         they get it as the artifact's ``usage_guidance``.
@@ -119,6 +120,8 @@ async def log_artifact(
             state, refusal = await _where_the_author_works(state, agent_id, task_id)
             if refusal is not None:
                 return refusal
+        else:
+            state, agent_id = await _where_the_card_is(state, task_id)
 
         # Issue #595 Fix 1: agents (and the generated MCP schema) may pass
         # structured JSON — e.g. a parsed tsconfig.json — as ``content``.
@@ -524,6 +527,35 @@ async def _where_the_author_works(
     return own, None
 
 
+async def _where_the_card_is(state: Any, task_id: str) -> Tuple[Any, Optional[str]]:
+    """
+    Find an artifact's project and author by its card (issue #1169).
+
+    Parameters
+    ----------
+    state : Any
+        Marcus server state.
+    task_id : str
+        The card.
+
+    Returns
+    -------
+    Tuple[Any, Optional[str]]
+        The server's state with the card's project on it, and the agent that
+        has the card, or had it last; ``state`` and None when there is no such
+        card.
+    """
+    found = await state_for_card(state, "", task_id)
+    cards = getattr(found, "project_tasks", None) or []
+    card = next((card for card in cards if card.id == task_id), None)
+    if card is None:
+        return state, None
+    leases = getattr(getattr(state, "lease_manager", None), "active_leases", None)
+    lease = leases.get(task_id) if isinstance(leases, dict) else None
+    holder = getattr(lease, "agent_id", None) or card.assigned_to
+    return found, holder if isinstance(holder, str) and holder else None
+
+
 async def _persist_artifact_to_history(
     task_id: str,
     filename: str,
@@ -577,7 +609,7 @@ async def _persist_artifact_to_history(
         project_id = state.current_project_id
         project_name = getattr(state, "current_project_name", project_id)
 
-        author = str(agent_id or getattr(state, "current_agent_id", "unknown"))
+        author = agent_id or "unknown"
 
         # Initialize project history persistence if not already done
         if not hasattr(state, "project_history_persistence"):
@@ -702,7 +734,7 @@ async def _persist_content_addressed_artifact(
 
     project_id = state.current_project_id
     project_name = getattr(state, "current_project_name", project_id)
-    author = str(agent_id or getattr(state, "current_agent_id", "unknown"))
+    author = agent_id or "unknown"
 
     if not hasattr(state, "project_history_persistence"):
         state.project_history_persistence = ProjectHistoryPersistence()

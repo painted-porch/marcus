@@ -9,7 +9,7 @@ connect and returned success: false with an empty list.
 """
 
 from datetime import datetime, timezone
-from typing import Any, List, Optional
+from typing import List, Optional
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -42,6 +42,14 @@ def _make_state(tasks: List[Task]) -> Mock:
     state.initialize_kanban = AsyncMock()
     state.kanban_client = Mock()
     state.kanban_client.get_all_tasks = AsyncMock(return_value=tasks)
+    # ``proj-a`` is a project of the server, on the same board.
+    state.project_registry.get_project = AsyncMock(
+        return_value=Mock(id="proj-a", name="A")
+    )
+    state.project_manager.get_project_board = AsyncMock(
+        return_value=(state.kanban_client, "A")
+    )
+    state.desks = {}
     return state
 
 

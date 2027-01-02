@@ -122,6 +122,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A described project no longer fails when the model names what its users can do** (#992).
   Since #991, unreleased, `create_project` answered "Object of type UserOutcome is not JSON serializable" and made nothing.
   Every card carried a copy of the whole analysis, about 11,000 characters that nothing reads; it no longer does.
+- **What an agent records is filed under the project it is about** (#1169, kernel contract 5.2.0, MINOR).
+  A document that named no author went to whichever project was open, by "unknown".
+  It now goes to its card's project, under the name of the agent that has the card.
+  A decision from an agent that never registered was kept in the open project's records while the reply said all was well; it is refused now.
+- **The tools that describe a project say which one, and take its name** (#1227).
+  `diagnose_project`, `capture_stall_snapshot`, `check_assignment_health`, `check_board_health`, `get_optimal_agent_count`, `get_desired_agent_count` and `get_all_board_tasks` take a `project_id` and reply with `project`.
+  They described the project that was opened last and did not say so.
+  `check_assignment_health` no longer reports the claims of other projects as faults, and `get_optimal_agent_count` no longer answers "no tasks" after a restart.
+- `check_board_health` failed on every call, and a stall snapshot advised to take a card from the agent that was working on it (half of #1178).
 - **A silent agent's card comes back when another project is open** (#1174, kernel contract 5.0.1, PATCH).
   When the card's project had a board file of its own, Marcus wrote "to do" on the open project's board instead.
   The card stayed with the silent agent for good, and the log said that it had been recovered.

@@ -470,6 +470,7 @@ REPLY_SHAPES: Dict[str, Dict[str, Shape]] = {
     "get_desired_agent_count": {
         "default": {
             "success": {"$value": True},
+            "project": {"id": None, "name": None},
             "desired_agent_count": None,
             "unclaimed_tasks": None,
             "in_flight_tasks": None,

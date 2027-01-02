@@ -103,7 +103,6 @@ class Context:
         self,
         events: Optional[Events] = None,
         persistence: Optional[Any] = None,
-        project_id: Optional[str] = None,
     ):
         """Initialize the Context system.
 
@@ -113,12 +112,9 @@ class Context:
             Optional Events system for integration.
         persistence : Optional[Any]
             Optional Persistence instance for storing context.
-        project_id : Optional[str]
-            Project identifier for tracking decisions and artifacts.
         """
         self.events = events
         self.persistence = persistence
-        self.project_id = project_id
         self.implementations: Dict[str, Dict[str, Any]] = (
             {}
         )  # task_id -> implementation details
@@ -274,7 +270,7 @@ class Context:
             what=what,
             why=why,
             impact=impact,
-            project_id=project_id or self.project_id,
+            project_id=project_id,
             subject=subject,
             kind=kind,
         )

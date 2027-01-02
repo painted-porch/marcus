@@ -66,6 +66,7 @@ class _MockState:
         self.context = _MockContext()
         self.kanban_client = None
         self.events = None
+        self.agent_project_map = {"agent-1": "project"}
 
 
 def _task(

@@ -57,10 +57,10 @@ The **active** project, also called the open one, is what a call is about that n
 | --- | --- |
 | Offering cards, and everything an agent does with a card | The agent's or the card's own |
 | Decisions, opinions and costs an agent records | The one the agent registered to |
-| Artifacts | The author's with `agent_id`; without it the active one |
+| Artifacts | The author's with `agent_id`; without it the card's |
 | `create_tasks` | The one the call names. A call that names none is refused. |
 | `get_project_status` | The one the call names, or the active one |
-| The tools on [finding out why a board is stuck](health.md) | The active one |
+| The tools on [finding out why a board is stuck](health.md) | The one the call names, or the active one |
 
 To file something under an agent's project, find it with `project_for_agent` in `src/marcus_mcp/coordinator/agent_project.py`.
 

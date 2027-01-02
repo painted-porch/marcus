@@ -7,11 +7,12 @@ This module contains tools for system monitoring and health checks:
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from src.logging.agent_events import log_agent_event
 from src.logging.conversation_logger import conversation_logger, log_thinking
 from src.marcus_mcp.kernel_contract import KERNEL_CONTRACT_VERSION
+from src.marcus_mcp.project_desk import state_to_describe
 from src.monitoring.assignment_monitor import AssignmentHealthChecker
 
 
@@ -214,7 +215,9 @@ async def ping(echo: str, state: Any) -> Dict[str, Any]:
     return response
 
 
-async def check_assignment_health(state: Any) -> Dict[str, Any]:
+async def check_assignment_health(
+    state: Any, project_id: Optional[str] = None
+) -> Dict[str, Any]:
     """
     Check the health of the assignment tracking system.
 
@@ -228,6 +231,9 @@ async def check_assignment_health(state: Any) -> Dict[str, Any]:
     ----------
     state : Any
         Marcus server state instance
+    project_id : Optional[str]
+        The project to describe; the open one when none is named. No project is
+        opened for it.
 
     Returns
     -------
@@ -235,6 +241,11 @@ async def check_assignment_health(state: Any) -> Dict[str, Any]:
         Dict with detailed health status and metrics
     """
     try:
+        state, about, refusal = await state_to_describe(
+            state, "check_assignment_health", project_id
+        )
+        if refusal is not None:
+            return refusal
         # Initialize health checker
         health_checker = AssignmentHealthChecker(
             state.assignment_persistence, state.kanban_client, state.assignment_monitor
@@ -252,7 +263,7 @@ async def check_assignment_health(state: Any) -> Dict[str, Any]:
             ),
         }
 
-        return {"success": True, **health_status}
+        return {"success": True, "project": about, **health_status}
 
     except Exception as e:
         return {"success": False, "error": str(e)}

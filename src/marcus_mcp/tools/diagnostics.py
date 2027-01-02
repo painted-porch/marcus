@@ -5,13 +5,14 @@ Provides on-demand diagnostic tools for agents and users.
 """
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from src.core.models import TaskStatus
 from src.core.task_diagnostics import (
     format_diagnostic_report,
     run_automatic_diagnostics,
 )
+from src.marcus_mcp.project_desk import state_to_describe
 from src.marcus_mcp.tools.project_stall_analyzer import (
     capture_project_stall_snapshot,
     replay_stall_conversations,
@@ -20,9 +21,11 @@ from src.marcus_mcp.tools.project_stall_analyzer import (
 logger = logging.getLogger(__name__)
 
 
-async def diagnose_project(state: Any) -> Dict[str, Any]:
+async def diagnose_project(
+    state: Any, project_id: Optional[str] = None
+) -> Dict[str, Any]:
     """
-    Run comprehensive diagnostics on the current project.
+    Run comprehensive diagnostics on a project.
 
     This tool can be called by agents or users to understand why
     tasks aren't being assigned or completed.
@@ -31,6 +34,9 @@ async def diagnose_project(state: Any) -> Dict[str, Any]:
     ----------
     state : Any
         Marcus server state instance
+    project_id : Optional[str]
+        The project to describe; the open one when none is named. No project is
+        opened for it.
 
     Returns
     -------
@@ -38,6 +44,11 @@ async def diagnose_project(state: Any) -> Dict[str, Any]:
         Diagnostic report with issues and recommendations
     """
     try:
+        state, about, refusal = await state_to_describe(
+            state, "diagnose_project", project_id
+        )
+        if refusal is not None:
+            return refusal
         # Initialize kanban if needed
         await state.initialize_kanban()
 
@@ -48,6 +59,7 @@ async def diagnose_project(state: Any) -> Dict[str, Any]:
             return {
                 "success": False,
                 "error": "No project tasks found. Please select a project first.",
+                "project": about,
             }
 
         # Get completed and assigned task IDs
@@ -69,6 +81,7 @@ async def diagnose_project(state: Any) -> Dict[str, Any]:
         # Create structured response
         return {
             "success": True,
+            "project": about,
             "report": formatted_report,
             "summary": {
                 "total_tasks": diagnostic_report.total_tasks,
@@ -203,6 +216,7 @@ async def diagnose_task_blockage(task_id: str, state: Any) -> Dict[str, Any]:
 async def capture_stall_snapshot(
     state: Any,
     include_conversation_hours: int = 24,
+    project_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Capture comprehensive snapshot when project development stalls.
@@ -221,6 +235,8 @@ async def capture_stall_snapshot(
         Marcus server state instance
     include_conversation_hours : int
         Hours of conversation history to include (default: 24)
+    project_id : Optional[str]
+        The project; the open one when none is named.
 
     Returns
     -------
@@ -239,7 +255,9 @@ async def capture_stall_snapshot(
         'recommendations_count': 7
     }
     """
-    return await capture_project_stall_snapshot(state, include_conversation_hours)
+    return await capture_project_stall_snapshot(
+        state, include_conversation_hours, project_id
+    )
 
 
 async def replay_snapshot_conversations(

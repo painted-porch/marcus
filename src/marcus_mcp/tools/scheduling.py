@@ -12,6 +12,7 @@ from src.marcus_mcp.coordinator.scheduler import (
     calculate_optimal_agents,
     compute_active_layer_signal,
 )
+from src.marcus_mcp.project_desk import state_to_describe
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +20,7 @@ logger = logging.getLogger(__name__)
 async def get_optimal_agent_count(
     include_details: bool = False,
     state: Any = None,
+    project_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Calculate optimal number of agents using CPM analysis.
@@ -32,6 +34,9 @@ async def get_optimal_agent_count(
         Whether to include detailed parallel opportunities
     state : Any
         Marcus server state instance
+    project_id : Optional[str]
+        The project to describe; the open one when none is named. No project is
+        opened for it.
 
     Returns
     -------
@@ -45,12 +50,20 @@ async def get_optimal_agent_count(
         }
 
     try:
-        # Get all tasks from project_tasks
+        state, about, refusal = await state_to_describe(
+            state, "get_optimal_agent_count", project_id
+        )
+        if refusal is not None:
+            return refusal
+        # After a restart nobody has read the cards yet.
+        if hasattr(state, "refresh_project_state"):
+            await state.refresh_project_state()
         tasks = getattr(state, "project_tasks", [])
 
         if not tasks:
             return {
                 "success": True,
+                "project": about,
                 "message": "No tasks available for scheduling",
                 "optimal_agents": 0,
                 "critical_path_hours": 0.0,
@@ -63,6 +76,7 @@ async def get_optimal_agent_count(
         # Build response (explicitly typed to allow mixed value types)
         response: Dict[str, Any] = {
             "success": True,
+            "project": about,
             "optimal_agents": schedule.optimal_agents,
             "critical_path_hours": round(schedule.critical_path_hours, 2),
             "max_parallelism": schedule.max_parallelism,
@@ -102,6 +116,7 @@ async def get_optimal_agent_count(
 async def get_desired_agent_count(
     max_agents: Optional[int] = None,
     state: Any = None,
+    project_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Return the layered-spawning signal for the runner controller (#595 Fix 3).
@@ -128,6 +143,9 @@ async def get_desired_agent_count(
         layer. Pass an int only to cap below that.
     state : Any
         Marcus server state instance.
+    project_id : Optional[str]
+        The project to describe; the open one when none is named. No project is
+        opened for it.
 
     Returns
     -------
@@ -143,6 +161,11 @@ async def get_desired_agent_count(
         }
 
     try:
+        state, about, refusal = await state_to_describe(
+            state, "get_desired_agent_count", project_id
+        )
+        if refusal is not None:
+            return refusal
         # Pull live board state before sizing. The runner's control loop
         # is the only caller, and — unlike the old idle-polling agents,
         # which refreshed project_tasks on every request_next_task — it
@@ -155,6 +178,7 @@ async def get_desired_agent_count(
         signal = compute_active_layer_signal(tasks, max_agents)
         return {
             "success": True,
+            "project": about,
             "desired_agent_count": signal.desired_agent_count,
             "unclaimed_tasks": signal.unclaimed_tasks,
             "in_flight_tasks": signal.in_flight_tasks,
